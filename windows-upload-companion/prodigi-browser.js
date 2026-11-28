@@ -67,6 +67,24 @@ async function prodigiReadyProbe(id,timeout=1500) {
     new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Worker page is sleeping or unavailable.'),{code:'PRODIGI_READY_TIMEOUT'})),timeout);})]);}
   finally{clearTimeout(timer);}
 }
+async function prodigiRestoreOwnedWindow(tab,orderUrl) {
+  if(!chrome.windows?.get||!chrome.windows?.update)return;
+  const current=await chrome.tabs.get(tab.id);
+  const saved=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
+  if(saved[orderUrl]===tab.id&&prodigiLoginAddress(current.url,orderUrl))throw prodigiSignInRequired();
+  if(!orderUrl||saved[orderUrl]!==tab.id||!prodigiOrderAddress(current.url,orderUrl))
+    throw Object.assign(Error('The worker order tab changed before wake-up.'),{prodigiOwnershipLost:true});
+  if(!Number.isInteger(current.windowId))return;
+  const window=await chrome.windows.get(current.windowId);
+  if(window.state!=='minimized')return;
+  // Activating a tab leaves a minimized window unrendered. Restore only this
+  // exact owned supplier window, without taking focus from the user's work.
+  const latest=await chrome.tabs.get(tab.id);
+  const owners=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
+  if(owners[orderUrl]!==tab.id||latest.windowId!==current.windowId||!prodigiOrderAddress(latest.url,orderUrl))
+    throw Object.assign(Error('The worker order tab changed before wake-up.'),{prodigiOwnershipLost:true});
+  await chrome.windows.update(current.windowId,{state:'normal',focused:false});
+}
 async function prodigiWakeOwnedTab(tab,orderUrl) {
   // Waking is not navigation or supplier authority. Recheck ownership and URL.
   const saved=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
@@ -74,6 +92,7 @@ async function prodigiWakeOwnedTab(tab,orderUrl) {
   if(orderUrl&&saved[orderUrl]===tab.id&&prodigiLoginAddress(current.url,orderUrl))throw prodigiSignInRequired();
   if(!orderUrl||saved[orderUrl]!==tab.id||!prodigiOrderAddress(current.url,orderUrl))
     throw Object.assign(Error('The worker order tab changed before wake-up.'),{prodigiOwnershipLost:true});
+  await prodigiRestoreOwnedWindow(tab,orderUrl);
   await chrome.tabs.update(tab.id,{active:true,autoDiscardable:false});
 }
 function prodigiUploadWake(plan,tab) {

@@ -112,22 +112,28 @@ def test_reset_slot_recovery_rejects_artwork_and_unrelated_changes(blank,monkeyp
     assert not saved()['product_browser'].get('verified') and not blank.writes
 
 
-@pytest.mark.parametrize('change',['none','currency','quantity','artwork'])
+@pytest.mark.parametrize('change',['none','currency','quantity','artwork','quote_missing'])
 def test_first_save_reconciles_initial_sibling_prices_without_repeating_upload(handoff,monkeypatch,change):
     _,provider,_=handoff
     sibling={'id':'89','merchantReference':'synthetic-sibling','sku':'different','quantity':1,'assets':[]}
     if change=='currency':sibling['unitPrice']={'amount':'1','currency':'AUD'}
+    if change=='quote_missing':sibling['unitPrice']={'amount':'6.24','currency':'USD'}
     provider.data['items'].append(sibling)
     plan=browser.claim();browser.permit(SANDBOX_KEY,plan['token'],plan['sha256'])
     provider.artwork('99','88',render_url(),'a'*32)
     sibling.update(unitPrice={'amount':'37.40','currency':'USD'},lineTotal={'amount':'37.40','currency':'USD'})
     if change=='quantity':sibling['quantity']=2
     if change=='artwork':sibling['assets']=[{'url':'unexpected','printArea':'default'}]
+    if change=='quote_missing':sibling['unitPrice']=None
     monkeypatch.setattr(browser,'verify_file',lambda *args:True)
     result=browser.finish(SANDBOX_KEY,plan['token'])
     assert result['status']==('Needs QA' if change=='none' else 'Needs review')
     assert len(provider.writes)==1
     assert bool(sandbox.list_tests()[0]['browser'].get('verified'))==(change=='none')
+    if change=='quote_missing':
+        difference=sandbox.list_tests()[0]['browser']['readback_price_differences'][0]
+        assert difference['before']==dict(state='quoted',amount='6.24',currency='USD')
+        assert difference['after']=={'state':'null'}
 
 
 @pytest.mark.parametrize('stale',[False,True])

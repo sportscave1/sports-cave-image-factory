@@ -67,3 +67,13 @@ proof was generated separately from offline fixtures for visual acceptance.
 After supplier finalisation, a framed copy links its existing owner-bound issued
 certificate rather than running the ordinary edition certificate generator with
 its reserved fulfilment-unit ID. No second certificate or edition is allocated.
+
+Live browser recovery also encountered a minimized supplier window: its viewport
+was zero width and controls could not activate. Activating an owned tab alone did
+not restore that window. Version 1.7.63 restores only the verified owned supplier
+window when minimized, without taking focus, before handoffs and during bounded
+wake-up. Ownership, destination and window ID are rechecked after asynchronous
+lookup. Other window states, permissions and supplier action permits are retained.
+Price-only readback failures retain bounded before/after quote-state diagnostics
+(absent, null, invalid or quoted), without recipient data or new write authority.
+The business fence still rejects lost quotes and currency/product changes.

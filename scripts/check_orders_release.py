@@ -15,7 +15,7 @@ NODE=['test_email_phase4_operations.cjs','test_email_phase3_experience.cjs','tes
  'test_prodigi_upload_stall.cjs','test_prodigi_page_recovery.cjs','test_prodigi_signin_recovery.cjs','test_prodigi_upload_recovery.cjs','test_prodigi_signin.cjs','test_inbox_companion.cjs','test_orders_progress.cjs','test_prodigi_wait.cjs','test_orders_fault_soak.cjs','test_prodigi_browser.cjs',
  'test_orders_companion.cjs','test_prodigi_dashboard_qa.cjs','test_orders_wake.cjs','test_queue_wake_lifetime.cjs',
  'test_upload_companion_worker_lifetime.cjs','test_upload_companion_origin.cjs','test_orders_live_feed.cjs',
- 'test_orders_row_patching.cjs','test_orders_grid_ui.cjs']
+ 'test_orders_row_patching.cjs','test_orders_grid_ui.cjs','test_prodigi_minimized_window.cjs']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

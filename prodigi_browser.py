@@ -64,6 +64,30 @@ def snapshot(value, resolver, sandbox):
     return value['snapshot']
 
 
+def price_differences(before, current):
+    """Bounded quote diagnostics only; never a replacement business baseline."""
+    from decimal import Decimal, InvalidOperation
+    import re
+    def money(item,key):
+        if key not in item:return {'state':'absent'}
+        raw=item[key]
+        if raw is None:return {'state':'null'}
+        if not isinstance(raw,dict) or set(raw)!={'amount','currency'}:return {'state':'invalid'}
+        try:amount=Decimal(str(raw['amount']))
+        except (InvalidOperation,ValueError):return {'state':'invalid'}
+        if not amount.is_finite() or amount<0 or len(str(amount))>40 or not re.fullmatch('[A-Z]{3}',str(raw['currency'])):return {'state':'invalid'}
+        return dict(state='quoted',amount=str(amount),currency=raw['currency'])
+    old={str(i.get('id')):i for i in before.get('items',[])[:50]}
+    result=[]
+    for item in current.get('items',[])[:50]:
+        iid=str(item.get('id',''))
+        if iid not in old or not re.fullmatch('[A-Za-z0-9-]{1,100}',iid):continue
+        for key in ('unitPrice','lineTotal'):
+            original,latest=money(old[iid],key),money(item,key)
+            if original!=latest:result.append(dict(item_id=iid,field=key,before=original,after=latest))
+    return result
+
+
 def business(order, target, *, after_save=False, before=None):
     """Pin everything except this item's artwork and its editor sizing."""
     result = {k:deepcopy(order.get(k)) for k in
@@ -671,6 +695,7 @@ def _finish(key,read_receipt,stage,client_error=''):
             if not value['browser']['started'] or current_business!=expected_business:
                 from prodigi_product_browser import changed_fields
                 value['browser']['readback_changed_fields']=changed_fields(expected_business,current_business)
+                value['browser']['readback_price_differences']=price_differences(before,order)
                 page_wait=(stage in ('open','readiness') and client_error in (
                     'The woken order page did not expose its identity.',
                     'The exact Prodigi order page did not become ready; check its loading or sign-in state.',

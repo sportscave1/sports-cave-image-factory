@@ -141,6 +141,7 @@ async function prodigiSigninRecover() {
   return {waiting:true};
 }
 async function prodigiSigninHandoff(plan,tab,message){
+  await prodigiRestoreOwnedWindow(tab,plan.order_url);
   let timer,stage='open',stageAt=Date.now(),woke=false,checking=false,settled=false;
   const deadline=Date.now()+900000;
   const interrupted=message=>Object.assign(Error(message),{prodigiStage:stage});
