@@ -206,6 +206,11 @@ def payload_rows(rows,display_rows,statuses,*,allowed):
             state=state,certificate=(ORIGIN+'/api/orders/certificate?allocation_id='+aid if aid.isdigit() and str(r.get('prodigi','')).lower()=='complete' else safe_link(r.get('certificate_pdf_url') or r.get('shopify_file_url'))),
             jpg_download=(safe_link(d.get('print_jpg')).replace('&inline=1','').split('#')[0] if '/api/auto-editions/file?' in str(d.get('print_jpg')) else '')))
         payload[-1]['review']=review(saved,r,payload[-1]['jpg'])
+        if r.get('source_kind')=='framed_certificate':
+            # This purchase frames an issued certificate, independently of the
+            # supplier's preparation, payment and production checkpoints.
+            payload[-1]['certificate_complete']=True
+            payload[-1]['certificate']=ORIGIN+'/api/orders/certificate?allocation_id='+aid
         if statuses.get(aid,{}).get('status')=='Complete' and statuses[aid].get('certificate_url'):
             payload[-1]['cells']['prodigi']='Complete'
             payload[-1]['certificate']=ORIGIN+'/api/orders/certificate?allocation_id='+aid

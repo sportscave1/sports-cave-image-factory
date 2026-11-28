@@ -3,6 +3,19 @@ import pytest
 import orders_prodigi_grid as grid
 
 
+def test_framed_certificate_is_clickable_before_supplier_completion():
+    aid='4755579388464993'
+    raw=dict(edition_order_id=aid, source_kind='framed_certificate',prodigi='Pending')
+    rows=grid.payload_rows([raw],[raw],{aid:dict(status='Queued')},allowed=False)
+    row=rows[0]
+    assert row['certificate_complete'] is True
+    assert row['certificate'].endswith('/api/orders/certificate?allocation_id='+aid)
+    assert row['cells']['prodigi']=='Pending'
+    assert row['review']['status']=='Queued'
+    ordinary=grid.payload_rows([dict(edition_order_id='1',prodigi='Pending')],[{}],{},allowed=False)[0]
+    assert not ordinary.get('certificate_complete')
+
+
 def test_certificate_complete_and_live_production_are_independent(screen):
     _,_,view,_=screen
     saved={'status':'Complete','certificate_url':'https://cdn.shopify.com/cert.pdf',
