@@ -297,6 +297,8 @@ def merge_rows(rows, connect, search=''):
             product=current['product_title'], variant=current['variant_title'],
             customer=raw.get('customer_name') or (raw.get('shipping_address') or {}).get('name', ''),
             date=raw.get('created_at') or '', has_saved_allocation=True, assignment_status='assigned',
+            created_at=raw.get('created_at') or '',
+            processed_at=raw.get('processed_at') or raw.get('created_at') or '',
             certificate_status='Uploaded',
             customer_name=(raw.get('shipping_address') or {}).get('name', ''),
             purchase_date=raw.get('created_at') or '', product_image_url='https://sports-cave-image-factory.onrender.com' + preview if preview else '',
