@@ -24,3 +24,23 @@ number and source remain authoritative. No existing ledger allocation is deleted
 Offline validation and live receipts belong in the task's Studio runtime evidence.
 Live release, extension activation and individual order completion require actual
 verification; passing fixtures alone do not establish any of those outcomes.
+
+Live acceptance: 30001730 is deployed on the canonical primary, webhooks and SEO
+worker; both public health endpoints returned 200. The user reloaded the existing
+extension and its heartbeat reports 1.7.61. The missed certificate payment created
+the owner-bound 18/100 unit and retained the original issued PDF identity; its JPG
+reached Ready and the existing supplier draft entered artwork upload. This does
+not yet establish submission or production.
+
+A fresh Shopify read verified SC3592's omitted shipping company. A compare-and-set
+repair restored only that field in its mirror, with an app_settings audit receipt;
+original fulfilment fingerprints were preserved. Four affected units subsequently
+re-entered verification automatically.
+
+Follow-up source bindings pin Curry and Verstappen's individually reviewed blank
+plaque pixels, native layer IDs/bounds, exact Dropbox revision/content hashes and
+complete cached PSD hashes. Their original native inspections pass detection.
+Neither PSD is modified. Python's optional caption capture now includes trailing
+whitespace exactly like the Photoshop expression. The focused offline suite passes
+72 checks with disposable PGlite and no skips. Native installation, complete pixel
+proofs, cloud receipts and supplier acceptance remain separate acceptance steps.

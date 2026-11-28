@@ -153,3 +153,15 @@ def test_queue_contention_does_not_consume_native_budget_and_is_still_capped():
     class Busy(Exception):sqlstate='55P03'
     assert recovery.temporary_admission(Busy())
     assert not recovery.temporary_admission(ValueError('Changed source identity'))
+
+
+@pytest.mark.parametrize('pid',['8900605870387','9695845384499'])
+def test_reviewed_curry_and_verstappen_use_original_number_and_plaque_only(pid):
+    entry=next(e for e in json.loads(roles.REGISTRY.read_text(encoding='utf-8'))['resolutions'] if e['source']['product_gid'].endswith('/'+pid))
+    data=resolved_inspection(entry);before=deepcopy(data)
+    result=onboarding.detect(data,100,source=entry['source'])
+    assert result['number_layer']==entry['number']['name'] and result['plaque_layer']==entry['plaque']['name']
+    assert result['plaque_bounds']==entry['plaque']['bounds_px'] and data==before
+    altered=deepcopy(data);altered['layers'][1]['layer_id']+=1
+    with pytest.raises(ValueError):onboarding.detect(altered,100,source=entry['source'])
+    with pytest.raises(ValueError):onboarding.detect(data,100,source={**entry['source'],'revision':'unreviewed'})

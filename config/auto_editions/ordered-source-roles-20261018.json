@@ -421,6 +421,78 @@
         ],
         "kind": "smart_object"
       }
+    },
+    {
+      "source": {
+        "product_gid": "gid://shopify/Product/8900605870387",
+        "file_id": "id:u1tYiAa2O-AAAAAAAAAAlA",
+        "revision": "0165da1bcb1c721000000036d367e13",
+        "content_hash": "00ce8eeb907905a61ba430378b7d5b719265e15bc5da0e014114d93135a7bf2c"
+      },
+      "source_dimensions": [
+        7016,
+        4961
+      ],
+      "exact_role_ids": true,
+      "number": {
+        "name": "Limited Edition #40 / 100",
+        "layer_id": 312,
+        "bounds_px": [
+          2915,
+          4559,
+          4102,
+          4640
+        ],
+        "kind": "text"
+      },
+      "plaque": {
+        "name": "Layer 4",
+        "layer_id": 292,
+        "bounds_px": [
+          2796,
+          4453,
+          4220,
+          4745
+        ],
+        "kind": "raster"
+      },
+      "evidence": "29 November recovery: read-only Photoshop layer tree and individually decoded plaque pixels reviewed. This exact raster is the blank gold collector plaque; the sole visible editable edition field is pinned by layer ID. Original PSD SHA256 6a80b7d5a4d8fa02d7468a31e0c0e89ef1ef572ce93759c54e6710434290680d. Fresh Dropbox revision and complete cached Dropbox content hash verified. No PSD, profile, font, caption, allocation or colour interpretation changed. Native full-range rendering, outside-number pixel proofs and cloud verification remain required."
+    },
+    {
+      "source": {
+        "product_gid": "gid://shopify/Product/9695845384499",
+        "file_id": "id:u1tYiAa2O-AAAAAAAAAAlQ",
+        "revision": "0165da298843a25000000036d367e13",
+        "content_hash": "c3e3b005f21b70a24c1f55bd4f00699c43ddbf98621335956137237e8ebf5b0f"
+      },
+      "source_dimensions": [
+        7016,
+        4961
+      ],
+      "exact_role_ids": true,
+      "number": {
+        "name": "Limited Edition 78/100",
+        "layer_id": 279,
+        "bounds_px": [
+          3018,
+          4626,
+          3997,
+          4713
+        ],
+        "kind": "text"
+      },
+      "plaque": {
+        "name": "PLAQUE",
+        "layer_id": 275,
+        "bounds_px": [
+          2778,
+          4552,
+          4237,
+          4787
+        ],
+        "kind": "raster"
+      },
+      "evidence": "29 November recovery: read-only Photoshop layer tree and individually decoded plaque pixels reviewed. This exact raster is the blank gold collector plaque; the sole visible editable edition field is pinned by layer ID. Original PSD SHA256 a6beb1065ff4020ed6f4bed3620d8385cb0c0e90fc6b325f3b053773a8ed0d03. Fresh Dropbox revision and complete cached Dropbox content hash verified. No PSD, profile, font, caption, allocation or colour interpretation changed. Native full-range rendering, outside-number pixel proofs and cloud verification remain required."
     }
   ]
 }
