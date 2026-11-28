@@ -20,6 +20,14 @@ test('fifty-row pages preserve every unit including the last partial page',()=>{
  const pages=[0,1,2].map(p=>core.pageRows(rows,p));assert.deepEqual(pages.map(p=>p.length),[50,50,3]);
  assert.deepEqual(pages.flat().map(r=>r.id),rows.map(r=>r.id));assert.equal(core.PAGE_SIZE,50);
 });
+
+test('the latest 5000 orders remain reachable in fifty-row pages',()=>{
+ const history=Array.from({length:5000},(_,i)=>({id:'allocation:'+i}));
+ const pages=Array.from({length:100},(_,page)=>core.pageRows(history,page));
+ assert(pages.every(page=>page.length===50));
+ assert.deepEqual(pages.flat().map(row=>row.id),history.map(row=>row.id));
+ assert.deepEqual(core.pageRows(history,100),[]);
+});
 test('page selection preserves other-page identities and does not change the rows',()=>{
  const selected=new Set(['allocation:100']);const next=core.togglePage(selected,core.pageRows(rows,0),true);
  assert.equal(next.size,51);assert(next.has('allocation:100'));assert.equal(selected.size,1);

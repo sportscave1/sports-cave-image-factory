@@ -22576,7 +22576,7 @@ def list_hybrid_order_rows(limit=50, search=""):
         return rows
 
     total_started = time.perf_counter()
-    limit_value = max(min(int(limit or 50), 200), 1)
+    limit_value = max(min(int(limit or 50), 5000), 1)
     raw_search = str(search or "").strip()
     search_value = f"%{raw_search.casefold()}%"
     search_where = ""

@@ -1,4 +1,4 @@
-"""Account-authorised, read-only deltas for the latest 75 mirrored orders.
+"""Account-authorised, read-only deltas for the Orders history window.
 
 All links and cells use the existing presenter. No Shopify/supplier requests,
 artwork downloads, allocation changes or preparation actions run in this feed.
@@ -14,7 +14,10 @@ _lock=threading.Lock()
 _builders=threading.BoundedSemaphore(2)
 _cache=OrderedDict()
 _building=set()
-MAX_ROWS=2000
+# A 5,000-order history can contain multiple fulfilment units per order.
+MAX_ROWS=50000
+# Each validated ASCII identity/revision pair fits within 230 JSON bytes.
+MAX_REQUEST_BYTES=MAX_ROWS*230+4096
 MAX_AGE=30
 
 
@@ -42,7 +45,7 @@ def build(actor,query):
     import order_allocator,orders_page,psd_directory
     from orders_display_reads import download_links
     import orders_prodigi_grid as grid
-    source=order_allocator.load_hybrid_orders_snapshot(limit=75,search=query)
+    source=order_allocator.load_hybrid_orders_snapshot(limit=orders_page.DEFAULT_VISIBLE_ROW_LIMIT,search=query)
     if source is None:raise RuntimeError('Orders are temporarily unavailable.')
     raw=[orders_page._normalise_row(r) for r in source.get('rows',[])]
     if len(raw)>MAX_ROWS:raise ValueError('This result is too large for live updates. Narrow the order search.')
@@ -108,7 +111,7 @@ async def feed(request):
         raw=bytearray()
         async for block in request.stream():
             raw.extend(block)
-            if len(raw)>350000:raise ValueError('Orders update request is too large.')
+            if len(raw)>MAX_REQUEST_BYTES:raise ValueError('Orders update request is too large.')
         body=json.loads(raw)
         if not isinstance(body,dict) or set(body)!={'query','known'}:raise ValueError('Choose a saved Orders view.')
         query=body['query'];known=body['known']
