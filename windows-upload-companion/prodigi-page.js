@@ -63,7 +63,12 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   if(matches.length>1)throw Error('The exact uploaded library image is ambiguous.');
   if(!matches.length)return null;
   const tile=matches[0];
-  if(!Array.isArray(plan.dimensions)||!text(tile).replace(/\s/g,'').includes(plan.dimensions.join('x')+'px'))
+  const dimensions=Array.from(text(tile).replace(/\s/g,'').matchAll(/(\d+)[x\u00d7](\d+)px/g));
+  // The caption can render before the supplier's dimension metadata. Missing
+  // metadata is still loading; a present mismatch remains fatal before selection.
+  if(!dimensions.length)return null;
+  if(!Array.isArray(plan.dimensions)||dimensions.length!==1||
+      Number(dimensions[0][1])!==plan.dimensions[0]||Number(dimensions[0][2])!==plan.dimensions[1])
     throw Error('The uploaded library image dimensions differ.');
   if(plan.library_asset_id){
     const images=Array.from(tile.querySelectorAll('img'));
@@ -80,7 +85,20 @@ async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible) {
   try{return await wait(()=>{
     pin();
     const library=picker(),loaded=editor();
-    if(!library)return loaded&&text(loaded).includes('Uploaded image:')&&loaded;
+    if(!library){
+      if(loaded&&text(loaded).includes('Uploaded image:'))return loaded;
+      // Some supplier selections close the picker without attaching the image.
+      // Reopen only an explicitly empty editor and reselect the same verified
+      // tile. This cannot upload another file or consume the server Save permit.
+      if(loaded?.querySelectorAll&&imageSeen&&lastSelectAt!==null&&Date.now()-lastSelectAt>=20000){
+        if(attempts>=3)throw Error(selectionError);
+        const add=prodigiControls(loaded,'button').filter(e=>visible(e)&&!e.disabled&&
+          (e.getAttribute('aria-label')||text(e))==='Add image');
+        if(add.length>1)throw Error('The empty image editor is ambiguous.');
+        if(add.length===1){pin();add[0].click();lastSelectAt=Date.now();}
+      }
+      return null;
+    }
     // A completed library tile can appear before the uploader settles. Clicking
     // during that transition can be ignored by the supplier's selection handler.
     if(/Invalid JWT token|Error code:\s*401/i.test(text(library))){

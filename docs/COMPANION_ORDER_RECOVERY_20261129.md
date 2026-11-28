@@ -44,3 +44,23 @@ Neither PSD is modified. Python's optional caption capture now includes trailing
 whitespace exactly like the Photoshop expression. The focused offline suite passes
 72 checks with disposable PGlite and no skips. Native installation, complete pixel
 proofs, cloud receipts and supplier acceptance remain separate acceptance steps.
+
+First certificate browser acceptance exposed an empty unsaved editor after picker
+selection. Manual reopening and selecting its exact archived tile loaded the
+correct issued 18/100 certificate, landscape, with supplier print quality Excellent.
+No Save was performed manually. Companion 1.7.62 adds bounded reselection after an
+explicitly empty editor and waits for tile dimension metadata before comparison;
+present mismatches and ambiguous assets still stop. No file retransmission or
+additional Save permit is introduced. Activation and a fresh server-guarded handoff
+are required before claiming the certificate has been saved or submitted.
+
+The owner requested legacy framed purchases use the current certificate layout.
+Framed jobs now regenerate the existing issued identity through the same current
+master and typography used for new certificates, at A4 landscape 3508 x 2480,
+300 DPI, embedded sRGB, quality 100 and no chroma subsampling. Template, renderer,
+font and issued identity hashes pin the new job; the original PDF remains archived.
+The original owner, certificate ID, number, total and allocation do not change.
+Settled unpaid legacy preparations enqueue the new print job and then use the
+existing fully guarded Reset; submitted orders and uncertain writes are excluded.
+Supplier print validation and final QA are still required. A current-layout 18/100
+proof was generated separately from offline fixtures for visual acceptance.

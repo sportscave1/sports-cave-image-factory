@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 BASE = 2 ** 52
 PREFIX = 'certificate_frame_unit:'
-POLICY = 'issued-certificate-source-v1'
+POLICY = 'issued-certificate-current-a4-v2'
 LOG = logging.getLogger(__name__)
 
 
@@ -172,12 +172,14 @@ def unit(aid, connect):
 def job_for(aid, connect):
     import auto_editions as ae
     import collector_vault as vault
-    current, certificate, _, _ = _read(aid, connect)
+    current, certificate, _, request = _read(aid, connect)
     asset = vault._asset_reference(certificate, 'print') or vault._asset_reference(certificate, 'pdf')
     if not asset:
         raise ValueError('The original full-quality certificate file is unavailable.')
+    from certificate_frame_print import specification
     source = dict(product_gid=current['shopify_product_gid'], certificate_row_id=current['certificate_row_id'],
                   request_reference=current['request_reference'], asset=asset,
+                  print_spec=specification(current, certificate, request),
                   revision=str(certificate.get('updated_at') or certificate.get('generated_at') or ''))
     preparation = ae.fingerprint(source)
     identity = dict(allocation_id=current['id'], order_id=current['shopify_order_id'],
@@ -257,16 +259,16 @@ def execute(job, assets):
     from auto_editions_asset_cache import output_assets
     with tempfile.TemporaryDirectory(prefix='sc-framed-certificate-') as folder:
         path = Path(folder) / 'certificate.jpg'
-        content = fetch_source(job['source']['asset'])
         with ae._RENDER_LOCK:
-            evidence = render(content, job['source']['asset']['mime_type'], path)
+            from certificate_frame_print import render as render_current
+            evidence = render_current(job, path)
         output = assets.publish_output(job, path)
         if output.get('sha256') != evidence['sha256']:
             raise ValueError('Archived certificate JPG differs from the verified output.')
         output_assets.remember(evidence['sha256'], path)
     return dict(**evidence, output=output, status='Ready', retained=True, test_only=False,
         edition_number=job['number'], edition_total=job['total'],
-        filename=Path(output['path']).name, timings={}, print_spec={'basis': 'Issued certificate; supplier QA required'})
+        filename=Path(output['path']).name, timings={}, print_spec={'basis': 'Current A4 certificate template; unchanged issued identity; supplier QA required'})
 
 
 def resolve(aid, connect):
@@ -287,7 +289,7 @@ def resolve(aid, connect):
         product=current['product_title'], shipping=raw.get('shipping_method') or ((raw.get('shipping_lines') or [{}])[0].get('title', '')), number=job['number'], total=job['total'],
         recipient=prep.shopify_recipient(raw, current['shopify_order_id']), dimensions=result['dimensions'],
         rendered_number=result['edition_number'], rendered_total=result['edition_total'],
-        certificate_evidence={k: result[k] for k in ('source_dimensions', 'source_sha256', 'sha256')},
+        certificate_evidence={k: result[k] for k in ('source_dimensions', 'source_sha256', 'sha256', 'print_format', 'print_spec_sha256', 'template_sha256')},
         production_evidence={'certificate_source_verified': True}, draft_preparation=True)
 
 
@@ -304,20 +306,36 @@ def admit(actor, connect, limit=3):
         if count >= limit:
             break
         try:
-            if prep.read(current['id']):
-                continue
+            existing = prep.read(current['id'])
+            if existing and not upgradeable(existing):continue
             job = job_for(current['id'], connect)
+            if existing and existing.get('snapshot',{}).get('job_id') == job['id']:continue
             saved = jobs.read(job['id'])
             if not saved:
                 jobs.enqueue(job, str(actor['id'])); runtime.start_worker()
             elif saved['status'] == 'Ready':
-                prep.request(actor, current['id'])
+                if existing:
+                    from prodigi_reset import reset_order
+                    reset_order(actor, current['id'])
+                else:prep.request(actor, current['id'])
             else:
                 continue
             count += 1
         except (ValueError, PermissionError):
             LOG.warning('Certificate fulfilment admission needs source/order review')
     return count
+
+
+def upgradeable(existing):
+    """Only a settled unpaid certificate draft may receive the new print file."""
+    if existing.get('snapshot',{}).get('source_kind') != 'framed_certificate':return False
+    if existing.get('status') not in ('Needs review','Needs QA','Ready for manual payment','Waiting for order',
+            'Queued','Preparing JPG','Awaiting browser upload','Awaiting product selection'):return False
+    if any(existing.get(k) for k in ('submission','write_intent','document_write_intent','merge_pending','hidden')):return False
+    for key in ('browser','product_browser'):
+        receipt=existing.get(key) or {}
+        if receipt.get('started') and not receipt.get('verified'):return False
+    return True
 
 
 def merge_rows(rows, connect, search=''):
@@ -368,10 +386,14 @@ def download_links(rows, jobs):
 def identity_proof(snapshot):
     import auto_editions_runtime as runtime
     job,_=runtime.job_for(snapshot['allocation_id'])
+    from certificate_frame_print import FORMAT, DIMENSIONS, spec_hash
+    evidence=snapshot.get('certificate_evidence',{})
     return bool(job.get('source_kind')=='framed_certificate' and job['id']==snapshot['job_id']
         and job['number']==snapshot['number']==snapshot.get('rendered_number')
         and job['total']==snapshot['total']==snapshot.get('rendered_total')
-        and snapshot.get('certificate_evidence',{}).get('sha256')==snapshot.get('output',{}).get('sha256'))
+        and evidence.get('sha256')==snapshot.get('output',{}).get('sha256')
+        and evidence.get('print_format')==FORMAT and snapshot.get('dimensions')==DIMENSIONS
+        and evidence.get('print_spec_sha256')==evidence.get('source_sha256')==spec_hash(job['source']['print_spec']))
 
 
 def approve(snapshot,provider,asset_id):
@@ -406,7 +428,7 @@ def approve(snapshot,provider,asset_id):
         source_sha256=snapshot['certificate_evidence']['source_sha256'],source_ppi=ppi,required_ppi=dpi,
         physical_mm=physical,icc_sha256=icc_sha,certificate_source_verified=True,number_verified=True,
         supplier_asset_validated=valid,print_ready=not blockers,blockers=blockers,checked_at=prep.now(),
-        basis='Exact issued certificate, original edition identity, archived print encoding and supplier validation')
+        basis='Current A4 certificate presentation, original issued identity, archived print encoding and supplier validation')
 
 
 def evidence_matches(approval,snapshot):

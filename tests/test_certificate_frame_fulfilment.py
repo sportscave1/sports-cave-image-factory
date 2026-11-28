@@ -93,7 +93,9 @@ def test_small_colour_and_exact_source_join_normal_preparation(paid,monkeypatch,
     frames.ingest_paid(raw,jobs.connect)
     aid=frames.allocation_id(ORDER,'gid://shopify/LineItem/555',1)
     job=frames.job_for(aid,jobs.connect);jobs.enqueue(job,'synthetic');record=jobs.claim()
-    result=dict(status='Ready',retained=True,dimensions=[3508,2480],source_dimensions=[3508,2480],source_sha256='b'*64,sha256='a'*64,output={'sha256':'a'*64,'bytes':123},edition_number=27,edition_total=100)
+    from certificate_frame_print import FORMAT, spec_hash
+    result=dict(status='Ready',retained=True,dimensions=[3508,2480],source_dimensions=[3508,2480],source_sha256=spec_hash(job['source']['print_spec']),sha256='a'*64,output={'sha256':'a'*64,'bytes':123},edition_number=27,edition_total=100,
+        print_format=FORMAT,print_spec_sha256=spec_hash(job['source']['print_spec']),template_sha256='c'*64)
     jobs.finish(job['id'],record['lease_token'],result=result)
     snapshot=frames.resolve(aid,jobs.connect)
     assert snapshot['mapping']==os_pages.prodigi_mapping_for_frame_size(color,'S')
@@ -107,6 +109,8 @@ def test_small_colour_and_exact_source_join_normal_preparation(paid,monkeypatch,
     assert runtime.job_for(aid)==(job,'storage')
     assert frames.identity_proof(snapshot)
     changed=deepcopy(snapshot);changed['rendered_number']=28
+    assert not frames.identity_proof(changed)
+    changed=deepcopy(snapshot);changed['certificate_evidence'].pop('print_format')
     assert not frames.identity_proof(changed)
 
 
@@ -165,3 +169,91 @@ def test_reconciliation_uses_current_mirror_line_instead_of_stale_webhook():
     assert payload['customer']['id']=='gid://shopify/Customer/101'
     assert payload['line_items'][0]['id']=='555' and payload['line_items'][0]['variant_id']==VARIANT
     assert payload['line_items'][0]['product_id']=='gid://shopify/Product/10332579103027'
+
+
+def test_legacy_paid_certificate_renders_current_a4_without_reissuing_identity(paid,tmp_path,monkeypatch):
+    import certificate_frame_print as printing
+    import auto_editions as ae
+    jobs,q,raw=paid;frames.ingest_paid(raw,jobs.connect)
+    aid=frames.allocation_id(ORDER,'gid://shopify/LineItem/555',1)
+    job=frames.job_for(aid,jobs.connect)
+    original=deepcopy(job['source']['asset'])
+    assert original['url']=='https://cdn.shopify.com/certificate.pdf'
+    monkeypatch.setattr(frames,'fetch_source',lambda *a:pytest.fail('Legacy PDF must not be stretched into the current format'))
+    captured={}
+    class Assets:
+        def publish_output(self,current,path):
+            captured['bytes']=path.read_bytes()
+            return dict(path='retained/current.jpg',sha256=ae.file_hash(path))
+    result=frames.execute(job,Assets())
+    assert result['dimensions']==[3508,2480] and result['scale']==1
+    assert result['print_format']==printing.FORMAT and result['edition_number']==27 and result['edition_total']==100
+    assert job['source']['asset']==original
+    with Image.open(io.BytesIO(captured['bytes'])) as image:
+        assert image.size==(3508,2480) and image.info['dpi']==(300,300) and image.info['icc_profile']
+        assert JpegImagePlugin.get_sampling(image)==0
+        assert all(v==1 for t in image.quantization.values() for v in t)
+    # Independent supplier QA sees a native current A4 composition, never the
+    # legacy PDF's enlarged low-resolution dimensions.
+    ready=deepcopy(result);ready['output']['bytes']=len(captured['bytes'])
+    jobs.enqueue(job,'synthetic');claimed=jobs.claim()
+    jobs.finish(job['id'],claimed['lease_token'],result=ready)
+    snapshot=frames.resolve(aid,jobs.connect)
+    import auto_editions_runtime as runtime
+    import prodigi_artwork
+    monkeypatch.setattr(runtime,'job_for',lambda n:(job,None))
+    path=tmp_path/'current.jpg';path.write_bytes(captured['bytes'])
+    monkeypatch.setattr(prodigi_artwork,'fetch',lambda *a:path)
+    class Provider:
+        def catalogue(self,sku):return dict(sku=sku,printAreas=[dict(name='default',widthMm=210,heightMm=297,recommendedDpi=300)])
+        def validate_asset(self,*a):return dict(valid=True,status='valid',issues=[])
+    approval=frames.approve(snapshot,Provider(),'synthetic-asset')
+    assert approval['print_ready'] and approval['blockers']==[] and min(approval['source_ppi'])>299.5
+    assert frames.evidence_matches(approval,snapshot)
+    q.execute('SELECT certificate_id,edition_number,certificate_pdf_url FROM certificates');saved=q.fetchone()
+    assert saved==dict(certificate_id='SC-027',edition_number=27,certificate_pdf_url=original['url'])
+    q.execute('SELECT count(*) AS n FROM edition_orders');assert q.fetchone()['n']==0
+    updated=deepcopy(job);updated['source']['print_spec']['number']=28
+    with pytest.raises(ValueError,match='identity changed'):printing.render(updated,tmp_path/'wrong.jpg')
+
+
+def test_changed_current_template_invalidates_retained_legacy_print_job(paid,monkeypatch):
+    import certificate_frame_print as printing
+    jobs,q,raw=paid;frames.ingest_paid(raw,jobs.connect)
+    aid=frames.allocation_id(ORDER,'gid://shopify/LineItem/555',1)
+    before=frames.job_for(aid,jobs.connect)
+    changed=printing.presentation();changed['format']='next-reviewed-format'
+    monkeypatch.setattr(printing,'presentation',lambda:changed)
+    after=frames.job_for(aid,jobs.connect)
+    assert before['id']!=after['id'] and before['identity']['allocation_id']==after['identity']['allocation_id']
+    assert before['number']==after['number']==27
+
+
+@pytest.mark.parametrize('changes',[{'status':'Submitted'},{'status':'Browser uploading'},
+    {'browser':{'started':True}}, {'product_browser':{'started':True}},
+    {'submission':{'intent':'present'}},{'document_write_intent':{'reserved':True}},
+    {'snapshot':{'source_kind':'artwork'}}])
+def test_current_format_upgrade_never_replays_uncertain_or_submitted_work(changes):
+    existing=dict(status='Needs review',snapshot={'source_kind':'framed_certificate'},browser={'started':False})
+    assert frames.upgradeable(existing)
+    assert not frames.upgradeable(dict(existing,**changes))
+
+
+def test_existing_legacy_frame_prepares_new_job_then_uses_full_guarded_reset(paid,monkeypatch):
+    import prodigi_preparation as prep
+    import prodigi_reset
+    import auto_editions_runtime as runtime
+    jobs,q,raw=paid;frames.ingest_paid(raw,jobs.connect)
+    aid=frames.allocation_id(ORDER,'gid://shopify/LineItem/555',1)
+    old=dict(status='Needs review',allocation_id=aid,browser={'started':False},
+             snapshot={'source_kind':'framed_certificate','job_id':'legacy-job'})
+    monkeypatch.setattr(prep,'read',lambda n:old)
+    monkeypatch.setattr(runtime,'start_worker',lambda:None)
+    resets=[];monkeypatch.setattr(prodigi_reset,'reset_order',lambda actor,n:resets.append(n))
+    assert frames.admit({'id':'synthetic'},jobs.connect)==1
+    assert resets==[]
+    job=frames.job_for(aid,jobs.connect);claimed=jobs.claim()
+    jobs.finish(job['id'],claimed['lease_token'],result={'status':'Ready'})
+    assert frames.admit({'id':'synthetic'},jobs.connect)==1 and resets==[aid]
+    old['snapshot']['job_id']=job['id']
+    assert frames.admit({'id':'synthetic'},jobs.connect)==0 and resets==[aid]
