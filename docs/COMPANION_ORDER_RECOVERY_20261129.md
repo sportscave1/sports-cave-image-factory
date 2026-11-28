@@ -64,3 +64,6 @@ Settled unpaid legacy preparations enqueue the new print job and then use the
 existing fully guarded Reset; submitted orders and uncertain writes are excluded.
 Supplier print validation and final QA are still required. A current-layout 18/100
 proof was generated separately from offline fixtures for visual acceptance.
+After supplier finalisation, a framed copy links its existing owner-bound issued
+certificate rather than running the ordinary edition certificate generator with
+its reserved fulfilment-unit ID. No second certificate or edition is allocated.

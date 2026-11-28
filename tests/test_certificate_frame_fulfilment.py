@@ -257,3 +257,20 @@ def test_existing_legacy_frame_prepares_new_job_then_uses_full_guarded_reset(pai
     assert frames.admit({'id':'synthetic'},jobs.connect)==1 and resets==[aid]
     old['snapshot']['job_id']=job['id']
     assert frames.admit({'id':'synthetic'},jobs.connect)==0 and resets==[aid]
+
+
+def test_supplier_completion_reuses_original_certificate_and_never_allocates_another(paid,monkeypatch):
+    import prodigi_submission as submit
+    import prodigi_preparation as prep
+    import certificate_job
+    jobs,q,raw=paid;frames.ingest_paid(raw,jobs.connect)
+    aid=frames.allocation_id(ORDER,'gid://shopify/LineItem/555',1)
+    job=frames.job_for(aid,jobs.connect)
+    value=dict(allocation_id=aid,snapshot=dict(source_kind='framed_certificate',identity=job['identity'],number=27,total=100))
+    monkeypatch.setattr(prep,'connect',jobs.connect)
+    monkeypatch.setattr(certificate_job,'run_certificate_job_with_timeout',lambda *a,**kw:pytest.fail('A framed copy must not issue another certificate'))
+    assert submit.complete_certificate(value)=='https://cdn.shopify.com/certificate.pdf'
+    q.execute('SELECT count(*) AS n FROM certificates');assert q.fetchone()['n']==1
+    q.execute('SELECT count(*) AS n FROM edition_orders');assert q.fetchone()['n']==0
+    value['snapshot']['number']=1
+    with pytest.raises(ValueError,match='original issued certificate'):submit.complete_certificate(value)

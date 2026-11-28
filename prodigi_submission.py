@@ -75,6 +75,9 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
 
 def complete_certificate(value):
     """Existing Shopify certificate/account flow; never marks Shopify shipped."""
+    import certificate_frame_fulfilment as frames
+    if frames.is_unit(value['allocation_id']):
+        return frames.completed_certificate_reference(value,prep.connect)
     import os_pages,certificate_job,supabase_backend
     rows,_=os_pages.prodigi_find_order_rows_from_cache(value['snapshot']['order_reference'])
     rows=[r for r in rows if str(r.get('edition_order_id'))==str(value['allocation_id'])]

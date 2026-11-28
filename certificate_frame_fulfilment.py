@@ -169,6 +169,25 @@ def unit(aid, connect):
     return current, {'source_kind': 'framed_certificate', 'verified': True, 'state': 'Linked'}
 
 
+def completed_certificate_reference(value, connect):
+    """A framed copy already has an issued certificate; never mint another."""
+    current, certificate, _, _ = _read(value['allocation_id'], connect)
+    snapshot = value.get('snapshot') or {}
+    if (snapshot.get('source_kind') != 'framed_certificate'
+            or snapshot.get('number') != current['edition_number']
+            or snapshot.get('total') != current['edition_total']
+            or snapshot.get('identity',{}).get('source',{}).get('certificate_row_id') != current['certificate_row_id']):
+        raise ValueError('The submitted framed copy does not match its original issued certificate.')
+    import collector_vault as vault
+    asset = vault._asset_reference(certificate, 'pdf')
+    if not asset:raise ValueError('The original issued certificate PDF is unavailable.')
+    if asset.get('storage') == 'https' and urlparse(asset.get('url','')).hostname == 'cdn.shopify.com':
+        return asset['url']
+    public = vault._certificate_public_row(dict(certificate, certificate_row_id=current['certificate_row_id']))
+    if not public.get('pdf_url'):raise ValueError('The original account certificate reference is unavailable.')
+    return 'https://sports-cave-image-factory.onrender.com' + public['pdf_url']
+
+
 def job_for(aid, connect):
     import auto_editions as ae
     import collector_vault as vault
