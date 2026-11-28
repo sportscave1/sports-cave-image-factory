@@ -489,7 +489,10 @@ def tick():
             return None
         cur.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
         cur.execute('''SELECT value FROM app_settings WHERE key LIKE %s
-            AND value->>'status' IN ('Queued','Uploading','Preparing JPG','Checking QA') ORDER BY updated_at LIMIT 1''', (PREFIX + '%',))
+            AND value->>'status' IN ('Queued','Uploading','Preparing JPG','Checking QA')
+            ORDER BY CASE WHEN value->>'status'='Queued'
+              AND value->'snapshot'->>'source_kind'='framed_certificate' THEN 0 ELSE 1 END,
+              updated_at LIMIT 1''', (PREFIX + '%',))
         row = cur.fetchone()
         if not row:
             return None
