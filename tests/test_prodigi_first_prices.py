@@ -28,6 +28,11 @@ class FirstPriceTests(unittest.TestCase):
         self.assertNotEqual(fn(before,'target'),fn(after,'target')) # Pre-Save remains strict.
         self.assertIn('amount',after['items'][1]['unitPrice']) # No provider data mutation.
 
+    def test_explicit_null_prices_can_become_quoted_without_changing_identity(self):
+        before,after=self.fixture();fn=business()
+        before['items'][1].update(unitPrice=None,lineTotal=None)
+        self.assertEqual(fn(before,'target',after_save=True),fn(after,'target',after_save=True,before=before))
+
     def test_existing_currency_changes_are_still_rejected(self):
         before,after=self.fixture();fn=business()
         before['items'][1]['unitPrice']={'amount':'40','currency':'AUD'}
@@ -57,6 +62,21 @@ class FirstPriceTests(unittest.TestCase):
         before['items'][1].update(unitPrice={'amount':'50','currency':'USD'},lineTotal={'amount':'50','currency':'USD'})
         self.assertEqual(fn(before,'target',after_save=True),fn(after,'target',after_save=True,before=before))
         self.assertNotEqual(fn(before,'target'),fn(after,'target'))
+
+    def test_quote_diagnostics_distinguish_absent_null_and_currency_without_exposing_other_fields(self):
+        tree=ast.parse(Path('prodigi_browser.py').read_text(encoding='utf-8'))
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='price_differences')
+        ns={};exec(compile(ast.Module(body=[fn],type_ignores=[]),'prodigi_browser.py','exec'),ns)
+        before,after=self.fixture()
+        before['items'][1]['unitPrice']={'amount':'6.24','currency':'USD'}
+        after['items'][1]['unitPrice']=None
+        after['recipient']['private']='Must never appear'
+        diff=ns['price_differences'](before,after)
+        self.assertEqual(diff[0],dict(item_id='sibling',field='unitPrice',
+            before=dict(state='quoted',amount='6.24',currency='USD'),after=dict(state='null')))
+        self.assertEqual(diff[1]['before'],{'state':'absent'})
+        self.assertNotIn('Must never appear',str(diff))
+        self.assertNotEqual(business()(before,'target',after_save=True),business()(after,'target',after_save=True,before=before))
 
 
 if __name__=='__main__':unittest.main()

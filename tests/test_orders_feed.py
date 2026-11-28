@@ -142,4 +142,37 @@ def test_presenter_build_is_batched_read_only_and_does_not_contact_providers(sta
     result=feed.build(state,'#SC1')
     assert result['rows'][0]['id']=='allocation:1'
     assert result['rows'][0]['cells']['edition']=='#001/100'
-    assert reads==[('mirror',dict(limit=75,search='#SC1')),('jpg',1),('status',['1'])]
+    assert reads==[('mirror',dict(limit=5000,search='#SC1')),('jpg',1),('status',['1'])]
+
+
+def test_live_updates_accept_all_units_for_5000_two_line_orders(client,monkeypatch):
+    history=saved(range(1,10001))
+    monkeypatch.setattr(feed,'build',lambda *_:history)
+    known={r['id']:r['revision'] for r in history['rows']}
+    result=client.post('/feed',json=dict(query='',known=known),headers={'fixture-user':'yes'})
+    assert result.status_code==200
+    assert result.json()['rows']==[] and result.json()['removed']==[]
+    assert result.json()['order']==[r['id'] for r in history['rows']]
+
+
+def test_presenter_keeps_5000_multi_line_orders_in_the_live_window(state,monkeypatch):
+    import order_allocator,orders_display_reads,psd_directory
+    raw=[dict(edition_order_id=i+1,shopify_order_id=str(i//2+1),
+              shopify_line_item_id=str(i+1),order='#'+str(i//2+1)) for i in range(10000)]
+    def mirror(**kwargs):
+        assert kwargs==dict(limit=5000,search='')
+        return dict(rows=raw)
+    monkeypatch.setattr(order_allocator,'load_hybrid_orders_snapshot',mirror)
+    monkeypatch.setattr(psd_directory,'page_directory',lambda:{})
+    monkeypatch.setattr(orders_display_reads,'download_links',lambda _: {})
+    monkeypatch.setattr(grid,'batch_status',lambda _: {})
+    result=feed.build(state,'')
+    assert len(result['rows'])==10000
+    assert len({r['shopify_order_id'] for r in result['raw']})==5000
+    assert result['rows'][-1]['id']=='allocation:10000'
+
+
+def test_live_update_requests_still_enforce_a_size_bound(client,monkeypatch):
+    monkeypatch.setattr(feed,'MAX_REQUEST_BYTES',20)
+    response=client.post('/feed',json=dict(query='',known={}),headers={'fixture-user':'yes'})
+    assert response.status_code==409

@@ -1,0 +1,9 @@
+# Instant product review display restored
+
+Supersedes the count-polling release 861a0380 at the user's request. The original product-title markup, CSS and solid gold stars are restored exactly, with the current published count 211 in initial Shopify HTML instead of the obsolete 209. The bottom widget also renders its existing summary/histogram immediately (211, 4.82), before JavaScript or any OS request.
+
+The header is a simple DOM mirror of the bottom widget's summary. It has no independent fetch, polling, gradient styling, loading placeholder, retry scheduler or eager feed request. The original lower widget retains its normal lazy loading and OS-backed review collection; whenever its summary changes, that same summary is copied to the title. If the network is slow/unavailable, initial HTML remains readable. Initial HTML is a last-published snapshot; a newer total appears once the lower widget receives it. This is intentionally not a promise of instant live totals before the widget loads.
+
+The added summary-only server path and helper are removed. Existing Shop ingestion, badges, review submission, Dropbox and reward behavior are preserved. Only the JS asset and two review snippets are published to live Shopify theme 190889230643 using explicit file filters and nodelete.
+
+Validation: five browser tests passed against both canonical and exact minified release code, including slow/offline providers, zero eager header requests, no polling over five simulated minutes, original style equality, DOM mirroring, and AU/US widget regressions; two unrelated form cases skipped. Python restored-widget/Shop contracts: six passed, eight SQL cases skipped without the optional disposable database. Three generated theme files passed Shopify validation. Render topology and git diff checks passed.

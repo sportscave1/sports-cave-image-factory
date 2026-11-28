@@ -250,3 +250,27 @@ def test_signin_alert_is_visible_in_order_controls_without_reset_or_secret_value
     assert result['url'] == 'https://dashboard.prodigi.com/orders/99/detail' and 'resume automatically' in result['detail']
     assert action_state({'order_id': '99', 'signin_wait': {'state': 'waiting'},
                          '_inbox': {'blocking': True, 'paused': True}})['label'] == 'Paused customer request'
+
+
+@pytest.mark.parametrize('case',['restored','source','address','artwork','consumed','pending','submitted'])
+def test_restored_source_can_retire_only_an_unused_reviewed_artwork_handoff(waiting,monkeypatch,case):
+    from orders_dependency_recovery import resume_unused_signin
+    _,provider,plan,resolver=waiting
+    wait=pause(plan,'artwork')
+    value=prep.read(1);value['signin_wait']['state']='review';value['status']='Needs review'
+    if case=='source':value['snapshot']['number']+=1
+    if case=='address':provider.data['recipient']={'name':'Changed synthetic recipient'}
+    if case=='artwork':provider.data['items'][0]['assets']=[{'printArea':'default','url':'https://fixture.invalid/new'}]
+    if case=='consumed':value['browser']['started']=True
+    if case=='pending':value['signin_wait']['state']='waiting'
+    if case=='submitted':value['submission']={'status':'submitted'}
+    write(value)
+    try:result=resume_unused_signin(KEY)
+    except ValueError:result=False
+    assert result==(case=='restored')
+    saved=prep.read(1)
+    assert bool(saved.get('browser'))==(case!='restored')
+    assert not provider.writes
+    if result:
+        assert saved['status']==browser.WAITING and not saved.get('signin_wait')
+        with pytest.raises(PermissionError):browser.permit(KEY,plan['token'],plan['sha256'])
