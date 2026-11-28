@@ -115,7 +115,7 @@ test('authentication loss breaks a hung supplier message without another supplie
  assert(!w.actions.some(a=>a[0]==='create'||a[0]==='update'));
 });
 
-test('a frozen content timer wakes once and reports the real uploaded stage within three minutes',async()=>{
+test('a frozen content timer wakes once and reports the real uploaded stage after the page upload deadline',async()=>{
  const w=worker(order);let clock=0,inspect,cleared=0;
  w.context.Date={now:()=>clock};w.context.setInterval=fn=>{inspect=fn;return 1;};
  w.context.clearInterval=()=>{cleared++;};
@@ -128,7 +128,9 @@ test('a frozen content timer wakes once and reports the real uploaded stage with
  await tick(0);await tick(60000);await tick(90000);
  assert.equal(w.actions.filter(a=>a[0]==='update').length,1);
  assert(!w.actions.some(a=>a[0]==='create'||a[0]==='message'));
- await tick(180000);await rejected;assert.equal(cleared,1);
+ await tick(180000);assert.equal(cleared,0);
+ await tick(600000);assert.equal(cleared,0);
+ await tick(660000);await rejected;assert.equal(cleared,1);
 });
 
 test('navigation during a hung upload is distinct from an unchanged response interruption',async()=>{

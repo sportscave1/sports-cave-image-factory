@@ -80,6 +80,7 @@ def business(order, target, *, after_save=False, before=None):
             # quantities and every sibling artwork/placement remain pinned.
             for key in ('unitPrice','lineTotal'):
                 money=result['items'][-1].get(key)
+                if money is None:result['items'][-1].pop(key,None)
                 if isinstance(money,dict):money.pop('amount',None)
                 if before is not None and str(item['id'])!=str(target):
                     previous=[i for i in before.get('items',[]) if str(i.get('id'))==str(item['id'])]
@@ -450,11 +451,16 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
 
 
 def saved_readback_candidate(value):
-    """One read-only retry for a saved upload, never a new supplier permit."""
+    """Backed-off read-only reconciliation; never grants another Save permit."""
     receipt=value.get('browser') or {}
     if (value.get('status')!='Needs review' or receipt.get('started') is not True
-            or receipt.get('last_stage')!='save' or value.get('saved_readback_recoveries',0)>=1
+            or receipt.get('last_stage') not in ('save','readback')
             or value.get('submission') or value.get('hidden')):return False
+    retry_at=value.get('saved_readback_retry_at')
+    if retry_at:
+        try:
+            if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
+        except (TypeError,ValueError):return False
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
     import re
     paths=receipt.get('readback_changed_fields')
@@ -556,7 +562,9 @@ def recover_saved_uploads(user):
             value=read(q,key);b=value.get('browser') or {}
             if not saved_readback_candidate(value):
                 raise PermissionError('Saved artwork recovery is unavailable.')
-            value['saved_readback_recoveries']=1
+            attempts=value.get('saved_readback_recoveries',0)+1
+            value['saved_readback_recoveries']=attempts
+            value['saved_readback_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(attempts-1,5)))).isoformat()
             return value
         result=_finish(key,receipt,'readback')
         recovered+=result.get('status') not in ('Needs review','Handoff unavailable')

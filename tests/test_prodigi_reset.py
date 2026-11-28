@@ -238,7 +238,7 @@ def test_processing_timeout_recovery_needs_fixed_worker_and_unchanged_empty_orde
         assert next_plan['token']!=plan['token'] and next_plan['selected_empty_product']
 
 
-@pytest.mark.parametrize('case',['repriced','changed_currency','changed_sibling_image','changed_quantity','changed_address','unused_permit','exhausted','wrong_original'])
+@pytest.mark.parametrize('case',['repriced','changed_currency','changed_sibling_image','changed_quantity','changed_address','unused_permit','previously_exhausted','cooldown','wrong_original'])
 def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch,case):
     p,s=draft;v=prep.read(1)
     sibling=deepcopy(p.data['items'][0]);sibling.update(id='89',merchantReference='fixture-sibling')
@@ -254,7 +254,8 @@ def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch
     if case=='changed_quantity':sibling['quantity']=2
     if case=='changed_address':p.data['recipient']['address']['line1']='Changed'
     if case=='unused_permit':v['browser']['started']=False
-    if case=='exhausted':v['saved_readback_recoveries']=1
+    if case=='previously_exhausted':v['saved_readback_recoveries']=4
+    if case=='cooldown':v['saved_readback_retry_at']='2999-01-01T00:00:00+00:00'
     save(v);verified=[]
     monkeypatch.setattr('prodigi_full_qa.enabled',lambda:False)
     monkeypatch.setattr(browser,'original_file',lambda *a:'https://fixture/original')
@@ -263,10 +264,10 @@ def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch
         if case=='wrong_original':raise ValueError('Original differs')
         return 'fixture-asset',True
     monkeypatch.setattr(browser,'verify_original',original)
-    assert browser.recover_saved_uploads({'id':'owner'})==(1 if case=='repriced' else 0),prep.read(1).get('message')
+    assert browser.recover_saved_uploads({'id':'owner'})==(1 if case in ('repriced','previously_exhausted') else 0),prep.read(1).get('message')
     row=prep.read(1)
     assert not p.writes
-    if case=='repriced':
+    if case in ('repriced','previously_exhausted'):
         assert row['browser']['verified'] and row['browser']['original_sha256']==s['output']['sha256']
         assert 'last_failure' not in row and len(verified)==1
     else:assert not row['browser']['verified']

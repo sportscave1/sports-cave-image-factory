@@ -1489,6 +1489,7 @@ query SportsCaveOrders($first: Int!, $after: String, $query: String, $sortKey: O
         email
       }
       shippingAddress {
+        company
         name
         firstName
         lastName
@@ -1604,6 +1605,7 @@ query SportsCaveOrdersSafe($first: Int!, $after: String, $query: String, $sortKe
         email
       }
       shippingAddress {
+        company
         name
         firstName
         lastName
@@ -1718,6 +1720,7 @@ query SportsCaveOrdersLight($first: Int!, $after: String, $query: String, $sortK
         email
       }
       shippingAddress {
+        company
         name
         firstName
         lastName
@@ -1807,6 +1810,7 @@ query SportsCaveOrdersByIds($ids: [ID!]!) {
         email
       }
       shippingAddress {
+        company
         name
         firstName
         lastName

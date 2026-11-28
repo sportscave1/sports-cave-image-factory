@@ -164,7 +164,7 @@ async function prodigiSigninHandoff(plan,tab,message){
           // Wake only our exact owned page, then retire a stalled pre-Save plan
           // through server readback. The old token can never permit a later Save.
           if(!woke&&Date.now()-stageAt>=60000){woke=true;await prodigiWakeOwnedTab(tab,plan.order_url);}
-          if(Date.now()-stageAt>=180000)reject(interrupted('Prodigi image processing stopped responding before Save.'));
+          if(Date.now()-stageAt>=660000)reject(interrupted('Prodigi image processing stopped responding before Save.'));
         }
         if(Date.now()>deadline)reject(interrupted('The supplier browser response was interrupted. Verify the saved order before continuing.'));
       }

@@ -4,7 +4,7 @@ No supplier API writes. A durable permit precedes Select; independent readback
 must prove the canonical SKU/frame and unchanged business before artwork runs.
 """
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import hmac
 import secrets
 
@@ -220,6 +220,13 @@ def recheck(user,key,*,allow_expired_blank=False):
         return value
 
 
+def readback_due(value):
+    retry=value.get('product_readback_retry_at')
+    if not retry:return True
+    try:return datetime.fromisoformat(retry)<=datetime.now(timezone.utc)
+    except (TypeError,ValueError):return False
+
+
 def recover_readbacks(user):
     """Bounded independent readback after Select, never replay the Select click."""
     prep.require_user(user)
@@ -234,11 +241,10 @@ def recover_readbacks(user):
                    AND value->'product_browser'->>'client_error'='The blank item changed before selection.'))
           AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
           AND value->'product_browser'->>'client_stage' IN ('product-select','product-readback')
-          AND (COALESCE(value->>'product_readback_recovery_policy','')<>%s
-               OR COALESCE((value->>'product_readback_recoveries')::int,0)<2)
           AND NOT value ? 'submission' AND NOT value ? 'browser'
           AND NOT COALESCE((value->>'hidden')::boolean,false)
-          ORDER BY updated_at LIMIT 2""",(READBACK_POLICY,))
+          AND (NOT value ? 'product_readback_retry_at' OR value->>'product_readback_retry_at'<=%s)
+          ORDER BY updated_at LIMIT 2""",(prep.now(),))
         keys=[r['key'] for r in q.fetchall()]
     return sum(_recover_readback(key) for key in keys)
 
@@ -250,9 +256,10 @@ def _recover_readback(key):
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
         if (value.get('status')!='Needs review' or receipt.get('verified')
             or receipt.get('client_stage') not in ('product-select','product-readback') or value.get('submission') or value.get('browser')
-            or (value.get('product_readback_recovery_policy')==READBACK_POLICY and value.get('product_readback_recoveries',0)>=2)):return False
+            or not readback_due(value)):return False
         count=value.get('product_readback_recoveries',0) if value.get('product_readback_recovery_policy')==READBACK_POLICY else 0
-        value.update(product_readback_recoveries=count+1,product_readback_recovery_policy=READBACK_POLICY)
+        value.update(product_readback_recoveries=count+1,product_readback_recovery_policy=READBACK_POLICY,
+            product_readback_retry_at=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(count,5)))).isoformat())
         if receipt.get('started') is False:
             if (receipt.get('client_stage')!='product-select'
                     or receipt.get('client_error')!='The blank item changed before selection.'):return False

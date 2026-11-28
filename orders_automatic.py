@@ -48,7 +48,18 @@ def admit(limit=3):
     import order_allocator,order_refunds
     actor=owner(authorisation)
     if not actor:return 0
+    from orders_dependency_recovery import recover
+    try:
+        recover(actor)
+    except Exception as error:
+        import logging
+        logging.getLogger(__name__).warning('Dependency recovery unavailable kind=%s',type(error).__name__)
     import certificate_frame_fulfilment as frames
+    try:
+        frames.reconcile_paid(prep.connect,limit)
+    except Exception as error:
+        import logging
+        logging.getLogger(__name__).warning("Certificate reconciliation unavailable kind=%s",type(error).__name__)
     frame_count=frames.admit(actor,prep.connect,limit)
     payload=order_allocator.load_hybrid_orders_snapshot(limit=75,search='') or {}
     candidates=[r for r in payload.get('rows',[]) if str(r.get('edition_order_id') or '').isdigit()

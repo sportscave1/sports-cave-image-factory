@@ -154,3 +154,18 @@ def test_missing_library_uses_one_fresh_upload_of_the_same_pinned_numbered_file(
     p.data['items'][0]['assets']=[dict(printArea='default',url='unexpected.jpg')]
     assert browser.recover_saved_uploads({'id':'owner'})==0
     assert not p.writes
+
+
+def test_consumed_save_price_readback_continues_with_backoff_without_a_second_save():
+    import prodigi_browser as browser
+    from datetime import datetime,timedelta,timezone
+    value={'status':'Needs review','saved_readback_recoveries':4,'browser':{
+        'started':True,'last_stage':'readback','readback_changed_fields':['items[0].unitPrice']}}
+    assert browser.saved_readback_candidate(value)
+    value['saved_readback_retry_at']=(datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()
+    assert not browser.saved_readback_candidate(value)
+    value['saved_readback_retry_at']=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
+    value['browser']['readback_changed_fields']=['recipient.address.line2']
+    assert not browser.saved_readback_candidate(value)
+    value['browser']['readback_changed_fields']=['items[0].unitPrice'];value['submission']={'intent':True}
+    assert not browser.saved_readback_candidate(value)

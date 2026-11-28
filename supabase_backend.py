@@ -16982,6 +16982,10 @@ def process_paid_order(
     for line_index, line_item in line_items_for_allocation:
         if not isinstance(line_item, dict):
             line_item = {}
+        from certificate_frame_fulfilment import is_certificate_line
+        if is_certificate_line(line_item):
+            mapping_methods.add('certificate_fulfilment')
+            continue
         quantity = max(1, int(line_item.get("quantity") or 1))
         line_item_id = str(
             line_item.get("shopify_line_item_id")

@@ -108,3 +108,60 @@ def test_small_colour_and_exact_source_join_normal_preparation(paid,monkeypatch,
     assert frames.identity_proof(snapshot)
     changed=deepcopy(snapshot);changed['rendered_number']=28
     assert not frames.identity_proof(changed)
+
+
+def test_reconciliation_payload_preserves_issued_certificate_and_normalized_identity():
+    raw={'financial_status':'PAID','shopify_customer_id':'gid://shopify/Customer/101',
+         'line_items':[{'shopify_line_item_id':'555','shopify_variant_id':VARIANT,'sku':'SC-FCC-A4-OAK','quantity':1}]}
+    payload=frames.paid_mirror_payload(raw,ORDER,'#SC99')
+    assert payload['admin_graphql_api_id']==ORDER
+    assert payload['customer']['id']=='gid://shopify/Customer/101'
+    assert payload['line_items'][0]['id']=='555'
+    assert payload['line_items'][0]['variant_id']==VARIANT
+    assert frames.is_certificate_line(payload['line_items'][0])
+    assert not frames.is_certificate_line({'sku':'NORMAL-ART'})
+    assert raw['line_items'][0].get('id') is None
+
+@pytest.mark.parametrize('fields',[{'financial_status':'pending'},{'cancelled_at':'now'},{'refunds':[{}]},{'refund_pending':True}])
+def test_reconciliation_never_admits_unpaid_cancelled_or_refunded_mirrors(fields):
+    with pytest.raises(ValueError):frames.paid_mirror_payload(dict(financial_status='paid',**{k:v for k,v in fields.items() if k!='financial_status'}) if 'financial_status' not in fields else fields,ORDER,'#SC99')
+
+
+@pytest.mark.parametrize('ordered_before_fanout',[False,True])
+def test_missed_paid_event_reconciles_once_into_existing_certificate_identity(paid,monkeypatch,ordered_before_fanout):
+    import collector_vault as vault
+    jobs,q,raw=paid
+    q.execute("ALTER TABLE collector_frame_requests ADD COLUMN framed_shopify_order_name text, ADD COLUMN ordered_at timestamptz, ADD COLUMN updated_at timestamptz, ADD COLUMN customer_hash text")
+    q.execute("ALTER TABLE collector_frame_requests ALTER COLUMN request_reference TYPE uuid USING request_reference::uuid")
+    if not ordered_before_fanout:
+        q.execute("UPDATE collector_frame_requests SET status='pending',framed_shopify_order_id=NULL")
+    raw['line_items'][0]['product_id']='gid://shopify/Product/10332579103027'
+    q.execute('UPDATE shopify_orders SET raw_json=%s::jsonb',(json.dumps(raw),))
+    monkeypatch.delenv('FRAMED_CERTIFICATE_VARIANT_ID',raising=False)
+    monkeypatch.delenv('FRAMED_CERTIFICATE_PRODUCT_ID',raising=False)
+    monkeypatch.setattr(jobs.connect,'commit',lambda self:None,raising=False)
+    monkeypatch.setattr(vault.supabase_backend,'connect',jobs.connect)
+    monkeypatch.setattr(vault,'_record_hashed_event',lambda *a,**kw:None)
+    assert frames.reconcile_paid(jobs.connect)==1
+    assert frames.reconcile_paid(jobs.connect)==0
+    q.execute('SELECT value FROM app_settings');units=q.fetchall()
+    assert len(units)==1
+    assert units[0]['value']['edition_number']==27
+    q.execute('SELECT count(*) AS n FROM edition_orders');assert q.fetchone()['n']==0
+
+
+def test_stale_original_webhook_cannot_hide_mirror_refund_or_cancellation():
+    original=dict(id=99,financial_status='paid',customer={'id':101})
+    for fields in ({'cancelled_at':'now'},{'_orders_refund':{'blocked':True}},{'refunds':[{}]}):
+        with pytest.raises(ValueError):
+            frames.paid_mirror_payload(dict(financial_status='paid',raw_payload=original,**fields),ORDER,'#SC99')
+
+
+def test_reconciliation_uses_current_mirror_line_instead_of_stale_webhook():
+    mirror={'financial_status':'paid','shopify_customer_id':'gid://shopify/Customer/101',
+            'line_items':[{'shopify_line_item_id':'555','shopify_variant_id':VARIANT,'shopify_product_id':'gid://shopify/Product/10332579103027','quantity':1}],
+            'raw_payload':{'id':99,'financial_status':'paid','customer':{'id':999},'line_items':[{'id':777,'variant_id':'old'}]}}
+    payload=frames.paid_mirror_payload(mirror,ORDER,'#SC99')
+    assert payload['customer']['id']=='gid://shopify/Customer/101'
+    assert payload['line_items'][0]['id']=='555' and payload['line_items'][0]['variant_id']==VARIANT
+    assert payload['line_items'][0]['product_id']=='gid://shopify/Product/10332579103027'

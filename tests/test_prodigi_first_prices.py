@@ -28,6 +28,11 @@ class FirstPriceTests(unittest.TestCase):
         self.assertNotEqual(fn(before,'target'),fn(after,'target')) # Pre-Save remains strict.
         self.assertIn('amount',after['items'][1]['unitPrice']) # No provider data mutation.
 
+    def test_explicit_null_prices_can_become_quoted_without_changing_identity(self):
+        before,after=self.fixture();fn=business()
+        before['items'][1].update(unitPrice=None,lineTotal=None)
+        self.assertEqual(fn(before,'target',after_save=True),fn(after,'target',after_save=True,before=before))
+
     def test_existing_currency_changes_are_still_rejected(self):
         before,after=self.fixture();fn=business()
         before['items'][1]['unitPrice']={'amount':'40','currency':'AUD'}

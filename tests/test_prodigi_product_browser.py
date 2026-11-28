@@ -188,7 +188,7 @@ def test_multiple_blank_items_are_targeted_by_id_and_serialised(blank):
     assert blank.data['items'][1]['sku'] is None
 
 
-@pytest.mark.parametrize('case',['late_correct','changed_address','changed_asset','wrong_colour','charged','exhausted'])
+@pytest.mark.parametrize('case',['late_correct','changed_address','changed_asset','wrong_colour','charged','cooldown','previously_exhausted'])
 def test_automatic_product_readback_never_repeats_select_and_requires_full_proof(blank,monkeypatch,case):
     monkeypatch.setattr(prep,'require_user',lambda _:None)
     plan=product.claim();product.permit(plan['key'],plan['token'],plan['sha256'])
@@ -198,11 +198,12 @@ def test_automatic_product_readback_never_repeats_select_and_requires_full_proof
     if case=='changed_asset':blank.data['items'][0]['assets']=[{'url':'https://fixture.invalid/new','printArea':'default'}]
     if case=='wrong_colour':blank.data['items'][0]['attributes']={'color':'black'}
     if case=='charged':blank.data['charges']=[{'id':'synthetic-paid'}]
-    if case=='exhausted':
+    if case in ('cooldown','previously_exhausted'):
         v=saved();v.update(product_readback_recoveries=2,product_readback_recovery_policy=product.READBACK_POLICY)
+        if case=='cooldown':v['product_readback_retry_at']='2999-01-01T00:00:00+00:00'
         with prep.connect() as c,c.cursor() as q:prep.save(q,v)
-    assert product.recover_readbacks({'id':'fixture'})==(1 if case=='late_correct' else 0)
-    assert bool(saved()['product_browser'].get('verified'))==(case=='late_correct')
+    assert product.recover_readbacks({'id':'fixture'})==(1 if case in ('late_correct','previously_exhausted') else 0)
+    assert bool(saved()['product_browser'].get('verified'))==(case in ('late_correct','previously_exhausted'))
     assert not blank.writes and product.claim() is None
 
 

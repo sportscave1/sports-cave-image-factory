@@ -28,6 +28,55 @@ def allocation_id(order_id, line_id, ordinal):
     return BASE + int(hashlib.sha256(f'{order_id}|{line_id}|{ordinal}'.encode()).hexdigest()[:12], 16)
 
 
+def is_certificate_line(line):
+    # Certificate SKUs must never enter the artwork edition allocator, even when
+    # their request metadata needs repair.
+    return line.get('sku') in ('SC-FCC-A4-BLK', 'SC-FCC-A4-OAK', 'SC-FCC-A4-WHT')
+
+
+def paid_mirror_payload(raw, order_id, order_name):
+    import collector_vault as vault
+    raw = dict(raw or {})
+    if (str(raw.get('financial_status') or '').lower() != 'paid' or raw.get('cancelled_at')
+            or raw.get('refunds') or raw.get('refund_pending') or (raw.get('_orders_refund') or {}).get('blocked')):
+        raise ValueError('Certificate reconciliation requires a paid unchanged order.')
+    raw['admin_graphql_api_id'] = order_id
+    raw['name'] = raw.get('name') or order_name
+    customer = dict(raw.get('customer') or {})
+    customer['id'] = customer.get('id') or raw.get('shopify_customer_id') or raw.get('customer_id')
+    raw['customer'] = customer
+    raw['line_items'] = [dict(line, id=line.get('id') or line.get('shopify_line_item_id'),
+        variant_id=line.get('variant_id') or line.get('shopify_variant_id'),
+        product_id=line.get('product_id') or line.get('shopify_product_id')) for line in raw.get('line_items', [])]
+    return raw
+
+
+def reconcile_paid(connect, limit=3):
+    """Repair a missed paid-event fanout through the same owner/request checks."""
+    import collector_vault as vault
+    with connect() as c, c.cursor() as q:
+        q.execute("""SELECT DISTINCT o.shopify_order_id,o.raw_json FROM shopify_orders o
+          JOIN collector_frame_requests r ON EXISTS (
+            SELECT 1 FROM jsonb_array_elements(COALESCE(o.raw_json->'line_items','[]'::jsonb)) line
+            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(line->'properties','[]'::jsonb)) prop
+            WHERE prop->>'name'='_sports_cave_frame_request' AND prop->>'value'=r.request_reference::text)
+          WHERE lower(o.raw_json->>'financial_status')='paid'
+          AND (r.status<>'ordered' OR NOT EXISTS (SELECT 1 FROM app_settings u
+            WHERE u.key LIKE 'certificate_frame_unit:%%'
+            AND u.value->>'request_reference'=r.request_reference::text))
+          LIMIT %s""", (max(1,min(limit,3)),))
+        rows=q.fetchall()
+    for row in rows:
+        try:
+            oid=vault._canonical_gid('Order',row['shopify_order_id'])
+            raw=row['raw_json']
+            payload=paid_mirror_payload(raw,oid,raw.get('name') or raw.get('order_name') or raw.get('shopify_order_name') or '')
+            vault.process_framed_order_paid(payload)
+        except Exception as error:
+            LOG.warning('Certificate paid reconciliation deferred kind=%s',type(error).__name__)
+    return len(rows)
+
+
 def ingest_paid(payload, connect):
     """Only validated owner-bound requests; retries never replace a pinned unit."""
     import collector_vault as vault

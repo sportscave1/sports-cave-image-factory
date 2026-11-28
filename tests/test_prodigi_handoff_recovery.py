@@ -13,7 +13,7 @@ from test_auto_editions_jobs import database
 import os_pages
 
 
-@pytest.mark.parametrize('change',['none','recipient','quantity','artwork','selected','submission','exhausted'])
+@pytest.mark.parametrize('change',['none','recipient','quantity','artwork','selected','submission','previously_exhausted','cooldown'])
 def test_unissued_product_permit_recovers_only_the_exact_untouched_blank(blank,monkeypatch,change):
     monkeypatch.setattr(prep,'require_user',lambda _:None)
     plan=product.claim()
@@ -24,10 +24,11 @@ def test_unissued_product_permit_recovers_only_the_exact_untouched_blank(blank,m
     if change=='selected':blank.data['items'][0].update(sku=plan['sku'],attributes={'color':'natural'})
     value=saved()
     if change=='submission':value['submission']={'status':'submitted'}
-    if change=='exhausted':value.update(product_readback_recoveries=2,product_readback_recovery_policy=product.READBACK_POLICY)
+    if change=='previously_exhausted':value.update(product_readback_recoveries=4,product_readback_recovery_policy=product.READBACK_POLICY)
+    if change=='cooldown':value['product_readback_retry_at']='2999-01-01T00:00:00+00:00'
     with prep.connect() as conn,conn.cursor() as cur:prep.save(cur,value)
-    assert product.recover_readbacks({'id':'fixture-admin'})==int(change=='none')
-    if change=='none':
+    assert product.recover_readbacks({'id':'fixture-admin'})==int(change in ('none','previously_exhausted'))
+    if change in ('none','previously_exhausted'):
         assert saved()['status']==product.WAITING and not saved().get('product_browser')
         assert product.finish(plan['key'],plan['token'])['status']=='Handoff unavailable'
         with pytest.raises(PermissionError):product.permit(plan['key'],plan['token'],plan['sha256'])

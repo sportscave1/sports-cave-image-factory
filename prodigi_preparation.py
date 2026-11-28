@@ -79,7 +79,7 @@ def now():
 def record_failure(value,stage,message,error_type='VerificationError'):
     failure=dict(at=now(),stage=stage,error_type=error_type,message=message)
     value['last_failure']=failure
-    value.setdefault('history',[]).append(dict(at=failure['at'],event='check_failed',stage=stage,error_type=error_type))
+    value.setdefault('history',[]).append(dict(at=failure['at'],event='check_failed',stage=stage,error_type=error_type,message=message))
 
 
 def measure_stage(value):
