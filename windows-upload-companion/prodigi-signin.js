@@ -89,6 +89,9 @@ async function prodigiSigninRecover() {
       const tab=await prodigiSigninOwnedTab(wait);
       const currentUrl=tab.pendingUrl||tab.url;
       if(prodigiOrderAddress(currentUrl,wait.order_url)){
+        // MFA can finish in a minimized window before any supplier handoff
+        // exists. Wake this owned order before probing its frozen receiver.
+        await prodigiWakeOwnedTab(tab,wait.order_url);
         let ready;
         try{ready=await prodigiReadyProbe(tab.id);}catch{
           // An extension update invalidates old content-script receivers. Use a

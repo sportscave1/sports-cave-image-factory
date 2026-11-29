@@ -537,14 +537,12 @@ def recover_missing_save(key):
         from inbox_companion import submission_guard
         submission_guard(value)
         snap,order,item=checked(value,provider,resolver,False)
-        current_business=business(order,item['id']);original_business=deepcopy(receipt['before'])
-        # A failed first Save can remove the placeholder and its calculated
-        # target prices. Identity, product, address and sibling values stay pinned.
-        comparable_business=deepcopy(current_business)
-        for view in (comparable_business,original_business):
-            for target in view.get('items',[]):
-                if str(target.get('id'))==str(item['id']):
-                    target.pop('unitPrice',None);target.pop('lineTotal',None)
+        # Use the same post-Save quote comparison as independent artwork
+        # readback. A completely omitted optional quote pair cannot strand a
+        # proved empty draft. The observations below still hash the full actual
+        # response, requiring two identical reads before retiring the old token.
+        comparable_business=business(order,item['id'],after_save=True,before=receipt['before'])
+        original_business=business(receipt['before'],item['id'],after_save=True)
         if (has_existing_artwork(item) or has_existing_artwork({'assets':receipt.get('empty_slots',[])})
             or (bool(item.get('assets')) and item['assets']!=receipt.get('empty_slots',[]))
             or comparable_business!=original_business

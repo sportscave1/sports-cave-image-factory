@@ -91,3 +91,19 @@ partial, malformed or changed currency quotes still fail; all other business
 fields remain pinned. The actual omission is retained in the receipt. Fresh
 whole-order QA and its strict submission hash still use the actual supplier
 response, without importing earlier price amounts or granting another Save.
+
+NBA Legends' fresh queue attempt exposed a separate retained-packet failure:
+legacy upload selected an older generation, then current compaction correctly
+refused it. Compact legacy selection now requires the same current-generation
+and checksum evidence as resumable selection. Incompatible archives remain
+untouched; a fresh native preparation is selected before any upload. Existing
+partial resumable descriptors still prohibit regeneration and downgrade.
+
+After restoring sign-in, background order receivers in minimized windows could
+still stall before reaching the handoff-level wake. Version 1.7.65 applies the
+same owned-window/tab wake before sign-in readiness probes. It does not navigate
+user tabs, repeat credentials or grant any supplier permit. Missing-Save recovery
+uses the same optional quote-pair projection as artwork readback, while requiring
+two identical full-response hashes at least 30 seconds apart and fresh source,
+empty slots, original JPG checksum and customer-hold checks before retiring the
+old token. Changed currency, product, address or artwork still prevents recovery.

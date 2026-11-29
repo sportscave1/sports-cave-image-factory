@@ -169,3 +169,28 @@ def test_consumed_save_price_readback_continues_with_backoff_without_a_second_sa
     assert not browser.saved_readback_candidate(value)
     value['browser']['readback_changed_fields']=['items[0].unitPrice'];value['submission']={'intent':True}
     assert not browser.saved_readback_candidate(value)
+
+
+@pytest.mark.parametrize('change',['omitted','null','partial','currency','quantity','recipient'])
+def test_confirmed_empty_recovery_handles_optional_quote_omission_without_losing_business_fences(missing,change):
+    store,p,_,_=missing
+    sibling={'id':'89','sku':'different','quantity':1,'assets':[],
+        'unitPrice':{'amount':'6.24','currency':'USD'},'lineTotal':{'amount':'6.24','currency':'USD'}}
+    value=prep.read(1);value['browser']['before']['items'].append(deepcopy(sibling));write(store,value)
+    p.data['items'].append(deepcopy(sibling));current=p.data['items'][-1]
+    current.pop('unitPrice');current.pop('lineTotal')
+    if change=='null':current.update(unitPrice=None,lineTotal=None)
+    if change=='partial':current['unitPrice']={'amount':'6.24','currency':'USD'}
+    if change=='currency':current.update(unitPrice={'amount':'6.24','currency':'AUD'},lineTotal={'amount':'6.24','currency':'AUD'})
+    if change=='quantity':current['quantity']=2
+    if change=='recipient':p.data['recipient']={'name':'Changed'}
+    assert browser.recover_saved_uploads({'id':'owner'})==0
+    value=prep.read(1)
+    if change!='omitted':
+        assert not value.get('missing_save_recovery') and value.get('browser');return
+    value['missing_save_recovery'].update(observed_at=ago(31),next_check_at=ago(1));write(store,value)
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    value=prep.read(1)
+    assert not value.get('browser') and value['missing_save_recovery']['attempts']==1
+    assert 'unitPrice' not in value['upload_recovery']['before']['items'][-1]
+    assert not p.writes
