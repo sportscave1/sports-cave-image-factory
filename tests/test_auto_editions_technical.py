@@ -512,3 +512,23 @@ def test_retained_layout_failure_has_specific_operator_diagnosis():
     from worker_diagnostics import explain
     result=explain('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
     assert result['code']=='RETAINED_LAYOUT_CONFLICT' and result['component']=='Render'
+
+
+def test_stale_legacy_validation_lease_reclaims_without_accepting_old_result(flow):
+    d,sql,r,assets,root=flow;t=technical.Technical(d.connect);t.seed();old=t.claim()
+    sql.execute("UPDATE auto_edition_technical_checks SET lease_until=now()+interval '40 minutes',updated_at=now()-interval '6 minutes'")
+    fresh=t.claim()
+    assert fresh['lease_token']!=old['lease_token'] and fresh['attempts']==2
+    assert not t.renew(old)
+    assert t.commit(old,r,r,technical.certificate(r))=='Superseded'
+    assert t.commit(fresh,r,r,technical.certificate(r))=='Cloud Ready'
+
+
+def test_heartbeat_preserves_active_validation_and_cannot_revive_expired_token(flow):
+    d,sql,r,assets,root=flow;t=technical.Technical(d.connect);t.seed();job=t.claim()
+    sql.execute("UPDATE auto_edition_technical_checks SET updated_at=now()-interval '4 minutes',lease_until=now()+interval '10 seconds'")
+    assert t.renew(job) and t.claim() is None
+    row=rows(sql,'auto_edition_technical_checks')[0]
+    assert (row['lease_until']-row['updated_at']).total_seconds()==90
+    sql.execute("UPDATE auto_edition_technical_checks SET lease_until=now()-interval '1 second'")
+    assert not t.renew(job)

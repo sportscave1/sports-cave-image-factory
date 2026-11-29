@@ -179,3 +179,10 @@ and repair modules loaded explicitly from the baseline archive. No new failure
 was attributed to this change. Studio verification and topology checks passed.
 The user confirmed extension card 1.7.67, and the app's browser health component
 independently returned 1.7.67 with Orders connected.
+
+Monitoring this repair also exposed a stopped validation owner retaining a
+45-minute Processing lease across a deployment. Technical validation now renews
+a 90-second lease every 30 seconds during provider/file reads. Expired owners
+cannot renew or commit. Legacy claims without a checkpoint for five minutes can
+be reclaimed with a new token; a late old completion remains fenced. Retry limits,
+fresh source/asset validation and the final transactional checks remain in force.
