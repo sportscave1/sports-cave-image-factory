@@ -107,6 +107,22 @@ test('extension reload restores a missing order receiver using a fresh owned tab
  assert(w.actions.some(a=>a[0]==='create'&&a[1]===order));
  assert.equal(w.tabs.get(9).url,order);assert.equal(w.saved.ordersWorkerTabs[order],10);
 });
+
+test('an older receiver reporting not ready gets a throttled fresh context without supplier authority',async()=>{
+ const w=worker(order);w.chrome.tabs.sendMessage=async()=>({ready:false});
+ await vm.runInContext('prodigiSigninRecover()',w.context);
+ assert.equal(w.saved.ordersWorkerTabs[order],10);
+ assert.equal(w.tabs.get(9).url,order);
+ assert.equal(w.actions.filter(a=>a[0]==='create').length,1);
+ assert.deepEqual(w.calls.map(c=>c.data.action),['pending']);
+ await vm.runInContext('prodigiSigninRecover()',w.context);
+ assert.equal(w.actions.filter(a=>a[0]==='create').length,1);
+ assert.deepEqual(w.calls.map(c=>c.data.action),['pending','pending']);
+ w.chrome.tabs.sendMessage=async(id,message)=>{assert.equal(id,10);assert.equal(message.type,'prodigi:ready');return {ready:true};};
+ await vm.runInContext('prodigiSigninRecover()',w.context);
+ assert.equal(w.calls.at(-1).data.action,'resume');
+ assert(!w.actions.some(a=>a[0]==='update'&&a[2].url));
+});
 test('authentication loss breaks a hung supplier message without another supplier action',async()=>{
  const w=worker(order);w.chrome.tabs.sendMessage=async()=>new Promise(()=>{});
  w.context.tab={id:9};const pending=vm.runInContext("prodigiSigninHandoff(plan,tab,{type:'prodigi:product'})",w.context);

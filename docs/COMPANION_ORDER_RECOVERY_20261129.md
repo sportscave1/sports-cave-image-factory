@@ -125,3 +125,13 @@ It preserves the original PSD, ICC and unbacked exports; reference and outside-
 number proofs still run on all production assets. Changed sources receive no
 backing authority. Native installation, new preparation and supplier QA remain
 required before fulfilment can be reported.
+
+Companion 1.7.66 activation was confirmed by the live heartbeat. SC3581 then
+completed fresh artwork readback and whole-order QA and was submitted; supplier
+hold is not production confirmation. The signed-in certificate still retained
+its unused sign-in wait. Version 1.7.67 extends fresh owned-context recovery to
+receivers returning `ready:false`, as well as missing receivers. This handles an
+old content-script readiness predicate after an update without navigating or
+closing the original tab. The existing five-minute throttle, exact owned URL,
+fresh ready probe and server-side resumption checks still apply. No upload,
+Select, Save or Submit permission is inferred from creating that context.

@@ -93,9 +93,11 @@ async function prodigiSigninRecover() {
         // exists. Wake this owned order before probing its frozen receiver.
         await prodigiWakeOwnedTab(tab,wait.order_url);
         let ready;
-        try{ready=await prodigiReadyProbe(tab.id);}catch{
-          // An extension update invalidates old content-script receivers. Use a
-          // fresh owned context, preserving any manual editor in the old tab.
+        try{ready=await prodigiReadyProbe(tab.id);}catch{}
+        if(!ready?.ready){
+          // An update can leave a receiver absent OR answering with the older
+          // readiness predicate. Both need a fresh owned context. Preserve any
+          // manual editor and throttle replacement while the new page loads.
           const fresh=local.ordersSigninFresh||{};
           if(!fresh[wait.id]||Date.now()-fresh[wait.id]>300000){
             local.ordersSigninFresh={...fresh,[wait.id]:Date.now()};
@@ -104,7 +106,6 @@ async function prodigiSigninRecover() {
           }
           continue;
         }
-        if(!ready?.ready)continue;
         const done=await prodigiSigninRequest({action:'resume',key:wait.key,kind:wait.kind,id:wait.id});
         if(['resumed','retired','review'].includes(done.status)){
           restored=true;if(typeof continueOrdersSoon==='function')continueOrdersSoon();
