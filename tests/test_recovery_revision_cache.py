@@ -45,7 +45,11 @@ def test_mid_read_change_fails_closed_and_next_read_recovers(tmp_path):
     source=tmp_path/'source.py';source.write_bytes(b'original')
     read=Path.read_bytes
     def changed(path):
-        value=read(path);path.write_bytes(b'modified');return value
+        value=read(path);before=path.stat();path.write_bytes(b'modified')
+        # Immediate same-size writes can share a Windows filesystem timestamp.
+        # Make this test's deliberate mid-read metadata change deterministic.
+        os.utime(path,ns=(before.st_atime_ns,before.st_mtime_ns+1_000_000_000))
+        return value
     with patch.object(Path,'read_bytes',changed),pytest.raises(OSError,match='source changed'):
         cache.file_digest(source)
     assert cache.file_digest(source)==hashlib.sha256(b'modified').hexdigest()

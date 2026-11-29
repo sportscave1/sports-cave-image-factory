@@ -80,5 +80,11 @@ wrong route constant and a reload assertion that ignored intentional persisted
 search. These were test prerequisites; production logic was not changed for them.
 
 Exact committed acceptance, normal release and live verification must still pass.
+The first normal offline release gate stopped before pushing: an existing
+recovery-cache test rewrote equal-length bytes within one Windows timestamp tick
+and expected a stat-signature change. Reproduced independently (5 passed/1 failed).
+Its deliberate same-size mid-read mutation now explicitly advances mtime by one
+second. The fail-closed assertion and recovery check remain; no recovery runtime
+or release-gate logic is changed. The complete gate must pass again.
 Raw logs and frames remain under ignored output/files-speed, outside the compact
 daily report. The daily report records the final exact revision and outcomes.
