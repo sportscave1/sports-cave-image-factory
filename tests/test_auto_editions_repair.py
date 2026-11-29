@@ -33,6 +33,23 @@ def test_request_refuses_wrong_mapping_and_anonymous_actor(broken):
     sql.execute("UPDATE product_psd_mappings SET dropbox_file_id='id:different'")
     with pytest.raises(ValueError,match='mapping'):repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
 
+
+def test_completed_layout_conflict_rechecks_retained_package_once_without_native_export(broken):
+    d,sql=broken
+    repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
+    row=repair.snapshot(d.connect,PID)
+    row.update(status='Blocked',technical_state='Failed',preparation_hash='a'*64,
+        technical_reason='Conflicting retained layout. Use explicit reset/repair; no layout was replaced.',
+        replacement={'stage':'Complete'})
+    with patch.object(repair,'snapshot',return_value=row),patch('auto_editions_technical.Technical.retry',return_value=True) as retry,patch.object(repair,'handoff') as handoff:
+        assert repair.run_one(d.connect)
+        retry.assert_called_once_with(PID,'admin');handoff.assert_not_called()
+        saved=[a for a in rows(sql,'auto_edition_onboarding_audit') if a['event']==repair.EVENT][0]
+        assert saved['detail']['layout_retry_hash']=='a'*64 and saved['detail']['state']=='Waiting'
+        sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail-'next_check' WHERE event=%s",(repair.EVENT,))
+        with patch('auto_editions_role_evidence.resolution',return_value=None):assert repair.run_one(d.connect)
+        retry.assert_called_once();handoff.assert_called_once()
+
 def test_structural_failure_handoff_is_claimed_once_and_fenced(broken):
     d,sql=broken;requested=repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
     metadata=asset()

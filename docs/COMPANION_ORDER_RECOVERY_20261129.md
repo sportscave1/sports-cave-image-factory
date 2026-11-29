@@ -137,3 +137,6 @@ agree on the edition limit. The old human approval is not transferred. Restricte
 allocations, variant-specific or multiple layouts, production flags, changed file
 ownership, invalid hashes, unmatched reset requests and incomplete new evidence
 remain blocked. A specific retained-layout diagnosis replaces the unknown cause.
+An explicit Repair request rechecks a completed replacement's failed technical
+checkpoint once per preparation hash before escalating. It reuses uploaded assets
+and never regenerates the PSD or loops over a still-protected approval.

@@ -231,6 +231,15 @@ def run_one(connect):
             from auto_editions_technical import Technical
             Technical(connect).seed()
             checkpoint(connect,record,'Waiting','Uploaded package is queued for technical validation.',technical_seed_hash=row['preparation_hash']);return True
+        if (code=='RETAINED_LAYOUT_CONFLICT' and row.get('technical_state')=='Failed'
+                and pending.get('stage')=='Complete' and row.get('preparation_hash')
+                and d.get('layout_retry_hash')!=row['preparation_hash']):
+            # Recheck the uploaded package once, not another Photoshop export.
+            # Technical commit still validates every byte/source/scope fence.
+            from auto_editions_technical import Technical
+            Technical(connect).retry(pid,record['actor_id'])
+            checkpoint(connect,record,'Waiting','Rechecking the uploaded source replacement and retained layout.',
+                layout_retry_hash=row['preparation_hash']);return True
         from auto_editions_role_evidence import resolution
         if d['state']=='Waiting' and not resolution(row.get('source')):
             handoff(connect,record,row,d.get('handoff_message') or
