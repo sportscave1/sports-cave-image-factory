@@ -223,6 +223,9 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             try:
                 snap, order, item = checked(value, provider, resolver, sandbox)
+                if not sandbox and value.get('reset_authorisation'):
+                    from prodigi_reset import advance_authorisation
+                    advance_authorisation(cur,value,order,item,provider,resolver)
                 replace=has_existing_artwork(item)
                 if recovery and (sandbox or replace or recovery.get('source_sha256')!=snap['output']['sha256']
                         or business(order,item['id'])!=recovery.get('before')

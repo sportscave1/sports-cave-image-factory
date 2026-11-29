@@ -95,8 +95,55 @@ def reset_order(user,allocation_id):
         return value
 
 
-def replacement_allowed(value,order,item):
+def authorisation_scope(value,order,item):
     proof=value.get('reset_authorisation') or {}
     return bool(proof and proof.get('generation')==value.get('reset_generation') and not proof.get('used_at')
         and proof.get('order_id')==str(order.get('id')) and proof.get('item_id')==str(item.get('id'))
-        and proof.get('assets')==(item.get('assets') or []) and proof.get('before')==browser.business(order,item['id']))
+        and proof.get('assets')==(item.get('assets') or []))
+
+
+def replacement_allowed(value,order,item):
+    return authorisation_scope(value,order,item) and value['reset_authorisation'].get('before')==browser.business(order,item['id'])
+
+
+def same_reset_business(before,current):
+    """Only valid calculated quote pairs can vary before a new upload claim."""
+    left,right=deepcopy(before),deepcopy(current)
+    old,new=left.get('items',[]),right.get('items',[])
+    if len(old)>50 or len(new)>50:return False
+    if [i.get('id') for i in old]!=[i.get('id') for i in new]:return False
+    def quote_pair(item):
+        keys=('unitPrice','lineTotal')
+        if all(k not in item for k in keys):return ''
+        # Reuse the bounded diagnostics' strict money validation. An absent
+        # synthetic baseline makes both actual quote fields appear as changes.
+        changes=browser.price_differences({'items':[{'id':item['id']}]},{'items':[item]})
+        quotes=[d['after'] for d in changes]
+        if len(quotes)!=2 or any(q['state']!='quoted' for q in quotes):return None
+        return quotes[0]['currency'] if quotes[0]['currency']==quotes[1]['currency'] else None
+    missing=object()
+    for previous,latest in zip(old,new):
+        if all(previous.get(k,missing)==latest.get(k,missing) for k in ('unitPrice','lineTotal')):continue
+        a,b=quote_pair(previous),quote_pair(latest)
+        if a is None or b is None or (a and b and a!=b):return False
+        for entry in (previous,latest):
+            for key in ('unitPrice','lineTotal'):entry.pop(key,None)
+    return left==right
+
+
+def advance_authorisation(cur,value,order,item,provider,resolver):
+    """Refresh an unused owner Reset after independently verified sibling Saves.
+
+    This creates no Save permit. Claim pins the entire fresh supplier response;
+    permit still rejects any subsequent business, price or target-asset change.
+    """
+    if replacement_allowed(value,order,item):return
+    if not authorisation_scope(value,order,item):return
+    proof=value['reset_authorisation']
+    baseline,verified=browser.verified_sibling_baseline(cur,
+        {'allocation_id':value['allocation_id'],'browser':{'before':proof['before']}},
+        order,item['id'],provider,resolver)
+    current=browser.business(order,item['id'])
+    if not same_reset_business(baseline,current):return
+    value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
+    proof.update(before=current,refreshed_at=prep.now(),refresh_policy='verified-sibling-reset-v1',verified_siblings=verified)

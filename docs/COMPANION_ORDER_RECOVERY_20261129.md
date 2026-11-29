@@ -201,3 +201,18 @@ single-flight semaphore, cross-process advisory lock, source checks and all
 supplier permits; it does not run concurrent QA/readback. Offline tests cover
 progress without new order rows or a desktop request, and no processing without
 an authorised owner. The 28 focused admission/handoff/preparation tests passed.
+
+Grouped reset recovery: successful sibling uploads can legitimately change an
+unused Reset's whole-order baseline while it waits. A new upload claim can now
+refresh that baseline only after rechecking each changed sibling's unique Save
+receipt, current source checksum, original supplier asset and placement. The
+target assets, reset generation and unused owner authorisation remain pinned.
+Only valid paired supplier quote fields may reprice or appear/disappear; known
+currencies cannot change. Product, quantity, recipient, shipping, charges and all
+other business fields remain exact. The old authorisation is retained in history.
+This refresh creates no Save permission: the subsequent claim pins the fresh raw
+response, and the existing permit still rejects any intervening change, including
+quote amounts. Unknown target artwork still requires the existing full Reset.
+Validation: reset/selection/sibling suites 87 passed plus 35 subtests; broader
+browser/upload-recovery/dashboard-QA suites 188 passed. All provider operations
+used synthetic offline fixtures. Studio static verification and topology passed.
