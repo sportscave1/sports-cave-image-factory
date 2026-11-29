@@ -135,3 +135,18 @@ old content-script readiness predicate after an update without navigating or
 closing the original tab. The existing five-minute throttle, exact owned URL,
 fresh ready probe and server-side resumption checks still apply. No upload,
 Select, Save or Submit permission is inferred from creating that context.
+
+SC3592's Dick Johnson Bathurst allocation 1038 (83/100) exposed a historical
+source-replacement transition. The revised PSD package was imported, but its
+previous Cloud Ready checkpoint had no edition_total and retained an unrestricted
+human TEST approval. Technical completion rejected the stale layout, leaving the
+order's request failure active. Completed, audited same-file revision replacements
+now archive that exact legacy approval schema and install only the new package's
+fresh technical certificate. Both manifests and the authoritative product must
+agree on the edition limit. The old human approval is not transferred. Restricted
+allocations, variant-specific or multiple layouts, production flags, changed file
+ownership, invalid hashes, unmatched reset requests and incomplete new evidence
+remain blocked. A specific retained-layout diagnosis replaces the unknown cause.
+An explicit Repair request rechecks a completed replacement's failed technical
+checkpoint once per preparation hash before escalating. It reuses uploaded assets
+and never regenerates the PSD or loops over a still-protected approval.
