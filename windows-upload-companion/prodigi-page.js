@@ -80,7 +80,7 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   return tile.disabled?null:tile;
 }
 async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible) {
-  let attempts=0,lastSelectAt=null,authSince=null,busySince=null,imageSeen=false,uploading=false;
+  let attempts=0,reopens=0,emptySince=null,lastSelectAt=null,authSince=null,busySince=null,imageSeen=false,uploading=false;
   const selectionError='Prodigi image selection did not finish after the verified library image became ready.';
   try{return await wait(()=>{
     pin();
@@ -88,17 +88,21 @@ async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible) {
     if(!library){
       if(loaded&&text(loaded).includes('Uploaded image:'))return loaded;
       // Some supplier selections close the picker without attaching the image.
+      // The picker can also close before its first completed tile is observed.
       // Reopen only an explicitly empty editor and reselect the same verified
       // tile. This cannot upload another file or consume the server Save permit.
-      if(loaded?.querySelectorAll&&imageSeen&&lastSelectAt!==null&&Date.now()-lastSelectAt>=20000){
-        if(attempts>=3)throw Error(selectionError);
+      if(loaded?.querySelectorAll){
+        if(emptySince===null)emptySince=Date.now();
+        if(Date.now()-emptySince<20000)return null;
+        if(attempts>=3||reopens>=3)throw Error(selectionError);
         const add=prodigiControls(loaded,'button').filter(e=>visible(e)&&!e.disabled&&
           (e.getAttribute('aria-label')||text(e))==='Add image');
         if(add.length>1)throw Error('The empty image editor is ambiguous.');
-        if(add.length===1){pin();add[0].click();lastSelectAt=Date.now();}
+        if(add.length===1){pin();add[0].click();reopens++;emptySince=Date.now();lastSelectAt=Date.now();}
       }
       return null;
     }
+    emptySince=null;
     // A completed library tile can appear before the uploader settles. Clicking
     // during that transition can be ignored by the supplier's selection handler.
     if(/Invalid JWT token|Error code:\s*401/i.test(text(library))){

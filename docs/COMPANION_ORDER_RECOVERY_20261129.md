@@ -77,3 +77,17 @@ lookup. Other window states, permissions and supplier action permits are retaine
 Price-only readback failures retain bounded before/after quote-state diagnostics
 (absent, null, invalid or quoted), without recipient data or new write authority.
 The business fence still rejects lost quotes and currency/product changes.
+
+The 1.7.63 heartbeat was verified at 23:50:32Z. Phar Lap's supplier window was
+restored and its exact artwork Save verified at 23:57:09Z after reopening an
+empty editor's Add image control. The picker had closed before the first ready
+tile was observed. Version 1.7.64 extends the existing bounded empty-editor
+reopening to that transition; exact tile checks and one-use Save remain required.
+
+A fresh Ronaldo readback recorded both optional supplier-calculated quote fields
+omitted on both items. For artwork verification only, a completely omitted pair
+can retain its previous valid currency in the comparison projection. Null,
+partial, malformed or changed currency quotes still fail; all other business
+fields remain pinned. The actual omission is retained in the receipt. Fresh
+whole-order QA and its strict submission hash still use the actual supplier
+response, without importing earlier price amounts or granting another Save.

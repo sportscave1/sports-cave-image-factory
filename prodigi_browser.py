@@ -109,6 +109,21 @@ def business(order, target, *, after_save=False, before=None):
                 if before is not None and str(item['id'])!=str(target):
                     previous=[i for i in before.get('items',[]) if str(i.get('id'))==str(item['id'])]
                     raw=item.get(key)
+                    # GET /orders can omit both supplier-calculated quote fields
+                    # after Save. This is artwork readback, not price approval:
+                    # preserve the last currency only in this comparison. Fresh
+                    # whole-order QA still pins the actual response before Submit.
+                    if len(previous)==1 and all(k not in item for k in ('unitPrice','lineTotal')):
+                        from decimal import Decimal, InvalidOperation
+                        import re
+                        quotes=[previous[0].get(k) for k in ('unitPrice','lineTotal')]
+                        def valid_quote(q):
+                            if not isinstance(q,dict) or set(q)!={'amount','currency'}:return False
+                            try:amount=Decimal(str(q['amount']))
+                            except (InvalidOperation,ValueError):return False
+                            return amount.is_finite() and amount>=0 and bool(re.fullmatch('[A-Z]{3}',str(q['currency'])))
+                        if all(valid_quote(q) for q in quotes) and quotes[0]['currency']==quotes[1]['currency']:
+                            result['items'][-1][key]={'currency':previous[0][key]['currency']}
                     if len(previous)==1 and previous[0].get(key) is None and isinstance(raw,dict):
                         # The first artwork can make previously unpriced siblings
                         # acquire calculated prices. Existing currencies stay pinned.
@@ -740,6 +755,7 @@ def _finish(key,read_receipt,stage,client_error=''):
                 status='Ready for manual payment' if all(qa['checks'].values()) else 'Needs QA',
                 message='Companion verified the numbered JPG checksum; supplier product, uploaded asset and full-image fit verified. '+
                     ('Payment and production remain manual.' if not qa['blockers'] else ' '.join(qa['blockers'])))
+            value['browser']['readback_price_differences']=price_differences(before,order)
             value['browser'].update(verified=True,verified_at=prep.now(),
                 original_sha256=snap['output']['sha256'],original_asset_id=asset_id,
                 supplier_original_bytes_verified=raw_verified,full_image_fit_verified=True)

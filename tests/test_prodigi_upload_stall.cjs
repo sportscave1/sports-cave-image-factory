@@ -70,3 +70,17 @@ test('changed order identity is checked before each selection retry',async()=>{
   async check=>{for(let n=0;n<10;n++)check();},()=>{if(++calls>2)throw Error('Order changed');},e=>e?.textContent||'',()=>true),/Order changed/);
  assert.equal(h.clicks,1);
 });
+
+for(const outcome of ['attached','closes-again','ownership-changed'])test('picker lost before first tile: '+outcome,async()=>{
+ const h=setup();let clock=0,library=false,attached=false,reopens=0,selections=0;
+ const image={...h.image,click(){selections++;library=false;if(outcome==='attached')attached=true;}};
+ const add={disabled:false,getAttribute:()=>null,textContent:'Add image',click(){reopens++;library=outcome!=='closes-again';}};
+ const editor={get textContent(){return attached?'Uploaded image: 4200x5940px':'';},querySelectorAll:s=>s==='button'?[add]:[]};
+ const picker={querySelectorAll:s=>s==='button'?[]:[image]};
+ h.ctx.Date.now=()=>clock;
+ const result=h.ctx.module.exports.prodigiUploadedEditor(h.plan,()=>editor,()=>library?picker:null,
+  async check=>{for(clock=0;clock<100000;clock+=1000){const value=check();if(value)return value;}throw Error('Not loaded');},
+  ()=>{if(outcome==='ownership-changed'&&clock>=20000)throw Error('Order changed');},e=>e?.textContent||'',()=>true);
+ if(outcome==='attached'){assert.equal(await result,editor);assert.equal(reopens,1);assert.equal(selections,1);}
+ else {await assert.rejects(result,outcome==='ownership-changed'?/Order changed/:/image selection did not finish/);assert(reopens<=3);assert.equal(selections,0);}
+});
