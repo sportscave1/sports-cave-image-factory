@@ -89,3 +89,17 @@ def test_late_supplier_attachment_is_read_back_without_rearming_reset(replacemen
     assert value['browser']['verified'] and value['reset_authorisation']['used_at']
     assert not value.get('upload_recovery') and not value.get('reset_authorisation_history')
     assert not provider.writes
+
+
+def test_owner_reset_queues_existing_empty_save_recovery_without_discarding_receipt(replacement,monkeypatch):
+    import prodigi_reset as reset
+    store,provider,_,_=replacement
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    first=reset.reset_order({'id':'owner'},1)
+    assert first['status']=='Needs review' and first['browser']['started']
+    assert first['missing_save_recovery']['observed_at']
+    first['missing_save_recovery'].update(observed_at=ago(31),next_check_at=ago(1));write(store,first)
+    queued=reset.reset_order({'id':'owner'},1)
+    assert queued['status']=='Awaiting browser upload' and queued['upload_recovery']['asset_id']=='asset-id'
+    assert queued['reset_generation']=='owner-generation' and not queued.get('browser')
+    assert not provider.writes

@@ -16,6 +16,14 @@ test('existing supplier production and queue labels remain independent of custom
  assert.equal(core.fulfilmentLabel({review:{status:'Submitted',supplier_status:'on_hold'}}),'On hold');
  assert.equal(core.fulfilmentLabel({review:{status:'Ready for manual payment',submission_enabled:true}}),'Submitting');
 });
+test('pending automatic preparation steps are queued while active work and errors remain explicit',()=>{
+ for(const status of ['Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Waiting for order','Checking QA']){
+  assert.equal(core.fulfilmentLabel({review:{status,has_error:false,can_restart:false}}),'Queued');
+  assert.equal(core.category({review:{status,has_error:false,can_restart:false}}),'progress');
+ }
+ assert.equal(core.fulfilmentLabel({review:{status:'Browser uploading',has_error:false}}),'Browser uploading');
+ assert.equal(core.fulfilmentLabel({review:{status:'Needs review',has_error:true}}),'× Needs attention');
+});
 test('fifty-row pages preserve every unit including the last partial page',()=>{
  const pages=[0,1,2].map(p=>core.pageRows(rows,p));assert.deepEqual(pages.map(p=>p.length),[50,50,3]);
  assert.deepEqual(pages.flat().map(r=>r.id),rows.map(r=>r.id));assert.equal(core.PAGE_SIZE,50);

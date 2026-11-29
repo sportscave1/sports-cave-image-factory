@@ -258,3 +258,12 @@ item and generation for one fresh permit. Unknown target art, changed authority,
 missing library data, late attachments, submitted/merged work and repeated retry
 remain blocked. A late successful Save is read back without rearming. Relevant
 reset/missing-Save/retry suites passed 96 tests plus 13 subtests, offline.
+
+Final queue handoff requested by the owner: pending product selection, upload,
+group waiting and QA admission now display Queued, retaining the detailed phase
+and actual error/hold/active states. Owner Reset may invoke the already-guarded
+empty-Save reconciliation and return its queued result, preserving the consumed
+receipt until both independent checks pass. Active uncertain Saves remain blocked
+from Reset. The focused owner handoff/active-Save cases passed 2 tests and the
+queue UI suite passed 9 tests. Individual-upload monitoring stops after requeue
+and the single-worker handoff check, as requested by the owner.

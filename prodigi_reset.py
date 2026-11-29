@@ -37,6 +37,11 @@ def reset_order(user,allocation_id):
         browser.recheck(user,prep.PREFIX+str(aid))
         old=prep.read(aid)
         if not (old.get('browser') or {}).get('verified'):
+            if browser.missing_save_candidate(old):
+                browser.recover_missing_save(prep.PREFIX+str(aid))
+                old=prep.read(aid)
+                if old.get('upload_recovery') or (old.get('missing_save_recovery') or {}).get('observed_at'):
+                    return old  # Same authorised recovery; never discard its consumed receipt.
             raise ValueError('The previous Save is uncertain. Its exact artwork must be verified before a full Reset.')
     product=old.get('product_browser') or {}
     if product.get('started') and not product.get('verified'):
