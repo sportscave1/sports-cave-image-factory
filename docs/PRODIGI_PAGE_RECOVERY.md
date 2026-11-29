@@ -36,3 +36,19 @@ the frozen/missing/unidentified content-script cases, exhausted fresh context,
 ownership/navigation/sign-in races, legacy receipt recovery, source/order
 changes, and used-permit rejection. PostgreSQL cases use disposable PGlite and
 synthetic orders; live orders must never be used as failure fixtures.
+
+On 29 November, One-Two Finish exposed a separate lost-handoff case: the server
+had committed an unused browser claim, but no progress record existed for that
+claim. The stale-page check required matching progress, so a response lost before
+the first browser acknowledgement could remain in Browser uploading indefinitely.
+The evidence does not distinguish a lost response from a worker interruption.
+
+A claim older than five minutes can now recover when progress is absent or
+belongs to an older generation. Recent or malformed telemetry prevents recovery.
+Every retry still independently checks the source, unchanged supplier business
+state, empty assets and unused Reset/product authority. Its old token is retired
+atomically; a late callback cannot obtain Save permission. Used Save permits,
+sign-in waits, submissions and write intents are excluded. Three replacement
+handoffs are allowed; persistent missing acknowledgements yield the item for
+review so other queue work can continue. This server change works with 1.7.67
+without another browser reload.

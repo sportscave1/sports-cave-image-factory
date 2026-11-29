@@ -477,7 +477,8 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation'))
               OR (%s AND value->>'status'='Browser uploading'
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation')
-                  AND COALESCE(value->>'readiness_recovery_policy','')<>'fresh-owned-context-v1')
+                  AND (COALESCE(value->>'readiness_recovery_policy','')<>'fresh-owned-context-v1'
+                    OR COALESCE((value->>'unacknowledged_handoff_recoveries')::int,0)<=3))
               OR (%s AND value->'browser'->>'last_stage'='permit'
                   AND value->>'message' LIKE 'Prodigi returned HTTP 429;%%'
                   AND COALESCE((value->>'api_rate_recoveries')::int,0)<1
@@ -659,16 +660,26 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
     with stages.edit(LOCK) as q:
         value=read(q,key);receipt=value.get('browser') or {}
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
-        stalled=False
-        if page_supported and value.get('status')=='Browser uploading' and value.get('readiness_recovery_policy')!=READINESS_POLICY:
+        stalled=False;unacknowledged=False
+        if page_supported and value.get('status')=='Browser uploading':
             try:
-                age=(datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds()
+                stamp=datetime.now(timezone.utc)
+                claimed=datetime.fromisoformat(receipt['claimed_at'])
+                age=(stamp-claimed).total_seconds()
                 q.execute('SELECT key,value FROM app_settings WHERE key=%s',('orders_runtime:'+str(value['allocation_id']),))
                 seen=q.fetchone();seen=seen['value'] if seen else {}
-                stale=(datetime.now(timezone.utc)-datetime.fromisoformat(seen['seen_at'])).total_seconds()>90
-                stalled=age>300 and stale and seen.get('claim')==receipt.get('token_hash')
+                # A committed claim can outlive a lost HTTP response or worker
+                # restart before its first progress event. An older generation's
+                # telemetry must not be mistaken for acknowledgement of this one.
+                last_seen=datetime.fromisoformat(seen['seen_at']) if seen else None
+                stale=last_seen is None or (stamp-last_seen).total_seconds()>90
+                unacknowledged=age>300 and stale and (not seen or
+                    (seen.get('claim')!=receipt.get('token_hash') and last_seen<claimed))
+                stalled=unacknowledged or (age>300 and stale and seen.get('claim')==receipt.get('token_hash')
+                    and value.get('readiness_recovery_policy')!=READINESS_POLICY)
             except (KeyError,TypeError,ValueError):pass
-        if (value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False or value.get('submission'):return False
+        if ((value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False
+            or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
         rate_wait=(page_supported and receipt.get('last_stage')=='permit'
                    and value.get('message','').startswith('Prodigi returned HTTP 429;')
                    and value.get('api_rate_recoveries',0)<1)
@@ -681,7 +692,7 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
         if readiness:
             attempts=value.get('readiness_recoveries',0)
             if page_supported and value.get('readiness_recovery_policy')!=READINESS_POLICY:attempts=0
-            if attempts>=1:return False
+            if attempts>=1 and not unacknowledged:return False
             _,order,item=checked(value,provider,resolver,sandbox)
             from prodigi_reset import replacement_allowed
             if not ((value.get('product_browser') or {}).get('verified') is True or replacement_allowed(value,order,item)):return False
@@ -696,12 +707,19 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
         _,order,item=checked(value,provider,resolver,sandbox)
         if (has_existing_artwork(item) or (item.get('assets') or [])!=receipt.get('empty_slots',[])
             or business(order,item['id'])!=receipt.get('before')):return False
+        if unacknowledged and value.get('unacknowledged_handoff_recoveries',0)>=3:
+            value.update(status='Needs review',message='The companion did not acknowledge three replacement handoffs. This item has yielded the queue; check the desktop connection.')
+            save(q,key,value)
+            return True
         value.setdefault('browser_history',[]).append({k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage')})
         if rate_wait:value['api_rate_recoveries']=value.get('api_rate_recoveries',0)+1
         if processing_wait:value['processing_recoveries']=value.get('processing_recoveries',0)+1
         if readiness:
-            value['readiness_recoveries']=attempts+1
-            if page_supported:value['readiness_recovery_policy']=READINESS_POLICY
+            if unacknowledged:
+                value['unacknowledged_handoff_recoveries']=value.get('unacknowledged_handoff_recoveries',0)+1
+            else:
+                value['readiness_recoveries']=attempts+1
+                if page_supported:value['readiness_recovery_policy']=READINESS_POLICY
         value.pop('browser',None);value.pop('last_failure',None)
         value.update(status=WAITING,message='Retrying the unchanged empty item in a fresh companion page; no Save was repeated.')
         save(q,key,value)
