@@ -478,7 +478,7 @@ def run(value, provider, resolver, link, persist):
     return run(value, provider, resolver, link, persist)
 
 
-def tick():
+def tick(*,queued_only=False):
     if not enabled():
         return None
     # Transaction-scoped lock serializes all workers. Intent is persisted through
@@ -489,10 +489,11 @@ def tick():
             return None
         cur.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
         cur.execute('''SELECT value FROM app_settings WHERE key LIKE %s
-            AND value->>'status' IN ('Queued','Uploading','Preparing JPG','Checking QA')
+            AND value->>'status'=ANY(%s)
             ORDER BY CASE WHEN value->>'status'='Queued'
               AND value->'snapshot'->>'source_kind'='framed_certificate' THEN 0 ELSE 1 END,
-              updated_at LIMIT 1''', (PREFIX + '%',))
+              updated_at LIMIT 1''', (PREFIX + '%',
+                ['Queued','Preparing JPG'] if queued_only else ['Queued','Uploading','Preparing JPG','Checking QA']))
         row = cur.fetchone()
         if not row:
             return None

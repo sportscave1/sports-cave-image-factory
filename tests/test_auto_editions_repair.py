@@ -27,6 +27,28 @@ def test_request_duplicate_is_durable_and_preserves_all_artwork_and_ledger(broke
     assert len([r for r in rows(sql,'auto_edition_onboarding_audit') if r['event']==repair.EVENT])==1
     for t,before in protected.items():assert rows(sql,t)==before
 
+
+@pytest.mark.parametrize('owner_requested',[True,False])
+def test_unimported_packet_reprocess_requires_owner_repair_and_fresh_metadata(broken,owner_requested):
+    from auto_editions_reset import UNIMPORTED_PACKET_FAILURE
+    from types import SimpleNamespace
+    import auto_editions as ae
+    d,sql=broken
+    source=ae.source_identity(PID,asset())
+    sql.execute("UPDATE auto_edition_onboarding SET status='Blocked',reason=%s,source=%s::jsonb WHERE product_gid=%s",(UNIMPORTED_PACKET_FAILURE,json.dumps(source),PID))
+    repair.request(d.connect,PID,'admin' if owner_requested else 'auto-editions-repair',str(uuid.uuid4()))
+    reads=[]
+    def metadata(*args,**kwargs):reads.append(args);return asset()
+    assets=SimpleNamespace(token='synthetic',integration=SimpleNamespace(psd_open_metadata=metadata))
+    with patch('auto_editions_runtime.storage',return_value=assets),patch('auto_editions_reset.Reset.request',return_value='Discovering') as reset,patch('worker_health_queue.submit'):
+        assert repair.run_one(d.connect)
+    assert len(reads)==1
+    if owner_requested:
+        assert reset.call_args.kwargs['expected_source']==source
+        assert reset.call_args.kwargs['expected_checkpoint'][0] is None
+        assert reset.call_args.kwargs['unimported'] is True
+    else:reset.assert_not_called()
+
 def test_request_refuses_wrong_mapping_and_anonymous_actor(broken):
     d,sql=broken
     with pytest.raises(PermissionError):repair.request(d.connect,PID,'',str(uuid.uuid4()))

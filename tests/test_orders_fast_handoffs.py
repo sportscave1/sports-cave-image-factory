@@ -6,6 +6,35 @@ from starlette.testclient import TestClient
 import prodigi_preparation as prep
 import prodigi_preparation_api as api
 
+
+@pytest.fixture(autouse=True)
+def no_background_provider_io(monkeypatch):
+    monkeypatch.setattr(api,'_prepare_waiting_orders',lambda:None)
+
+
+def test_continuous_ready_handoffs_admit_older_orders_only_after_response(monkeypatch):
+    calls=[];sent=[]
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:None)
+    monkeypatch.setattr('orders_automatic.kick',lambda:None)
+    monkeypatch.setattr('prodigi_submission.kick',lambda:None)
+    monkeypatch.setattr('prodigi_status_sync.kick',lambda:None)
+    async def ready(*_):return {'key':'existing-ready-handoff'}
+    monkeypatch.setattr(api,'ready_handoff',ready)
+    def prepare():
+        assert sent and sent[-1]['type']=='http.response.body'
+        calls.append('queued-admission')
+    monkeypatch.setattr(api,'_prepare_waiting_orders',prepare)
+    app=Starlette(routes=[Route('/tick',api.tick,methods=['POST'])])
+    async def observe(scope,receive,send):
+        async def capture(message):sent.append(message);await send(message)
+        await app(scope,receive,capture)
+    client=TestClient(observe)
+    for _ in range(3):
+        response=client.post('/tick',content='{}',headers={'Authorization':'Bearer '+'x'*43})
+        assert response.status_code==200 and response.json()['browser']['key']=='existing-ready-handoff'
+    assert calls==['queued-admission']*3
+
 def test_unavailable_permit_logs_phase_and_error_type_without_private_values(monkeypatch,caplog):
     monkeypatch.setattr(api,'desktop',lambda _,**kw:None)
     def unavailable(*args):raise TimeoutError('private-provider-url-and-customer-data')

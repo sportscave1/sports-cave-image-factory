@@ -12,6 +12,7 @@ from psd_mapping_store import PostgresMappings,_record
 from auto_editions_onboarding_store import Queue
 
 BUSY=('Discovering','Queued','Preparing')
+UNIMPORTED_PACKET_FAILURE='Prepared package retained; upload/checkpoint failed: Retained package generation or checksum changed.'
 
 
 def locks(cur):
@@ -204,13 +205,15 @@ class Reset:
                 replacement=excluded.replacement,updated_at=now()""",(pid,json.dumps(marker)))
         return 'Complete'
 
-    def request(self,pid,request_id,actor,*,expected_source=None,expected_checkpoint=None):
+    def request(self,pid,request_id,actor,*,expected_source=None,expected_checkpoint=None,unimported=False):
         from auto_editions_discovery import enabled
         if not enabled():raise ValueError('Automatic PSD discovery is disabled.')
         if (not psd.product_id({'shopify_product_gid':pid}) or not isinstance(request_id,str)
                 or str(uuid.UUID(request_id))!=request_id):
             raise ValueError('Exact product and reset request identities are required.')
         if not actor:raise PermissionError('An identified administrator is required.')
+        if type(unimported) is not bool or unimported and (expected_source is None or expected_checkpoint is None):
+            raise ValueError('Unimported recovery requires the exact source and failed checkpoint.')
         with self.connect() as conn,conn.cursor() as cur:
             locks(cur)
             PostgresMappings.product(cur,pid)
@@ -223,6 +226,7 @@ class Reset:
             mapping=cur.fetchone()
             cur.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s FOR UPDATE',(pid,))
             row=cur.fetchone()
+            if unimported and not row:raise ValueError('The failed preparation checkpoint is missing.')
             # A delayed retry of an older completed request must never create
             # another redo after a newer reset has taken its place.
             if not row or (row.get('replacement') or {}).get('id')!=request_id:
@@ -240,9 +244,21 @@ class Reset:
                         raise ValueError('Retained repair generation changed. Refresh before retrying.')
                     cur.execute('SELECT 1 FROM auto_edition_onboarding WHERE product_gid=%s AND lease_until>now()',(pid,))
                     if cur.fetchone():raise ValueError('Owned Companion lease must finish before export repair can be queued.')
-                    cur.execute('SELECT state FROM auto_edition_technical_checks WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s FOR UPDATE',(pid,row['preparation_hash'],row['updated_at']))
-                    technical=cur.fetchone()
-                    if not technical or technical['state']!='Failed':raise ValueError('Technical verification must finish before export repair can be queued.')
+                    if unimported:
+                        if row.get('preparation_hash') or row['reason']!=UNIMPORTED_PACKET_FAILURE:
+                            raise ValueError('Only the known unimported packet failure can use native reprocessing.')
+                        cur.execute('SELECT 1 FROM auto_edition_layouts WHERE product_gid=%s',(pid,))
+                        if cur.fetchone():raise ValueError('An active approved layout protects this design.')
+                        cur.execute("SELECT 1 FROM auto_edition_jobs WHERE payload->'identity'->'source'->>'product_gid'=%s AND status IN ('Queued','Generating') LIMIT 1",(pid,))
+                        if cur.fetchone():raise ValueError('Wait for the owned order artwork operation before reprocessing.')
+                        cur.execute("SELECT 1 FROM auto_edition_review_jobs WHERE product_gid=%s AND state IN ('Pending','Processing') LIMIT 1",(pid,))
+                        if cur.fetchone():raise ValueError('Wait for the owned approval operation before reprocessing.')
+                        if (row.get('reset_cancellation') or {}).get('stage') in ('Cancelling','Confirmed'):
+                            raise ValueError('Reset cancellation must finish before reprocessing.')
+                    else:
+                        cur.execute('SELECT state FROM auto_edition_technical_checks WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s FOR UPDATE',(pid,row['preparation_hash'],row['updated_at']))
+                        technical=cur.fetchone()
+                        if not technical or technical['state']!='Failed':raise ValueError('Technical verification must finish before export repair can be queued.')
                 if pending.get('manual_required'):raise ValueError('Manually Add the PSD before starting preparation again.')
                 if pending.get('id')==request_id:return pending['stage']
                 if row['status']=='Preparing' or pending.get('stage') in BUSY:
@@ -258,9 +274,11 @@ class Reset:
                          inventory_lease=str(cursor.get('lease_token') or ''),
                          previous=snapshot(row),mapping_before=_record(mapping) if mapping else None)
             if expected_source is not None:pending['expected_source']=expected_source
+            if unimported:pending['recovery_kind']='unimported_packet'
             save(cur,pid,pending)
             cur.execute('UPDATE auto_edition_discovery_cursor SET next_poll_at=now() WHERE id=1')
-            Queue.audit(cur,pid,actor,'reset_requested',dict(request_id=request_id,previous=snapshot(row)))
+            Queue.audit(cur,pid,actor,'reset_requested',dict(request_id=request_id,previous=snapshot(row),
+                **({'recovery_kind':'unimported_packet'} if unimported else {})))
         return 'Discovering'
 
     def discover(self,token,read_metadata,limit=5):

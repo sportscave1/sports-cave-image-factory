@@ -357,6 +357,21 @@ def test_real_sql_new_requests_use_browser_even_if_old_api_acceptance_flag_is_se
     assert queue.read(1)['status']=='Awaiting browser upload'
 
 
+def test_background_admission_skips_active_qa_and_never_writes_supplier(store,monkeypatch):
+    p=Provider();monkeypatch.setattr(queue,'Client',lambda:p)
+    pending=value();pending.update(allocation_id=2)
+    pending['snapshot']['allocation_id']=2;pending['fingerprint']=queue.digest(pending['snapshot'])
+    active=value();active.update(status='Checking QA',order_id='different-order')
+    with store() as c,c.cursor() as cur:
+        queue.save(cur,active);queue.save(cur,pending)
+    before=deepcopy(queue.read(1))
+    monkeypatch.setattr(queue,'resolve',lambda _:deepcopy(pending['snapshot']))
+    monkeypatch.setattr(queue,'artwork_link',lambda _:pytest.fail('No bytes transferred by queue admission'))
+    result=queue.tick(queued_only=True)
+    assert result['allocation_id']==2 and result['status']=='Awaiting browser upload'
+    assert queue.read(1)==before and not p.writes
+
+
 def test_live_api_artwork_patch_is_blocked_even_with_legacy_acceptance_enabled(monkeypatch):
     monkeypatch.setenv('SPORTS_CAVE_PRODIGI_PREPARE','true')
     monkeypatch.setenv('SPORTS_CAVE_PRODIGI_DRAFT_EDIT_ACCEPTED','true')

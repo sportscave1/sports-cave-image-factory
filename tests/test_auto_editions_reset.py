@@ -45,6 +45,55 @@ def selected(sql):
     sql.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s',(PID,));return dict(sql.fetchone())
 
 
+def unimported_design(design):
+    from auto_editions_reset import UNIMPORTED_PACKET_FAILURE
+    d,sql,reset,old=design
+    sql.execute('CREATE TABLE IF NOT EXISTS auto_edition_review_jobs(product_gid text,state text)')
+    sql.execute('DELETE FROM auto_edition_layouts WHERE product_gid=%s',(PID,))
+    sql.execute("UPDATE auto_edition_onboarding SET status='Blocked',preparation_hash=NULL,reason=%s WHERE product_gid=%s",(UNIMPORTED_PACKET_FAILURE,PID))
+    return selected(sql)
+
+
+def test_unimported_packet_explicit_reprocess_uses_fresh_source_and_retains_history(design,tmp_path):
+    d,sql,reset,old=design;row=unimported_design(design)
+    before=protected(sql);archive=deepcopy(rows(sql,'auto_edition_preparations'));rid=str(uuid.uuid4())
+    kwargs=dict(expected_source=row['source'],expected_checkpoint=(None,row['updated_at']),unimported=True)
+    assert reset.request(PID,rid,'admin',**kwargs)=='Discovering'
+    assert reset.request(PID,rid,'admin',**kwargs)=='Discovering'
+    assert protected(sql)==before and rows(sql,'auto_edition_preparations')==archive
+    assert discover(design)['stage']=='Queued'
+    job=d.queue.claim('host')
+    assert job['replacement']['id']==rid
+    new=complete(design,job['lease_token'],tmp_path)
+    assert new['reset_request_id']==rid and selected(sql)['replacement']['stage']=='Complete'
+    assert protected(sql)==before
+    assert len(rows(sql,'auto_edition_preparations'))==len(archive)+1
+
+
+@pytest.mark.parametrize('changed',['source','checkpoint','layout','imported','reason','lease','job','review','cancel','deferred','manual'])
+def test_unimported_packet_reprocess_never_overrides_protected_state(design,changed):
+    d,sql,reset,old=design;row=unimported_design(design)
+    kwargs=dict(expected_source=row['source'],expected_checkpoint=(None,row['updated_at']),unimported=True)
+    if changed=='source':kwargs['expected_source']={**row['source'],'revision':'b2'}
+    if changed=='checkpoint':kwargs['expected_checkpoint']=(None,None)
+    if changed=='layout':
+        Preparations(d.connect).approve(ae.fingerprint(old),dict(shopify_product_gid=PID,shopify_variant_id='*'),'existing-owner')
+    if changed=='imported':sql.execute('UPDATE auto_edition_onboarding SET preparation_hash=%s WHERE product_gid=%s',(ae.fingerprint(old),PID))
+    if changed=='reason':sql.execute("UPDATE auto_edition_onboarding SET reason='Unverified checksum error' WHERE product_gid=%s",(PID,))
+    if changed=='lease':sql.execute("UPDATE auto_edition_onboarding SET lease_until=now()+interval '1 minute' WHERE product_gid=%s",(PID,))
+    if changed=='job':
+        sql.execute("INSERT INTO auto_edition_jobs(id,status,payload,actor_id) VALUES(%s,'Queued',%s::jsonb,'synthetic-host')",('d'*64,json.dumps(dict(identity=dict(source=dict(product_gid=PID))))))
+    if changed=='review':sql.execute("INSERT INTO auto_edition_review_jobs VALUES(%s,'Processing')",(PID,))
+    if changed=='cancel':sql.execute("UPDATE auto_edition_onboarding SET reset_cancellation='{\"stage\":\"Cancelling\"}' WHERE product_gid=%s",(PID,))
+    if changed=='deferred':sql.execute('UPDATE auto_edition_onboarding SET priority=0 WHERE product_gid=%s',(PID,))
+    if changed=='manual':sql.execute("UPDATE auto_edition_onboarding SET replacement='{\"manual_required\":true}' WHERE product_gid=%s",(PID,))
+    before=selected(sql)
+    unchanged={t:deepcopy(rows(sql,t)) for t in ('product_psd_mappings','auto_edition_layouts','edition_products','edition_allocations','synthetic_certificates')}
+    with pytest.raises(ValueError):reset.request(PID,str(uuid.uuid4()),'admin',**kwargs)
+    assert selected(sql)==before
+    for table,original in unchanged.items():assert rows(sql,table)==original
+
+
 def protected(sql):
     result={}
     for table in ('product_psd_mappings','auto_edition_layouts','edition_allocations','synthetic_certificates'):

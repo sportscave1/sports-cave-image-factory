@@ -260,6 +260,13 @@ def run_one(connect):
                 cur.execute('SELECT * FROM product_psd_mappings WHERE shopify_product_gid=%s',(pid,));mapping=cur.fetchone()
                 if not queue_updated_source(cur,pid,mapping,meta,record['actor_id']):raise ValueError('Current source is awaiting inventory or an owned preparation lease. Refresh after discovery.')
             checkpoint(connect,record,'Waiting','Repaired PSD revision queued; original preparation retained.');return True
+        from auto_editions_reset import Reset,UNIMPORTED_PACKET_FAILURE
+        if (d.get('user_requested') is True and not row.get('preparation_hash')
+                and row.get('reason')==UNIMPORTED_PACKET_FAILURE):
+            Reset(connect).request(pid,str(uuid.uuid5(uuid.NAMESPACE_URL,d['request_id']+'unimported-packet')),
+                record['actor_id'],expected_source=source,expected_checkpoint=(None,row['updated_at']),unimported=True)
+            checkpoint(connect,record,'Waiting','Retained packet preserved; current-source native reprocessing queued.')
+            return True
         if row.get('preparation_hash') and row['technical_state'] is None:
             from auto_editions_technical import Technical
             Technical(connect).seed();checkpoint(connect,record,'Waiting','Resumed existing package for technical validation.');return True

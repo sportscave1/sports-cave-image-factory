@@ -5,6 +5,7 @@ from threading import BoundedSemaphore
 # Short Orders auth must not queue behind other workers' external operations.
 _orders_auth_slots=BoundedSemaphore(1)
 _orders_action_auth_slots=BoundedSemaphore(1)
+_preparation_slots=BoundedSemaphore(1)
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 import prodigi_preparation as queue
@@ -13,6 +14,18 @@ def _record_runtime_version(value):
     from orders_runtime import record_version
     try:record_version(value)
     except Exception:pass  # Telemetry failure never changes a handoff outcome.
+
+
+def _prepare_waiting_orders():
+    # Ready browser work must not starve older queued orders. Run one bounded
+    # admission after its HTTP response, never a concurrent QA/readback pass.
+    # tick retains its cross-process advisory lock and supplier write fences.
+    if not _preparation_slots.acquire(blocking=False):return
+    try:queue.tick(queued_only=True)
+    except Exception as error:
+        import logging
+        logging.getLogger(__name__).warning('Orders background preparation retry kind=%s',type(error).__name__)
+    finally:_preparation_slots.release()
 
 
 def desktop(token,*,slots=None):
@@ -128,9 +141,11 @@ async def tick(request):
             value = await run_in_threadpool(queue.tick)
             stage='prepared_handoff'
             browser = await ready_handoff(request,merge_supported)
-        from starlette.background import BackgroundTask
+        from starlette.background import BackgroundTasks
         runtime_version=request.headers.get('x-sports-cave-orders-version','')
-        background=BackgroundTask(_record_runtime_version,runtime_version) if runtime_version else None
+        background=BackgroundTasks()
+        if runtime_version:background.add_task(_record_runtime_version,runtime_version)
+        if browser is not None:background.add_task(_prepare_waiting_orders)
         return JSONResponse({'enabled': queue.enabled(), 'job':
             {'allocation_id': value['allocation_id'], 'status': value['status']} if value else None,
             'browser': browser}, headers=HEADERS,background=background)

@@ -150,3 +150,32 @@ remain blocked. A specific retained-layout diagnosis replaces the unknown cause.
 An explicit Repair request rechecks a completed replacement's failed technical
 checkpoint once per preparation hash before escalating. It reuses uploaded assets
 and never regenerates the PSD or loops over a still-protected approval.
+
+The NBA reset had no active layout or imported checkpoint, but older immutable
+packages still correctly blocked ordinary Worker Health Retry. An explicit
+owner Repair can now request source-pinned native reprocessing for the exact
+unimported generation/checksum failure. Discovery must freshly verify the mapped
+PSD again. Imported or approved designs, changed source/checkpoint, live leases,
+order rendering, pending approval, cancellation and manual/deferred resets remain
+protected. Old packets and allocation history are retained; the replacement must
+pass normal native preparation, upload and technical completion before order JPGs.
+Fresh local NBA source bytes match Dropbox hash 2b370d87e09468a11cb66a4660402769e618d85ba8a3c0575e01ac32604e972b;
+the PSD layer records put number 20 inside plaque 19. No master edit was required.
+
+Continuous ready browser handoffs previously postponed admission of older Queued
+orders. Each returned handoff now schedules one bounded background admission,
+after the response body is sent. It considers only Queued/Preparing JPG records,
+retains the existing cross-process advisory lock, and does not run simultaneous
+QA/readback passes. Ready handoffs retain their response priority. Offline SQL
+and HTTP tests prove the queued unit advances without supplier writes and the
+active QA record remains untouched. SC3594's new certificate passed dashboard QA
+and was submitted at 00:35Z; supplier hold is not production confirmation.
+
+Validation: new unimported-packet guards 14 passed; queue/HTTP/supplier admission
+67 passed; browser recovery 181 passed. The broader reset/repair/queue run had
+92 passes and 11 failures in legacy status-label assertions and the desktop UI's
+old Needs Review expectation. All 11 reproduced with the unchanged HEAD reset
+and repair modules loaded explicitly from the baseline archive. No new failure
+was attributed to this change. Studio verification and topology checks passed.
+The user confirmed extension card 1.7.67, and the app's browser health component
+independently returned 1.7.67 with Orders connected.
