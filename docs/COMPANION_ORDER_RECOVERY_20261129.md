@@ -234,3 +234,14 @@ dashboard QA and fast handoff suites 210 passed. The SKU rejection test was
 updated to expect the new explicit selection-verification error; the unsafe SKU
 continued to be rejected. Live Taylor Walker passed all QA and was submitted;
 Max Verstappen and Dick Johnson artwork uploads were independently verified.
+
+Abandoned product claims: a newer Barry Sheene order exposed an unused Selecting
+product claim left behind by an interrupted browser worker. After the existing
+15-minute permit lifetime, the bounded readback worker now checks that same draft.
+Only an unchanged original blank, current source and unused Select permit can be
+requeued; the old token is retired and its receipt retained. A consumed Select is
+never replayed: independent readback must prove the mapped result, or it stops for
+review. Active claims, sign-in waits, submission/artwork intents and customer holds
+remain protected. The live Barry draft was confirmed blank and its old receipt
+had started=false with no permitted_at. Offline product/expiry/handoff/reset
+selection suites passed 105 tests plus 9 subtests. No extension reload is needed.
