@@ -69,13 +69,17 @@ def test_recovery_never_rearms_a_different_unapproved_or_uncertain_reset(replace
     assert not provider.writes
 
 
-def test_reset_recovery_requires_verified_existing_library_file(replacement):
-    store,provider,_,_=replacement;observe_twice(store)
+def test_missing_library_reset_recovery_uploads_only_the_same_pinned_jpg(replacement):
+    store,provider,old,_=replacement;observe_twice(store)
     provider.assets=lambda:[]
-    assert browser.recover_saved_uploads({'id':'owner'})==0
+    assert browser.recover_saved_uploads({'id':'owner'})==1
     value=prep.read(1)
-    assert value['browser']['started'] and value['reset_authorisation']['used_at']
-    assert value['missing_save_recovery']['attempts']==0 and not value.get('upload_recovery')
+    assert not value.get('browser') and not value['reset_authorisation'].get('used_at')
+    assert value['missing_save_recovery']['attempts']==1
+    plan=browser.claim(exact_item_supported=True,reset_supported=True,upload_recovery_supported=True)
+    assert plan['filename']!=old['filename'] and not plan.get('library_asset_id')
+    assert plan['sha256']==old['sha256'] and plan['order_id']==old['order_id'] and plan['item_id']==old['item_id']
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
     assert not provider.writes
 
 

@@ -582,7 +582,6 @@ def recover_missing_save(key):
             import logging
             logging.getLogger(__name__).warning('ORDERS_MISSING_SAVE_LIBRARY deferred key=%s',key)
             return False
-        if reset_empty and not asset_id:return False
         # The previous Save is not replayed. Its token is retired atomically.
         # A fresh handoff rechecks this exact empty item before one new Save.
         value['browser_history']=(value.get('browser_history',[])+[dict(
@@ -595,7 +594,8 @@ def recover_missing_save(key):
         if reset_empty:
             # Both raw supplier reads proved the authorised replacement left
             # this exact item empty. Preserve its consumed authorisation, then
-            # re-arm only the same generation/source and verified library file.
+            # re-arm only the same generation/source. Reuse a verified library
+            # file, or upload the identical pinned JPG if it never persisted.
             proof=value['reset_authorisation']
             value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
             proof.pop('used_at')

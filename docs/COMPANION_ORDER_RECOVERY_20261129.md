@@ -252,10 +252,12 @@ new one. The existing two-read missing-Save recovery previously rejected any
 item that had original artwork. This path now requires the exact consumed owner
 Reset generation, original business/asset proof, current source checksum, no
 customer hold, two stable empty reads at least 30 seconds apart after a 60-second
-settling period, and a checksum-verified existing library file. Only then can it
+settling period, and the same checksum-pinned JPG. It reuses a verified library
+file, or uploads that identical JPG under a fresh filename if the first upload
+never persisted in the library. Only then can it
 archive the consumed Reset proof and retire its token, rearming the same source,
 item and generation for one fresh permit. Unknown target art, changed authority,
-missing library data, late attachments, submitted/merged work and repeated retry
+changed library metadata, late attachments, submitted/merged work and repeated retry
 remain blocked. A late successful Save is read back without rearming. Relevant
 reset/missing-Save/retry suites passed 96 tests plus 13 subtests, offline.
 
@@ -271,3 +273,6 @@ Empty recovery also reuses the existing independently verified sibling-artwork
 baseline, so another completed item does not strand the queued recovery. It
 continues to reject changed quantities and recipients. Eight focused sibling and
 recovery tests plus 13 subtests passed.
+The final fresh-file fallback passed all 19 Reset recovery cases. It keeps the
+same order, item, generation and source SHA256, with one new permit and no supplier
+API writes in the synthetic tests.
