@@ -245,3 +245,16 @@ review. Active claims, sign-in waits, submission/artwork intents and customer ho
 remain protected. The live Barry draft was confirmed blank and its old receipt
 had started=false with no permitted_at. Offline product/expiry/handoff/reset
 selection suites passed 105 tests plus 9 subtests. No extension reload is needed.
+
+The Bathurst replacement exposed a second empty-Save case: the authorised Reset
+removed its original image, but the supplier Save returned without attaching the
+new one. The existing two-read missing-Save recovery previously rejected any
+item that had original artwork. This path now requires the exact consumed owner
+Reset generation, original business/asset proof, current source checksum, no
+customer hold, two stable empty reads at least 30 seconds apart after a 60-second
+settling period, and a checksum-verified existing library file. Only then can it
+archive the consumed Reset proof and retire its token, rearming the same source,
+item and generation for one fresh permit. Unknown target art, changed authority,
+missing library data, late attachments, submitted/merged work and repeated retry
+remain blocked. A late successful Save is read back without rearming. Relevant
+reset/missing-Save/retry suites passed 96 tests plus 13 subtests, offline.

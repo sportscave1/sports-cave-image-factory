@@ -113,6 +113,16 @@ def replacement_allowed(value,order,item):
     return authorisation_scope(value,order,item) and value['reset_authorisation'].get('before')==browser.business(order,item['id'])
 
 
+def consumed_reset_empty_recovery(value,receipt,order,item):
+    """Identify the exact consumed owner Reset; never authorise a supplier write."""
+    proof=value.get('reset_authorisation') or {}
+    return bool(proof.get('generation') and proof.get('generation')==value.get('reset_generation')
+        and proof.get('used_at') and receipt.get('started') is True and not value.get('merge_pending')
+        and proof.get('order_id')==str(order.get('id')) and proof.get('item_id')==str(item.get('id'))
+        and proof.get('before')==receipt.get('before') and proof.get('assets')==receipt.get('empty_slots')
+        and not browser.has_existing_artwork(item))
+
+
 def same_reset_business(before,current):
     """Only valid calculated quote pairs can vary before a new upload claim."""
     left,right=deepcopy(before),deepcopy(current)

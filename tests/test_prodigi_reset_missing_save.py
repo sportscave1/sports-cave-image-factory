@@ -1,0 +1,91 @@
+"""An authorised replacement that left an empty item can reuse its verified file."""
+from copy import deepcopy
+import pytest
+import prodigi_browser as browser
+import prodigi_preparation as prep
+from test_prodigi_missing_save_recovery import missing,observe_twice,ago
+from test_prodigi_upload_recovery import waiting,write,KEY
+from test_prodigi_browser import handoff,offline,render_url
+from test_prodigi_preparation import store
+from test_auto_editions_jobs import database
+
+
+@pytest.fixture
+def replacement(missing):
+    store,provider,plan,resolver=missing
+    value=prep.read(1);receipt=value['browser']
+    receipt['empty_slots']=[dict(url='https://fixture/old-approved-image',printArea='default')]
+    value.update(reset_generation='owner-generation',requester='owner')
+    value['reset_authorisation']=dict(generation='owner-generation',order_id=value['order_id'],
+        item_id=value['item_id'],before=deepcopy(receipt['before']),assets=deepcopy(receipt['empty_slots']),
+        used_at=receipt['save_permitted_at'])
+    write(store,value)
+    return store,provider,plan,resolver
+
+
+@pytest.mark.parametrize('placeholder',[False,True])
+def test_reset_empty_save_recovery_preserves_consumed_proof_and_requires_a_new_exact_permit(replacement,placeholder):
+    store,provider,old,_=replacement
+    if placeholder:provider.data['items'][0]['assets']=[dict(id='new-empty-slot',printArea='default',status='NotYetDownloaded',required=True,pageCount=0)]
+    original=deepcopy(prep.read(1)['reset_authorisation'])
+    observe_twice(store)
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    value=prep.read(1)
+    assert value['reset_generation']=='owner-generation'
+    assert value['reset_authorisation_history'][-1]==original
+    assert not value['reset_authorisation'].get('used_at')
+    assert value['reset_authorisation']['assets']==provider.data['items'][0]['assets']
+    assert value['reset_authorisation']['recovery_policy']=='confirmed-empty-reset-save-v1'
+    assert value['missing_save_recovery']['attempts']==1
+    assert browser.finish(KEY,old['token'])['status']=='Handoff unavailable'
+    plan=browser.claim(exact_item_supported=True,reset_supported=True,upload_recovery_supported=True)
+    assert plan['library_asset_id']=='asset-id' and plan['filename']==old['filename']
+    assert plan['fresh_empty_item'] and 'replace_artwork' not in plan
+    with pytest.raises(PermissionError):browser.permit(KEY,old['token'],old['sha256'])
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    assert prep.read(1)['reset_authorisation']['used_at']
+    browser.finish(KEY,plan['token'],'save')
+    assert browser.recover_saved_uploads({'id':'owner'})==0
+    assert not provider.writes
+
+
+@pytest.mark.parametrize('change',['generation','order','item','assets','before','unused','merge','source','submission','unknown_error','customer_hold'])
+def test_recovery_never_rearms_a_different_unapproved_or_uncertain_reset(replacement,monkeypatch,change):
+    store,provider,_,_=replacement;value=prep.read(1);proof=value['reset_authorisation']
+    if change=='generation':value['reset_generation']='other'
+    if change=='order':proof['order_id']='other'
+    if change=='item':proof['item_id']='other'
+    if change=='assets':proof['assets']=[]
+    if change=='before':proof['before']['shippingMethod']='Express'
+    if change=='unused':proof.pop('used_at')
+    if change=='merge':value['merge_pending']={'fixture':True}
+    if change=='source':value['snapshot']['output']['sha256']='f'*64
+    if change=='submission':value['submission']={'intent_at':prep.now()}
+    if change=='unknown_error':value['browser']['client_error']='Unknown failure'
+    if change=='customer_hold':monkeypatch.setattr('inbox_companion.submission_guard',lambda _:(_ for _ in ()).throw(ValueError('Customer hold')))
+    write(store,value)
+    assert browser.recover_saved_uploads({'id':'owner'})==0
+    assert prep.read(1).get('browser') and not prep.read(1).get('upload_recovery')
+    assert not provider.writes
+
+
+def test_reset_recovery_requires_verified_existing_library_file(replacement):
+    store,provider,_,_=replacement;observe_twice(store)
+    provider.assets=lambda:[]
+    assert browser.recover_saved_uploads({'id':'owner'})==0
+    value=prep.read(1)
+    assert value['browser']['started'] and value['reset_authorisation']['used_at']
+    assert value['missing_save_recovery']['attempts']==0 and not value.get('upload_recovery')
+    assert not provider.writes
+
+
+def test_late_supplier_attachment_is_read_back_without_rearming_reset(replacement,monkeypatch):
+    _,provider,_,_=replacement
+    provider.data['items'][0]['assets']=[dict(printArea='default',url=render_url(),status='complete')]
+    provider.asset=lambda _:dict(url='https://live-services.pwinty.com/synthetic-original')
+    monkeypatch.setattr(browser,'verify_original',lambda *a:('asset-id',True))
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    value=prep.read(1)
+    assert value['browser']['verified'] and value['reset_authorisation']['used_at']
+    assert not value.get('upload_recovery') and not value.get('reset_authorisation_history')
+    assert not provider.writes

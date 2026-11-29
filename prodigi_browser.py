@@ -557,8 +557,10 @@ def recover_missing_save(key):
         # response, requiring two identical reads before retiring the old token.
         comparable_business=business(order,item['id'],after_save=True,before=receipt['before'])
         original_business=business(receipt['before'],item['id'],after_save=True)
-        if (has_existing_artwork(item) or has_existing_artwork({'assets':receipt.get('empty_slots',[])})
-            or (bool(item.get('assets')) and item['assets']!=receipt.get('empty_slots',[]))
+        from prodigi_reset import consumed_reset_empty_recovery
+        reset_empty=consumed_reset_empty_recovery(value,receipt,order,item)
+        if (has_existing_artwork(item) or (not reset_empty and has_existing_artwork({'assets':receipt.get('empty_slots',[])}))
+            or (not reset_empty and bool(item.get('assets')) and item['assets']!=receipt.get('empty_slots',[]))
             or comparable_business!=original_business
             or receipt.get('companion_sha256')!=snap['output']['sha256']):return False
         previous=value.get('missing_save_recovery') or {}
@@ -579,6 +581,7 @@ def recover_missing_save(key):
             import logging
             logging.getLogger(__name__).warning('ORDERS_MISSING_SAVE_LIBRARY deferred key=%s',key)
             return False
+        if reset_empty and not asset_id:return False
         # The previous Save is not replayed. Its token is retired atomically.
         # A fresh handoff rechecks this exact empty item before one new Save.
         value['browser_history']=(value.get('browser_history',[])+[dict(
@@ -588,6 +591,16 @@ def recover_missing_save(key):
         value['upload_recovery']=dict(attempts=1,retry_at=prep.now(),
             source_sha256=snap['output']['sha256'],filename=receipt['filename'],asset_id=asset_id,
             before=deepcopy(business(order,item['id'])),empty_slots=deepcopy(item.get('assets') or []))
+        if reset_empty:
+            # Both raw supplier reads proved the authorised replacement left
+            # this exact item empty. Preserve its consumed authorisation, then
+            # re-arm only the same generation/source and verified library file.
+            proof=value['reset_authorisation']
+            value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
+            proof.pop('used_at')
+            proof.update(before=deepcopy(business(order,item['id'])),assets=deepcopy(item.get('assets') or []),
+                recovery_policy='confirmed-empty-reset-save-v1',rearmed_at=prep.now(),
+                previous_save_permitted_at=receipt['save_permitted_at'])
         value.pop('browser');value.pop('last_failure',None)
         value.update(status=WAITING,message='Two independent reads confirmed the unchanged empty item. '+
             ('Reusing the checksum-verified JPG' if asset_id else 'Uploading the same checksum-pinned JPG under a new filename')+' with a fresh Save permit.')
