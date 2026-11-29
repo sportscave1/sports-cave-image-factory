@@ -5,6 +5,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 import prodigi_preparation as prep
 import prodigi_preparation_api as api
+from prodigi_preparation_api import _prepare_waiting_orders as prepare_existing_queue
 
 
 @pytest.fixture(autouse=True)
@@ -196,3 +197,22 @@ def test_processing_recovery_only_admitted_by_fixed_upload_worker(monkeypatch,ca
     response=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])])).post('/tick',content='{}',headers=headers)
     assert response.status_code==200
     assert calls==[(actor,dict(page_supported=True,**({'processing_supported':True} if capable else {})))]
+@pytest.mark.parametrize('authorised',[False,True])
+def test_server_admission_advances_existing_queue_without_browser_poll_or_new_rows(monkeypatch,authorised):
+    import orders_automatic as automatic
+    import certificate_frame_fulfilment as frames
+    calls=[]
+    monkeypatch.setattr(api,'_prepare_waiting_orders',prepare_existing_queue)
+    monkeypatch.setattr(automatic,'_last',0)
+    monkeypatch.setattr(automatic.time,'monotonic',lambda:100)
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr('prodigi_submission.setting',lambda:{})
+    monkeypatch.setattr(automatic,'owner',lambda _:({'id':'synthetic-admin'} if authorised else None))
+    monkeypatch.setattr(prep,'tick',lambda **kw:calls.append(kw))
+    monkeypatch.setattr('orders_dependency_recovery.recover',lambda _:None)
+    monkeypatch.setattr(frames,'reconcile_paid',lambda *a:None)
+    monkeypatch.setattr(frames,'admit',lambda *a:0)
+    monkeypatch.setattr('order_allocator.load_hybrid_orders_snapshot',lambda **kw:{'rows':[]})
+    assert automatic.admit()==0
+    assert calls==([{'queued_only':True}] if authorised else [])
+

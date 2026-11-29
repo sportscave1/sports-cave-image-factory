@@ -194,3 +194,10 @@ Orders subsequently showed that exact item Queued. The broader reset suite's
 legacy lifecycle assertions now request checkpoint evidence explicitly, leaving
 the public consolidated Repair presentation covered separately. All 105 combined
 reset/repair/fast-handoff tests passed after this test-only correction.
+The existing authorised server admission cycle now also calls the same bounded,
+queued-only preparation helper used after browser responses. Ready JPGs and
+already queued units can advance during a long desktop handoff. It retains the
+single-flight semaphore, cross-process advisory lock, source checks and all
+supplier permits; it does not run concurrent QA/readback. Offline tests cover
+progress without new order rows or a desktop request, and no processing without
+an authorised owner. The 28 focused admission/handoff/preparation tests passed.

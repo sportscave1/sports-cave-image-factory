@@ -48,6 +48,10 @@ def admit(limit=3):
     import order_allocator,order_refunds
     actor=owner(authorisation)
     if not actor:return 0
+    # This cycle also runs without a desktop poll. A long browser handoff must
+    # not strand a Ready JPG or the other already-authorised queued orders.
+    from prodigi_preparation_api import _prepare_waiting_orders
+    _prepare_waiting_orders()
     from orders_dependency_recovery import recover
     try:
         recover(actor)
