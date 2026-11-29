@@ -28,15 +28,25 @@ async function refreshOrdersPage(){
     if(!info||!Number.isInteger(info.page)||info.page<0||info.page_size!==50||!Number.isInteger(info.total)||info.total<0||info.total>50000||
       !['all','attention','progress','ready','complete'].includes(info.filter)||!Array.isArray(result.order)||result.order.length>150||
       !Array.isArray(result.rows)||!/^[a-f0-9]{64}$/.test(result.version))throw Error('Invalid Orders page.');
+    const beforeSelection=Array.from(selected).join();
     const previous=new Map((args.rows||[]).map(r=>[r.id,r]));
     const incoming=new Map((result.rows||[]).map(r=>[r.id,r]));
     const next=result.order.map(id=>{const fresh=incoming.get(id)||previous.get(id);if(!fresh)throw Error('Incomplete Orders page.');return core.preserveReview(previous.get(id),fresh);});
     if(new Set(result.order).size!==result.order.length)throw Error('Ambiguous Orders page.');
-    const active=previous.get(opened);
-    if(active&&!next.some(r=>r.id===opened))next.push({...active,pinned:true,detached:true,review:{...active.review,status:'Outside current results',can_reset:false,can_restart:false,can_merge_restart:false}});
-    const anchor=viewportAnchor();args.rows=next;args.page_info=result.page_info;page=result.page_info.page;filter=result.page_info.filter;
+    // Allocation arrival replaces a temporary row only for one exact immutable unit.
+    const nextSelected=new Set(selected);let nextOpened=opened;
+    for(const prior of previous.values()){
+      if(!prior.unit_key||result.order.includes(prior.id))continue;
+      const before=[...previous.values()].filter(r=>r.unit_key===prior.unit_key),after=next.filter(r=>r.unit_key===prior.unit_key);
+      if(before.length===1&&after.length===1&&after[0].id!==prior.id){if(nextSelected.delete(prior.id))nextSelected.add(after[0].id);if(nextOpened===prior.id)nextOpened=after[0].id;}
+    }
+    const active=previous.get(nextOpened);
+    if(active&&!next.some(r=>r.id===nextOpened))next.push({...active,pinned:true,detached:true,review:{...active.review,status:'Outside current results',can_reset:false,can_restart:false,can_merge_restart:false}});
+    const anchor=viewportAnchor();selected=nextSelected;opened=nextOpened;args.rows=next;args.page_info=result.page_info;page=result.page_info.page;filter=result.page_info.filter;
     args.order=result.order;feedVersion=result.version;feedDelayed=!!result.delayed;feedFailures=0;feedRetryAt=0;ordersRequestedWindow=null;
     patchLiveListing(new Set(result.rows.map(r=>r.id)),anchor);
+    if(beforeSelection!==Array.from(selected).join())selectionChanged();
+    else if(!result.delayed&&args.feed.version!==result.version)event('feed',{scope:context.scope,version:result.version});
   }catch{
     if(args.feed?.scope===context.scope&&!document.hidden&&wanted.serial===ordersPageSerial){feedDelayed=true;feedFailures=Math.min(3,feedFailures+1);feedRetryAt=Date.now()+Math.min(30000,5000*2**feedFailures);updateFeedNotice();}
   }finally{
