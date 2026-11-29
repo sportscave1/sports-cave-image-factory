@@ -115,3 +115,13 @@ uses the same optional quote-pair projection as artwork readback, while requirin
 two identical full-response hashes at least 30 seconds apart and fresh source,
 empty slots, original JPG checksum and customer-hold checks before retiring the
 old token. Changed currency, product, address or artwork still prevents recovery.
+
+The owner explicitly approved black backing for Max Verstappen print exports.
+Fresh Dropbox metadata matches the reviewed exact revision. Its original native
+RGBA export has alpha 253-255; compositing over black changes zero RGB values
+outside the entire plaque (MAE/RMSE both 0 at 7016 x 4961). The existing source-
+pinned artwork-recovery policy now carries that approval and comparison evidence.
+It preserves the original PSD, ICC and unbacked exports; reference and outside-
+number proofs still run on all production assets. Changed sources receive no
+backing authority. Native installation, new preparation and supplier QA remain
+required before fulfilment can be reported.

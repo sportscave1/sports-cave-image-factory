@@ -26,8 +26,9 @@ def test_owner_selected_number_ignores_only_exact_obsolete_field():
     with pytest.raises(ValueError):onboarding.detect_roles(before,100,source={**selected['source'],'revision':'changed'})
 
 
-def test_reviewed_black_backing_preserves_icc_and_unbacked_original(tmp_path):
-    selected=json.loads(roles.REGISTRY.read_text())['resolutions'][0]
+@pytest.mark.parametrize('product',['gid://shopify/Product/10048122552627','gid://shopify/Product/9695845384499'])
+def test_reviewed_black_backing_preserves_icc_and_unbacked_original(tmp_path,product):
+    selected=next(r for r in json.loads(roles.REGISTRY.read_text())['resolutions'] if r['source']['product_gid']==product)
     icc=b'exact-valid-profile-bytes-preserved';path=tmp_path/'master.png'
     Image.new('RGBA',(20,10),(200,100,50,128)).save(path,icc_profile=icc)
     before=path.read_bytes()
@@ -40,9 +41,10 @@ def test_reviewed_black_backing_preserves_icc_and_unbacked_original(tmp_path):
     with pytest.raises(ValueError,match='presentation evidence'):artwork.require_export_evidence(dict(source=selected['source']))
 
 
-def test_unknown_source_transparency_is_never_changed(tmp_path):
+@pytest.mark.parametrize('product',['gid://shopify/Product/10048122552627','gid://shopify/Product/9695845384499'])
+def test_unknown_source_transparency_is_never_changed(tmp_path,product):
     path=tmp_path/'master.png';Image.new('RGBA',(20,10),(200,100,50,128)).save(path)
-    before=path.read_bytes();selected=json.loads(roles.REGISTRY.read_text())['resolutions'][0]
+    before=path.read_bytes();selected=next(r for r in json.loads(roles.REGISTRY.read_text())['resolutions'] if r['source']['product_gid']==product)
     assert artwork.verify_exports(tmp_path,{}, {**selected['source'],'revision':'unknown'},['master.png']) is None
     assert path.read_bytes()==before and not (tmp_path/'unbacked-exports').exists()
 

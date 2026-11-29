@@ -492,7 +492,40 @@
         ],
         "kind": "raster"
       },
-      "evidence": "29 November recovery: read-only Photoshop layer tree and individually decoded plaque pixels reviewed. This exact raster is the blank gold collector plaque; the sole visible editable edition field is pinned by layer ID. Original PSD SHA256 a6beb1065ff4020ed6f4bed3620d8385cb0c0e90fc6b325f3b053773a8ed0d03. Fresh Dropbox revision and complete cached Dropbox content hash verified. No PSD, profile, font, caption, allocation or colour interpretation changed. Native full-range rendering, outside-number pixel proofs and cloud verification remain required."
+      "evidence": "29 November recovery: read-only Photoshop layer tree and individually decoded plaque pixels reviewed. This exact raster is the blank gold collector plaque; the sole visible editable edition field is pinned by layer ID. Original PSD SHA256 a6beb1065ff4020ed6f4bed3620d8385cb0c0e90fc6b325f3b053773a8ed0d03. Fresh Dropbox revision and complete cached Dropbox content hash verified. No PSD, profile, font, caption, allocation or colour interpretation changed. Native full-range rendering, outside-number pixel proofs and cloud verification remain required.",
+      "opaque_backing": {
+        "rgb": [
+          0,
+          0,
+          0
+        ],
+        "approval": "Owner explicitly approved black backing for Max Verstappen print exports on 29 November 2026; original PSD must remain unchanged.",
+        "comparison": {
+          "source_sha256": "0eca1e25261340469d575296d8296e3009e0e03d05908035521881c40e0a467e",
+          "source_dimensions": [
+            7016,
+            4961
+          ],
+          "outside_mae": 0.0,
+          "outside_rmse": 0.0,
+          "mask": [
+            2778,
+            4552,
+            4237,
+            4787
+          ],
+          "backing": [
+            0,
+            0,
+            0
+          ],
+          "alpha_range": [
+            253,
+            255
+          ],
+          "method": "Exact original Photoshop RGB channels compared against the same alpha-composited print copy over owner-approved black, excluding the whole plaque. Native dimensions and ICC preserved; source PSD unchanged."
+        }
+      }
     }
   ]
 }
