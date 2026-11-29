@@ -11,6 +11,20 @@ from prodigi_preparation_api import _prepare_waiting_orders as prepare_existing_
 @pytest.fixture(autouse=True)
 def no_background_provider_io(monkeypatch):
     monkeypatch.setattr(api,'_prepare_waiting_orders',lambda:None)
+    monkeypatch.setattr('orders_runtime.record_poll',lambda *_:None)
+
+
+def test_execution_capability_is_negotiated_for_each_supported_browser_stage(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    seen=[]
+    for name in ('prodigi_browser.claim','prodigi_dashboard_qa.claim','prodigi_product_browser.claim'):
+        monkeypatch.setattr(name,lambda **kw:seen.append(kw))
+    request=SimpleNamespace(headers={'x-sports-cave-orders-lease':'1','x-sports-cave-orders-browser':'1',
+        'x-sports-cave-orders-qa':'1','x-sports-cave-orders-products':'1'})
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
+    assert asyncio.run(api.ready_handoff(request,False)) is None
+    assert len(seen)==3 and all(v['lease_supported'] is True for v in seen)
 
 
 def test_continuous_ready_handoffs_admit_older_orders_only_after_response(monkeypatch):

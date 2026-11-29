@@ -1,5 +1,6 @@
 """Paired Orders companion polling. The Prodigi key stays on the server."""
 import re
+import time
 from threading import BoundedSemaphore, Thread
 
 # Short Orders auth must not queue behind other workers' external operations.
@@ -78,6 +79,12 @@ def _fast_poll(version):
     return bool(re.fullmatch(r'1\.\d{1,3}\.\d{1,3}',version)) and tuple(map(int,version.split('.'))) >= (1,7,67)
 
 
+def _kick_durable_recovery(actor,headers,idle):
+    from orders_reconciliation import schedule,kick
+    schedule(actor,headers,idle)
+    return kick()
+
+
 def desktop(token,*,slots=None):
     import product_upload_staff_queue as pairing
     import os_accounts
@@ -111,6 +118,7 @@ async def ready_handoff(request, merge_supported):
     browser = None
     preferred=request.headers.get('x-sports-cave-orders-continue','')
     priority={'preferred_order':preferred} if re.fullmatch(r'[A-Za-z0-9-]{1,100}',preferred) else {}
+    if request.headers.get('x-sports-cave-orders-lease')=='1':priority['lease_supported']=True
     if merge_supported:
         from prodigi_consolidation import claim as merge_claim
         browser=await run_in_threadpool(merge_claim)
@@ -133,7 +141,7 @@ async def ready_handoff(request, merge_supported):
 
 async def tick(request):
     from product_upload_api import HEADERS, failure
-    stage='request'
+    stage='request';started=time.monotonic()
     try:
         auth = request.headers.get('authorization', '')
         if not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}', auth):
@@ -177,7 +185,13 @@ async def tick(request):
         from starlette.background import BackgroundTasks
         background=BackgroundTasks()
         if runtime_version:background.add_task(_record_runtime_version,runtime_version)
-        if fast_poll:background.add_task(_kick_recovery,actor,capabilities,browser is None)
+        from orders_runtime import record_poll
+        kind='idle' if browser is None else browser.get('kind','artwork')
+        if kind.startswith('merge'):kind='merge'
+        background.add_task(record_poll,round((time.monotonic()-started)*1000),kind)
+        if fast_poll:
+            background.add_task(_kick_durable_recovery if request.headers.get('x-sports-cave-orders-lease')=='1' else _kick_recovery,
+                                actor,capabilities,browser is None)
         elif browser is not None:background.add_task(_prepare_waiting_orders)
         return JSONResponse({'enabled': queue.enabled(), 'job':
             {'allocation_id': value['allocation_id'], 'status': value['status']} if value else None,
@@ -316,6 +330,7 @@ from orders_wake import listen as orders_notifications
 from orders_feed import feed as orders_row_feed
 from orders_runtime import endpoint as orders_progress
 from orders_runtime import metrics_endpoint as orders_metrics
+from orders_execution import endpoint as orders_execution
 from prodigi_signin import endpoint as prodigi_signin
 
 ROUTES = (('/api/orders-companion/signin',prodigi_signin,('POST',)),('/api/orders/feed',orders_row_feed,('POST',)),('/api/orders-companion/notifications',orders_notifications,('GET',)),('/api/orders-companion/status',order_status,('GET',)),('/api/orders-companion/restart',restart_order,('POST',)),('/api/orders/certificate',open_certificate,('GET',)),('/api/orders-companion/qa/permit',dashboard_qa_action,('POST',)),
@@ -325,4 +340,5 @@ ROUTES = (('/api/orders-companion/signin',prodigi_signin,('POST',)),('/api/order
           ('/api/prodigi-artwork/{token}', serve_artwork, ('GET', 'HEAD')),
           ('/api/prodigi-document/{token}', serve_document, ('GET','HEAD')),
           ('/api/orders-companion/progress',orders_progress,('POST',)),
+          ('/api/orders-companion/execution',orders_execution,('POST',)),
           ('/api/orders-companion/metrics',orders_metrics,('GET',)))

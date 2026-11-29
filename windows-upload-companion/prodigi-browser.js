@@ -186,6 +186,8 @@ async function prodigiReadyOwnedPage(plan,tab,refresh,attempts){
 }
 
 function prodigiPlanValid(plan) {
+  if(plan?.lease_required!==undefined&&(plan.lease_required!==true||
+    ![undefined,'product','qa'].includes(plan.kind)||plan.environment!=='live'))return false;
   const host=plan?.environment==='sandbox'?'sandbox-beta-dashboard.pwinty.com':
     plan?.environment==='live'?'dashboard.prodigi.com':null;
   if(plan?.fresh_empty_item!==undefined&&(plan.fresh_empty_item!==true||host!=='dashboard.prodigi.com'||
@@ -261,6 +263,10 @@ async function prodigiBrowserRun(plan) {
     return prodigiResumeCompletion(pending);
   }
   try {
+    if(plan.lease_required===true){
+      if(typeof ordersExecutionBegin!=='function')throw Error('Browser execution acknowledgement is unavailable.');
+      await ordersExecutionBegin(plan);
+    }
     if(plan.kind==='qa'||plan.kind==='product'||plan.kind==='merge-add'||plan.kind==='merge-hold'){
       stage='open';
       let tab=await prodigiWorkerTab(plan);prodigiBrowserTransfer={plan,bytes:new Uint8Array(),tab:tab.id,stage:'open'};
@@ -314,6 +320,7 @@ async function prodigiBrowserRun(plan) {
     return await complete(stage,plan.kind==='qa'?('QA '+stage+': '+String(error.message||'Browser handoff interrupted')).slice(0,240):String(error.message||'Browser handoff interrupted'));
   } finally {
     prodigiBrowserTransfer=null;
+    if(typeof ordersExecutionEnd==='function')ordersExecutionEnd();
     if(progressTimer!==null)clearInterval(progressTimer);
     if(typeof ordersProgressEnd==='function')ordersProgressEnd();
   }
@@ -328,6 +335,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   }
   if(message?.type==='prodigi:qa-permit'&&job.plan.kind==='qa'){prodigiQAReceipt(job.plan,'permit',message.evidence).then(reply,()=>reply({error:true}));return true;}
   if(message?.type==='prodigi:chunk') {
+    if(typeof ordersExecutionState!=='undefined'&&ordersExecutionState?.lost){reply({error:true});return;}
     const offset=message.offset;
     if(!Number.isSafeInteger(offset)||offset<0||offset>=job.bytes.length||offset%262144) {reply({error:true});return;}
     const chunk=job.bytes.subarray(offset,Math.min(offset+262144,job.bytes.length));

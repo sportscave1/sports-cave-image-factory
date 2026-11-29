@@ -65,8 +65,15 @@ def admit(limit=3):
         import logging
         logging.getLogger(__name__).warning("Certificate reconciliation unavailable kind=%s",type(error).__name__)
     frame_count=frames.admit(actor,prep.connect,limit)
+    from orders_backlog import rows as backlog_rows
+    try:older=backlog_rows()
+    except Exception as error:
+        older=[]
+        __import__('logging').getLogger(__name__).warning('Orders backlog read retry kind=%s',type(error).__name__)
     payload=order_allocator.load_hybrid_orders_snapshot(limit=75,search='') or {}
-    candidates=[r for r in payload.get('rows',[]) if str(r.get('edition_order_id') or '').isdigit()
+    unique={}
+    for row in older+payload.get('rows',[]):unique.setdefault(str(row.get('edition_order_id') or ''),row)
+    candidates=[r for r in unique.values() if str(r.get('edition_order_id') or '').isdigit()
         and r.get('source_kind')!='framed_certificate'
         and r.get('allocation_valid') is not False and r.get('identity_enforced') is not False
         and str(r.get('prodigi_status') or '').strip().lower() not in ('complete','submitted')

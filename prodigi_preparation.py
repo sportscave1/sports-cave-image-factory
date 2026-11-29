@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
+import re
 
 from prodigi_client import Client, ProdigiError, identifier
 
@@ -77,7 +78,8 @@ def now():
 
 
 def record_failure(value,stage,message,error_type='VerificationError'):
-    failure=dict(at=now(),stage=stage,error_type=error_type,message=message)
+    failure=dict(at=now(),stage=stage,error_type=error_type,message=message,
+                 code=re.sub(r'[^A-Za-z0-9_.-]','_',str(stage)+'.'+str(error_type))[:100])
     value['last_failure']=failure
     value.setdefault('history',[]).append(dict(at=failure['at'],event='check_failed',stage=stage,error_type=error_type,message=message))
 
@@ -413,6 +415,13 @@ def artwork_link(snapshot):
             md5 = hashlib.file_digest(source, 'md5').hexdigest()
     url = issue(snapshot)
     return url, md5
+
+
+def browser_artwork_link(snapshot):
+    # The browser verifies original bytes before requesting Save. Do not copy
+    # and MD5-hash a large JPG in the poll just to discard that legacy API hash.
+    from prodigi_artwork import issue
+    return issue(snapshot), None
 
 
 def run(value, provider, resolver, link, persist):

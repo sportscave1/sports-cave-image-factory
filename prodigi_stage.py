@@ -29,6 +29,7 @@ class Stage:
         self.observations = []
         self.pending = {}
         self.rows = []
+        self.validators = []
         self.started = time.monotonic()
 
     def execute(self, sql, params=()):
@@ -53,6 +54,9 @@ class Stage:
             raise ValueError('An unread preparation cannot be changed by this stage.')
         self.pending[key] = deepcopy(value)
 
+    def validate(self, check):
+        self.validators.append(check)
+
     def commit(self):
         if not self.pending:
             return
@@ -68,6 +72,8 @@ class Stage:
                 cur.execute(sql, params)
                 if cur.fetchall() != before:
                     raise Changed('Order changed while checking it; the old handoff was discarded. Retry the current order.')
+            for check in self.validators:
+                check(cur)
             for key, value in self.pending.items():
                 value['planning_ms'] = round((time.monotonic() - self.started) * 1000)
                 browser.save(cur, key, value)

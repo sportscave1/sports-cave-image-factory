@@ -2825,7 +2825,7 @@ def _selected_detail_rows(rows):
 def _render_orders_table(rows,selection_guard=None):
     start = time.perf_counter()
     rows = [_normalise_row(row) for row in rows]
-    resources = _order_display_resources(rows)
+    resources = _order_display_resources(rows[:50])
     display_rows = _display_rows(rows,normalised=True,resources=resources)
     import orders_prodigi_grid as grid
     actor=st.session_state.get('sports_cave_current_user') or {}

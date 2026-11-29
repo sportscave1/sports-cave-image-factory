@@ -26,7 +26,7 @@ def context(key):
     import re
     import prodigi_sandbox as sandbox
     if re.fullmatch(r'prodigi_prepare:\d+', key):
-        return Client(), prep.resolve, prep.artwork_link, False
+        return Client(), prep.resolve, prep.browser_artwork_link, False
     if re.fullmatch(r'prodigi_sandbox_test:[a-f0-9-]{36}', key):
         import os
         if os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()!='true':
@@ -199,7 +199,7 @@ def has_existing_artwork(item):
 
 
 @stages.stale_result(None)
-def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preferred_order=''):
+def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preferred_order='',lease_supported=False):
     import os
     from prodigi_reset import RETRY_MESSAGES
     with stages.edit(LOCK) as cur:
@@ -275,6 +275,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,
                     before=business(order,item['id']),empty_slots=deepcopy(item.get('assets') or []), claimed_at=prep.now(), environment=provider.mode)
                 if reused_asset:value['browser']['library_asset_id']=reused_asset
+                if lease_supported:value['browser']['lease_required']=True
                 save(cur,key,value)
                 host = 'sandbox-beta-dashboard.pwinty.com' if sandbox else 'dashboard.prodigi.com'
                 return dict(key=key,token=token,environment=provider.mode,order_id=value['order_id'],
@@ -282,6 +283,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     order_url=f'https://{host}/orders/{value["order_id"]}/detail',artwork_url=url,
                     sha256=snap['output']['sha256'],bytes=snap['output']['bytes'],dimensions=snap['dimensions'],
                     filename=filename,exact_item=exact_item_supported,
+                    **({'lease_required':True} if lease_supported else {}),
                     **({'fresh_empty_item':True} if recovery else {}),
                     **({'library_asset_id':reused_asset} if reused_asset else {}),
                     **({'selected_empty_product':True} if not sandbox and exact_item_supported and not replace
@@ -307,6 +309,8 @@ def permit(key,token,sha256):
     with stages.edit(LOCK) as cur:
         value=authorised(cur,key,token)
         browser=value['browser']
+        from orders_execution import require as require_execution
+        require_execution(cur,key,'artwork',token,value)
         if browser['started'] or value['status']!='Browser uploading' or (value.get('signin_wait') or {}).get('state')=='waiting':
             raise ValueError('This Save permit has already been used. Recheck manually.')
         age=datetime.now(timezone.utc)-datetime.fromisoformat(browser['claimed_at'])
@@ -461,9 +465,9 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
     prep.require_user(user)
     from companion_poll_transaction import connection
     with connection(prep.connect) as conn,conn.cursor() as cur:
-        cur.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+        cur.execute("""SELECT key,value->'browser'->>'token_hash' AS claim FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
             AND (value->>'status'='Needs review' OR (%s AND value->>'status'='Browser uploading'
-                 AND (value->'browser'->>'claimed_at')::timestamptz<now()-interval '5 minutes'))
+                 AND (value->'browser'->>'claimed_at')::timestamptz<now()-interval '90 seconds'))
             AND value->'browser'->>'started'='false'
             AND COALESCE(value->'signin_wait'->>'state','')<>'waiting'
             AND ((value->'browser'->>'last_stage'='page'
@@ -484,20 +488,23 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
                   AND COALESCE((value->>'api_rate_recoveries')::int,0)<1
                   AND COALESCE((value->>'api_rate_retry_at')::timestamptz,'epoch')<now()
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation'))
+              OR value->'browser'->>'lease_required'='true'
               OR (%s AND value->'browser'->>'last_stage'='uploaded'
                   AND value->'browser'->>'client_error'='The expected Prodigi control did not finish loading.'
                   AND COALESCE((value->>'processing_recoveries')::int,0)<1
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation')))
             AND NOT value ? 'submission'
+            AND COALESCE(value->'last_failure'->>'code','') NOT IN ('execution.artwork.RetryExhausted','execution.artwork.ChangedDraft')
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY updated_at LIMIT 2""",(page_supported,page_supported,page_supported,page_supported,processing_supported))
-        keys=[row['key'] for row in cur.fetchall()]
+        keys=[(row['key'],row.get('claim')) for row in cur.fetchall()]
     recovered=recover_saved_uploads(user)
-    for key in keys:
+    for key,claim in keys:
         try:
             recovered+=bool(_recover_ready_editor(user,key,page_supported=page_supported,processing_supported=processing_supported))
         except (ValueError,PermissionError):
-            pass  # Changed artwork/address/source stays stopped for review.
+            from orders_execution import hold_changed
+            recovered+=bool(hold_changed(key,claim,'artwork'))
     if recovered:
         import logging
         logging.getLogger(__name__).info('ORDERS_EMPTY_EDITOR_RECOVERY resumed=%d',recovered)
@@ -660,23 +667,31 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
     with stages.edit(LOCK) as q:
         value=read(q,key);receipt=value.get('browser') or {}
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
+        if (value.get('last_failure') or {}).get('code')=='execution.artwork.RetryExhausted':return False
         stalled=False;unacknowledged=False
-        if page_supported and value.get('status')=='Browser uploading':
+        if page_supported and (value.get('status')=='Browser uploading' or
+                (receipt.get('lease_required') and value.get('status')=='Needs review')):
             try:
                 stamp=datetime.now(timezone.utc)
                 claimed=datetime.fromisoformat(receipt['claimed_at'])
                 age=(stamp-claimed).total_seconds()
-                q.execute('SELECT key,value FROM app_settings WHERE key=%s',('orders_runtime:'+str(value['allocation_id']),))
-                seen=q.fetchone();seen=seen['value'] if seen else {}
-                # A committed claim can outlive a lost HTTP response or worker
-                # restart before its first progress event. An older generation's
-                # telemetry must not be mistaken for acknowledgement of this one.
-                last_seen=datetime.fromisoformat(seen['seen_at']) if seen else None
-                stale=last_seen is None or (stamp-last_seen).total_seconds()>90
-                unacknowledged=age>300 and stale and (not seen or
-                    (seen.get('claim')!=receipt.get('token_hash') and last_seen<claimed))
-                stalled=unacknowledged or (age>300 and stale and seen.get('claim')==receipt.get('token_hash')
-                    and value.get('readiness_recovery_policy')!=READINESS_POLICY)
+                if receipt.get('lease_required'):
+                    from orders_execution import read as execution_read,alive
+                    lease=execution_read(q,value,'artwork')
+                    if alive(value,lease,'artwork'):return False
+                    # Diagnostic telemetry cannot expire an acknowledged lease.
+                    # Only its authoritative deadline can retire an unused plan.
+                    unacknowledged=age>90
+                    stalled=unacknowledged
+                else:
+                    q.execute('SELECT key,value FROM app_settings WHERE key=%s',('orders_runtime:'+str(value['allocation_id']),))
+                    seen=q.fetchone();seen=seen['value'] if seen else {}
+                    last_seen=datetime.fromisoformat(seen['seen_at']) if seen else None
+                    stale=last_seen is None or (stamp-last_seen).total_seconds()>90
+                    unacknowledged=age>300 and stale and (not seen or
+                        (seen.get('claim')!=receipt.get('token_hash') and last_seen<claimed))
+                    stalled=unacknowledged or (age>300 and stale and seen.get('claim')==receipt.get('token_hash')
+                        and value.get('readiness_recovery_policy')!=READINESS_POLICY)
             except (KeyError,TypeError,ValueError):pass
         if ((value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False
             or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
@@ -709,6 +724,7 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
             or business(order,item['id'])!=receipt.get('before')):return False
         if unacknowledged and value.get('unacknowledged_handoff_recoveries',0)>=3:
             value.update(status='Needs review',message='The companion did not acknowledge three replacement handoffs. This item has yielded the queue; check the desktop connection.')
+            prep.record_failure(value,'execution.artwork',value['message'],'RetryExhausted')
             save(q,key,value)
             return True
         value.setdefault('browser_history',[]).append({k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage')})

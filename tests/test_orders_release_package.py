@@ -8,7 +8,7 @@ def test_downloaded_release_contains_every_declared_runtime_script(monkeypatch):
     from upload_companion_page import extension_package
     with ZipFile(BytesIO(extension_package())) as package:
         manifest=json.loads(package.read('manifest.json'))
-        assert manifest['version']=='1.7.67'
+        assert manifest['version']=='1.7.68'
         names=set(package.namelist())
         for content in manifest['content_scripts']:
             assert set(content['js'])<=names
@@ -16,5 +16,6 @@ def test_downloaded_release_contains_every_declared_runtime_script(monkeypatch):
         for args in re.findall(r'importScripts\(([^)]+)\)',worker):
             assert set(re.findall(r"['\"]([^'\"]+)['\"]",args))<=names
         assert {'orders-progress.js','prodigi-wait.js'}<=names
+        assert 'orders-execution.js' in names
         assert {'inbox-queue.js','inbox-page.js'}<=names
         assert {'prodigi-signin.js','prodigi-signin-page.js'}<=names

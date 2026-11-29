@@ -62,7 +62,7 @@ def checked(value, provider, resolver):
 
 
 @stages.stale_result(None)
-def claim(*,preferred_order=''):
+def claim(*,preferred_order='',lease_supported=False):
     with stages.edit(browser.LOCK) as cur:
         cur.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20", (WAITING,preferred_order))
         for row in cur.fetchall():
@@ -87,9 +87,11 @@ def claim(*,preferred_order=''):
                 token = secrets.token_urlsafe(32)
                 value['product_browser'] = dict(token_hash=prep.digest(token), started=False,
                     before=business(order,item['id']), blank_item=deepcopy(item), claimed_at=prep.now())
+                if lease_supported:value['product_browser']['lease_required']=True
                 value.update(status=ACTIVE, message='Selecting the original Fulfilment product and frame.')
                 browser.save(cur,key,value)
                 return dict(kind='product',key='product:'+key,token=token,environment='live',
+                    **({'lease_required':True} if lease_supported else {}),
                     order_id=value['order_id'],item_id=value['item_id'],reference=order['merchantReference'],
                     sku=mapping['prodigi_code'],colour='' if mapping['frame']=='Unframed' else mapping['prodigi_frame_colour'],
                     order_url=f'https://dashboard.prodigi.com/orders/{value["order_id"]}/detail',sha256=prep.digest(snap))
@@ -112,6 +114,8 @@ def authorised(cur,key,token):
 def permit(key,token,sha256):
     with stages.edit(browser.LOCK) as cur:
         raw,value=authorised(cur,key,token)
+        from orders_execution import require as require_execution
+        require_execution(cur,key,'product',token,value)
         receipt=value['product_browser']
         if receipt['started'] or value['status']!=ACTIVE or value.get('submission') or (value.get('signin_wait') or {}).get('state')=='waiting':
             raise ValueError('Product selection permit already used or stopped.')
@@ -234,7 +238,11 @@ def recover_readbacks(user):
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
           AND COALESCE(value->'signin_wait'->>'state','')<>'waiting'
-          AND ((value->>'status'='Selecting product' AND value->'product_browser'->>'claimed_at'<=%s)
+          AND ((value->>'status'='Selecting product' AND (value->'product_browser'->>'claimed_at'<=%s
+                OR (value->'product_browser'->>'lease_required'='true'
+                  AND (value->'product_browser'->>'claimed_at')::timestamptz<now()-interval '90 seconds')))
+            OR (value->>'status'='Needs review' AND value->'product_browser'->>'lease_required'='true'
+                AND (value->'product_browser'->>'claimed_at')::timestamptz<now()-interval '90 seconds')
             OR (value->>'status'='Needs review'
               AND (value->'product_browser'->>'started'='true'
                OR (value->'product_browser'->>'started'='false'
@@ -244,6 +252,7 @@ def recover_readbacks(user):
           AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
           AND NOT value ? 'submission' AND NOT value ? 'browser'
           AND NOT value ? 'write_intent'
+          AND COALESCE(value->'last_failure'->>'code','')<>'execution.product.RetryExhausted'
           AND NOT COALESCE((value->>'hidden')::boolean,false)
           AND (NOT value ? 'product_readback_retry_at' OR value->>'product_readback_retry_at'<=%s)
           ORDER BY updated_at LIMIT 2""",((datetime.now(timezone.utc)-timedelta(minutes=15)).isoformat(),prep.now()))
@@ -257,12 +266,15 @@ def _recover_readback(key):
         value=browser.read(q,key);receipt=value.get('product_browser') or {}
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
         expired_unused=False
-        if value.get('status')==ACTIVE:
+        if value.get('status')==ACTIVE or (value.get('status')=='Needs review' and receipt.get('lease_required') and receipt.get('started') is False):
             if (receipt.get('verified') or type(receipt.get('started')) is not bool
                     or any(k in value for k in ('submission','browser','write_intent'))):return False
             try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds()
             except (KeyError,TypeError,ValueError):return False
-            if age<=900:return False
+            if receipt.get('lease_required'):
+                from orders_execution import read as execution_read,alive
+                if age<=90 or alive(value,execution_read(q,value,'product'),'product'):return False
+            elif age<=900:return False
             from inbox_companion import submission_guard
             try:submission_guard(value)
             except ValueError:return False
@@ -276,6 +288,11 @@ def _recover_readback(key):
             or (not expired_unused and receipt.get('client_stage') not in ('product-select','product-readback')) or value.get('submission') or value.get('browser')
             or not readback_due(value)):return False
         count=value.get('product_readback_recoveries',0) if value.get('product_readback_recovery_policy')==READBACK_POLICY else 0
+        if receipt.get('lease_required') and receipt.get('started') is False and count>=3:
+            value.update(status='Needs review',message='Product selection could not start after three verified retries. Other orders continue.')
+            prep.record_failure(value,'execution.product',value['message'],'RetryExhausted')
+            browser.save(q,key,value)
+            return False
         value.update(product_readback_recoveries=count+1,product_readback_recovery_policy=READBACK_POLICY,
             product_readback_retry_at=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(count,5)))).isoformat())
         if receipt.get('started') is False:

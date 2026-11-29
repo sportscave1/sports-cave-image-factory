@@ -56,6 +56,14 @@ def test_runtime_heartbeat_has_a_bounded_version_and_no_workflow_writes(active):
         q.execute("SELECT value FROM app_settings WHERE key='orders_companion_runtime'");saved=q.fetchone()['value']
     assert saved['version']=='1.7.40' and prep.read(1)==before
 
+
+def test_poll_metrics_are_bounded_and_do_not_expose_workflow_or_customer_data(active):
+    runtime.record_poll(120,'artwork')
+    runtime.record_poll(999,'private customer')
+    result=runtime.metrics()
+    assert result['polls']=={'samples':1,'p50_ms':120,'p95_ms':120}
+    assert 'token' not in json.dumps(result) and 'customer' not in json.dumps(result)
+
 def test_stale_progress_is_waiting_and_retry_timing_is_bounded(active):
     runtime.progress({**active,'stage':'retrying','attempt':2,'retry_in_ms':2000})
     with prep.connect() as c,c.cursor() as q:

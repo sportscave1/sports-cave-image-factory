@@ -6,8 +6,9 @@ from companion_poll_transaction import connection
 import prodigi_preparation as prep
 
 SLOTS=BoundedSemaphore(1)
+METRIC_SLOTS=BoundedSemaphore(1)
 PREFIX='orders_runtime:'
-LABELS={'signin':'Prodigi sign-in needed · orders resume automatically','received':'Companion received this step','download':'Downloading verified JPG','open':'Opening saved order','readback':'Verifying saved supplier state','retrying':'Retrying a temporary connection failure',
+LABELS={'qa':'Checking saved order','signin':'Prodigi sign-in needed · orders resume automatically','received':'Companion received this step','download':'Downloading verified JPG','open':'Opening saved order','readback':'Verifying saved supplier state','retrying':'Retrying a temporary connection failure',
  'page':'Checking order page','row':'Waiting for exact product','editor':'Opening image editor','reset-image':'Replacing authorised artwork',
  'picker':'Opening image picker','transfer':'Transferring numbered JPG','uploaded':'Waiting for image processing',
  'orientation':'Checking orientation and fit','permit':'Verifying Save permission','save':'Saving artwork',
@@ -27,6 +28,20 @@ def record_version(value):
           ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()
           WHERE app_settings.updated_at<now()-interval '20 seconds' OR app_settings.value->>'version'<>excluded.value->>'version'""",
           (json.dumps(dict(version=value,seen_at=prep.now())),))
+
+
+def record_poll(elapsed_ms,kind):
+    if type(elapsed_ms) is not int or not 0<=elapsed_ms<=3600000 or kind not in ('idle','artwork','product','qa','merge','certificate'):return
+    try:
+        with connection(prep.connect,slots=METRIC_SLOTS) as conn,conn.cursor() as cur:
+            cur.execute("SELECT value FROM app_settings WHERE key='orders_poll_metrics' FOR UPDATE NOWAIT");row=cur.fetchone()
+            value=row['value'] if row else {};samples=value.get('samples') or []
+            if samples and (datetime.now(timezone.utc)-datetime.fromisoformat(samples[-1]['at'])).total_seconds()<10:return
+            samples=(samples+[dict(at=prep.now(),elapsed_ms=elapsed_ms,kind=kind)])[-64:]
+            cur.execute("INSERT INTO app_settings(key,value,updated_at) VALUES('orders_poll_metrics',%s::jsonb,now()) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",(json.dumps({'samples':samples}),))
+    except Exception as error:
+        __import__('logging').getLogger(__name__).info('Orders poll timing deferred kind=%s',type(error).__name__)
 
 def progress(data):
     if not isinstance(data,dict) or set(data)!={'key','token','kind','stage','elapsed_ms','sequence','version','attempt','retry_in_ms'}:
@@ -84,6 +99,8 @@ def metrics():
             WHERE key LIKE 'prodigi_prepare:%%' ORDER BY updated_at DESC LIMIT 500""")
         rows=cur.fetchall()
         cur.execute("SELECT value FROM app_settings WHERE key='orders_companion_runtime'");seen=cur.fetchone()
+        cur.execute("SELECT value FROM app_settings WHERE key='orders_poll_metrics'");poll=cur.fetchone()
+        cur.execute("SELECT value FROM app_settings WHERE key LIKE 'orders_reconcile:%%' ORDER BY key LIMIT 20");recovery=cur.fetchall()
     stages={};states={};ages=[]
     for row in rows:
         state=row.get('status') or 'Unknown';states[state]=states.get(state,0)+1
@@ -96,7 +113,11 @@ def metrics():
     result={}
     for stage,values in stages.items():
         values.sort();result[stage]=dict(samples=len(values),p50_ms=values[max(0,math.ceil(len(values)*.5)-1)],p95_ms=values[max(0,math.ceil(len(values)*.95)-1)])
+    timings=sorted(s['elapsed_ms'] for s in ((poll or {}).get('value',{}).get('samples') or []))
+    poll_metrics=dict(samples=len(timings),p50_ms=timings[max(0,math.ceil(len(timings)*.5)-1)] if timings else None,
+                      p95_ms=timings[max(0,math.ceil(len(timings)*.95)-1)] if timings else None)
     return dict(sample_limit=500,sampled_orders=len(rows),states=states,stages=result,oldest_ready_wait_s=round(max(ages,default=0),1),
+        polls=poll_metrics,recovery=[{k:r['value'].get(k) for k in ('kind','state','next_at','failures','last_error','last_elapsed_ms')} for r in recovery],
         companion=(seen or {}).get('value',{}))
 
 async def metrics_endpoint(request):
