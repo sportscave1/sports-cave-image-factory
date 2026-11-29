@@ -201,12 +201,15 @@ def has_existing_artwork(item):
 @stages.stale_result(None)
 def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preferred_order=''):
     import os
+    from prodigi_reset import RETRY_MESSAGES
     with stages.edit(LOCK) as cur:
         cur.execute('''SELECT key,value FROM app_settings WHERE
             (key LIKE 'prodigi_prepare:%%' OR key LIKE 'prodigi_sandbox_test:%%')
             AND (key LIKE 'prodigi_prepare:%%' OR %s)
-            AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false)
-            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,preferred_order))
+            AND (value->>'status'=%s OR (value->>'status'='Needs review'
+                AND value->>'message'=ANY(%s) AND value ? 'reset_authorisation'))
+            AND NOT COALESCE((value->>'hidden')::boolean,false)
+            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             if key.startswith('prodigi_sandbox_test:'):
@@ -219,13 +222,21 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 continue
             if value.get('browser') or value.get('write_intent'):
                 continue  # An uncertain upload is never automatically repeated.
+            if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             try:
                 snap, order, item = checked(value, provider, resolver, sandbox)
                 if not sandbox and value.get('reset_authorisation'):
-                    from prodigi_reset import advance_authorisation
-                    advance_authorisation(cur,value,order,item,provider,resolver)
+                    from prodigi_reset import advance_authorisation,replacement_allowed
+                    if value['status']=='Needs review':
+                        # The original unused owner Reset is still authoritative.
+                        # A failed readback leaves it stopped; no new generation,
+                        # supplier write or Save permit is inferred from a message.
+                        try:advance_authorisation(cur,value,order,item,provider,resolver)
+                        except ValueError:continue
+                        if not replacement_allowed(value,order,item):continue
+                    else:advance_authorisation(cur,value,order,item,provider,resolver)
                 replace=has_existing_artwork(item)
                 if recovery and (sandbox or replace or recovery.get('source_sha256')!=snap['output']['sha256']
                         or business(order,item['id'])!=recovery.get('before')

@@ -216,3 +216,21 @@ quote amounts. Unknown target artwork still requires the existing full Reset.
 Validation: reset/selection/sibling suites 87 passed plus 35 subtests; broader
 browser/upload-recovery/dashboard-QA suites 188 passed. All provider operations
 used synthetic offline fixtures. Studio static verification and topology passed.
+
+Live follow-through exposed one more legitimate sibling transition: selecting a
+previously blank product creates a required empty image slot. Reset refresh v2
+requires that sibling's unique, consumed and verified product-selection receipt,
+the exact original blank item, a fresh source read and current mapped-product
+validation before adopting only selection fields. A subsequently attached image
+still requires its separate Save receipt, original checksum, asset and placement.
+The existing whole-order comparison continues to reject all other changes.
+Stopped reset checks can re-enter claim only for the specific known reset
+messages, with the original unused authorisation, no browser/write/submission
+intent, and a fresh successful comparison. An error message grants no permission.
+No new reset generation is created and the Save permit remains strict.
+Validation: focused suites 110 passed plus 35 subtests; final stopped-reset cases
+10 passed after tightening the submission-intent guard; browser, upload recovery,
+dashboard QA and fast handoff suites 210 passed. The SKU rejection test was
+updated to expect the new explicit selection-verification error; the unsafe SKU
+continued to be rejected. Live Taylor Walker passed all QA and was submitted;
+Max Verstappen and Dick Johnson artwork uploads were independently verified.

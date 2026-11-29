@@ -10,6 +10,13 @@ import uuid
 import prodigi_preparation as prep
 import prodigi_browser as browser
 
+RETRY_MESSAGES=(
+    'The exact reset draft changed; review it before clearing its editor.',
+    'Existing supplier artwork requires an explicit full Reset.',
+    'Changed sibling artwork has not passed its own Save verification.',
+    'Changed sibling product has not passed its own selection verification.',
+)
+
 
 def reset_order(user,allocation_id):
     prep.require_user(user)
@@ -140,10 +147,54 @@ def advance_authorisation(cur,value,order,item,provider,resolver):
     if replacement_allowed(value,order,item):return
     if not authorisation_scope(value,order,item):return
     proof=value['reset_authorisation']
+    selected,products=selected_sibling_baseline(cur,value,order,item['id'],resolver)
     baseline,verified=browser.verified_sibling_baseline(cur,
-        {'allocation_id':value['allocation_id'],'browser':{'before':proof['before']}},
+        {'allocation_id':value['allocation_id'],'browser':{'before':selected}},
         order,item['id'],provider,resolver)
     current=browser.business(order,item['id'])
     if not same_reset_business(baseline,current):return
     value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
-    proof.update(before=current,refreshed_at=prep.now(),refresh_policy='verified-sibling-reset-v1',verified_siblings=verified)
+    proof.update(before=current,refreshed_at=prep.now(),refresh_policy='verified-sibling-reset-v2',
+        verified_siblings=verified,verified_selected_siblings=products)
+
+
+def selected_sibling_baseline(cur,value,order,target,resolver):
+    """Adopt only a separately permitted blank-to-mapped product selection.
+
+    Existing artwork still requires the independent Save/original-byte readback.
+    No source, target or supplier operation is changed here.
+    """
+    before=deepcopy(value['reset_authorisation']['before']);verified=[]
+    fields=('sku','catalogueVariantId','catalogueProductId','attributes','name','productName')
+    for previous in before.get('items',[]):
+        iid=str(previous.get('id'))
+        if iid==str(target):continue
+        matches=[i for i in order.get('items',[]) if str(i.get('id'))==iid]
+        if len(matches)!=1:continue
+        current=matches[0]
+        empty=not browser.has_existing_artwork(current)
+        if (all(previous.get(k)==current.get(k) for k in fields)
+                and (not empty or previous.get('assets')==current.get('assets'))):continue
+        cur.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+            AND value->>'order_id'=%s AND value->>'item_id'=%s
+            AND NOT COALESCE((value->>'hidden')::boolean,false) LIMIT 2""",(str(order['id']),iid))
+        rows=cur.fetchall()
+        if len(rows)!=1:raise ValueError('Changed sibling product has no unique verified selection.')
+        sibling=rows[0]['value'];receipt=sibling.get('product_browser') or {}
+        blank=receipt.get('blank_item') or {}
+        if (receipt.get('started') is not True or receipt.get('verified') is not True
+                or sibling.get('allocation_id')==value['allocation_id'] or blank.get('sku')
+                or str(blank.get('id'))!=iid or browser.has_existing_artwork(blank)):
+            raise ValueError('Changed sibling product has not passed its own selection verification.')
+        original=browser.business({'items':[blank]},'')['items']
+        if not same_reset_business({'items':[previous]},{'items':original}):
+            raise ValueError('Changed sibling product has not passed its own selection verification.')
+        snap=browser.snapshot(sibling,resolver,False)
+        prep.validate_order(order,snap,sibling['order_id'],sibling['item_id'],binding=sibling.get('consolidation_binding'))
+        if receipt.get('sku')!=current.get('sku'):
+            raise ValueError('Changed sibling product differs from its verified selection.')
+        for key in fields+(('assets','sizing') if empty else ()):
+            if key in current:previous[key]=deepcopy(current[key])
+            else:previous.pop(key,None)
+        verified.append(iid)
+    return before,verified
