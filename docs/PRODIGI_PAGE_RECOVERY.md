@@ -52,3 +52,14 @@ sign-in waits, submissions and write intents are excluded. Three replacement
 handoffs are allowed; persistent missing acknowledgements yield the item for
 review so other queue work can continue. This server change works with 1.7.67
 without another browser reload.
+
+The delivery path also ran multiple supplier reconciliation passes before
+returning a claimed plan. Those slow reads can exceed the MV3 fetch response
+window (30 seconds, per Chrome's service-worker lifecycle documentation), leaving
+the server with an unused claim that the browser never received. For Companion
+1.7.67 and newer, poll now claims ready work first and schedules reconciliation
+and idle preparation in one bounded background pass. Idle polls never create a
+late handoff after preparation; the next poll claims the prepared work. The
+existing optimistic stage checks and durable supplier permits still arbitrate
+concurrent activity. Offline transport tests block reconciliation while verifying
+the handoff response has already arrived, and cover single-flight/error release.

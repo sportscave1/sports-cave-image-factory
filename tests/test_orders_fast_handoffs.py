@@ -36,6 +36,67 @@ def test_continuous_ready_handoffs_admit_older_orders_only_after_response(monkey
         assert response.status_code==200 and response.json()['browser']['key']=='existing-ready-handoff'
     assert calls==['queued-admission']*3
 
+
+def test_current_companion_receives_handoff_while_reconciliation_is_blocked(monkeypatch):
+    from threading import Event
+    entered,released,finished=Event(),Event(),Event()
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:{'id':'fixture'})
+    for name in ['orders_automatic.kick','prodigi_submission.kick','prodigi_status_sync.kick']:
+        monkeypatch.setattr(name,lambda:None)
+    monkeypatch.setattr(api,'_record_runtime_version',lambda _:None)
+    async def ready(*_):return {'key':'ready-fixture'}
+    monkeypatch.setattr(api,'ready_handoff',ready)
+    def blocked(*_):
+        entered.set()
+        try:assert released.wait(5)
+        finally:finished.set()
+    monkeypatch.setattr(api,'_recover_waiting_orders',blocked)
+    try:
+        response=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])])).post('/tick',content='{}',
+            headers={'Authorization':'Bearer '+'x'*43,'X-Sports-Cave-Orders-Version':'1.7.67'})
+        assert response.status_code==200 and response.json()['browser']=={'key':'ready-fixture'}
+        assert entered.wait(1) and not finished.is_set()
+        assert api._kick_recovery({'id':'fixture'},{},False) is False
+    finally:
+        released.set();assert finished.wait(2)
+
+
+def test_current_idle_poll_never_issues_a_late_handoff_after_slow_preparation(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:{'id':'fixture'})
+    for name in ['orders_automatic.kick','prodigi_submission.kick','prodigi_status_sync.kick']:
+        monkeypatch.setattr(name,lambda:None)
+    monkeypatch.setattr(api,'_record_runtime_version',lambda _:None)
+    async def ready(*_):
+        calls.append('claim')
+        return {'key':'prepared-fixture'} if 'prepare' in calls else None
+    monkeypatch.setattr(api,'ready_handoff',ready)
+    def kickoff(actor,capabilities,idle):
+        calls.append('recover')
+        if idle:calls.append('prepare')
+    monkeypatch.setattr(api,'_kick_recovery',kickoff)
+    client=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])]))
+    headers={'Authorization':'Bearer '+'x'*43,'X-Sports-Cave-Orders-Version':'1.7.67'}
+    first=client.post('/tick',content='{}',headers=headers)
+    assert first.status_code==200 and first.json()['browser'] is None
+    assert calls==['claim','recover','prepare']
+    second=client.post('/tick',content='{}',headers=headers)
+    assert second.json()['browser']=={'key':'prepared-fixture'}
+    assert calls==['claim','recover','prepare','claim','recover']
+
+
+def test_background_reconciliation_failure_releases_its_single_flight_slot(monkeypatch,caplog):
+    class InlineThread:
+        def __init__(self,target,**_):self.target=target
+        def start(self):self.target()
+    monkeypatch.setattr(api,'Thread',InlineThread)
+    def unavailable(*_):raise TimeoutError('private-provider-url')
+    monkeypatch.setattr(api,'_recover_waiting_orders',unavailable)
+    for _ in range(2):assert api._kick_recovery({'id':'fixture'},{},False) is True
+    assert 'kind=TimeoutError' in caplog.text and 'private-provider-url' not in caplog.text
+
 def test_unavailable_permit_logs_phase_and_error_type_without_private_values(monkeypatch,caplog):
     monkeypatch.setattr(api,'desktop',lambda _,**kw:None)
     def unavailable(*args):raise TimeoutError('private-provider-url-and-customer-data')

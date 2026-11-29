@@ -1,11 +1,12 @@
 """Paired Orders companion polling. The Prodigi key stays on the server."""
 import re
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Thread
 
 # Short Orders auth must not queue behind other workers' external operations.
 _orders_auth_slots=BoundedSemaphore(1)
 _orders_action_auth_slots=BoundedSemaphore(1)
 _preparation_slots=BoundedSemaphore(1)
+_recovery_slots=BoundedSemaphore(1)
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 import prodigi_preparation as queue
@@ -26,6 +27,55 @@ def _prepare_waiting_orders():
         import logging
         logging.getLogger(__name__).warning('Orders background preparation retry kind=%s',type(error).__name__)
     finally:_preparation_slots.release()
+
+
+def _recover_waiting_orders(actor,headers):
+    """Existing guarded reconciliation; never issue a browser handoff here."""
+    if headers.get('x-sports-cave-orders-upload-recovery')=='1':
+        from prodigi_upload_recovery import recover
+        recover(actor)
+    if headers.get('x-sports-cave-orders-empty-editor')=='1':
+        from prodigi_browser import recover_selected_empty_editors
+        if headers.get('x-sports-cave-orders-upload-ready')=='1':
+            recover_selected_empty_editors(actor,page_supported=True,processing_supported=True)
+        elif headers.get('x-sports-cave-orders-fresh-page')=='1':
+            recover_selected_empty_editors(actor,page_supported=True)
+        else:recover_selected_empty_editors(actor)
+        from prodigi_product_browser import recover_readbacks
+        recover_readbacks(actor)
+    if headers.get('x-sports-cave-orders-item-qa')=='1':
+        from prodigi_dashboard_qa import recover_waiting_item_qa
+        if headers.get('x-sports-cave-orders-fresh-page')=='1':
+            recover_waiting_item_qa(actor,page_supported=True)
+        else:recover_waiting_item_qa(actor)
+    if headers.get('x-sports-cave-orders-merge')=='1':
+        from prodigi_consolidation import record_capability,commit_ready
+        record_capability();commit_ready()
+
+
+def _kick_recovery(actor,headers,idle):
+    # A slow provider read must not keep an MV3 fetch waiting for its headers.
+    # One daemon pass per process; durable stage guards still arbitrate changes
+    # across processes and against a concurrent browser permit/Reset.
+    if not _recovery_slots.acquire(blocking=False):return False
+    def run():
+        try:
+            _recover_waiting_orders(actor,headers)
+            if not idle:_prepare_waiting_orders()
+            elif _preparation_slots.acquire(blocking=False):
+                try:queue.tick()
+                finally:_preparation_slots.release()
+        except Exception as error:
+            __import__('logging').getLogger(__name__).warning('Orders background reconciliation retry kind=%s',type(error).__name__)
+        finally:_recovery_slots.release()
+    try:Thread(target=run,daemon=True,name='orders-reconciliation').start()
+    except Exception:
+        _recovery_slots.release();raise
+    return True
+
+
+def _fast_poll(version):
+    return bool(re.fullmatch(r'1\.\d{1,3}\.\d{1,3}',version)) and tuple(map(int,version.split('.'))) >= (1,7,67)
 
 
 def desktop(token,*,slots=None):
@@ -100,33 +150,16 @@ async def tick(request):
             return JSONResponse({'enabled': False, 'job': None}, headers=HEADERS)
         stage='authentication'
         actor=await run_in_threadpool(desktop, auth[7:])
-        if request.headers.get('x-sports-cave-orders-upload-recovery')=='1':
-            stage='upload_wait_recovery'
-            from prodigi_upload_recovery import recover
-            await run_in_threadpool(recover,actor)
-        if request.headers.get('x-sports-cave-orders-empty-editor')=='1':
-            stage='empty_product_editor_recovery'
-            from prodigi_browser import recover_selected_empty_editors
-            if request.headers.get('x-sports-cave-orders-upload-ready')=='1':
-                await run_in_threadpool(recover_selected_empty_editors,actor,page_supported=True,processing_supported=True)
-            elif request.headers.get('x-sports-cave-orders-fresh-page')=='1':
-                await run_in_threadpool(recover_selected_empty_editors,actor,page_supported=True)
-            else:await run_in_threadpool(recover_selected_empty_editors,actor)
-            stage='product_selection_readback_recovery'
-            from prodigi_product_browser import recover_readbacks
-            await run_in_threadpool(recover_readbacks,actor)
-        if request.headers.get('x-sports-cave-orders-item-qa')=='1':
-            stage='item_qa_recovery'
-            from prodigi_dashboard_qa import recover_waiting_item_qa
-            if request.headers.get('x-sports-cave-orders-fresh-page')=='1':
-                await run_in_threadpool(recover_waiting_item_qa,actor,page_supported=True)
-            else:await run_in_threadpool(recover_waiting_item_qa,actor)
+        runtime_version=request.headers.get('x-sports-cave-orders-version','')
+        fast_poll=_fast_poll(runtime_version)
+        capabilities={key:request.headers.get(key,'') for key in (
+            'x-sports-cave-orders-upload-recovery','x-sports-cave-orders-empty-editor',
+            'x-sports-cave-orders-upload-ready','x-sports-cave-orders-fresh-page',
+            'x-sports-cave-orders-item-qa','x-sports-cave-orders-merge')}
+        if not fast_poll:
+            stage='reconciliation'
+            await run_in_threadpool(_recover_waiting_orders,actor,capabilities)
         merge_supported=request.headers.get('x-sports-cave-orders-merge')=='1'
-        if merge_supported:
-            stage='merge_readback'
-            from prodigi_consolidation import record_capability,commit_ready
-            await run_in_threadpool(record_capability)
-            await run_in_threadpool(commit_ready)
         from orders_automatic import kick as admit_orders
         admit_orders()
         value = None
@@ -136,16 +169,16 @@ async def tick(request):
         sync_supplier_status()
         stage='ready_handoff'
         browser = await ready_handoff(request,merge_supported)
-        if browser is None:
+        if browser is None and not fast_poll:
             stage='preparation'
             value = await run_in_threadpool(queue.tick)
             stage='prepared_handoff'
             browser = await ready_handoff(request,merge_supported)
         from starlette.background import BackgroundTasks
-        runtime_version=request.headers.get('x-sports-cave-orders-version','')
         background=BackgroundTasks()
         if runtime_version:background.add_task(_record_runtime_version,runtime_version)
-        if browser is not None:background.add_task(_prepare_waiting_orders)
+        if fast_poll:background.add_task(_kick_recovery,actor,capabilities,browser is None)
+        elif browser is not None:background.add_task(_prepare_waiting_orders)
         return JSONResponse({'enabled': queue.enabled(), 'job':
             {'allocation_id': value['allocation_id'], 'status': value['status']} if value else None,
             'browser': browser}, headers=HEADERS,background=background)
