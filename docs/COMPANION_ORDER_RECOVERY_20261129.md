@@ -125,3 +125,15 @@ It preserves the original PSD, ICC and unbacked exports; reference and outside-
 number proofs still run on all production assets. Changed sources receive no
 backing authority. Native installation, new preparation and supplier QA remain
 required before fulfilment can be reported.
+
+SC3592's Dick Johnson Bathurst allocation 1038 (83/100) exposed a historical
+source-replacement transition. The revised PSD package was imported, but its
+previous Cloud Ready checkpoint had no edition_total and retained an unrestricted
+human TEST approval. Technical completion rejected the stale layout, leaving the
+order's request failure active. Completed, audited same-file revision replacements
+now archive that exact legacy approval schema and install only the new package's
+fresh technical certificate. Both manifests and the authoritative product must
+agree on the edition limit. The old human approval is not transferred. Restricted
+allocations, variant-specific or multiple layouts, production flags, changed file
+ownership, invalid hashes, unmatched reset requests and incomplete new evidence
+remain blocked. A specific retained-layout diagnosis replaces the unknown cause.

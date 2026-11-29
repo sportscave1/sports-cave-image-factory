@@ -104,10 +104,11 @@ def current_identity(value,digest,source,colour_evidence):
 
 
 def supersede_replaced_test_layout(cur,q,record,layouts,value):
-    """Only a completed, audited replacement may move an automatic TEST layout.
+    """Only a completed, audited replacement may move an unrestricted TEST layout.
 
     Called inside the fenced technical commit, after fresh cloud/source checks.
-    Restricted, visual and production approvals are never carried forward.
+    Historical human TEST approvals are archived, never carried forward. The
+    replacement receives only its freshly verified technical certificate.
     """
     pending=q.get('replacement') or {};previous=pending.get('previous') or {}
     m=record['manifest'];digest=record['hash']
@@ -119,16 +120,27 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
         and pending.get('id')==m.get('reset_request_id')
         and pending.get('preparation_hash')==digest and pending.get('source')==m['source']
         and previous.get('status')=='Cloud Ready' and (previous.get('source')==m['source'] or updated)
-        and previous.get('file_id')==q['file_id'] and previous.get('edition_total')==m['edition_total']
+        and previous.get('file_id')==q['file_id']
+        and previous.get('edition_total') in (None,m['edition_total'])
         and previous.get('preparation_hash')==layouts[0]['preparation_hash'])
     if not allowed:raise ValueError('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
     old=layouts[0];approval=old['approval']
     cur.execute('SELECT * FROM auto_edition_preparations WHERE hash=%s',(old['preparation_hash'],))
     retained=cur.fetchone()
+    # Early Cloud Ready imports did not persist q.edition_total and used this
+    # exact, unrestricted human TEST schema. A completed same-file revision
+    # replacement may retire it; no human/production authority is inherited.
+    legacy=(updated and previous.get('source')!=m['source']
+        and set(approval)=={'actor_id','preparation_hash','test_only','pixel_exact','visual_approved'}
+        and approval.get('test_only') is True and approval.get('pixel_exact') is True
+        and approval.get('visual_approved') is True and bool(approval.get('actor_id')))
+    automatic=(set(approval)==set(value) and retained is not None
+        and current(approval,retained['manifest'])
+        and approval.get('evidence_hash')==ae.fingerprint(dict(proofs=retained['proofs'],receipts=retained['receipts'])))
     if (not retained or retained['manifest']['source']!=previous.get('source')
-            or retained['manifest']['edition_total']!=m['edition_total'] or set(approval)!=set(value)
-            or not current(approval,retained['manifest'])
-            or approval.get('evidence_hash')!=ae.fingerprint(dict(proofs=retained['proofs'],receipts=retained['receipts']))
+            or ae.fingerprint(retained['manifest'])!=old['preparation_hash']
+            or retained['manifest']['edition_total']!=m['edition_total']
+            or not (automatic or legacy)
             or ae.status(retained['manifest'],approval)!='TEST READY'):
         raise ValueError('Retained layout is restricted or its technical evidence changed; explicit review is required.')
     cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s AND actor_id=%s

@@ -381,8 +381,13 @@ def test_pinned_uploaded_checkpoint_resumes_without_native_claim_or_duplicate_up
 
 
 @pytest.mark.parametrize('fault',['source','font','colour','proof','receipt'])
-def test_retained_checkpoint_resume_rejects_incomplete_or_unapproved_evidence(flow,fault):
+def test_retained_checkpoint_resume_rejects_incomplete_or_unapproved_evidence(flow,fault,monkeypatch):
     d,sql,original,assets,root=flow;record,reset=retained_pinned_import(flow,fault)
+    if fault=='colour':
+        # This case means unapproved colour, independently of the installed
+        # owner-approved default RGB policy used by other fixtures.
+        def unapproved(source):raise ValueError('Colour policy awaiting approval.')
+        monkeypatch.setattr(technical,'resolve_colour',unapproved)
     before=deepcopy(rows(sql,'auto_edition_onboarding'))
     with pytest.raises(ValueError):reset.retry_failed(PID,'admin')
     assert rows(sql,'auto_edition_onboarding')==before
@@ -444,12 +449,18 @@ def test_replacement_handoff_preserves_restricted_or_unrelated_layouts(flow,faul
     assert not any(a['event']=='technical_layout_superseded' for a in rows(sql,'auto_edition_onboarding_audit'))
 
 
-def test_updated_source_handoff_issues_new_test_certificate(flow):
+@pytest.mark.parametrize('legacy',[False,True])
+def test_updated_source_handoff_issues_new_test_certificate(flow,legacy):
     from tests.test_auto_editions_reset import snapshot
     d,sql,original,assets,root=flow
     assert technical.Technical(d.connect).run_one(assets,local_root=root)=='Cloud Ready'
     sql.execute('UPDATE auto_edition_onboarding SET edition_total=%s,lease_until=NULL',(original['manifest']['edition_total'],))
     old_layout=deepcopy(rows(sql,'auto_edition_layouts')[0])
+    if legacy:
+        old_layout['approval']=dict(actor_id='historical-owner',test_only=True,pixel_exact=True,
+            visual_approved=True,preparation_hash=old_layout['preparation_hash'])
+        sql.execute('UPDATE auto_edition_layouts SET approval=%s::jsonb',(json.dumps(old_layout['approval']),))
+        sql.execute('UPDATE auto_edition_onboarding SET edition_total=NULL')
     q=rows(sql,'auto_edition_onboarding')[0]
     previous=snapshot(q)
     source={**q['source'],'revision':'b2','content_hash':'b'*64}
@@ -470,3 +481,34 @@ def test_updated_source_handoff_issues_new_test_certificate(flow):
     result=rows(sql,'auto_edition_layouts')[0]
     assert result['preparation_hash']==digest and result['approval']==value
     assert not value.get('visual_approved') and not value.get('print_ready')
+
+
+@pytest.mark.parametrize('fault',['allocation_ids','print_ready','method','wrong_total','no_revision_change'])
+def test_legacy_layout_migration_rejects_scope_or_unrelated_generation(flow,fault):
+    from tests.test_auto_editions_reset import snapshot
+    d,sql,original,assets,root=flow
+    assert technical.Technical(d.connect).run_one(assets,local_root=root)=='Cloud Ready'
+    old=deepcopy(rows(sql,'auto_edition_layouts')[0])
+    old['approval']=dict(actor_id='historical-owner',test_only=True,pixel_exact=True,
+        visual_approved=True,preparation_hash=old['preparation_hash'])
+    if fault in ('allocation_ids','print_ready','method'):old['approval'][fault]=[42] if fault=='allocation_ids' else True
+    sql.execute('UPDATE auto_edition_layouts SET approval=%s::jsonb',(json.dumps(old['approval']),))
+    q=rows(sql,'auto_edition_onboarding')[0];previous=snapshot(q)
+    source={**q['source'],'revision':'b2','content_hash':'b'*64}
+    record=deepcopy(original);record['manifest'].update(source=source,reset_request_id='new-source')
+    record['hash']=ae.fingerprint(record['manifest'])
+    pending=dict(id='new-source',stage='Complete',actor='auto-editions-v15',source=source,
+        updated_source=source,previous=previous,preparation_hash=record['hash'])
+    if fault=='wrong_total':previous['edition_total']=999
+    if fault=='no_revision_change':pending.pop('updated_source')
+    q.update(source=source,preparation_hash=record['hash'],replacement=pending)
+    before=deepcopy(rows(sql,'auto_edition_layouts'))
+    with pytest.raises(ValueError):
+        technical.supersede_replaced_test_layout(sql,q,record,[old],technical.certificate(original))
+    assert rows(sql,'auto_edition_layouts')==before
+
+
+def test_retained_layout_failure_has_specific_operator_diagnosis():
+    from worker_diagnostics import explain
+    result=explain('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
+    assert result['code']=='RETAINED_LAYOUT_CONFLICT' and result['component']=='Render'
