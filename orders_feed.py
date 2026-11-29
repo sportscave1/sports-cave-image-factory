@@ -53,7 +53,8 @@ def build(actor,query,*,light=False):
     if len(raw)>MAX_ROWS:raise ValueError('This result is too large for live updates. Narrow the order search.')
     display=orders_page._display_rows(raw,normalised=True,resources=({}, {}) if light else (psd_directory.page_directory(),download_links(raw)))
     permitted=allowed(actor)
-    statuses=grid.batch_status([r.get('edition_order_id') for r in raw]) if permitted else {}
+    ids=[r.get('edition_order_id') for r in raw if not light or str(r.get('prodigi','')).lower()!='complete']
+    statuses=(grid.batch_status(ids,summary=True) if light else grid.batch_status(ids)) if permitted else {}
     rows=grid.payload_rows(raw,display,statuses,allowed=permitted)
     identities=[r['id'] for r in rows]
     if len(set(identities))!=len(identities):raise ValueError('Order identities need review before live updates.')
@@ -139,7 +140,7 @@ def page_window(actor,query,page=0,filter='all',opened='',known=None,*,initial=N
         # Global counts need current states, not all the large per-item supplier
         # snapshots. Refresh a small projection while leaving file enrichment to
         # the requested page and its open review only.
-        fresh=grid.batch_status([r.get('edition_order_id') for r in catalog['raw']],summary=True)
+        fresh=grid.batch_status([r.get('edition_order_id') for r in catalog['raw'] if str(r.get('prodigi','')).lower()!='complete'],summary=True)
         raw_by_id={grid.row_identity(r):r for r in catalog['raw']}
         for row in catalog['rows']:
             raw_row=raw_by_id[row['id']];saved=fresh.get(str(raw_row.get('edition_order_id')))
@@ -238,4 +239,6 @@ async def feed(request):
             logging.getLogger(__name__).info('ORDERS_FEED rows=%d changed=%d removed=%d delayed=%s duration_ms=%.1f',
                 len(saved['rows']),len(result['rows']),len(result['removed']),delayed,elapsed)
         return JSONResponse(dict(**result,delayed=delayed),headers={**HEADERS,'Server-Timing':f'orders_feed;dur={elapsed:.1f}'})
-    except Exception as error:return failure(error)
+    except Exception as error:
+        __import__('logging').getLogger(__name__).warning('ORDERS_FEED deferred kind=%s duration_ms=%s',type(error).__name__,round((time.perf_counter()-started)*1000))
+        return failure(error)

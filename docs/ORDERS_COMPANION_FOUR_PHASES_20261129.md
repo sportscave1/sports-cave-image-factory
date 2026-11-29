@@ -64,3 +64,28 @@ Performance targets are acceptance goals, not guarantees for third-party upload
 or network time. Browser activation requires the installed 1.7.68 release; legacy
 clients retain their existing guarded flow until reloaded. Release and live
 acceptance evidence is recorded in the task's external Studio runtime directory.
+
+
+## Follow-up 1.7.69: Inbox isolation and truthful Orders status
+
+Production readback showed all current preparations Submitted or Complete, no
+active Inbox block, and the desktop still running 1.7.67. The new Orders table's
+feed request was observed aborting at its 12-second browser deadline. No supplier
+order was reset or resubmitted during this diagnosis.
+
+Read-only mailbox intake now runs without reserving the Orders native writer.
+Only the separate action claim takes that writer, and its server path cannot
+open IMAP. A mailbox failure writes Inbox diagnostics only. Intake and action
+planning use separate gates; existing verified customer-request holds and final
+submission guards remain mandatory. HTTP requests have a 25-second bound.
+
+The paged catalog uses a minimal status projection for unfinished history;
+completed history no longer causes full preparation/repair status reads on every
+feed refresh. Rich details remain bounded to the current page and open review.
+The page deadline is 25 seconds, with safe exception-class/timing diagnostics.
+Real HTTP presenter tests now cover multiple pages and global completion counts.
+
+Submitted units no longer inflate the waiting count. A legacy artwork allocation
+for an exact certificate purchase line is excluded from artwork admission and
+header journals once its dedicated certificate unit exists. Submitted supplier
+holds are labelled explicitly; payment or production is never inferred.

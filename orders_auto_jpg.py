@@ -21,6 +21,9 @@ def admit(connect,limit=3):
           LEFT JOIN LATERAL (SELECT id,status FROM auto_edition_jobs
             WHERE payload->'identity'->>'allocation_id'=e.id::text ORDER BY updated_at DESC LIMIT 1) j ON true
           WHERE e.status='assigned' AND e.allocation_valid=true AND e.identity_enforced=true
+            AND NOT EXISTS (SELECT 1 FROM app_settings f WHERE f.key LIKE 'certificate_frame_unit:%%'
+              AND regexp_replace(f.value->>'shopify_order_id','^.*/','')=regexp_replace(to_jsonb(e)->>'shopify_order_id','^.*/','')
+              AND regexp_replace(f.value->>'shopify_line_item_id','^.*/','')=regexp_replace(to_jsonb(e)->>'shopify_line_item_id','^.*/',''))
             AND e.invalidated_at IS NULL AND to_jsonb(e)->>'cancelled_at' IS NULL
             AND COALESCE(to_jsonb(e)->>'duplicate_allocation_warning','') IN ('','false')
             AND COALESCE(NULLIF(to_jsonb(e)->>'assigned_at','')::timestamptz,

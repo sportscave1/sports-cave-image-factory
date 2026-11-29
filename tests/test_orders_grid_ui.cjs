@@ -13,7 +13,7 @@ test('customer review holds stay actionable but are not labelled as failed order
 
 test('existing supplier production and queue labels remain independent of customer review',()=>{
  assert.equal(core.fulfilmentLabel({review:{status:'Complete',supplier_status:'in_production'}}),'In production');
- assert.equal(core.fulfilmentLabel({review:{status:'Submitted',supplier_status:'on_hold'}}),'On hold');
+ assert.equal(core.fulfilmentLabel({review:{status:'Submitted',supplier_status:'on_hold'}}),'Submitted · on hold');
  assert.equal(core.fulfilmentLabel({review:{status:'Ready for manual payment',submission_enabled:true}}),'Submitting');
 });
 test('pending automatic preparation steps are queued while active work and errors remain explicit',()=>{

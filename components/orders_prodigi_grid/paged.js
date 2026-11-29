@@ -16,7 +16,7 @@ async function refreshOrdersPage(){
   const context=args.feed;
   if(!context||feedRefreshing||document.hidden||!inView||Date.now()<feedRetryAt)return;
   const wanted=ordersRequestedWindow||{page,filter,serial:ordersPageSerial};
-  feedRefreshing=true;const abort=new AbortController();feedAbort=abort;const deadline=setTimeout(()=>abort.abort(),12000);
+  feedRefreshing=true;const abort=new AbortController();feedAbort=abort;const deadline=setTimeout(()=>abort.abort(),25000);
   try{
     const known=Object.fromEntries((args.rows||[]).filter(r=>r.revision&&!r.detached).slice(0,200).map(r=>[r.id,r.revision]));
     const response=await fetch('/api/orders/feed',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},

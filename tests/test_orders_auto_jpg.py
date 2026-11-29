@@ -68,3 +68,34 @@ def test_fresh_ready_jpg_bypasses_waiting_cooldown_and_queues_only_once(database
     monkeypatch.setattr(prep,'request',lambda user,aid:calls.append(aid))
     assert auto.admit(jobs.connect)==1 and calls==[1]
     assert auto.admit(jobs.connect)==0 and calls==[1]
+
+def test_submitted_orders_are_not_waiting_and_obsolete_journal_cannot_override_submission(database,monkeypatch):
+    import prodigi_preparation as prep
+    from orders_companion_header import snapshot
+    jobs,sql=database;tables(sql)
+    sql.execute('CREATE TABLE product_upload_desktop(singleton bool,seen_at timestamptz)')
+    for key,value in [('prodigi_prepare:1',dict(allocation_id=1,status='Submitted',snapshot={'order_reference':'#TEST1'})),
+                      ('orders_auto_jpg:1',dict(allocation_id=1,status='Repair'))]:
+        sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',(key,json.dumps(value)))
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    value=snapshot(jobs.connect)
+    assert not value.get('unavailable') and value['waiting']==0
+    assert value['jobs'][0]['label']=='Submitted' and value['jobs'][0]['state']=='complete' and not value['jobs'][0]['can_restart']
+
+
+def test_legacy_certificate_artwork_journal_is_not_admitted_or_displayed_as_waiting(database,monkeypatch):
+    import prodigi_preparation as prep
+    from orders_companion_header import snapshot
+    jobs,sql=database;tables(sql)
+    sql.execute('ALTER TABLE edition_orders ADD COLUMN shopify_order_id text,ADD COLUMN shopify_line_item_id text')
+    sql.execute("UPDATE edition_orders SET shopify_order_id='gid://shopify/Order/123',shopify_line_item_id='456'")
+    sql.execute('CREATE TABLE product_upload_desktop(singleton bool,seen_at timestamptz)')
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    frame=dict(id=4503599627370497,source_kind='framed_certificate',shopify_order_id='gid://shopify/Order/123',shopify_line_item_id='gid://shopify/LineItem/456')
+    for key,value in [('certificate_frame_unit:'+str(frame['id']),frame),('orders_auto_jpg:1',dict(allocation_id=1,status='Waiting'))]:
+        sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',(key,json.dumps(value)))
+    monkeypatch.setattr(runtime,'stores',lambda:(None,None))
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    assert auto.admit(jobs.connect)==0
+    view=snapshot(jobs.connect)
+    assert not view.get('unavailable') and view['waiting']==0 and view['jobs']==[]

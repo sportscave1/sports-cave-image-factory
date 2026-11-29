@@ -7,7 +7,7 @@
     if(q.status==='Customer hold')return 'Customer hold';
     const supplier={in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed',cancelled:'Cancelled',failed:'Failed',on_hold:'On hold'};
     const label=q.status==='Complete'||s.tone==='complete'?'✓ Complete':q.status==='Submitted'?'Submitted':(q.has_error??q.can_restart)?'× Needs attention':['Waiting','Queued','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Waiting for order','Checking QA','Awaiting certificate browser'].includes(q.status)?'Queued':q.status==='Ready for manual payment'?(q.submission_enabled?'Submitting':'Ready · submit paused'):q.status||'Queued';
-    return supplier[q.supplier_status]||label;
+    return q.status==='Submitted'&&q.supplier_status==='on_hold'?'Submitted · on hold':supplier[q.supplier_status]||label;
   }
   function filtered(rows,filter){return filter==='all'?rows:rows.filter(r=>category(r)===filter);}
   function pageRows(rows,page){return rows.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE);}

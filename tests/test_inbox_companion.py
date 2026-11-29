@@ -388,6 +388,9 @@ def test_receipt_endpoints_require_pairing_email_access_and_server_owned_instruc
     assert calls==[]
     assert client.post(base+'tick',headers={**headers,'X-Inbox-Scan-Only':'1'},json={}).status_code==200
     assert calls==[{'scan_only':True}]
+    assert client.post(base+'tick',headers={**headers,'X-Inbox-Actions-Only':'1'},json={}).status_code==200
+    assert calls[-1]=={'scan_only':False,'actions_only':True}
+    assert client.post(base+'tick',headers={**headers,'X-Inbox-Actions-Only':'1','X-Inbox-Scan-Only':'1'},json={}).status_code==409
     monkeypatch.setattr(os_accounts,'can_access_page',lambda *a:False)
     assert client.post(base+'tick',headers=headers,json={}).status_code!=200
 
@@ -427,3 +430,16 @@ def test_reply_intent_uses_real_durable_outbox_deduplication(store,monkeypatch):
     delivery.prepare('hello@example.test',draft['operation_id'],second,actor='owner')
     with store() as c,c.cursor() as q:
         q.execute('SELECT count(*) AS count FROM support_email_outbox');assert q.fetchone()['count']==1
+
+def test_actions_only_recovery_never_opens_or_waits_for_a_mailbox(monkeypatch):
+    import os_accounts,support_email_provider
+    monkeypatch.setattr(inbox.prep,'require_user',lambda _:None)
+    monkeypatch.setattr(os_accounts,'can_access_page',lambda *a:True)
+    monkeypatch.setattr(inbox,'available',lambda:True)
+    monkeypatch.setattr(inbox,'read',lambda _:dict(enabled=True,actor='owner'))
+    monkeypatch.setattr(support_email_provider,'ImapProvider',lambda *a,**kw:pytest.fail('An action claim cannot read mail'))
+    monkeypatch.setattr(inbox,'scan',lambda *a:pytest.fail('An action claim cannot scan mail'))
+    monkeypatch.setattr(inbox,'pending',lambda:['durable-request'])
+    monkeypatch.setattr(inbox,'plan',lambda job:{'order_id':'99'})
+    assert inbox.tick({'id':'owner'},actions_only=True)['browser']=={'order_id':'99'}
+    with pytest.raises(ValueError):inbox.tick({'id':'owner'},scan_only=True,actions_only=True)

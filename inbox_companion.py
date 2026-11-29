@@ -13,6 +13,7 @@ SETTING='inbox_companion_settings'
 PREFIX='inbox_companion_request:'
 FLAG='inbox_companion_order:'
 _gate=threading.Lock()
+_scan_gate=threading.Lock()
 
 def available():return os.getenv('SPORTS_CAVE_INBOX_COMPANION_ENABLED','').lower()=='true'
 
@@ -269,23 +270,27 @@ def confirm(job):
     job.update(state='done',message=label,completed_at=prep.now())
     with prep.connect() as c,c.cursor() as q:save(q,job['key'],job);flag(q,job,label,blocking=job['kind']!='address')
 
-def tick(actor,*,scan_only=False):
+def tick(actor,*,scan_only=False,actions_only=False):
     import os_accounts
     prep.require_user(actor)
     if not os_accounts.can_access_page(actor,'Email'):raise PermissionError('Email access required.')
     if not available():return {'enabled':False}
     config=read(SETTING)
     if not config.get('enabled'):return {'enabled':False}
+    if scan_only and actions_only:raise ValueError('Choose one Inbox operation.')
+    if not actions_only and _scan_gate.acquire(blocking=False):
+        try:
+            from support_email_provider import ImapProvider,load_configuration,MailboxError
+            from support_email_runtime import Deferred
+            from support_email_store import load_orders
+            imap=ImapProvider(load_configuration(),background=True)
+            try:scan(config,imap,load_orders)
+            except (MailboxError,Deferred):pass
+        finally:_scan_gate.release()
+    if scan_only:return {'enabled':True}
     if not _gate.acquire(blocking=False):return {'enabled':True,'busy':True}
     try:
-        from support_email_provider import ImapProvider,load_configuration,MailboxError
-        from support_email_runtime import Deferred
         from prodigi_client import ProdigiError
-        from support_email_store import load_orders
-        imap=ImapProvider(load_configuration(),background=True)
-        try:scan(config,imap,load_orders)
-        except (MailboxError,Deferred):pass # Durable requests can progress during a mailbox reconnect.
-        if scan_only:return {'enabled':True}
         for job in pending():
             try:browser=plan(job)
             except ProdigiError:continue # A supplier outage must not starve another ready customer request.
