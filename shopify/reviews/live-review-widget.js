@@ -1,6 +1,48 @@
 (() => {
   if (customElements.get('sc-customer-reviews')) return;
 
+  // Keep totals current even while the photo/gallery feed is below the fold.
+  // One small request per page; hidden tabs and disconnected widgets stop work.
+  const summarySync = {
+    widgets: new Set(),
+    async refresh() {
+      clearTimeout(this.timer);
+      if (document.hidden || !this.widgets.size || this.pending) return;
+      this.pending = true;
+      try {
+        const response = await fetch('https://sports-cave-image-factory.onrender.com/reviews/public?summary=1', {
+          credentials: 'omit', signal: AbortSignal.timeout(12000)
+        });
+        if (!response.ok) throw new Error('Reviews unavailable');
+        const data = await response.json();
+        for (const widget of this.widgets) widget.nativeSummary(data.summary);
+      } catch {
+        // Preserve readable last-known totals; retry on the next visible tick.
+      } finally {
+        this.pending = false;
+        if (this.widgets.size && !document.hidden) this.timer = setTimeout(() => this.refresh(), 60000);
+      }
+    },
+    visibility() {
+      clearTimeout(summarySync.timer);
+      if (!document.hidden) summarySync.refresh();
+    },
+    add(widget) {
+      this.widgets.add(widget);
+      if (this.widgets.size === 1) {
+        document.addEventListener('visibilitychange', this.visibility);
+        this.refresh();
+      }
+    },
+    remove(widget) {
+      this.widgets.delete(widget);
+      if (!this.widgets.size) {
+        clearTimeout(this.timer);
+        document.removeEventListener('visibilitychange', this.visibility);
+      }
+    }
+  };
+
   const rivalsReviewId = '4c91276a-636b-4eae-944a-d9912d65900e';
   const sixForTheKingReviewId = '013c8326-eeb9-41c0-8a3a-07ee648bcf2a';
   const cantStopTryingReviewId = '3cea26d2-792c-42c7-a283-48e1d8cf5c54';
@@ -89,6 +131,7 @@
         this.querySelector('[data-review-media]').replaceChildren();
         this.opener?.focus({ preventScroll: true });
       }, options);
+      summarySync.add(this);
       if (this.dataset.layout === 'carousel' && this.dataset.shop === 'sportscave-nb.myshopify.com') {
         if (this.formDialog) {
           this.startFeaturedReviews();
@@ -108,6 +151,7 @@
     }
 
     disconnectedCallback() {
+      summarySync.remove(this);
       this.controller?.abort();
       this.controller = null;
       this.observer?.disconnect();

@@ -1,54 +1,62 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+const {chromium}=require(process.env.REVIEW_PLAYWRIGHT_MODULE);
 const source=()=>fs.readFileSync(process.env.REVIEW_COUNT_WIDGET_SOURCE||'shopify/reviews/live-review-widget.js','utf8');
-const release='shopify/reviews/releases/20261127-instant-mirror';
-const header='<button class="scx-review-inline"><span class="scx-stars">★★★★★</span><span class="scx-review-text"><strong>4.8</strong><span>•</span><span>211 reviews</span></span></button>';
+const release='shopify/reviews/releases/20261129-auto-sync';
 function fixture(){
  const original=fs.readFileSync('tests/test_existing_reviews_widget.cjs','utf8');
  const html=original.split("await page.evaluate(()=>{document.body.insertAdjacentHTML('beforeend',`")[1].split('`)});')[0];
  const summary=fs.readFileSync(release+'/snippets/sc-review-os-header.liquid','utf8').match(/<p class="sc-reviews__summary"[\s\S]*?<\/p>/)[0];
- return header+'<div style="height:6000px"></div>'+html.replace(/<p[^>]*data-review-summary[\s\S]*?<\/p>/,summary);
+ return '<button class="scx-review-inline"><span class="scx-stars">★★★★★</span><span class="scx-review-text"><strong>4.8</strong><span>•</span><span>212 reviews</span></span></button><div style="height:6000px"></div>'+html.replace(/<p[^>]*data-review-summary[\s\S]*?<\/p>/,summary);
 }
-test('original header style and instant totals are restored without placeholders or poller',()=>{
- const before=require('node:child_process').execFileSync('git',['show','0355b418:shopify/reviews/production-cleanup/snippets/sc-product-titlebar.liquid'],{encoding:'utf8'}).replaceAll('\r\n','\n').replace('scx_review_count = 209','scx_review_count = 211');
+test('initial totals remain readable and title styling is unchanged',()=>{
+ const before=require('node:child_process').execFileSync('git',['show','0355b418:shopify/reviews/production-cleanup/snippets/sc-product-titlebar.liquid'],{encoding:'utf8'}).replaceAll('\r\n','\n').replace('scx_review_count = 209','scx_review_count = 212');
  assert.equal(fs.readFileSync(release+'/snippets/sc-product-titlebar.liquid','utf8').replaceAll('\r\n','\n'),before);
- assert.doesNotMatch(source(),/summary=1|OS_REVIEW_SUMMARY_SYNC_V1|osSummarySync/);
- assert.doesNotMatch(fs.readFileSync(release+'/snippets/sc-review-os-header.liquid','utf8'),/—|aria-busy/);
 });
-for(const offline of [false,true])test(`instant header mirrors bottom with ${offline?'unavailable':'slow'} provider, no eager requests or polling`,async()=>{
- const {chromium}=require(process.env.REVIEW_PLAYWRIGHT_MODULE);
- const browser=await chromium.launch({channel:process.env.REVIEW_BROWSER_CHANNEL||'msedge',headless:true});
+for(const offline of [false,true])test(`summary refreshes before scrolling; ${offline?'failure preserves snapshot and retries':'new review appears automatically'}`,async()=>{
+ const browser=await chromium.launch({channel:'msedge',headless:true});
  try{
-  const page=await browser.newPage({viewport:{width:390,height:844}});let calls=0,releaseResponse;
+  const page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
   await page.clock.install();
+  let calls=0,feeds=0,count=213,fail=offline;
   await page.route('**/*',async route=>{
-   if(!route.request().url().includes('/reviews/widget'))return route.abort();
-   calls++;await new Promise(resolve=>releaseResponse=resolve);
-   if(offline)return route.fulfill({status:503,headers:{'Access-Control-Allow-Origin':'*'}});
-   return route.fulfill({json:{summary:{count:212,average:4.75},reviews:[],featured:[],histogram:[],next_offset:null},headers:{'Access-Control-Allow-Origin':'*'}});
+   const u=new URL(route.request().url());
+   if(u.pathname==='/reviews/public'&&u.searchParams.get('summary')==='1'){
+    calls++;
+    if(fail)return route.fulfill({status:503,headers:{'Access-Control-Allow-Origin':'*'}});
+    return route.fulfill({json:{summary:{count,average:4.82},reviews:[]},headers:{'Access-Control-Allow-Origin':'*'}});
+   }
+   if(u.pathname==='/reviews/widget'){
+    feeds++;return route.fulfill({json:{summary:{count,average:4.82},reviews:[],featured:[],histogram:[],next_offset:null},headers:{'Access-Control-Allow-Origin':'*'}});
+   }
+   return route.abort();
   });
   await page.setContent(fixture());
-  const top=page.locator('.scx-review-text');
-  assert.match(await top.innerText(),/211 reviews/,'initial HTML already has its total');
   await page.addScriptTag({content:source()});
+  await page.waitForFunction(()=>document.querySelector('.scx-review-text').textContent.includes('213 reviews')||document.querySelector('.scx-review-text').textContent.includes('212 reviews'));
   await page.clock.runFor(100);
-  assert.equal(calls,0,'header never requests OS data');
-  await page.evaluate(()=>document.querySelector('sc-customer-reviews').scrollIntoView());
-  await page.waitForFunction(()=>document.querySelector('sc-customer-reviews').hasAttribute('aria-busy'));
-  await page.clock.runFor(100);
-  assert.equal(calls,1,'bottom widget owns one request');
-  assert.match(await top.innerText(),/211 reviews/,'slow request cannot blank header');
-  releaseResponse();
-  await page.waitForFunction(()=>!document.querySelector('sc-customer-reviews').hasAttribute('aria-busy'));
-  assert.match(await top.innerText(),offline?/211 reviews/:/212 reviews/);
-  if(!offline)assert.equal(await page.locator('.scx-review-text strong').textContent(),'4.8');
-  await page.clock.fastForward(300001);
-  assert.equal(calls,1,'no summary polls or independent requests');
-  // Any normal bottom-summary update is mirrored without fetching anything.
-  await page.evaluate(()=>document.querySelector('sc-customer-reviews').summary('4.60','213'));
-  assert.match(await top.innerText(),/213 reviews/);assert.equal(await page.locator('.scx-review-text strong').textContent(),'4.6');
-  assert.equal(await page.locator('.scx-stars').getAttribute('style'),null,'original stars are untouched');
-  assert.equal(calls,1);
+  await page.waitForTimeout(50);
+  assert.equal(calls,1);assert.equal(feeds,0,'gallery remains lazy');
+  assert.match(await page.locator('.scx-review-text').innerText(),offline?/212 reviews/:/213 reviews/);
+  fail=false;count=214;
+  await page.clock.runFor(61000);
+  await page.waitForFunction(()=>document.querySelector('.scx-review-text').textContent.includes('214 reviews'));
+  assert.equal(calls,2);assert.equal(feeds,0);
+  assert.match(await page.locator('[data-review-summary]').innerText(),/214 reviews/);
+  assert.equal(await page.locator('.scx-stars').getAttribute('style'),null);
+  // Hidden tabs pause updates; returning immediately catches up.
+  await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));});
+  count=215;await page.clock.runFor(120000);assert.equal(calls,2);
+  await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'));});
+  await page.waitForFunction(()=>document.querySelector('.scx-review-text').textContent.includes('215 reviews'));
+  assert.equal(calls,3);
+  // A second widget shares the page updater, and removing all stops it.
+  await page.evaluate(()=>{const first=document.querySelector('sc-customer-reviews');first.after(first.cloneNode(true));});
+  await page.clock.runFor(100);assert.equal(calls,3);
+  await page.evaluate(()=>document.querySelectorAll('sc-customer-reviews').forEach(x=>x.remove()));
+  await page.clock.runFor(120000);assert.equal(calls,3);
+  assert.deepEqual(errors,[]);
  }finally{await browser.close()}
 });
