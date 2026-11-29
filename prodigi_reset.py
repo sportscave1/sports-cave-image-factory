@@ -75,6 +75,10 @@ def reset_order(user,allocation_id):
             # A pending JPG has no full mapping yet; the last verified source
             # still pins the existing item. Fresh mapping is rechecked on upload.
             snap=fresh if not preparing else current['snapshot']
+            if order.get('status') in __import__('prodigi_submission').FINALISED:
+                from prodigi_status_sync import observe_external
+                observed=observe_external(q,current,order)
+                if observed:return observed
             item=prep.validate_order(order,snap,oid,iid,allow_unselected=True)
             if order.get('charges') or order.get('shipments') or any(h.get('status') in ('in_production','partially_shipped','shipped','completed') for h in order.get('statusHistory') or []):
                 raise ValueError('A charged or production order cannot be reset.')

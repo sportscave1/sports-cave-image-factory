@@ -6,6 +6,8 @@ leases coordinate web/desktop processes; no countdown or supplier writes.
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 import threading
+import json
+from copy import deepcopy
 import prodigi_preparation as prep
 import prodigi_submission as submission
 
@@ -36,8 +38,85 @@ def save(value):
         prep.save(q,value)
 
 
+def external_item(value,order):
+    """Prove the existing unit, without asserting artwork bytes or automatic QA."""
+    snap=value['snapshot']
+    if prep.digest(snap)!=value.get('fingerprint'):raise ValueError('Saved supplier source changed.')
+    item=prep.validate_order_identity(order,snap,value['order_id'],value['item_id'])
+    assets=item.get('assets') or []
+    if len(assets)!=1 or not isinstance(assets[0].get('url'),str) or not assets[0]['url'].startswith('https://'):
+        raise ValueError('Production artwork is missing; manual review required.')
+    return item
+
+
+def observe_external(q,value,order):
+    """Archive a stale failure and track confirmed production. No supplier writes/PDF."""
+    if (value.get('submission') or value.get('status') not in ('Needs review','Needs QA','Queued','Preparing JPG')
+            or order.get('status') not in submission.FINALISED):return None
+    item=external_item(value,order)
+    fence='prodigi_submit_order:'+value['order_id']
+    q.execute('SELECT value FROM app_settings WHERE key=%s',(fence,))
+    existing=q.fetchone()
+    if existing and not existing['value'].get('observed_external'):return None
+    stamp=prep.now()
+    receipt=dict(observed_external=True,confirmed=True,finalised=True,supplier_status=order['status'],
+        checked_at=stamp,confirmed_at=stamp,merchant_reference=str(order['merchantReference']),
+        assets_hash=prep.digest(item['assets']),lease_until=stamp)
+    q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO NOTHING RETURNING key',
+        (fence,json.dumps(dict(observed_external=True,allocation_id=value['allocation_id'],observed_at=stamp))))
+    if not q.fetchone():
+        q.execute('SELECT value FROM app_settings WHERE key=%s',(fence,))
+        if not (q.fetchone() or {}).get('value',{}).get('observed_external'):
+            raise ValueError('Supplier submission advanced; external observation deferred.')
+    q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())',
+        ('prodigi_external_history:'+str(value['allocation_id'])+':'+str(__import__('uuid').uuid4()),json.dumps(value)))
+    value.update(status='Submitted',submission=receipt,checks={},
+        message='Already '+LABELS[order['status']].lower()+' in Prodigi. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.')
+    value.pop('last_failure',None)
+    value['supplier_sync']=dict(checked_at=stamp,status=order['status'],next_at=after(86400 if order['status'] in TERMINAL else 300))
+    prep.save(q,value)
+    q.execute('UPDATE app_settings SET value=value || %s::jsonb,updated_at=now() WHERE key=%s',
+        (json.dumps(dict(active=False,resolved_at=stamp)),prep.FAILURE_PREFIX+str(value['allocation_id'])))
+    return value
+
+
+def reconcile_external():
+    """One bounded GET-only stale-failure check; a reset/worker advance wins races."""
+    with prep.connect() as c,c.cursor() as q:
+        budget(q)
+        q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+          AND value->>'status' IN ('Needs review','Needs QA') AND NOT value ? 'submission'
+          AND NOT value ? 'merge_pending' AND NOT COALESCE((value->>'hidden')::boolean,false)
+          AND COALESCE(value->>'order_id','')<>'' AND COALESCE(value->>'item_id','')<>''
+          AND COALESCE((value->'supplier_sync'->>'next_at')::timestamptz,'epoch')<now()
+          ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""")
+        row=q.fetchone()
+        if not row:return
+        value=row['value'];value.setdefault('supplier_sync',{})['next_at']=after(600)
+        prep.save(q,value)
+    expected=deepcopy(value)
+    try:order=prep.Client().order(value['order_id'])
+    except Exception:return  # Lease/backoff preserves the original failure.
+    with prep.connect() as c,c.cursor() as q:
+        budget(q)
+        q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE NOWAIT',(row['key'],))
+        current=q.fetchone()
+        if not current or current['value']!=expected:return
+        observe_external(q,value,order)
+
+
 def refresh(value, order, persist, *, poll_interval=60):
     """Observe only the pinned supplier identity; never repeat submission/PDF."""
+    if (value.get('submission') or {}).get('observed_external'):
+        item=external_item(value,order)
+        receipt=value['submission'];state=order.get('status')
+        if (state not in submission.FINALISED or str(order.get('merchantReference'))!=receipt['merchant_reference']
+                or prep.digest(item['assets'])!=receipt['assets_hash']):
+            raise ValueError('Externally fulfilled supplier identity/artwork changed.')
+        receipt.update(supplier_status=state,checked_at=prep.now())
+        value['supplier_sync']=dict(checked_at=prep.now(),status=state,next_at=after(86400 if state in TERMINAL else max(300,poll_interval)))
+        value['message']='Already '+LABELS[state].lower()+' in Prodigi. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.'
+        persist(value);return
     before=(value.get('dashboard_qa') or {}).get('before') or {}
     if (str(order.get('id')) != str(value.get('order_id')) or
             str(order.get('merchantReference')) != str(before.get('merchantReference'))):
@@ -112,6 +191,11 @@ def tick(limit=20):
                     value['submission']['lease_until']=prep.now()
                     save(value)
     submission.kick()
+    # A failed draft can be fulfilled outside the Companion. Discover that
+    # without granting Save, submit, certificate or payment authority.
+    try:reconcile_external()
+    except Exception:
+        __import__('logging').getLogger(__name__).info('External supplier status reconciliation deferred')
 
 
 def kick():

@@ -256,6 +256,12 @@ def validate_order(order, snapshot, order_id, item_id, *, allow_unselected=False
         raise ProdigiError('Artwork requires an unpaid editable draft or pause window with no production history. '
             f"Supplier status: {str(order.get('status'))[:24]}; update: {'update' in actions}; resume: {'resume' in actions}; "
             f"charges: {bool(order.get('charges'))}; shipments: {bool(order.get('shipments'))}; issues: {bool(order.get('issues'))}.")
+    return validate_order_identity(order,snapshot,order_id,item_id,allow_unselected=allow_unselected)
+
+
+def validate_order_identity(order,snapshot,order_id,item_id,*,allow_unselected=False):
+    """Read-only identity/product checks; this never grants edit permission."""
+    if str(order.get('id'))!=str(order_id):raise ProdigiError('Prodigi returned a different order ID.')
     refs = {str(snapshot['identity']['order_id']), str(snapshot['identity']['order_id']).rsplit('/', 1)[-1],
             str(snapshot['order_reference']), str(snapshot['order_reference']).lstrip('#')}
     if str(order.get('merchantReference')) not in refs:

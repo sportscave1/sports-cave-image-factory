@@ -101,6 +101,10 @@ def complete_certificate(value):
 def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_post=False,authorisation=None):
     """Only a caller holding the freshly committed intent may POST once."""
     receipt=value.get('submission') or {}
+    if receipt.get('observed_external'):
+        from prodigi_status_sync import refresh
+        refresh(value,provider.order(value['order_id']),persist)
+        return value  # Observation never acquires submit, QA or certificate authority.
     if may_post and not receipt.get('adopted_paused'):
         try:
             current=checked(value,provider,resolver,authorisation or {})
