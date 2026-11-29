@@ -1,9 +1,10 @@
 function prodigiOrderPageReady(state,pathname,headings) {
   // Supplier resources can keep DOMContentLoaded pending after the order renders.
   // Readiness alone grants no action: every supplier permit still runs separately.
+  // textContent joins Prodigi's copy button directly to the order number.
   const match=pathname.match(/^\/orders\/([A-Za-z0-9-]+)\/detail$/);
   return ['interactive','complete'].includes(state)&&Boolean(match)&&headings.length===1&&
-    new RegExp('^'+match[1]+'(?:\\s|$)').test(headings[0].replace(/\s+/g,' ').trim());
+    headings[0].replace(/\s+/g,' ').replace(/\s*Copy to clipboard$/,'').trim()===match[1];
 }
 function prodigiExactRow(row,sku,colour) {
   const clean=e=>(e?.innerText||e?.textContent||'').replace(/\s+/g,' ').trim();

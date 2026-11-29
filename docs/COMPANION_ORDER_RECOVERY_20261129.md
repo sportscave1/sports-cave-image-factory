@@ -91,3 +91,12 @@ partial, malformed or changed currency quotes still fail; all other business
 fields remain pinned. The actual omission is retained in the receipt. Fresh
 whole-order QA and its strict submission hash still use the actual supplier
 response, without importing earlier price amounts or granting another Save.
+
+Certificate SC3594 exposed a signed-in page readiness mismatch: the visible
+heading separates the copy button with a newline, while its textContent is the
+order number directly followed by `Copy to clipboard`. Companion 1.7.65 removes
+only that exact trailing button label and requires the remaining heading to equal
+the pinned order ID. Both heading forms and bare IDs pass; another numeric ID,
+unexpected labels, login pages, duplicate headings and loading documents fail.
+This repairs the shared readiness predicate without changing upload bytes,
+supplier action permits, certificate identity, shipping, payment or QA checks.

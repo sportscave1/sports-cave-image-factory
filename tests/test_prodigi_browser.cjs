@@ -541,6 +541,10 @@ test('fresh-context fallback blocks changed ownership and cannot create a tab lo
 for(const [state,path,headings,ready] of [
  ['interactive','/orders/99/detail',['99\\nCopy to clipboard'.replace('\\n','\n')],true],
  ['complete','/orders/99/detail',['99 Copy to clipboard'],true],
+ ['complete','/orders/99/detail',['99Copy to clipboard'],true],
+ ['complete','/orders/99/detail',['99'],true],
+ ['complete','/orders/99/detail',['999Copy to clipboard'],false],
+ ['complete','/orders/99/detail',['99 unexpected label'],false],
  ['loading','/orders/99/detail',['99 Copy to clipboard'],false],
  ['interactive','/orders/99/detail',[],false],
  ['interactive','/orders/99/detail',['Loading'],false],
