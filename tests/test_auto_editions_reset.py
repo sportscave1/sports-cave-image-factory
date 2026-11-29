@@ -141,7 +141,8 @@ def test_same_file_id_fresh_reset_atomic_switch_and_all_history_preserved(design
     assert ae.fingerprint(new)!=ae.fingerprint(old)
     assert selected(sql)['preparation_hash']==ae.fingerprint(new)
     assert selected(sql)['replacement']['stage']=='Complete'
-    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Review'
+    # Assert the retained checkpoint, before the public Repair label overlay.
+    assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Review'
     assert protected(sql)==before # unchanged mapping ID does not get rewritten
     assert reset.request(PID,rid,'admin')=='Complete' # lost response cannot enqueue again
     assert d.queue.completed_receipt(PID,str(job['lease_token']),'host')['preparation_hash']==ae.fingerprint(new)
@@ -172,7 +173,7 @@ def test_failed_discovery_retains_original_working_design(design,failure):
     else:discover(design,fresh,entries)
     assert selected(sql)['replacement']['stage']=='Failed'
     assert snapshot(selected(sql))==active and protected(sql)==before
-    value=status.batch(d.connect,[PID],writable=True)['rows'][0]
+    value=status.batch(d.connect,[PID],writable=True,evidence=True)['rows'][0]
     assert value['status']=='Failed' and value['reset_allowed'] is True
     assert d.queue.claim('host') is None
 
@@ -200,7 +201,7 @@ def test_latest_revision_same_id_and_failure_does_not_switch_active_state(design
     job=d.queue.claim('host')
     d.queue.checkpoint(PID,str(job['lease_token']),'host','Needs PSD Repair','Original fonts need repair.')
     assert selected(sql)['replacement']['stage']=='Failed'
-    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Needs Repair'
+    assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Needs Repair'
     assert snapshot(selected(sql))==active and protected(sql)==before
 
 
@@ -422,7 +423,7 @@ def test_not_connected_product_uses_same_safe_discovery_and_queue(store,tmp_path
     job=d.queue.claim('host')
     complete((d,sql,reset,None),job['lease_token'],tmp_path)
     assert rows(sql,'product_psd_mappings')[0]['dropbox_file_id']=='id:original'
-    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Review'
+    assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Review'
 
 
 def test_authorised_manual_add_can_supersede_a_pending_reset_without_hanging_queue(design):
@@ -530,7 +531,7 @@ def test_existing_import_upload_and_checkpoint_path_is_reused(design,tmp_path,mo
         assert response.status_code==200,response.body
         assert len(uploads)==3 and selected(sql)['replacement']['stage']=='Complete'
         assert selected(sql)['preparation_hash']==ae.fingerprint(manifest)
-        assert status.batch(d.connect,[PID])['rows'][0]['status']=='Review'
+        assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Review'
 
 
 def test_334_product_reset_status_performance_against_verified_baseline(store):

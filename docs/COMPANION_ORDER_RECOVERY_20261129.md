@@ -186,3 +186,11 @@ a 90-second lease every 30 seconds during provider/file reads. Expired owners
 cannot renew or commit. Legacy claims without a checkpoint for five minutes can
 be reclaimed with a new token; a late old completion remains fenced. Retry limits,
 fresh source/asset validation and the final transactional checks remain in force.
+Live verification: SC3594's upload and dashboard QA both passed and Orders shows
+its certificate Complete with supplier On hold under Submitted. SC3592's stale
+technical lease was reclaimed on attempt 2, renewed, then Succeeded at 00:45:08Z;
+its revised 83/100 JPG became Ready and the old request failure became inactive.
+Orders subsequently showed that exact item Queued. The broader reset suite's
+legacy lifecycle assertions now request checkpoint evidence explicitly, leaving
+the public consolidated Repair presentation covered separately. All 105 combined
+reset/repair/fast-handoff tests passed after this test-only correction.
