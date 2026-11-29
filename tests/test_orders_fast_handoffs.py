@@ -215,4 +215,3 @@ def test_server_admission_advances_existing_queue_without_browser_poll_or_new_ro
     monkeypatch.setattr('order_allocator.load_hybrid_orders_snapshot',lambda **kw:{'rows':[]})
     assert automatic.admit()==0
     assert calls==([{'queued_only':True}] if authorised else [])
-
