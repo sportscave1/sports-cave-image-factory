@@ -267,3 +267,7 @@ receipt until both independent checks pass. Active uncertain Saves remain blocke
 from Reset. The focused owner handoff/active-Save cases passed 2 tests and the
 queue UI suite passed 9 tests. Individual-upload monitoring stops after requeue
 and the single-worker handoff check, as requested by the owner.
+Empty recovery also reuses the existing independently verified sibling-artwork
+baseline, so another completed item does not strand the queued recovery. It
+continues to reject changed quantities and recipients. Eight focused sibling and
+recovery tests plus 13 subtests passed.

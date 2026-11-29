@@ -103,3 +103,26 @@ def test_owner_reset_queues_existing_empty_save_recovery_without_discarding_rece
     assert queued['status']=='Awaiting browser upload' and queued['upload_recovery']['asset_id']=='asset-id'
     assert queued['reset_generation']=='owner-generation' and not queued.get('browser')
     assert not provider.writes
+
+
+@pytest.mark.parametrize('change',['verified_artwork','quantity','recipient'])
+def test_empty_recovery_uses_verified_sibling_artwork_without_adopting_other_changes(replacement,monkeypatch,change):
+    store,provider,_,_=replacement;value=prep.read(1)
+    sibling=dict(id='89',sku='sibling-fixture',quantity=1,assets=[{'url':'https://fixture/old'}])
+    value['browser']['before']['items'].append(deepcopy(sibling))
+    value['reset_authorisation']['before']=deepcopy(value['browser']['before']);write(store,value)
+    sibling['assets']=[{'url':'https://fixture/verified-new'}];provider.data['items'].append(sibling)
+    def verified_only(cur,v,order,target,p,resolver):
+        before=deepcopy(v['browser']['before'])
+        before['items'][-1]['assets']=deepcopy(order['items'][-1]['assets'])
+        return before,['89']
+    monkeypatch.setattr(browser,'verified_sibling_baseline',verified_only)
+    if change=='quantity':sibling['quantity']=2
+    if change=='recipient':provider.data['recipient']={'name':'Changed fixture'}
+    if change=='verified_artwork':
+        observe_twice(store)
+        assert browser.recover_saved_uploads({'id':'owner'})==1
+    else:
+        assert browser.recover_saved_uploads({'id':'owner'})==0
+        assert not prep.read(1).get('upload_recovery')
+    assert not provider.writes

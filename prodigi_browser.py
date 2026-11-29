@@ -555,8 +555,9 @@ def recover_missing_save(key):
         # readback. A completely omitted optional quote pair cannot strand a
         # proved empty draft. The observations below still hash the full actual
         # response, requiring two identical reads before retiring the old token.
-        comparable_business=business(order,item['id'],after_save=True,before=receipt['before'])
-        original_business=business(receipt['before'],item['id'],after_save=True)
+        before,_=verified_sibling_baseline(q,value,order,item['id'],provider,resolver)
+        comparable_business=business(order,item['id'],after_save=True,before=before)
+        original_business=business(before,item['id'],after_save=True)
         from prodigi_reset import consumed_reset_empty_recovery
         reset_empty=consumed_reset_empty_recovery(value,receipt,order,item)
         if (has_existing_artwork(item) or (not reset_empty and has_existing_artwork({'assets':receipt.get('empty_slots',[])}))
