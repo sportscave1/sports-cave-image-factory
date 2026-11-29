@@ -150,3 +150,9 @@ remain blocked. A specific retained-layout diagnosis replaces the unknown cause.
 An explicit Repair request rechecks a completed replacement's failed technical
 checkpoint once per preparation hash before escalating. It reuses uploaded assets
 and never regenerates the PSD or loops over a still-protected approval.
+Monitoring this repair also exposed a stopped validation owner retaining a
+45-minute Processing lease across a deployment. Technical validation now renews
+a 90-second lease every 30 seconds during provider/file reads. Expired owners
+cannot renew or commit. Legacy claims without a checkpoint for five minutes can
+be reclaimed with a new token; a late old completion remains fenced. Retry limits,
+fresh source/asset validation and the final transactional checks remain in force.
