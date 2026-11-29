@@ -220,3 +220,22 @@ for(const options of [{step:'password',account:'other@example.invalid'},{mfa:tru
 test('password step for the exact existing account is supported without another email submit',async()=>{
  const p=page({step:'password'});assert.equal((await p.fill()).submitted,true);assert.deepEqual(p.actions,['password']);
 });
+
+
+test('manual sign-in in a minimized owned window wakes before readiness and resumes without supplier actions',async()=>{
+ const w=worker(order);w.tabs.get(9).windowId=7;let restored=false;
+ w.chrome.windows={get:async()=>({state:'minimized'}),update:async(id,options)=>{restored=true;w.actions.push(['window',id,options]);}};
+ w.chrome.tabs.sendMessage=async(id,message)=>{assert(restored);assert.equal(message.type,'prodigi:ready');return {ready:true};};
+ await vm.runInContext('prodigiSigninRecover()',w.context);
+ assert.deepEqual(w.calls.map(c=>c.data.action),['pending','resume']);
+ const window=w.actions.find(a=>a[0]==='window');assert.equal(window[1],7);assert.equal(window[2].focused,false);
+ assert(!w.actions.some(a=>a[0]==='create'));assert.equal(w.state.waits.length,0);
+});
+
+test('sign-in wake refuses changed tab ownership without resuming or creating a replacement',async()=>{
+ const w=worker(order);let reads=0;const get=w.chrome.tabs.get;
+ w.chrome.tabs.get=async id=>{if(++reads===2)w.saved.ordersWorkerTabs[order]=11;return get(id);};
+ await vm.runInContext('prodigiSigninRecover()',w.context);
+ assert.deepEqual(w.calls.map(c=>c.data.action),['pending']);
+ assert(!w.actions.some(a=>['create','update','message'].includes(a[0])));
+});

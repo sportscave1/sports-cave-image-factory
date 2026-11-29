@@ -94,9 +94,24 @@ response, without importing earlier price amounts or granting another Save.
 
 Certificate SC3594 exposed a signed-in page readiness mismatch: the visible
 heading separates the copy button with a newline, while its textContent is the
-order number directly followed by `Copy to clipboard`. Companion 1.7.65 removes
+order number directly followed by `Copy to clipboard`. Companion 1.7.66 removes
 only that exact trailing button label and requires the remaining heading to equal
 the pinned order ID. Both heading forms and bare IDs pass; another numeric ID,
 unexpected labels, login pages, duplicate headings and loading documents fail.
 This repairs the shared readiness predicate without changing upload bytes,
 supplier action permits, certificate identity, shipping, payment or QA checks.
+NBA Legends' fresh queue attempt exposed a separate retained-packet failure:
+legacy upload selected an older generation, then current compaction correctly
+refused it. Compact legacy selection now requires the same current-generation
+and checksum evidence as resumable selection. Incompatible archives remain
+untouched; a fresh native preparation is selected before any upload. Existing
+partial resumable descriptors still prohibit regeneration and downgrade.
+
+After restoring sign-in, background order receivers in minimized windows could
+still stall before reaching the handoff-level wake. Version 1.7.65 applies the
+same owned-window/tab wake before sign-in readiness probes. It does not navigate
+user tabs, repeat credentials or grant any supplier permit. Missing-Save recovery
+uses the same optional quote-pair projection as artwork readback, while requiring
+two identical full-response hashes at least 30 seconds apart and fresh source,
+empty slots, original JPG checksum and customer-hold checks before retiring the
+old token. Changed currency, product, address or artwork still prevents recovery.

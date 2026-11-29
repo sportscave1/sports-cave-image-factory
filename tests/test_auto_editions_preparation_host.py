@@ -365,3 +365,20 @@ def test_checkpoint_only_reconnect_never_downgrades_or_replays_body(tmp_path):
         local.reconnect(row,checkpoint_only=True)
         assert row['upload_protocol']==1 and post.call_args.args[0].endswith('/reconnect')
         with pytest.raises(ValueError,match='legacy replay refused'):local.reconnect(row)
+
+
+@pytest.mark.parametrize('protocol,compact,requires_generation',[(0,1,True),(1,1,True),(0,0,False)])
+def test_start_checks_generation_before_choosing_a_packet_for_compaction(tmp_path,protocol,compact,requires_generation):
+    from companion_package_identity import generation
+    from unittest.mock import Mock
+    inspect_thread=Mock()
+    ctx={'automatic':True}
+    with patch.object(local,'JOBS',{}),patch.object(Path,'home',return_value=tmp_path),\
+         patch.object(local,'find_reusable_package',return_value=None) as choose,\
+         patch.object(local,'package_finished',return_value=None),\
+         patch.object(local.threading,'Thread',return_value=inspect_thread) as thread:
+        result=local.start({},initial_context=ctx,upload_protocol=protocol,package_transport=compact)
+        assert choose.call_args.kwargs['generation']==(generation() if requires_generation else None)
+        assert thread.call_args.kwargs['target'] is local.inspect
+        assert thread.call_args.kwargs['args']==(result['job_id'],)
+        inspect_thread.start.assert_called_once()
