@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const PAGE_SIZE=50;
-  function category(row){if(row.review?.customer_hold)return 'attention';if(row.review?.artwork?.active)return 'progress';if(row.review?.artwork?.repairable)return 'attention';if(row.review?.status==='Submitted')return 'ready';if(row.review?.status==='Complete')return 'complete';if(String(row.cells?.prodigi||'').toLowerCase()==='complete')return 'complete';if(row.state?.tone==='success')return 'ready';if(row.review&&!row.review.can_restart)return 'progress';return 'attention';}
+  function category(row){if(row.review?.customer_hold)return 'attention';if(row.review?.artwork?.active)return 'progress';if(row.review?.artwork?.repairable)return 'attention';if(row.review?.status==='Submitted')return 'ready';if(row.review?.status==='Complete'||row.state?.tone==='complete')return 'complete';if(String(row.cells?.prodigi||'').toLowerCase()==='complete')return 'complete';if(row.state?.tone==='success')return 'ready';if(row.review&&!row.review.can_restart)return 'progress';return 'attention';}
   function fulfilmentLabel(row){
     const q=row.review||{},s=row.state||{};
     if(q.status==='Customer hold')return 'Customer hold';
