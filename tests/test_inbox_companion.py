@@ -13,6 +13,22 @@ from test_prodigi_preparation import store
 
 OLD=dict(name='Fixture Customer',email='fixture@example.test',phoneNumber='+61000000000',
          address=dict(line1='1 Old Street',line2='Unit 1',townOrCity='Sydney',stateOrCounty='NSW',postalOrZipCode='2000',countryCode='AU'))
+
+@pytest.mark.parametrize('body',['My billing address is incorrect','My billing address is incorrect\u00a0','The billing address was wrong.'])
+def test_explicit_billing_only_correction_does_not_hold_shipping(body):
+    result=policy.classify('',body)
+    assert result['kind']=='ignore' and result['reason']=='billing_only'
+
+@pytest.mark.parametrize('subject,body',[
+    ('','My billing address is incorrect. Please change my shipping address too.'),
+    ('','My billing address is incorrect. Cancel the order.'),
+    ('Change shipping address','My billing address is incorrect'),
+    ('Order cancellation','My billing address is incorrect'),
+    ('Wrong artwork','My billing address is incorrect'),
+    ('','My address is incorrect'),
+])
+def test_billing_guard_never_suppresses_delivery_or_ambiguous_requests(subject,body):
+    assert policy.classify(subject,body)['kind']!='ignore'
 ADDRESS='Please update my shipping address:\nAddress: 2 New Street\nCity: Mount Lawley\nState: WA\nPostcode: 6050\nCountry: Australia'
 
 @pytest.fixture(autouse=True)
@@ -372,6 +388,9 @@ def test_receipt_endpoints_require_pairing_email_access_and_server_owned_instruc
     assert calls==[]
     assert client.post(base+'tick',headers={**headers,'X-Inbox-Scan-Only':'1'},json={}).status_code==200
     assert calls==[{'scan_only':True}]
+    assert client.post(base+'tick',headers={**headers,'X-Inbox-Actions-Only':'1'},json={}).status_code==200
+    assert calls[-1]=={'scan_only':False,'actions_only':True}
+    assert client.post(base+'tick',headers={**headers,'X-Inbox-Actions-Only':'1','X-Inbox-Scan-Only':'1'},json={}).status_code==409
     monkeypatch.setattr(os_accounts,'can_access_page',lambda *a:False)
     assert client.post(base+'tick',headers=headers,json={}).status_code!=200
 
@@ -411,3 +430,16 @@ def test_reply_intent_uses_real_durable_outbox_deduplication(store,monkeypatch):
     delivery.prepare('hello@example.test',draft['operation_id'],second,actor='owner')
     with store() as c,c.cursor() as q:
         q.execute('SELECT count(*) AS count FROM support_email_outbox');assert q.fetchone()['count']==1
+
+def test_actions_only_recovery_never_opens_or_waits_for_a_mailbox(monkeypatch):
+    import os_accounts,support_email_provider
+    monkeypatch.setattr(inbox.prep,'require_user',lambda _:None)
+    monkeypatch.setattr(os_accounts,'can_access_page',lambda *a:True)
+    monkeypatch.setattr(inbox,'available',lambda:True)
+    monkeypatch.setattr(inbox,'read',lambda _:dict(enabled=True,actor='owner'))
+    monkeypatch.setattr(support_email_provider,'ImapProvider',lambda *a,**kw:pytest.fail('An action claim cannot read mail'))
+    monkeypatch.setattr(inbox,'scan',lambda *a:pytest.fail('An action claim cannot scan mail'))
+    monkeypatch.setattr(inbox,'pending',lambda:['durable-request'])
+    monkeypatch.setattr(inbox,'plan',lambda job:{'order_id':'99'})
+    assert inbox.tick({'id':'owner'},actions_only=True)['browser']=={'order_id':'99'}
+    with pytest.raises(ValueError):inbox.tick({'id':'owner'},scan_only=True,actions_only=True)

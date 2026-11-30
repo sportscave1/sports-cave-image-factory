@@ -40,9 +40,47 @@ test('an absent tile without a busy upload reports missing library evidence',asy
 test('mismatched image dimensions remain fatal before any selection',async()=>{
  const h=setup();h.image.textContent='4200x5941px';await assert.rejects(h.run(),/dimensions differ/);assert.equal(h.clicks,0);
 });
+
+test('a library caption waits for its dimension metadata before selection',async()=>{
+ const h=setup();h.image.textContent='Preparing preview';
+ const picker={querySelectorAll:s=>s==='button'?[]:[h.image]};let tick=0;
+ await h.ctx.module.exports.prodigiUploadedEditor(h.plan,()=>({textContent:'Uploaded image: 4200x5940px'}),
+  ()=>tick>=3?null:picker,async check=>{for(tick=0;tick<5;tick++){
+   if(tick===2)h.image.textContent='4200\u00d75940px';const result=check();
+   if(tick<2)assert.equal(h.clicks,0);if(result)return result;
+  }throw Error('Not loaded');},()=>{},e=>e?.textContent||'',()=>true);
+ assert.equal(h.clicks,1);
+});
+
+test('a selection that closes into an empty editor reopens only the same library',async()=>{
+ const h=setup();let clock=0,library=true,attached=false,selections=0,reopens=0;
+ const image={...h.image,click(){selections++;library=false;if(selections===2)attached=true;}};
+ const add={disabled:false,getAttribute:()=>null,textContent:'Add image',click(){reopens++;library=true;}};
+ const editor={get textContent(){return attached?'Uploaded image: 4200x5940px':'';},querySelectorAll:s=>s==='button'?[add]:[]};
+ const picker={querySelectorAll:s=>s==='button'?[]:[image]};
+ h.ctx.Date.now=()=>clock;
+ const result=await h.ctx.module.exports.prodigiUploadedEditor(h.plan,()=>editor,()=>library?picker:null,
+  async check=>{for(clock=0;clock<60000;clock+=1000){const result=check();if(result)return result;}throw Error('Not loaded');},
+  ()=>{},e=>e?.textContent||'',()=>true);
+ assert.equal(result,editor);assert.equal(reopens,1);assert.equal(selections,2);
+});
 test('changed order identity is checked before each selection retry',async()=>{
  const h=setup({ignoreClicks:Infinity});let calls=0;
  await assert.rejects(h.ctx.module.exports.prodigiUploadedEditor(h.plan,()=>null,()=>({querySelectorAll:s=>s==='button'?[]:[h.image]}),
   async check=>{for(let n=0;n<10;n++)check();},()=>{if(++calls>2)throw Error('Order changed');},e=>e?.textContent||'',()=>true),/Order changed/);
  assert.equal(h.clicks,1);
+});
+
+for(const outcome of ['attached','closes-again','ownership-changed'])test('picker lost before first tile: '+outcome,async()=>{
+ const h=setup();let clock=0,library=false,attached=false,reopens=0,selections=0;
+ const image={...h.image,click(){selections++;library=false;if(outcome==='attached')attached=true;}};
+ const add={disabled:false,getAttribute:()=>null,textContent:'Add image',click(){reopens++;library=outcome!=='closes-again';}};
+ const editor={get textContent(){return attached?'Uploaded image: 4200x5940px':'';},querySelectorAll:s=>s==='button'?[add]:[]};
+ const picker={querySelectorAll:s=>s==='button'?[]:[image]};
+ h.ctx.Date.now=()=>clock;
+ const result=h.ctx.module.exports.prodigiUploadedEditor(h.plan,()=>editor,()=>library?picker:null,
+  async check=>{for(clock=0;clock<100000;clock+=1000){const value=check();if(value)return value;}throw Error('Not loaded');},
+  ()=>{if(outcome==='ownership-changed'&&clock>=20000)throw Error('Order changed');},e=>e?.textContent||'',()=>true);
+ if(outcome==='attached'){assert.equal(await result,editor);assert.equal(reopens,1);assert.equal(selections,1);}
+ else {await assert.rejects(result,outcome==='ownership-changed'?/Order changed/:/image selection did not finish/);assert(reopens<=3);assert.equal(selections,0);}
 });

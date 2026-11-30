@@ -114,6 +114,10 @@ def _loop():
                 last_cleanup=time.monotonic()
             if time.monotonic()-last_orders>15:
                 try:
+                    from orders_reconciliation import kick as recover_orders
+                    recover_orders()
+                except Exception:LOG.warning('ORDERS recovery scheduler will retry')
+                try:
                     from orders_auto_jpg import admit
                     admit(jobs.connect)
                     from orders_automatic import admit as admit_fulfilment

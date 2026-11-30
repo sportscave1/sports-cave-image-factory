@@ -12,9 +12,9 @@ function viewportAnchor(){
 function patchLiveListing(changed,anchor){
   const wrap=document.querySelector('.scroll'),body=wrap?.querySelector('tbody');
   if(!body){render();return;}
-  const rows=args.rows||[],filtered=core.visible(rows,filter,query);
-  page=core.anchoredPage(filtered,page,anchor?.id);
-  const shown=core.pageRows(filtered,page),existing=new Map(Array.from(body.children).map(r=>[r.dataset.unitId,r]));
+  const rows=args.rows||[],filtered=typeof ordersListingRows==='function'?ordersListingRows(rows):core.visible(rows,filter,query);
+  if(!args.feed?.paged)page=core.anchoredPage(filtered,page,anchor?.id);
+  const shown=typeof ordersVisibleRows==='function'?ordersVisibleRows(rows):core.pageRows(filtered,page),existing=new Map(Array.from(body.children).map(r=>[r.dataset.unitId,r]));
   const wanted=new Set(shown.map(r=>r.id));
   for(const old of Array.from(body.children))if(!wanted.has(old.dataset.unitId))old.remove();
   shown.forEach((data,index)=>{
@@ -22,12 +22,12 @@ function patchLiveListing(changed,anchor){
     if(!element||changed.has(data.id)){const fresh=orderRow(data);if(element?.parentNode===body)element.replaceWith(fresh);element=fresh;}
     if(body.children[index]!==element)body.insertBefore(element,body.children[index]||null);
   });
-  for(const b of document.querySelectorAll('.filter')){const id=b.dataset.filterId;if(id)b.querySelector('.count').textContent=String(core.filtered(rows,id).length);}
-  const summary=document.querySelector('.summary');if(summary)summary.textContent=new Set(rows.filter(r=>!r.detached).map(r=>r.cells?.order)).size+' orders · '+rows.filter(r=>!r.detached).length+' units';
+  for(const b of document.querySelectorAll('.filter')){const id=b.dataset.filterId;if(id)b.querySelector('.count').textContent=String(typeof ordersCount==='function'?ordersCount(id,rows):core.filtered(rows,id).length);}
+  const summary=document.querySelector('.summary');if(summary)summary.textContent=typeof ordersSummary==='function'?ordersSummary(rows):new Set(rows.filter(r=>!r.detached).map(r=>r.cells?.order)).size+' orders · '+rows.filter(r=>!r.detached).length+' units';
   const nav=document.querySelector('.pagination'),label=nav?.querySelector('span');
-  if(label)label.textContent=filtered.length?(page*SIZE+1)+'–'+Math.min((page+1)*SIZE,filtered.length)+' of '+filtered.length:'0 orders';
+  if(label)label.textContent=typeof ordersRange==='function'?ordersRange(filtered.length):filtered.length?(page*SIZE+1)+'–'+Math.min((page+1)*SIZE,filtered.length)+' of '+filtered.length:'0 orders';
   const prev=document.getElementById('orders-prev-page'),next=document.getElementById('orders-next-page');
-  if(prev)prev.disabled=page===0;if(next)next.disabled=(page+1)*SIZE>=filtered.length;
+  if(prev)prev.disabled=page===0;if(next)next.disabled=(page+1)*SIZE>=(args.feed?.paged?args.page_info.total:filtered.length);
   const all=document.getElementById('select-visible-orders');
   if(all){all.checked=shown.length>0&&shown.every(r=>selected.has(r.id));all.indeterminate=shown.some(r=>selected.has(r.id))&&!all.checked;}
   const current=document.querySelector('.drawer'),active=rows.find(r=>r.id===opened);
@@ -49,6 +49,7 @@ function updateFeedNotice(){
 }
 
 async function refreshFeed(){
+  if(args.feed?.paged)return refreshOrdersPage();
   const context=args.feed;
   if(!context||feedRefreshing||document.hidden||!inView||Date.now()<feedRetryAt)return;
   feedRefreshing=true;const abort=new AbortController();feedAbort=abort;const deadline=setTimeout(()=>abort.abort(),12000);

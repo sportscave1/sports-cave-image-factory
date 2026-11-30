@@ -57,7 +57,7 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
     pinned=pinned_order(order);pinned['shippingMethod']=order.get('shippingMethod')
     if prep.digest(pinned)!=receipt.get('validated_order_hash'):
         raise ValueError('The supplier order changed after QA. Recheck this exact order before submission.')
-    if 'submit' not in order.get('allowedActions',[]):
+    if order.get('status')=='draft' and 'submit' not in order.get('allowedActions',[]):
         raise ValueError('Prodigi does not allow this existing order to be submitted through the API. Open it for manual handling.')
     if whole_order and len(order.get('items',[]))>1:
         from prodigi_order_group import members,WaitingForItems
@@ -73,19 +73,37 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
     return order
 
 
-def complete_certificate(value):
+def complete_certificate(value,*,record_qa=True):
     """Existing Shopify certificate/account flow; never marks Shopify shipped."""
+    import certificate_frame_fulfilment as frames
+    if frames.is_unit(value['allocation_id']):
+        return frames.completed_certificate_reference(value,prep.connect)
     import os_pages,certificate_job,supabase_backend
     rows,_=os_pages.prodigi_find_order_rows_from_cache(value['snapshot']['order_reference'])
     rows=[r for r in rows if str(r.get('edition_order_id'))==str(value['allocation_id'])]
     if len(rows)!=1:raise ValueError('Submitted order certificate row is missing or ambiguous.')
     row=dict(rows[0])
+    if not record_qa:
+        import order_refunds
+        if order_refunds.blocked(row):raise ValueError('Refunded certificate order requires review.')
+        from orders_external_certificates import validate_allocation
+        unit=validate_allocation(value)
+        def key(v):return str(v or '').rsplit('/',1)[-1]
+        if (key(row.get('shopify_order_id'))!=key(unit['shopify_order_id'])
+                or key(row.get('shopify_line_item_id'))!=key(unit['shopify_line_item_id'])
+                or int(row.get('edition_number') or 0)!=unit['edition_number']
+                or int(row.get('edition_total') or row.get('edition_limit') or 0)!=unit['edition_total']):
+            raise ValueError('Certificate row differs from the current allocated order and edition.')
     result=certificate_job.run_certificate_job_with_timeout(row,source_page='Prodigi',upload=True)
-    if not result.get('ok') or result.get('metafields_synced') is False:
+    if (not result.get('ok') or result.get('metafields_synced') is False
+            or not record_qa and result.get('metafields_synced') is not True):
         raise ValueError(result.get('error') or 'Certificate/account upload is not confirmed.')
     record=result.get('record') or {}
     url=record.get('certificate_pdf_url') or record.get('pdf_url') or record.get('certificate_url')
     if not url or not url.startswith('https://'):raise ValueError('Uploaded certificate has no confirmed hosted PDF.')
+    if not record_qa:
+        os_pages.bump_supabase_cache_version('orders','order-summary')
+        return url  # Certificate evidence never manufactures historical print QA.
     row.update(certificate_pdf_url=url,shopify_file_url=url)
     answers={k:'Yes' for k in prep.CHECKS}
     _,saved=os_pages.prodigi_upsert_dispatch_row([],row,status='Complete',qa_answers=answers,
@@ -98,10 +116,15 @@ def complete_certificate(value):
 def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_post=False,authorisation=None):
     """Only a caller holding the freshly committed intent may POST once."""
     receipt=value.get('submission') or {}
-    if may_post:
+    if receipt.get('observed_external'):
+        from prodigi_status_sync import refresh
+        refresh(value,provider.order(value['order_id']),persist)
+        return value  # Observation never acquires submit, QA or certificate authority.
+    if may_post and not receipt.get('adopted_paused'):
         try:
-            checked(value,provider,resolver,authorisation or {})
-            provider.submit(value['order_id'])
+            current=checked(value,provider,resolver,authorisation or {})
+            if current.get('status') in ('paused','on_hold'):receipt['adopted_paused']=True
+            else:provider.submit(value['order_id'])
         except Exception as error:
             receipt['request_issue']=str(error) if isinstance(error,ValueError) else 'Supplier acknowledgement uncertain.'
     try:
@@ -122,7 +145,9 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             receipt['lease_until']=prep.now()
             value.update(status='Submitted',message=(
                 'Submitted to Prodigi · supplier reports on hold. Open Prodigi to review its current hold/countdown; payment and production are not confirmed.'
-                if state=='on_hold' else 'Submitted to Prodigi · awaiting payment/production under your supplier countdown.'))
+                if state=='on_hold' else 'Existing Prodigi order verified · pause preserved; payment and production are not confirmed.'
+                if state=='paused' and receipt.get('adopted_paused')
+                else 'Submitted to Prodigi · awaiting payment/production under your supplier countdown.'))
             persist(value);return value
         items=order.get('items') or []
         mapping=value['snapshot']['mapping']
@@ -215,13 +240,13 @@ def tick():
                 ('prodigi_submit_order:'+value['order_id'],json.dumps({'allocation_id':value['allocation_id'],'at':prep.now()})))
             if not q.fetchone():
                 value.update(status='Needs review',message='This supplier order already has a submission intent. Review the original handoff.');prep.save(q,value);return
-            value['submission']=dict(intent_at=prep.now(),actor=authorisation['actor'])
+            value['submission']=dict(intent_at=prep.now(),actor=authorisation['actor'],adopted_paused=order.get('status') in ('paused','on_hold'))
             from prodigi_order_group import reserve
             reserve(q,value,order,authorisation,units=units)
         value.update(status='Submitting' if may_post else value['status'],message='Confirming this exact supplier order. Submission is never blindly retried.')
         value['submission']['lease_until']=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()
         prep.save(q,value)
-    run(value,prep.Client(),prep.resolve,lambda v:_save(v),may_post=may_post,authorisation=authorisation)
+    run(value,prep.Client(),prep.resolve,lambda v:_save(v),may_post=may_post and not value['submission'].get('adopted_paused'),authorisation=authorisation)
     from prodigi_order_group import publish
     publish(value)
 
@@ -233,11 +258,17 @@ def _save(value):
 def kick():
     if not prep.enabled() or not _gate.acquire(blocking=False):return
     def work():
+        import logging
         try:tick()
         except Exception:
-            import logging
             logging.getLogger(__name__).exception('Orders submission worker stopped safely')
-        finally:_gate.release()
+        finally:
+            try:
+                from orders_external_certificates import tick as recover_certificate
+                recover_certificate()
+            except Exception:
+                logging.getLogger(__name__).exception('Independent certificate recovery deferred')
+            finally:_gate.release()
     threading.Thread(target=work,daemon=True,name='orders-submit').start()
 
 

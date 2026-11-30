@@ -556,6 +556,16 @@ def _prodigi_size_from_variant(variant, fallback=""):
     for size in ("XL", "L", "M", "S"):
         if re.search(rf"(^|[^A-Z0-9]){size}([^A-Z0-9]|$)", size_text):
             return size
+    # Historical variants have physical dimensions without a letter size.
+    # Accept only exact approved reference dimensions, never title similarity.
+    dimensions = re.sub(r"\s+", "", size_text).replace("×", "X")
+    for reference in PRODIGI_REFERENCE_MAPPINGS:
+        approved = re.fullmatch(r"(XL|L|M|S) - (\d+) × (\d+) cm", reference["sports_cave_size"])
+        if not approved:
+            continue
+        code, width, height = approved.groups()
+        if re.search(rf"(?<![0-9.]){width}X{height}CM(?![A-Z])", dimensions):
+            return code
     return ""
 
 

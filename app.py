@@ -9137,70 +9137,6 @@ def _show_credential_toast(message):
     )
 
 
-def _render_secure_clipboard_write(text, key):
-    text_json = json.dumps(str(text or ""))
-    bridge_id = f"credential-copy-{hashlib.sha1(str(key).encode('utf-8')).hexdigest()[:12]}"
-    get_components_module().html(
-        f"""
-        <div id="{bridge_id}" aria-hidden="true" style="display:none;"></div>
-        <script>
-        (() => {{
-          const bridge = document.getElementById("{bridge_id}");
-          let copyText = {text_json};
-
-          function clearBridge() {{
-            copyText = "";
-            if (bridge && bridge.parentNode) {{
-              bridge.parentNode.removeChild(bridge);
-            }}
-            setTimeout(() => {{
-              try {{
-                document.body.textContent = "";
-              }} catch (error) {{}}
-            }}, 50);
-          }}
-
-          async function copyValue() {{
-            try {{
-              if (navigator.clipboard && window.isSecureContext) {{
-                await navigator.clipboard.writeText(copyText);
-              }} else {{
-                const textarea = document.createElement("textarea");
-                textarea.value = copyText;
-                textarea.style.position = "fixed";
-                textarea.style.opacity = "0";
-                document.body.appendChild(textarea);
-                textarea.focus();
-                textarea.select();
-                document.execCommand("copy");
-                textarea.value = "";
-                document.body.removeChild(textarea);
-              }}
-            }} catch (error) {{
-              const textarea = document.createElement("textarea");
-              textarea.value = copyText;
-              textarea.style.position = "fixed";
-              textarea.style.opacity = "0";
-              document.body.appendChild(textarea);
-              textarea.focus();
-              textarea.select();
-              document.execCommand("copy");
-              textarea.value = "";
-              document.body.removeChild(textarea);
-            }} finally {{
-              clearBridge();
-            }}
-          }}
-
-          copyValue();
-          setTimeout(clearBridge, 1600);
-        }})();
-        </script>
-        """,
-        height=0,
-    )
-
-
 def _render_revealed_password_value(password_value, key, remaining_seconds):
     value_json = json.dumps(str(password_value or ""))
     mask_json = json.dumps(shared_credentials.MASKED_PASSWORD)
@@ -9332,59 +9268,14 @@ def _render_credential_card(session_user, checked_user, spec):
             else:
                 _credential_value_box(shared_credentials.MASKED_PASSWORD, muted=True)
 
-        copy_cols = st.columns(2, gap="small")
-        with copy_cols[0]:
-            copy_username = st.button(
-                "Copy username",
-                icon=":material/content_copy:",
-                key=f"credential-copy-username::{spec.key}",
-                help=f"Copy the {spec.display_name} username",
-                disabled=not bool(username_value),
-                use_container_width=True,
-            )
-        with copy_cols[1]:
-            copy_password = st.button(
-                "Copy password",
-                icon=":material/content_copy:",
-                key=f"credential-copy-password::{spec.key}",
-                help=f"Copy the {spec.display_name} password",
-                disabled=not password_configured,
-                use_container_width=True,
-            )
+        # Native browser clicks preserve clipboard activation; secrets are fetched
+        # only on demand with the current signed-in account and permission check.
+        get_components_module().iframe(
+            f"/api/os/credentials/{spec.key}/copy",
+            height=100,
+            scrolling=False,
+        )
 
-        if copy_username:
-            try:
-                copy_value = shared_credentials.read_credential_for_action(
-                    session_user,
-                    spec.key,
-                    shared_credentials.FIELD_USERNAME,
-                    shared_credentials.ACTION_USERNAME_COPIED,
-                )
-            except (shared_credentials.CredentialAccessDenied, shared_credentials.CredentialAccessUnavailable):
-                st.warning("Password access is not approved for this account.")
-                copy_value = ""
-            if copy_value:
-                _render_secure_clipboard_write(copy_value, f"{spec.key}:username")
-                _show_credential_toast("Username copied to clipboard")
-            else:
-                st.warning("Not configured in Render")
-
-        if copy_password:
-            try:
-                copy_value = shared_credentials.read_credential_for_action(
-                    session_user,
-                    spec.key,
-                    shared_credentials.FIELD_PASSWORD,
-                    shared_credentials.ACTION_PASSWORD_COPIED,
-                )
-            except (shared_credentials.CredentialAccessDenied, shared_credentials.CredentialAccessUnavailable):
-                st.warning("Password access is not approved for this account.")
-                copy_value = ""
-            if copy_value:
-                _render_secure_clipboard_write(copy_value, f"{spec.key}:password")
-                _show_credential_toast("Password copied to clipboard")
-            else:
-                st.warning("Not configured in Render")
 
 
 def _record_credential_permission_changes(actor, before_user, after_user):

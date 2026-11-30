@@ -44,7 +44,7 @@ function worker(overrides={}){
  const storage={staffQueueCredential:'paired',...(overrides.pending?{inboxBrowserPending:base}:{})};
  const context={URL,AbortSignal,setInterval:()=>1,clearInterval:()=>{},ordersTickRunning:!!overrides.ordersBusy,osOrigin:'https://sports-cave-image-factory.onrender.com',
   prodigiWorkerTab:async()=>{tabCalls++;return {id:17}},prodigiWaitForPage:async()=>true,
-  fetch:async(url,options)=>{const action=url.split('/').pop();calls.push({action,body:JSON.parse(options.body)});if(overrides.failure)throw Error('Offline');return {ok:true,json:async()=>action==='tick'?(overrides.empty?{}:{browser:overrides.plan||base}):{permitted:true}};},
+  fetch:async(url,options)=>{const action=url.split('/').pop();calls.push({action,body:JSON.parse(options.body),headers:options.headers});if(overrides.failure)throw Error('Offline');if(options.headers['X-Inbox-Scan-Only']==='1'){if(overrides.scan)await overrides.scan;return {ok:true,json:async()=>({enabled:true})};}return {ok:true,json:async()=>action==='tick'?(overrides.empty?{}:{browser:overrides.plan||base}):{permitted:true}};},
   continueOrdersSoon:()=>{assert.equal(context.ordersTickRunning,false);wakes++;},
   chrome:{storage:{local:{get:async key=>typeof key==='string'?{[key]:storage[key]}:storage,set:async value=>Object.assign(storage,value),remove:async key=>{removed.push(key);delete storage[key]}}},
    alarms:{get:async()=>null,create:async(name)=>alarms.push(name),onAlarm:{addListener:()=>{}}},runtime:{id:'paired',onStartup:{addListener:()=>{}},onInstalled:{addListener:()=>{}},onMessage:{addListener:fn=>listener=fn}},
@@ -58,16 +58,16 @@ test('Inbox scans during an Orders upload without touching its tab or releasing 
 
 for(const options of [{empty:true},{failure:true},{}])test('coalesced alarms always wake Orders after Inbox yields '+JSON.stringify(options),async()=>{
  const w=worker(options);const pending=w.context.inboxQueueTick();
- assert.equal(w.context.ordersTickRunning,true); // An Orders alarm at this instant must yield.
+ assert.equal(w.context.ordersTickRunning,false); // Mailbox intake must leave Orders free.
  await pending;
- assert.equal(w.context.ordersTickRunning,false);assert.equal(w.wakes,1);
+ assert.equal(w.context.ordersTickRunning,false);assert.equal(w.wakes,options.failure?0:1);
 });
 test('Inbox uses the existing paired server and owned tab, then finishes once',async()=>{
- const w=worker();assert.equal(await w.context.inboxQueueTick(),true);assert.deepEqual(w.calls.map(c=>c.action),['tick','finish']);assert.equal(w.tabCalls,1);assert.equal(w.context.ordersTickRunning,false);
+ const w=worker();assert.equal(await w.context.inboxQueueTick(),true);assert.deepEqual(w.calls.map(c=>c.action),['tick','tick','finish']);assert.equal(w.calls[0].headers['X-Inbox-Scan-Only'],'1');assert.equal(w.calls[1].headers['X-Inbox-Actions-Only'],'1');assert.equal(w.tabCalls,1);assert.equal(w.context.ordersTickRunning,false);
  assert.equal(w.storage.inboxBrowserPending,undefined);
 });
 test('interrupted browser action goes to readback before any new handoff',async()=>{
- const w=worker({pending:true});await w.context.inboxQueueTick();assert.equal(w.calls[0].action,'finish');assert(w.calls[0].body.error.includes('Interrupted'));
+ const w=worker({pending:true});await w.context.inboxQueueTick();assert.equal(w.calls[0].headers['X-Inbox-Scan-Only'],'1');assert.equal(w.calls[1].action,'finish');assert(w.calls[1].body.error.includes('Interrupted'));
 });
 for(const mutation of [p=>p.order_url='https://evil.test/',p=>p.action='cancel',p=>p.recipient.address.countryCode='US',p=>p.recipient.address.line1=''])test('invalid server handoff never opens a tab',async()=>{
  const plan=JSON.parse(JSON.stringify(base));mutation(plan);const w=worker({plan});assert.equal(await w.context.inboxQueueTick(),false);assert.equal(w.tabCalls,0);
@@ -76,4 +76,18 @@ test('a different tab cannot use the active Inbox write permit',async()=>{
  const w=worker();w.context.inboxActive={plan:base,tab:17};let replied=false;
  const result=w.listener({type:'inbox:permit'},{id:'paired',tab:{id:18}},()=>{replied=true});
  assert.equal(result,undefined);assert.equal(replied,false);assert.equal(w.calls.length,0);
+});
+
+test('a stalled mailbox scan never reserves Orders and a concurrent Orders start wins the writer',async()=>{
+ let release;const scan=new Promise(resolve=>release=resolve),w=worker({scan});
+ const pending=w.context.inboxQueueTick();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(w.context.ordersTickRunning,false);assert.equal(w.tabCalls,0);
+ w.context.ordersTickRunning=true;release();await pending;
+ assert.equal(w.calls.length,1);assert.equal(w.context.ordersTickRunning,true);assert.equal(w.wakes,0);
+});
+test('mailbox failure records only Inbox diagnostics and never marks Orders failed',async()=>{
+ const w=worker({failure:true});await w.context.inboxQueueTick();
+ assert.equal(w.context.ordersTickRunning,false);assert.equal(w.storage.inboxQueueDiagnostic.code,'INBOX_SCAN_FAILED');
+ assert.equal(w.storage.ordersQueueDiagnostic,undefined);assert.equal(w.storage.ordersCompanionLast,undefined);
 });
