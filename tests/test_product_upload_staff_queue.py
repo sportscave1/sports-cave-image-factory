@@ -485,6 +485,30 @@ def test_lightweight_desktop_heartbeat(store):
     assert queue.desktop_online() is False
 
 
+def test_upload_claims_survive_saturated_shared_poll_slots_and_report_real_polling(store):
+    from companion_poll_transaction import connection
+
+    key = submit('staff')
+    token = queue.pair({'id': 'desktop'})
+    # Other queues can report the desktop online without polling uploads.
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('UPDATE product_upload_desktop SET seen_at=now()')
+    status = queue.list_jobs('staff')
+    assert status['online'] and not status['upload_polling']
+    assert status['jobs'][0]['label'] == 'Upload connection needs recovery'
+    with connection(store), connection(store):
+        claimed = queue.desktop_tick(token)
+    assert str(claimed['id']) == str(key)
+    assert queue.list_jobs('staff')['upload_polling']
+    # An idle queued job must not be advertised as an offline desktop.
+    second = submit('staff', 'second')
+    waiting = next(j for j in queue.list_jobs('staff')['jobs'] if j['id'] == str(second))
+    assert waiting['label'] == 'Queued · waiting for upload slot'
+    queue.settings(False)
+    waiting = next(j for j in queue.list_jobs('staff')['jobs'] if j['id'] == str(second))
+    assert waiting['label'] == 'Queue paused'
+
+
 def test_publish_now_resumes_paused_uploads_and_claims_exact_request_once(store, monkeypatch):
     monkeypatch.setattr(queue, 'can_control_queues', lambda user: user['id'] == 'admin')
     token = queue.pair({'id': 'desktop'})

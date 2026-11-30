@@ -330,13 +330,26 @@
       const status=document.createElement('div');status.id='status';status.role='status';root.append(status);
       status.textContent='Upload saved. Notifying the paired desktop…';
       const version=epoch;
-      void companionRequest('wake',{},2000).then(result=>{
+      let waking=false;
+      const wake=async()=>{
+        if(version!==epoch || waking || document.hidden)return;
+        waking=true;
+        try{const result=await companionRequest('wake',{},2000);
         if(version!==epoch)return;
         status.textContent=result?.paired
           ? 'Desktop notified. Starts when the upload queue is playing and its current upload finishes.'
           : 'Upload saved. The paired desktop will pick it up on its next check. If it stays waiting, check Upload Companion is connected and the upload queue is playing.';
         resize();
-      });
+        }finally{waking=false;}
+      };
+      void wake();
+      if(args.persistent){
+        const timer=setInterval(()=>{
+          if(version!==epoch){clearInterval(timer);return;}
+          void wake();
+        },30000);
+        controller.signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
+      }
     }
     else{const container=document.createElement('div');container.className=args.mode==='gallery'?'gallery':'single-preview';container.setAttribute('aria-label',args.mode==='gallery'?'Generated mockup previews':'Lifestyle mockup preview');
       for(const item of args.items||[])container.append(image(item,args.mode==='gallery'));root.append(container);
