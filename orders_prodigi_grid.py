@@ -238,6 +238,9 @@ def payload_rows(rows,display_rows,statuses,*,allowed):
         if statuses.get(aid,{}).get('status')=='Complete' and statuses[aid].get('certificate_url'):
             payload[-1]['cells']['prodigi']='Complete'
             payload[-1]['certificate']=ORIGIN+'/api/orders/certificate?allocation_id='+aid
+        if (saved.get('external_certificate') or {}).get('state')=='Complete' and saved.get('certificate_url'):
+            payload[-1]['certificate_complete']=True
+            payload[-1]['certificate']=ORIGIN+'/api/orders/certificate?allocation_id='+aid
         if payload[-1]['jpg_label']=='Open':payload[-1]['jpg_label']='Open JPG'
         shipping=payload[-1]['cells']['shipping']
         if shipping.strip().lower() in ('standard','express'):payload[-1]['cells']['shipping']=shipping.strip()+' shipping'

@@ -73,7 +73,7 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
     return order
 
 
-def complete_certificate(value):
+def complete_certificate(value,*,record_qa=True):
     """Existing Shopify certificate/account flow; never marks Shopify shipped."""
     import certificate_frame_fulfilment as frames
     if frames.is_unit(value['allocation_id']):
@@ -83,12 +83,27 @@ def complete_certificate(value):
     rows=[r for r in rows if str(r.get('edition_order_id'))==str(value['allocation_id'])]
     if len(rows)!=1:raise ValueError('Submitted order certificate row is missing or ambiguous.')
     row=dict(rows[0])
+    if not record_qa:
+        import order_refunds
+        if order_refunds.blocked(row):raise ValueError('Refunded certificate order requires review.')
+        from orders_external_certificates import validate_allocation
+        unit=validate_allocation(value)
+        def key(v):return str(v or '').rsplit('/',1)[-1]
+        if (key(row.get('shopify_order_id'))!=key(unit['shopify_order_id'])
+                or key(row.get('shopify_line_item_id'))!=key(unit['shopify_line_item_id'])
+                or int(row.get('edition_number') or 0)!=unit['edition_number']
+                or int(row.get('edition_total') or row.get('edition_limit') or 0)!=unit['edition_total']):
+            raise ValueError('Certificate row differs from the current allocated order and edition.')
     result=certificate_job.run_certificate_job_with_timeout(row,source_page='Prodigi',upload=True)
-    if not result.get('ok') or result.get('metafields_synced') is False:
+    if (not result.get('ok') or result.get('metafields_synced') is False
+            or not record_qa and result.get('metafields_synced') is not True):
         raise ValueError(result.get('error') or 'Certificate/account upload is not confirmed.')
     record=result.get('record') or {}
     url=record.get('certificate_pdf_url') or record.get('pdf_url') or record.get('certificate_url')
     if not url or not url.startswith('https://'):raise ValueError('Uploaded certificate has no confirmed hosted PDF.')
+    if not record_qa:
+        os_pages.bump_supabase_cache_version('orders','order-summary')
+        return url  # Certificate evidence never manufactures historical print QA.
     row.update(certificate_pdf_url=url,shopify_file_url=url)
     answers={k:'Yes' for k in prep.CHECKS}
     _,saved=os_pages.prodigi_upsert_dispatch_row([],row,status='Complete',qa_answers=answers,
@@ -243,11 +258,17 @@ def _save(value):
 def kick():
     if not prep.enabled() or not _gate.acquire(blocking=False):return
     def work():
+        import logging
         try:tick()
         except Exception:
-            import logging
             logging.getLogger(__name__).exception('Orders submission worker stopped safely')
-        finally:_gate.release()
+        finally:
+            try:
+                from orders_external_certificates import tick as recover_certificate
+                recover_certificate()
+            except Exception:
+                logging.getLogger(__name__).exception('Independent certificate recovery deferred')
+            finally:_gate.release()
     threading.Thread(target=work,daemon=True,name='orders-submit').start()
 
 

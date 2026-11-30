@@ -116,6 +116,8 @@ def refresh(value, order, persist, *, poll_interval=60):
         receipt.update(supplier_status=state,checked_at=prep.now())
         value['supplier_sync']=dict(checked_at=prep.now(),status=state,next_at=after(86400 if state in TERMINAL else max(300,poll_interval)))
         value['message']='Already '+LABELS[state].lower()+' in Prodigi. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.'
+        if (value.get('external_certificate') or {}).get('state')=='Complete' and value.get('certificate_url'):
+            value['message']='Supplier production confirmed and customer certificate uploaded. Historical automatic print QA remains unconfirmed.'
         persist(value);return
     before=(value.get('dashboard_qa') or {}).get('before') or {}
     if (str(order.get('id')) != str(value.get('order_id')) or
