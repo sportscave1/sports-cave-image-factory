@@ -74,4 +74,6 @@ def build(selected, filename='', *, source=None, metadata=None, app_module=None,
         policy += 'Intended collections to verify: ' + json.dumps(details['intended_collections'], ensure_ascii=False) + '\n'
     if selected != 'UPDATE':
         policy += '\n' + EXISTING_PRODUCT_CONTINUATION + '\n'
+        from product_upload_price_policy import EXISTING_PRICE_PROTECTION
+        policy += '\n' + EXISTING_PRICE_PROTECTION + '\n'
     return policy + '\n' + prompt

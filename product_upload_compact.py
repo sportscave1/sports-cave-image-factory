@@ -3,12 +3,13 @@
 No network, file transfers, Shopify writes, or edition mutations.
 """
 from product_sport_tags import EDITION_TAG_RULES
+from product_upload_price_policy import EXISTING_PRICE_PROTECTION, NEW_PRODUCT_LIVE_PRICING, without_saved_pricing
 
 import json
 import re
 from difflib import SequenceMatcher
 
-VERSION = 'compact-upload-v2-edition-ownership'
+VERSION = 'compact-upload-v3-live-price-lock'
 
 EXISTING_PRODUCT_CONTINUATION = """EXISTING PRODUCT — AUTHORISED CONTINUATION
 Running this upload prompt requests the selected workflow, including updating its verified existing listing. An existing product is a normal update/recovery path, not by itself a refusal reason or a reason to ask for routine confirmation again. This does not override actual tool approvals, denied permissions or safety policies.
@@ -213,7 +214,7 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
     if source and source.get('upload_id') and not m.get('operation_tag'):
         from product_upload_identity import tag
         m['operation_tag'] = tag(source['upload_id'])
-    extras = additions or {}
+    extras = {section: without_saved_pricing(lines) for section, lines in (additions or {}).items()}
     def extra(section):
         return ('\nSaved additional requirements:\n' + '\n'.join(extras[section])) if extras.get(section) else ''
     limit = next((m[k] for k in ('confirmed_limit', 'edition_limit', 'edition_total')
@@ -263,7 +264,7 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
          'Use the supplied original WEBP files with Shopify’s image uploader local-file/imageFile input, then use its returned Shopify URLs. Retry recoverable failures and report unfinished steps.') +
         '\nPreserve original filenames, WEBP content and approved order; no conversion, redesign or thumbnail substitution. Use actual supported tools and network access; never invent local files, tool results or successful uploads.',
     ]
-    supplied_copy = {k: m[k] for k in ('customer_facing_title', 'pricing_update', 'rewrite_description', 'change_handle', 'description_html', 'seo_title', 'meta_description', 'vendor',
+    supplied_copy = {k: m[k] for k in ('customer_facing_title', 'rewrite_description', 'change_handle', 'description_html', 'seo_title', 'meta_description', 'vendor',
                      'product_type', 'category', 'metafields', 'selected_collections', 'existing_tags', 'tags') if k in m}
     # Saved metadata is input to an external uploader, not permission to mirror
     # OS-owned state. Preserve unrelated category/custom fields in the brief.
@@ -298,11 +299,11 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
         extra(4) + '\n' + EDITION_TAG_RULES +
         '\nApply this classification in every mode, including when a saved prompt limits additions to sport tags.')
     rows = variant_rows(m)
-    table = ['Frame | Size | Price AUD | Compare-at AUD | Saving | Approx. discount | SKU',
-             '--- | --- | --- | --- | --- | --- | ---']
+    # Never export cached/default prices, even for new-product instructions.
+    columns = ('Frame', 'Size', 'sku')
+    table = ['Frame | Size | SKU', '--- | --- | ---']
     for row in rows:
-        table.append(' | '.join(str(row.get(k, '—')) for k in
-                               ('Frame', 'Size', 'price', 'compare_at_price', 'saving', 'discount', 'sku')))
+        table.append(' | '.join(str(row.get(k, '—')) for k in columns))
     inventory = ('Set available quantity exactly 20 at the normal Sports Cave fulfilment location for all 16 variants; use current inventory-item/location IDs and compareQuantity, SET 20 on retry, never increment. Preserve other locations.'
                  if selected == 'LIVE' else 'Do not invent or reset quantities; preserve existing stock/location values.')
     saved_inventory = {k: m[k] for k in ('inventory', 'inventory_location_id') if k in m}
@@ -311,15 +312,14 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
     variant_settings = [{k: v for k, v in r.items() if k not in ('price', 'compare_at_price', 'saving', 'discount', 'sku')} for r in rows]
     variant_settings = [r for r in variant_settings if len(r) > 2]
     sections.append('5. EXACT VARIANTS, PRICING AND INVENTORY\n' +
-        ('Reference matrix only: preserve existing values outside the selected update scope and the price exception below.\n' if is_update else '') +
+        ((EXISTING_PRICE_PROTECTION if is_update else NEW_PRODUCT_LIVE_PRICING) + '\n') +
         'Options in order: Frame = Black, Oak, White, Unframed; Size uses these exact labels in order:\n' +
-        '\n'.join(SIZES) + '\nExactly 16 Frame × Size combinations, in the table order. Price is selling price; compare-at is RRP. Do not recalculate supplied values.\n' +
+        '\n'.join(SIZES) + '\nFor new products, exactly 16 Frame × Size combinations in table order; preserve existing variants on updates. Price is selling price; compare-at is RRP.\n' +
         '\n'.join(table) +
         '\nFor new SKUs, use one product-specific uppercase alphanumeric PREFIX; no spaces/punctuation. Check uniqueness. Existing unique SKUs stay unchanged unless rebuilding is requested or they are missing/invalid.' +
         '\nDefault for authorised variant setup unless an explicit saved value is listed: tracked true where supported; inventory policy CONTINUE (continue selling when out of stock); requires shipping true; taxable true. ' + inventory +
         ('\nPer-variant settings: ' + encoded(variant_settings) if variant_settings else '') +
-        ('\nExisting-product price protection: only an explicitly requested pricing update may set Black/Oak/White Small to A$169 and Medium to A$209 (six Price fields). Preserve every compare-at/RRP including blanks, Large/XL/unframed prices, international prices, savings and discounts. No media-only price changes.'
-         if is_update else '') + extra(5))
+        extra(5))
     mappings = {frame: frame.lower() + '-frame' if frame != 'Unframed' else 'unframed' for frame in FRAMES}
     if source:
         # Manifest mappings may include approved additional roles; retain them.
