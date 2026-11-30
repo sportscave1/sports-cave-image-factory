@@ -89,6 +89,34 @@ def test_live_has_no_staging_appendix_vetoes():
         assert rule not in text
 
 
+@pytest.mark.parametrize('smart', [False, True])
+def test_automatic_existing_update_never_gets_create_instruction_in_outer_handoff(monkeypatch, smart):
+    from product_upload_chat_handoff import CORE, prepare
+
+    row = saved_row()
+    row['mode'] = 'UPDATE'
+    row['data']['name'] = 'Synthetic refresh.psd'
+    target = 'gid://shopify/Product/123'
+    row['data']['upload_operation']['product_id'] = target
+    if smart:
+        row['data']['smart_upload'] = True
+        row['data']['metadata'] = dict(upload_intent='existing_product_refresh', shopify_product_id=target)
+    output = row['data']['upload_operation']['output']
+    result = dict(product_name='Synthetic refresh', sport_category='Horse Racing',
+                  product_image_manifest=output['manifest'])
+    names = {item['output_filename'] for item in output['manifest'] if item['slot_id'] in CORE}
+    receipt = dict(destination=output['folder'], export_fingerprint='synthetic-refresh',
+                   successes=[item for item in output['files'] if item['metadata']['name'] in names])
+    monkeypatch.setattr('prompt_store.get_prompt', lambda _, default, **kw: default)
+    text = prepare(result, row, receipt, 'Saved scene instructions')['prompt']
+    assert 'Update only the exact linked existing Shopify product' in text
+    assert 'Use ACTIVE from the first Shopify create call' not in text
+    assert 'Create the product as ACTIVE' not in text
+    assert 'Set available quantity exactly 20' not in text
+    assert text.count('EXISTING PRODUCT — AUTHORISED CONTINUATION') == 1
+    assert target in text
+
+
 def test_automatic_handoff_keeps_creative_rules_and_uses_one_live_workflow(monkeypatch):
     from product_upload_chat_handoff import CORE, prepare
 

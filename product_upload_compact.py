@@ -10,6 +10,12 @@ from difflib import SequenceMatcher
 
 VERSION = 'compact-upload-v2-edition-ownership'
 
+EXISTING_PRODUCT_CONTINUATION = """EXISTING PRODUCT — AUTHORISED CONTINUATION
+Running this upload prompt requests the selected workflow, including updating its verified existing listing. An existing product is a normal update/recovery path, not by itself a refusal reason or a reason to ask for routine confirmation again. This does not override actual tool approvals, denied permissions or safety policies.
+Before writing, resolve the saved product ID/handle and operation tag using read-only Shopify tools. Verify that they identify this design; if supplied identifiers disagree, do not choose one silently. Read the product's current media, variant IDs, commercial values and publication state. Record the exact stable product ID and use it for every subsequent write and readback. Never infer the target from an athlete name, similar title or search rank alone.
+For an existing product, send only fields required by the selected update scope. Retain completed work and reuse matching uploaded media rather than uploading duplicates. New-product setup instructions, reference prices and default quantities do not authorise resetting an existing listing. Preserve its ID, handle/URL, variant IDs/options/SKUs, prices and compare-at values, inventory, sales history, edition fields/counters/allocations, unrelated media, tags and collection memberships unless a specific change is explicitly authorised. Follow the selected mode's publication instructions; read back the same product to verify the requested changes.
+If a capability is missing or a tool denies a write, retain completed work, report the exact operation and returned reason, and continue independent authorised work. Do not claim that all existing-product updates are prohibited. Do not bypass a denial, invent success, recreate the product or repeatedly request the same denied action. Ask only for the missing identity or actual required approval when that is necessary."""
+
 EDITION_SYNC_RULES = """Edition Ops owns all sports_cave edition metafields. Uploads must not create, update or delete sports_cave.edition_enabled, edition_archived, edition_status, edition totals/numbers/counters or sold-out flags, including through product create/update inputs. In particular, never set edition_enabled=false as a temporary publication, missing-PSD or setup-pending safeguard, and never force it true to bypass a deliberate restriction. Leave missing edition fields absent so the normal OS webhook can initialize them; preserve existing fields unchanged. Observe the storefront's existing unavailable state without writing flags or changing the theme, inventory or checkout to manufacture that state. PSD attachment is independent of automatic edition registration. If setup is pending, report it and return to Mapping; do not disable the edition. These ownership rules override conflicting saved upload requirements and supplied metafield values."""
 FIELDS = (
     'product_name', 'design_name', 'sport_category', 'sport', 'subjects', 'athletes',
@@ -248,7 +254,8 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
         '\nReuse the saved Shopify product ID or the product with this operation tag on retries; never create duplicates. Add the operation tag in the initial create/update, preserving other tags.' +
         (f'\nAdd edition-limit tag sc-edition-limit-{limit}.' if limit is not None and m.get('limited_edition') is not False
          else '\nAdd sc-edition-limit-N only when N is confirmed; no assumed edition limit.') +
-        '\n' + edition_rules,
+        '\n' + edition_rules + ('\n\n' + EXISTING_PRODUCT_CONTINUATION if is_update else
+                                '\nAn existing retry target alone is not a blocker; resume the same listing.'),
         '2. DROPBOX FOLDER AND ORDERED WEBP MANIFEST\n' +
         (prompt_section(source).strip() if source else 'No saved Dropbox folder: use the original WEBP attachments. Standard approved order: 1 Black frame; 2 Man cave; 3 Office; 4 Living room; 5 Size guide; 6 Oak frame; 7 White frame; 8 Unframed. Use an explicitly approved differing manifest if supplied.'),
         '3. RETRIEVAL AND SHOPIFY MEDIA TRANSFER\n' +

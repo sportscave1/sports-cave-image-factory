@@ -10,8 +10,8 @@ CORE = {'black-frame', 'oak-frame', 'white-frame', 'unframed', 'size-guide'}
 
 def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
     from image_factory import MAX_EXPORT_EDGE, MAX_LIFESTYLE_SOURCE_EDGE
-    from product_upload_compact import context_from_row
-    from product_upload_intake import action_mode
+    from product_upload_compact import context_from_row, EXISTING_PRODUCT_CONTINUATION
+    from product_upload_intake import action_mode, stored_mode
     from product_upload_package import ORDER
     from product_upload_prompts import build
     from product_upload_source import receipt_source
@@ -42,6 +42,8 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
         staff_mapping = package(staff_job, row, receipt, planned, originals)
     upload = build(selected, row['data']['name'], source=planned, metadata=metadata, automatic=True,
                    companion_mapping=bool(staff_mapping))
+    if EXISTING_PRODUCT_CONTINUATION not in upload:
+        upload = EXISTING_PRODUCT_CONTINUATION + '\n\n' + upload
     black = originals['black-frame']
     black_path = core['folder_path'] + '/' + black['filename']
     black_url = ('https://www.dropbox.com/home' + quote(core['folder_path'], safe='/')
@@ -54,8 +56,8 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
                    'Never call product creation or create a replacement listing, even when the artwork or title changes. '
                    'Preserve its ID, handle/URL, variants, sales and edition history, counters and inventory. '
                    'If the exact target is unavailable, report the unfinished update without creating another product.'
-                   if metadata.get('upload_intent') == 'existing_product_refresh' else
-                   'Use ACTIVE from the first Shopify create call and publish to Online Store. Reuse the exact product identified by the operation tag or by the verified linked ID for a refresh. If that same product already exists as a draft from an earlier attempt, activate and publish it. If a publication capability is unavailable, report the specific unfinished action and retain completed work.')
+                   if stored_mode(selected, metadata) == 'UPDATE' else
+                   'Resolve the existing-product recovery branch in Step 4 before any create call. For a verified new design only, use ACTIVE from the first Shopify create call and publish to Online Store. Reuse the exact product identified by the operation tag or by the verified linked ID for a refresh. If that same product already exists as a draft from an earlier attempt, activate and publish it. If a publication capability is unavailable, report the specific unfinished action and retain completed work.')
     combined = f"""Run this Product Uploads workflow for {json.dumps(result['product_name'], ensure_ascii=False)} in order.
 
 WORKFLOW SCOPE
