@@ -405,6 +405,7 @@ class Workspace:
         key = self._content_key(message)
         existing = self._content(message)
         if existing is not None:
+            self.state.setdefault('body_errors', {}).pop(reference_key(message), None)
             return existing["body"]
         try:
             started = time.monotonic()
@@ -441,6 +442,7 @@ class Workspace:
                 LOGGER.info("Email HTML fallback used")
         if not self.bodies.put(key, content):
             raise MailboxError("This message exceeds the display cache limit. Open it in your mail client.")
+        self.state.setdefault('body_errors', {}).pop(reference_key(message), None)
         self.state['body_loading'] = False
         self.state.pop('body_completion', None)
         return body
