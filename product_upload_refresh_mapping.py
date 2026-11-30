@@ -27,7 +27,7 @@ def target(row):
     return None
 
 
-def run(service, key, actor, version, job):
+def run(service, key, actor, version, job, *, product_id=None):
     """One locked mapping/queue commit. A lost Dropbox move reply resumes by ID/hash."""
     import os_accounts
     import auto_editions as ae
@@ -39,25 +39,47 @@ def run(service, key, actor, version, job):
 
     prior = service.store.read(key, actor['id'])
     pid = target(prior)
+    same_file_recovery = False
+    before_mapping = None
+    if not pid and job and product_id:
+        # Publish Now may discover an existing listing after its LIVE brief was
+        # generated. Only a verified gallery and the authoritative same-file
+        # relationship permit revision recovery without an explicit refresh tag.
+        saved = service._saved_package(prior, version, job)
+        meta_target = (prior['data'].get('metadata') or {}).get('shopify_product_id')
+        if (saved.get('verified') and prior['mode'] in ('LIVE', 'UPDATE')
+                and saved.get('target') in (None, product_id)
+                and meta_target in (None, product_id)):
+            with service.connect() as conn, conn.cursor() as cur:
+                before_mapping = snapshot(cur, product_id)
+            if before_mapping and before_mapping['dropbox_file_id'] == prior['data']['source']['id']:
+                pid, same_file_recovery = product_id, True
     if not pid or not job:
         return None
     if not os_accounts.is_admin(actor):
         raise PermissionError('Only an administrator can replace a refreshed product PSD.')
     saved = service._saved_package(prior, version, job)
-    if 'mapping_before' not in saved:
+    if not same_file_recovery and 'mapping_before' not in saved:
         raise ValueError('This older refresh needs its existing PSD mapping reviewed before handoff. No mapping was replaced.')
-    if not saved['mapping_before']:
+    if not same_file_recovery:
+        before_mapping = saved['mapping_before']
+    if not before_mapping:
         return None  # A refresh with no prior mapping uses normal first attachment.
     if (prior['data'].get('upload_operation') or {}).get('sync_map', {}).get('state') == 'Mapped':
         return service.status(key, actor)
     product = service._identity(key, prior, pid, True)
-    if product['shopify_product_id'] != pid or saved['target'] != pid:
+    if product['shopify_product_id'] != pid or (not same_file_recovery and saved['target'] != pid):
         raise ValueError('The refreshed publication no longer matches its approved product.')
     roots = verify_roots(service.provider)
     with service.store.locked(key, actor['id'], provider_io=True) as (row, cur):
         saved = service._saved_package(row, version, job)
         require_job(cur, job, row, stages=(5,))
-        if target(row) != pid or saved['mapping_before'] != prior['data']['staff_mapping']['mapping_before']:
+        if same_file_recovery:
+            if (not saved.get('verified') or saved.get('target') not in (None, pid)
+                    or row['data']['source'] != prior['data']['source']
+                    or (row['data'].get('metadata') or {}).get('shopify_product_id') not in (None, pid)):
+                raise ValueError('The verified same-file recovery changed before mapping.')
+        elif target(row) != pid or saved['mapping_before'] != before_mapping:
             raise ValueError('The approved refresh changed before mapping.')
         op = operation(row)
         task = op.setdefault('sync_map', {})
@@ -70,7 +92,7 @@ def run(service, key, actor, version, job):
         cur.execute('LOCK TABLE auto_edition_onboarding,auto_edition_jobs IN SHARE ROW EXCLUSIVE MODE')
         if task.get('state') == 'Mapped':
             return service._status_row(row)
-        if snapshot(cur, pid) != saved['mapping_before']:
+        if snapshot(cur, pid) != before_mapping:
             raise ValueError('The existing PSD mapping changed after refresh approval. Nothing was replaced.')
         source = op['source']
         cur.execute('SELECT shopify_product_gid FROM product_psd_mappings WHERE dropbox_file_id=%s AND shopify_product_gid<>%s', (source['id'], pid))
@@ -114,7 +136,7 @@ def run(service, key, actor, version, job):
         cur.execute("UPDATE product_psd_mappings SET dropbox_file_id=%s,file_path=%s,source='manual',actor_id=%s,updated_at=now() WHERE shopify_product_gid=%s RETURNING *",
                     (moved['id'], destination, str(actor['id']), pid))
         after = dict(cur.fetchone())
-        service.mappings._audit(cur, pid, 'replace', str(actor['id']), saved['mapping_before'], dict(after, source=moved, upload_operation=key))
+        service.mappings._audit(cur, pid, 'replace', str(actor['id']), before_mapping, dict(after, source=moved, upload_operation=key))
         expected = ae.source_identity(pid, moved)
         cur.execute("""INSERT INTO auto_edition_onboarding(product_gid,file_id,source,priority)
             VALUES(%s,%s,%s::jsonb,2) ON CONFLICT(product_gid) DO UPDATE SET
@@ -125,7 +147,8 @@ def run(service, key, actor, version, job):
         queued = cur.fetchone()
         if not queued or queued['file_id'] != moved['id'] or queued['source'] != expected:
             raise ValueError('The refreshed Auto Editions handoff could not be verified.')
-        Queue.audit(cur, pid, str(actor['id']), 'refresh_upload_queued', dict(operation=key, source=expected))
+        Queue.audit(cur, pid, str(actor['id']), 'refresh_upload_queued',
+                    dict(operation=key, source=expected, same_file_recovery=same_file_recovery))
         task.update(state='Mapped', error='', stage='Verifying', moved=deepcopy(moved),
                     reused_mapping=True, refresh_mapping=True, staff_job=job, source_version=version, mode=row['mode'],
                     edition_id=edition['id'], run_id=edition['run_id'], confirmed_limit=edition['edition_total'],

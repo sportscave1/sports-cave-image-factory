@@ -359,7 +359,7 @@ class Mapping:
             refresh_target = target(self.store.read(key, actor['id']))
             if refresh_target and product_id and product_id != refresh_target:
                 raise ValueError('A supplied product ID conflicts with the approved refresh target.')
-            refreshed = run(self, key, actor, source_version, staff_job)
+            refreshed = run(self, key, actor, source_version, staff_job, product_id=product_id)
             if refreshed is not None:
                 return refreshed
         prior = self.store.read(key, actor['id'])

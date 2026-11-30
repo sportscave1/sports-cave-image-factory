@@ -36,8 +36,35 @@ require optional local integration fixtures. One existing Starlette/httpx
 deprecation warning remains. Tests include both explicit UPDATE and Smart refresh
 handoffs, exact catalogue recovery, mode publication and prompt-size contracts.
 
-No commit, push, deployment, production mutation or live retry was performed.
-These prompt changes affect newly generated prompts only after approved
-integration/deployment. Existing ChatGPT messages are not rewritten. A separate
-copyable recovery addendum is provided for the user to inspect and submit in the
-original ChatGPT conversation.
+The initial prompt-only investigation made no production changes. The user then
+authorised investigation of the stuck upload, its handoff and a live release.
+Existing ChatGPT messages are not rewritten. A separate copyable recovery
+addendum remains available for the original ChatGPT conversation.
+
+## Confirmed mapping blocker and repair
+
+Live read-only investigation on 30 November found the upload at stage 5, already
+published. Its mapping error was “This product or PSD already has preparation
+work.” The authoritative product-to-file relationship existed, but pointed at
+the file's earlier live path. An October Auto Editions `Needs PSD Repair` queue
+record retained an older revision and content hash. The new approved revision
+was in Review. LIVE mode took the first-attachment preparation-hold path instead
+of the revision-refresh path.
+
+The mapping service now recognises the verified Publish Now package's exact
+existing product/file association and uses the existing locked refresh workflow.
+It does not infer association from the title. It requires an administrator,
+unchanged source/package, matching target, unchanged mapping snapshot, consistent
+active edition run, no conflicting file mapping, no other upload hold, and no
+active preparation/render/reset/replacement work. The verified Dropbox move,
+mapping audit and current-revision Auto Editions admission retain their existing
+transaction and lost-response recovery. Older preparation assets remain stored.
+
+Regression cases cover LIVE-mode same-file recovery, a lost Dropbox move reply,
+an already-moved source, active preparation waits, rejection of unverified or
+different-file recovery, and the existing explicit-refresh safeguards.
+
+Production baseline: edition run `912e751e-e083-48dd-9b2c-04796e0da9c5`, edition
+total 100, next number 51, sold 50, remaining 50, last assigned 50. The repair
+must leave these values unchanged. No schema or infrastructure changes are part
+of this release; deployment uses the existing canonical services from `main`.
