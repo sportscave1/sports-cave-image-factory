@@ -4,8 +4,11 @@ import time
 
 
 class ReadConnectionSlot:
-    def __init__(self, close, *, idle_seconds=10, lifetime_seconds=60,
+    def __init__(self, close, *, idle_seconds=90, lifetime_seconds=900,
                  clock=time.monotonic, timer=threading.Timer):
+        # The inbox polls every 60 seconds. A ten-second idle limit forced a
+        # new TCP/TLS/login on every poll, even with a healthy authenticated wire.
+        # Retain one read-only wire across polls; failures and writes discard it.
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.close_wire, self.clock, self.timer_factory = close, clock, timer

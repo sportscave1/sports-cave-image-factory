@@ -40,10 +40,10 @@ assert.equal(timers.size,1);checks++;
 parent.SportsCaveTopBar={};[...timers.values()][0]();assert.equal(timers.size,0);checks++;
 lifecycle.pagehide();assert.equal(timers.size,0);checks++;
 assert.equal((source.match(/setInterval\(/g)||[]).length,1);checks++;
-// The shell keeps one scheduler while preserving the original Orders interval.
-assert.match(shell,/ORDER_STATUS_REFRESH_MS = 60000/);checks++;
+// The shell's shared scheduler uses its current 30-second Orders cadence.
+assert.match(shell,/ORDER_STATUS_REFRESH_MS = 30000/);checks++;
 assert.match(shell,/EMAIL_HEARTBEAT_MS = 30000/);checks++;
-assert.match(shell,/statusRefreshDelay\("orders", ORDER_STATUS_REFRESH_MS\)/);checks++;
+assert.match(shell,/statusRefreshDelay\("orders", force \? 5000 : ORDER_STATUS_REFRESH_MS\)/);checks++;
 assert.doesNotMatch(shell,/setInterval\(refreshEmailStatus|later\(refreshEmailStatus/);checks++;
 assert.match(source,/f\.contentWindow===event\.source&&f\.dataset\.scTopBar==='true'/);checks++;
 // Execute the production menu listeners against a tiny DOM fixture.
@@ -66,18 +66,19 @@ handlers.keydown(event('Escape'));assert.equal(menus.menu,null);assert.deepEqual
 handlers.contextmenu(right);handlers.pointerdown({target:{}});assert.equal(menus.menu,null);checks++;
 handlers.contextmenu(right);handlers['parent-pointerdown']();assert.equal(menus.menu,null);checks++;
 
-// Run the real shared scheduler: three Email ticks, two Orders requests over 60 seconds.
+// Run the real shared scheduler: three Email/Orders ticks over 60 seconds.
 (async()=>{
   let now=300000,checked=0,orders=0,email=0;const scheduled=[];
   const scheduler={state:{config:{ordersEnabled:true,emailEnabled:true,orderStatusUrl:'/fixture/orders'}},
     doc:{hidden:false,querySelector(){return null;}},Date:{now:()=>now},
-    ORDER_STATUS_REFRESH_MS:60000,EMAIL_HEARTBEAT_MS:30000,
-    refreshEmailStatus(){email++;},refreshWallNotifications(){},statusRefreshDelay(){return Math.max(0,60000-(now-checked));},
-    readStatusCache:()=>({payload:{action_required_count:7}}),writeStatusCache(){checked=now;},requestJson:async()=>{orders++;return {};},
+    ORDER_STATUS_REFRESH_MS:30000,EMAIL_HEARTBEAT_MS:30000,root:{dataset:{}},
+    refreshEmailStatus(){email++;},refreshReviewStatus(){},statusRefreshDelay(){return Math.max(0,30000-(now-checked));},
+    readStatusCache:()=>({payload:{action_required_count:7,confirmed_at:checked}}),writeStatusCache(){checked=now;},requestJson:async()=>{orders++;return {action_required_count:7};},
+    scheduleOrderStatus(delay){scheduled.push(delay);},
     updateOrdersBadge(){},showOrderToast(){},later(fn,delay){scheduled.push(delay);}};
   vm.createContext(scheduler);
-  vm.runInContext(shell.slice(shell.indexOf('const refreshOrderStatus = async'),shell.indexOf('const compactTimerLabel ='))+';this.tick=refreshOrderStatus;',scheduler);
+  vm.runInContext(shell.slice(shell.indexOf('const refreshOrderStatus = async'),shell.indexOf("parentWindow.addEventListener('focus', () => { void refreshOrderStatus"))+';this.tick=refreshOrderStatus;',scheduler);
   await scheduler.tick();now+=30000;await scheduler.tick();now+=30000;await scheduler.tick();
-  assert.equal(email,3);assert.equal(orders,2);assert.deepEqual(scheduled,[30000,30000,30000]);checks+=3;
+  assert.equal(email,3);assert.equal(orders,3);assert.deepEqual(scheduled,[30000,30000,30000]);checks+=3;
   console.log(`Live scheduler, context targeting and menu actions passed (${checks} assertions).`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

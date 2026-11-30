@@ -82,7 +82,8 @@ def test_stale_reused_socket_reconnects_safe_read_once(pooled):
 def test_slot_idle_and_absolute_lifetime_and_stale_timer_cannot_close_borrowed_wire():
     now = [0]
     closed = []
-    slot = ReadConnectionSlot(closed.append, clock=lambda:now[0], timer=ManualTimer)
+    slot = ReadConnectionSlot(closed.append, idle_seconds=10, lifetime_seconds=60,
+                              clock=lambda:now[0], timer=ManualTimer)
     wire = object()
     with slot.lock:
         assert slot.take() is None
