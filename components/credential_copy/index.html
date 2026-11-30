@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;font:14px system-ui;color:#262626}.buttons{display:flex;gap:8px}button{flex:1;font:inherit;padding:9px 6px;border:1px solid #ddd;border-radius:7px;background:#fff;cursor:pointer}button:hover{border-color:#d4a54c}button:disabled{opacity:.6}#status{margin:6px 0;font-size:12px}
+</style></head><body>
+<div class="buttons"><button data-field="username">Copy username</button><button data-field="password">Copy password</button></div>
+<p id="status" role="status" aria-live="polite"></p>
+<script>
+(() => {
+  const status = document.getElementById('status');
+  const buttons = [...document.querySelectorAll('button')];
+  function fallback(text) {
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.style.cssText = 'position:fixed;opacity:0;top:0';
+    document.body.appendChild(field);
+    try {
+      field.focus(); field.select();
+      return document.execCommand('copy');
+    } finally { field.value = ''; field.remove(); }
+  }
+  for (const button of buttons) button.onclick = async () => {
+    for (const item of buttons) item.disabled = true;
+    status.textContent = 'Copying…';
+    let message = '';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    const text = fetch(`${location.pathname}/${button.dataset.field}`, {
+      method:'POST', credentials:'same-origin', cache:'no-store', signal:controller.signal
+    }).then(async response => {
+      const data = await response.json();
+      if (!response.ok) { message = data.error; throw new Error('Credential request failed'); }
+      return data.value;
+    });
+    // Handle rejection even if the browser refuses the clipboard immediately.
+    text.catch(() => {});
+    try {
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        // Start the write during the click, before awaiting the authenticated fetch.
+        const blob = text.then(value => new Blob([value], {type:'text/plain'}));
+        blob.catch(() => {});
+        await navigator.clipboard.write([new ClipboardItem({'text/plain':blob})]);
+      } else {
+        const value = await text;
+        try { await navigator.clipboard.writeText(value); }
+        catch (_) { if (!fallback(value)) throw new Error('Clipboard blocked'); }
+      }
+      status.textContent = `${button.dataset.field === 'password' ? 'Password' : 'Username'} copied to clipboard`;
+    } catch (_) {
+      status.textContent = message || 'Copy failed. Allow clipboard access for this site and try again.';
+    } finally {
+      clearTimeout(timeout); controller.abort();
+      for (const item of buttons) item.disabled = false;
+    }
+  };
+})();
+</script></body></html>
