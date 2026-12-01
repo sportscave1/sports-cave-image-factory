@@ -446,6 +446,8 @@ def resume_unstarted(user,key):
         if (has_existing_artwork(item) or (item.get('assets') or [])!=receipt.get('empty_slots',[])
                 or business(order,item['id'])!=receipt['before']):
             raise ValueError('The supplier item changed. Preserve it and recheck instead of uploading again.')
+        from prodigi_upload_recovery import clear_deferred_retry
+        clear_deferred_retry(value)
         value.setdefault('browser_history',[]).append({k:receipt.get(k) for k in
             ('claimed_at','filename','started','last_stage')})
         value.pop('browser',None);value.pop('last_failure',None)
@@ -727,6 +729,8 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
             prep.record_failure(value,'execution.artwork',value['message'],'RetryExhausted')
             save(q,key,value)
             return True
+        from prodigi_upload_recovery import clear_deferred_retry
+        clear_deferred_retry(value)
         value.setdefault('browser_history',[]).append({k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage')})
         if rate_wait:value['api_rate_recoveries']=value.get('api_rate_recoveries',0)+1
         if processing_wait:value['processing_recoveries']=value.get('processing_recoveries',0)+1
