@@ -1,9 +1,10 @@
 """Admit new allocated orders to the existing JPG worker in small durable batches."""
-import json,os
+import json,os,logging
 from datetime import datetime,timezone
 
 PREFIX='orders_auto_jpg:'
 SINCE='orders_auto_jpg_since'
+LOG=logging.getLogger(__name__)
 
 
 def admit(connect,limit=3):
@@ -36,31 +37,52 @@ def admit(connect,limit=3):
         rows=q.fetchall()
     _,jobs=runtime.stores()
     for row in rows:
-        status='Waiting';message='Waiting for prepared artwork';job_id=row.get('job_id')
         try:
-            if row.get('job_status')=='Ready':status,message='Ready','JPG ready'
-            elif row.get('job_status') in ('Queued','Generating'):status,message=row['job_status'],'Preparing numbered JPG'
-            elif row.get('preparation_status')=='Cloud Ready':
-                job,_=runtime.job_for(row['id']);result=jobs.enqueue(job,'orders-auto-jpg')
-                status,job_id,message=result['status'],job['id'],'Preparing numbered JPG'
-            elif row.get('preparation_status') in ('Blocked','Needs PSD Repair'):
-                status,message='Repairing','Edition Companion repair queue'
-        except ValueError:
-            status,message='Repair','Artwork preparation needs repair; use the existing Repair action.'
-        value=dict(allocation_id=row['id'],order_reference=row.get('shopify_order_name'),
-            title=row.get('product_title') or 'Edition artwork',status=status,message=message,job_id=job_id,
-            updated_at=datetime.now(timezone.utc).isoformat())
-        if status=='Ready':
-            from orders_automatic import owner
-            try:
-                actor=owner()
-                if actor:
-                    import prodigi_preparation as prep
-                    prep.request(actor,int(row['id']))
-                    value['fulfilment_queued']=True
-            except (ValueError,PermissionError) as error:
-                value.update(status='Needs review',message=str(error))
-        with connect() as c,c.cursor() as q:
-            q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()',
-                      (PREFIX+str(row['id']),json.dumps(value)))
+            admit_one(connect,jobs,runtime,row)
+        except Exception as error:
+            # Rotate a failed dependency to the back of the bounded queue. A
+            # missing PSD/provider failure must not strand unrelated paid units.
+            LOG.warning('Orders JPG admission deferred allocation=%s kind=%s',row['id'],type(error).__name__)
+            value=dict(allocation_id=row['id'],order_reference=row.get('shopify_order_name'),
+                title=row.get('product_title') or 'Edition artwork',status='Retrying',
+                message='Artwork preparation is temporarily unavailable; this unit will retry.',
+                job_id=row.get('job_id'),error_type=type(error).__name__,
+                updated_at=datetime.now(timezone.utc).isoformat())
+            try:save(connect,row['id'],value)
+            except Exception as storage_error:
+                LOG.warning('Orders JPG retry journal unavailable allocation=%s kind=%s',row['id'],type(storage_error).__name__)
     return len(rows)
+
+
+def save(connect,allocation_id,value):
+    with connect() as c,c.cursor() as q:
+        q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()',
+                  (PREFIX+str(allocation_id),json.dumps(value)))
+
+
+def admit_one(connect,jobs,runtime,row):
+    status='Waiting';message='Waiting for prepared artwork';job_id=row.get('job_id')
+    try:
+        if row.get('job_status')=='Ready':status,message='Ready','JPG ready'
+        elif row.get('job_status') in ('Queued','Generating'):status,message=row['job_status'],'Preparing numbered JPG'
+        elif row.get('preparation_status')=='Cloud Ready':
+            job,_=runtime.job_for(row['id']);result=jobs.enqueue(job,'orders-auto-jpg')
+            status,job_id,message=result['status'],job['id'],'Preparing numbered JPG'
+        elif row.get('preparation_status') in ('Blocked','Needs PSD Repair'):
+            status,message='Repairing','Edition Companion repair queue'
+    except ValueError:
+        status,message='Repair','Artwork preparation needs repair; use the existing Repair action.'
+    value=dict(allocation_id=row['id'],order_reference=row.get('shopify_order_name'),
+        title=row.get('product_title') or 'Edition artwork',status=status,message=message,job_id=job_id,
+        updated_at=datetime.now(timezone.utc).isoformat())
+    if status=='Ready':
+        from orders_automatic import owner
+        try:
+            actor=owner()
+            if actor:
+                import prodigi_preparation as prep
+                prep.request(actor,int(row['id']))
+                value['fulfilment_queued']=True
+        except (ValueError,PermissionError) as error:
+            value.update(status='Needs review',message=str(error))
+    save(connect,row['id'],value)

@@ -58,6 +58,18 @@ class FakeConnection:
 
 
 class DropboxIntegrationTests(unittest.TestCase):
+    def test_missing_mapped_psd_is_actionable_without_treating_access_denial_as_missing(self):
+        from dropbox.exceptions import ApiError
+        from dropbox.files import GetMetadataError, LookupError
+        client=MagicMock()
+        with patch.object(dropbox_integration,'team_space_client',return_value=client):
+            client.files_get_metadata.side_effect=ApiError('fixture',GetMetadataError.path(LookupError.not_found),None,None)
+            with self.assertRaisesRegex(dropbox_integration.DropboxOriginalDownloadError,'mapped PSD is missing'):
+                dropbox_integration.psd_open_metadata('synthetic-token','id:synthetic',include_preview=False)
+            client.files_get_metadata.side_effect=ApiError('fixture',GetMetadataError.path(LookupError.restricted_content),None,None)
+            with self.assertRaises(dropbox_integration.DropboxApiError):
+                dropbox_integration.psd_open_metadata('synthetic-token','id:synthetic',include_preview=False)
+
     def test_metadata_preserves_stable_file_and_folder_ids(self):
         client = MagicMock()
         client.files_get_metadata.return_value = {'.tag':'folder','id':'id:AbCd-_12'}

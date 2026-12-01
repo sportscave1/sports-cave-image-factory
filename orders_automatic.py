@@ -25,14 +25,19 @@ def kick():
         try:
             # Independent of long catalogue/package work; only small local batches.
             import auto_editions_runtime as runtime
-            if runtime.enabled():
-                from orders_auto_jpg import admit as admit_jpg
-                _,jobs=runtime.stores();admit_jpg(jobs.connect)
-                runtime.start_worker()
+            try:
+                if runtime.enabled():
+                    try:
+                        from orders_auto_jpg import admit as admit_jpg
+                        _,jobs=runtime.stores();admit_jpg(jobs.connect)
+                    finally:runtime.start_worker()
+            except Exception as error:
+                import logging
+                logging.getLogger(__name__).warning('Orders artwork admission deferred kind=%s',type(error).__name__)
             admit()
-        except Exception:
+        except Exception as error:
             import logging
-            logging.getLogger(__name__).warning('Orders admission unavailable; existing jobs continue')
+            logging.getLogger(__name__).warning('Orders fulfilment admission deferred kind=%s',type(error).__name__)
         finally:_gate.release()
     threading.Thread(target=work,daemon=True,name='orders-admit').start()
 
