@@ -13,7 +13,7 @@ from test_auto_editions_jobs import database
 import os_pages
 
 
-@pytest.mark.parametrize('change',['none','recipient','quantity','artwork','selected','submission','exhausted'])
+@pytest.mark.parametrize('change',['none','recipient','quantity','artwork','selected','submission','previously_exhausted','cooldown'])
 def test_unissued_product_permit_recovers_only_the_exact_untouched_blank(blank,monkeypatch,change):
     monkeypatch.setattr(prep,'require_user',lambda _:None)
     plan=product.claim()
@@ -24,10 +24,11 @@ def test_unissued_product_permit_recovers_only_the_exact_untouched_blank(blank,m
     if change=='selected':blank.data['items'][0].update(sku=plan['sku'],attributes={'color':'natural'})
     value=saved()
     if change=='submission':value['submission']={'status':'submitted'}
-    if change=='exhausted':value.update(product_readback_recoveries=2,product_readback_recovery_policy=product.READBACK_POLICY)
+    if change=='previously_exhausted':value.update(product_readback_recoveries=4,product_readback_recovery_policy=product.READBACK_POLICY)
+    if change=='cooldown':value['product_readback_retry_at']='2999-01-01T00:00:00+00:00'
     with prep.connect() as conn,conn.cursor() as cur:prep.save(cur,value)
-    assert product.recover_readbacks({'id':'fixture-admin'})==int(change=='none')
-    if change=='none':
+    assert product.recover_readbacks({'id':'fixture-admin'})==int(change in ('none','previously_exhausted'))
+    if change in ('none','previously_exhausted'):
         assert saved()['status']==product.WAITING and not saved().get('product_browser')
         assert product.finish(plan['key'],plan['token'])['status']=='Handoff unavailable'
         with pytest.raises(PermissionError):product.permit(plan['key'],plan['token'],plan['sha256'])
@@ -111,22 +112,35 @@ def test_reset_slot_recovery_rejects_artwork_and_unrelated_changes(blank,monkeyp
     assert not saved()['product_browser'].get('verified') and not blank.writes
 
 
-@pytest.mark.parametrize('change',['none','currency','quantity','artwork'])
+@pytest.mark.parametrize('change',['none','currency','quantity','artwork','quote_missing','quotes_omitted'])
 def test_first_save_reconciles_initial_sibling_prices_without_repeating_upload(handoff,monkeypatch,change):
     _,provider,_=handoff
     sibling={'id':'89','merchantReference':'synthetic-sibling','sku':'different','quantity':1,'assets':[]}
     if change=='currency':sibling['unitPrice']={'amount':'1','currency':'AUD'}
+    if change=='quote_missing':sibling['unitPrice']={'amount':'6.24','currency':'USD'}
+    if change=='quotes_omitted':sibling.update(unitPrice={'amount':'6.24','currency':'USD'},lineTotal={'amount':'6.24','currency':'USD'})
     provider.data['items'].append(sibling)
     plan=browser.claim();browser.permit(SANDBOX_KEY,plan['token'],plan['sha256'])
     provider.artwork('99','88',render_url(),'a'*32)
     sibling.update(unitPrice={'amount':'37.40','currency':'USD'},lineTotal={'amount':'37.40','currency':'USD'})
     if change=='quantity':sibling['quantity']=2
     if change=='artwork':sibling['assets']=[{'url':'unexpected','printArea':'default'}]
+    if change=='quote_missing':sibling['unitPrice']=None
+    if change=='quotes_omitted':
+        sibling.pop('unitPrice');sibling.pop('lineTotal')
     monkeypatch.setattr(browser,'verify_file',lambda *args:True)
     result=browser.finish(SANDBOX_KEY,plan['token'])
-    assert result['status']==('Needs QA' if change=='none' else 'Needs review')
+    assert result['status']==('Needs QA' if change in ('none','quotes_omitted') else 'Needs review')
     assert len(provider.writes)==1
-    assert bool(sandbox.list_tests()[0]['browser'].get('verified'))==(change=='none')
+    assert bool(sandbox.list_tests()[0]['browser'].get('verified'))==(change in ('none','quotes_omitted'))
+    if change=='quotes_omitted':
+        assert not all(sandbox.list_tests()[0]['checks'].values())
+        differences=sandbox.list_tests()[0]['browser']['readback_price_differences']
+        assert len(differences)==2 and all(d['after']=={'state':'absent'} for d in differences)
+    if change=='quote_missing':
+        difference=sandbox.list_tests()[0]['browser']['readback_price_differences'][0]
+        assert difference['before']==dict(state='quoted',amount='6.24',currency='USD')
+        assert difference['after']=={'state':'null'}
 
 
 @pytest.mark.parametrize('stale',[False,True])

@@ -30,6 +30,7 @@ from wall_preview_crm_api import ROUTES as WALL_PREVIEW_CRM_ROUTES
 from wall_preview_analytics_api import ROUTES as WALL_PREVIEW_ANALYTICS_ROUTES
 from wall_preview_inbox_api import ROUTES as WALL_PREVIEW_INBOX_ROUTES
 from storefront_protection_api import ROUTES as STOREFRONT_PROTECTION_ROUTES
+from credential_copy_api import ROUTES as CREDENTIAL_COPY_ROUTES
 from auth_cookie_cleanup import ROUTES as AUTH_COOKIE_CLEANUP_ROUTES
 from static_asset_compression import StaticAssetCompression
 from reviews_routing import PublicReviews
@@ -85,6 +86,7 @@ routes = [
         *WALL_PREVIEW_CRM_ROUTES,
         *STOREFRONT_PROTECTION_ROUTES,
         *AUTH_COOKIE_CLEANUP_ROUTES,
+        *CREDENTIAL_COPY_ROUTES,
         *INBOX_COMPANION_ROUTES,
     )
 ]

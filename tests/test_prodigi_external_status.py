@@ -1,0 +1,141 @@
+"""Synthetic production readbacks must never create another upload/submit/PDF."""
+from copy import deepcopy
+import json
+import pytest
+import requests
+import prodigi_preparation as prep
+import prodigi_reset as reset
+import prodigi_status_sync as sync
+import prodigi_submission as submission
+from test_auto_editions_jobs import database
+from test_prodigi_preparation import store
+from test_prodigi_dashboard_qa import fixture
+
+
+@pytest.fixture
+def external(store,monkeypatch):
+    monkeypatch.setattr(requests.sessions.Session,'request',lambda *a,**k:pytest.fail('Live network forbidden'))
+    value,snap,provider,_=fixture()
+    value.update(status='Needs review',message='Existing supplier artwork requires an explicit full Reset.')
+    provider.data['status']='in_production'
+    provider.data['shipments']=[{'id':'synthetic-shipment'}]
+    monkeypatch.setattr(prep,'require_user',lambda _:None)
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(prep,'resolve',lambda _:deepcopy(snap))
+    monkeypatch.setattr(prep,'Client',lambda:provider)
+    monkeypatch.setattr('prodigi_full_qa.live_enabled',lambda:False)
+    with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+    return value,snap,provider
+
+
+def test_reset_observes_production_instead_of_resetting_or_certifying(external):
+    old,snap,p=external;before=deepcopy(p.data)
+    value=reset.reset_order({'id':'owner'},1)
+    assert value['status']=='Submitted' and value['submission']['observed_external']
+    assert value['submission']['finalised'] and value['checks']=={}
+    assert not value.get('reset_generation') and not value.get('certificate_url')
+    assert not p.writes and p.data==before
+    with prep.connect() as c,c.cursor() as q:
+        q.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_external_history:1:%%'")
+        assert q.fetchone()['value']['status']=='Needs review'
+        q.execute("SELECT value FROM app_settings WHERE key='prodigi_submit_order:99'")
+        assert q.fetchone()['value']['observed_external']
+    with pytest.raises(ValueError,match='submission intent'):reset.reset_order({'id':'owner'},1)
+    # The editable-draft guard stays in force for every actual writer.
+    with pytest.raises(ValueError,match='unpaid editable'):prep.validate_order(p.data,snap,'99','88')
+
+
+def test_passive_read_discovers_external_production_without_owner_reset(external):
+    _,_,p=external;reads=[]
+    def read(oid):reads.append(oid);return p.data
+    p.order=read
+    sync.reconcile_external();sync.reconcile_external()
+    value=prep.read(1)
+    assert reads==['99'] and value['status']=='Submitted' and value['checks']=={}
+    assert not p.writes and not value.get('certificate_url')
+
+
+@pytest.mark.parametrize('state',['draft','paused','on_hold','cancelled','failed'])
+def test_only_confirmed_production_can_retire_a_failed_draft(external,state):
+    _,_,p=external;p.data['status']=state
+    sync.reconcile_external()
+    value=prep.read(1)
+    assert value['status']=='Needs review' and not value.get('submission') and not p.writes
+
+
+@pytest.mark.parametrize('change',[
+    lambda p:p.data.update(id='other'),
+    lambda p:p.data.update(merchantReference='other'),
+    lambda p:p.data['items'][0].update(id='other'),
+    lambda p:p.data['items'][0].update(merchantReference='other'),
+    lambda p:p.data['items'][0].update(quantity=2),
+    lambda p:p.data['items'][0].update(sku='WRONG'),
+    lambda p:p.data['items'][0]['attributes'].update(color='Black'),
+    lambda p:p.data['items'][0].update(assets=[]),
+    lambda p:p.data['items'][0]['assets'][0].pop('url'),
+    lambda p:p.data['items'].append(deepcopy(p.data['items'][0])),
+])
+def test_wrong_or_ambiguous_unit_is_never_adopted(external,change):
+    _,_,p=external;change(p)
+    with pytest.raises(ValueError):sync.reconcile_external()
+    value=prep.read(1)
+    assert value['status']=='Needs review' and not value.get('submission') and not p.writes
+
+
+def test_reset_or_worker_advance_during_get_cannot_be_overwritten(external):
+    _,_,p=external
+    def read(_):
+        value=prep.read(1);value.update(status='Queued',reset_generation='new-generation')
+        with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+        return p.data
+    p.order=read;sync.reconcile_external()
+    value=prep.read(1)
+    assert value['status']=='Queued' and value['reset_generation']=='new-generation' and not value.get('submission')
+
+
+def test_existing_submission_fence_cannot_be_replaced(external):
+    with prep.connect() as c,c.cursor() as q:
+        q.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+            ('prodigi_submit_order:99',json.dumps({'allocation_id':2,'intent_at':prep.now()})))
+    sync.reconcile_external()
+    assert prep.read(1)['status']=='Needs review' and not prep.read(1).get('submission')
+
+
+def test_tracking_external_shipping_never_runs_submit_qa_or_certificate(external):
+    _,_,p=external;sync.reconcile_external();value=prep.read(1)
+    p.data['status']='completed'
+    p.submit=lambda _:pytest.fail('Never repeat submission')
+    result=submission.run(value,p,lambda _:pytest.fail('Never run QA'),lambda _:None,
+        certificate=lambda _:pytest.fail('Never invent certificate authority'),may_post=True)
+    assert result['status']=='Submitted' and result['submission']['supplier_status']=='completed'
+    assert result['checks']=={} and not result.get('certificate_url') and not p.writes
+
+
+def test_changed_external_artwork_cannot_silently_pass_tracking(external):
+    _,_,p=external;sync.reconcile_external();value=prep.read(1)
+    p.data['items'][0]['assets'][0]['url']='https://fixture/different'
+    with pytest.raises(ValueError,match='changed'):sync.refresh(value,p.data,lambda _:None)
+    assert value['checks']=={} and not value.get('certificate_url')
+
+
+def test_corrupted_saved_source_cannot_be_adopted(external):
+    value,_,_=external;value['snapshot']['number']=99
+    with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+    with pytest.raises(ValueError,match='source changed'):sync.reconcile_external()
+    assert not prep.read(1).get('submission')
+
+
+def test_network_outage_backs_off_without_clearing_failure(external):
+    _,_,p=external;reads=[]
+    def fail(oid):reads.append(oid);raise ValueError('Synthetic outage')
+    p.order=fail;sync.reconcile_external();sync.reconcile_external()
+    value=prep.read(1)
+    assert reads==['99'] and value['status']=='Needs review' and not value.get('submission')
+
+
+def test_normal_tracking_tick_also_reconciles_external_failures(external,monkeypatch):
+    monkeypatch.setattr(submission,'kick',lambda:None)
+    sync.tick()
+    value=prep.read(1)
+    assert value['status']=='Submitted' and value['submission']['observed_external']
+    assert value['checks']=={} and not value.get('certificate_url')

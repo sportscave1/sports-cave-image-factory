@@ -5,12 +5,9 @@ remain in the caller; this cache never contains credentials or PSDs.
 """
 from collections import OrderedDict
 from pathlib import Path
-import shutil
 import tempfile
 import threading
-
-import auto_editions as ae
-
+import hashlib
 
 class AssetCache:
     def __init__(self, max_bytes=512 * 1024 * 1024):
@@ -18,24 +15,41 @@ class AssetCache:
         self.entries = OrderedDict()
         self.lock = threading.Lock()
         self.directory = None
+        self.pins = {}
+
+    @staticmethod
+    def _verified_copy(source, destination, digest):
+        checksum=hashlib.sha256()
+        with Path(source).open('rb') as incoming, Path(destination).open('wb') as outgoing:
+            for block in iter(lambda:incoming.read(1024*1024),b''):
+                checksum.update(block);outgoing.write(block)
+        return checksum.hexdigest()==digest
 
     def copy(self, digest, destination):
         with self.lock:
             path = self.entries.get(digest)
             if path is None:
                 return False
-            if not path.is_file() or ae.file_hash(path) != digest:
-                path.unlink(missing_ok=True)
-                del self.entries[digest]
-                return False
-            shutil.copyfile(path, destination)
+            self.pins[digest]=self.pins.get(digest,0)+1
             self.entries.move_to_end(digest)
-            return True
+        valid=False
+        try:
+            valid=self._verified_copy(path,destination,digest)
+            return valid
+        except FileNotFoundError:
+            return False
+        finally:
+            with self.lock:
+                self.pins[digest]-=1
+                if not valid and self.entries.get(digest)==path:self.entries.pop(digest,None)
+                if not valid and not self.pins[digest]:path.unlink(missing_ok=True)
+                if not self.pins[digest]:self.pins.pop(digest,None)
+            if not valid:Path(destination).unlink(missing_ok=True)
 
     def remember(self, digest, source):
         source = Path(source)
         size = source.stat().st_size
-        if size > self.max_bytes or ae.file_hash(source) != digest:
+        if size > self.max_bytes:
             return
         with self.lock:
             if self.directory is None:
@@ -43,15 +57,29 @@ class AssetCache:
             if digest in self.entries:
                 self.entries.move_to_end(digest)
                 return
-            while self.entries and sum(p.stat().st_size for p in self.entries.values()) + size > self.max_bytes:
-                _, old = self.entries.popitem(last=False)
-                old.unlink(missing_ok=True)
-            target = Path(self.directory.name) / digest
-            try:shutil.copyfile(source, target)
-            except OSError:
-                target.unlink(missing_ok=True)
-                raise
-            self.entries[digest] = target
+            directory=self.directory.name
+        handle=tempfile.NamedTemporaryFile(prefix='incoming-',dir=directory,delete=False);staging=Path(handle.name);handle.close()
+        try:
+            if not self._verified_copy(source,staging,digest):return
+            size=staging.stat().st_size
+            if size>self.max_bytes:return
+            with self.lock:
+                if digest in self.entries:return
+                total=sum(p.stat().st_size for p in self.entries.values() if p.is_file())
+                for key,path in list(self.entries.items()):
+                    if total+size<=self.max_bytes:break
+                    if self.pins.get(key):continue
+                    try:
+                        old_size=path.stat().st_size if path.is_file() else 0;path.unlink(missing_ok=True)
+                    except OSError:continue
+                    self.entries.pop(key);total-=old_size
+                if total+size>self.max_bytes:return
+                target=Path(directory)/digest
+                try:staging.replace(target)
+                except PermissionError:return  # An older reader still owns this disposable cache path.
+                self.entries[digest]=target
+        finally:
+            staging.unlink(missing_ok=True)
 
 
 prepared_assets = AssetCache()

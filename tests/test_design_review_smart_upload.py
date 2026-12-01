@@ -69,6 +69,30 @@ def test_unverified_refresh_target_does_not_supply_create_instructions():
     assert 'Create the Shopify product' not in built
 
 
+def test_smart_exact_catalogue_recovery_is_bounded_and_does_not_require_resubmission():
+    built = prompt('SMART', parse_handoff(handoff(), SOURCE))
+    for rule in ('read-only catalogue lookup', 'one unique exact design match',
+                 'media-only existing-product update without routine re-confirmation',
+                 'never run product creation or reset stock to 20 for this branch',
+                 'Similarity alone never authorises replacement',
+                 'if supplied identifiers disagree',
+                 'does not override actual tool approvals',
+                 'Do not bypass a denial'):
+        assert rule in built
+    assert 'without an exact supplied target, flag it for attention' not in built
+
+
+def test_linked_refresh_keeps_exact_target_and_existing_business_values():
+    details = parse_handoff(handoff(upload_intent='existing_product_refresh',
+                                   existing_shopify_product_id='123'), SOURCE)
+    built = prompt('SMART', details)
+    assert TARGET in built
+    assert 'never create a new product for this item' in built
+    assert built.count('EXISTING PRODUCT — AUTHORISED CONTINUATION') == 1
+    assert 'prices and compare-at values, inventory, sales history' in built
+    assert 'one unique exact design match' not in built
+
+
 def test_handoff_download_is_identity_checked_and_closed():
     raw = handoff()
     provider = Mock()

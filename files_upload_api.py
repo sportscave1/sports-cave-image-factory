@@ -1256,10 +1256,11 @@ def _paste_plan(access_token, sources, destination, *, operation, conflict):
     return plan, skipped
 
 
-def _file_kind(name, tag):
+def _file_kind(name, tag, *, extension=None):
     if str(tag or "").casefold() == "folder":
         return "folder"
-    extension = PurePosixPath(str(name or "")).suffix.casefold()
+    if extension is None:
+        extension = PurePosixPath(str(name or "")).suffix.casefold()
     if extension in {".psd", ".psb"}:
         return "photoshop"
     if extension in FILES_IMAGE_EXTENSIONS:
@@ -1279,10 +1280,12 @@ def _file_kind(name, tag):
     return "file"
 
 
-def _file_type_label(name, tag):
+def _file_type_label(name, tag, *, extension=None):
     if str(tag or "").casefold() == "folder":
         return "File folder"
-    extension = PurePosixPath(str(name or "")).suffix.lstrip(".").upper()
+    if extension is None:
+        extension = PurePosixPath(str(name or "")).suffix
+    extension = extension.lstrip(".").upper()
     labels = {
         "JPG": "JPEG image",
         "JPEG": "JPEG image",
@@ -1340,10 +1343,11 @@ def _utc_timestamp(value):
     return parsed.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _format_files_timestamp(value, timezone_name, *, include_zone=False):
+def _files_timestamp_labels(value, timezone_name):
+    """Build the display/tooltip pair with one parse and local conversion."""
     parsed = _parse_dropbox_timestamp(value)
     if not parsed:
-        return "-"
+        return "-", "-"
     try:
         local_value = parsed.astimezone(ZoneInfo(str(timezone_name or "UTC")))
     except (ZoneInfoNotFoundError, ValueError):
@@ -1354,16 +1358,21 @@ def _format_files_timestamp(value, timezone_name, *, include_zone=False):
         f"{local_value.day} {local_value.strftime('%b %Y')}, "
         f"{hour}:{local_value.strftime('%M %p')}"
     )
-    if not include_zone:
-        return label
     zone_label = "PHT" if timezone_name == "Asia/Manila" else str(local_value.tzname() or "UTC")
-    return f"{label} {zone_label}"
+    return label, f"{label} {zone_label}"
 
 
-def _file_tooltip_type_label(name, tag):
+def _format_files_timestamp(value, timezone_name, *, include_zone=False):
+    labels = _files_timestamp_labels(value, timezone_name)
+    return labels[1 if include_zone else 0]
+
+
+def _file_tooltip_type_label(name, tag, *, extension=None):
     if str(tag or "").casefold() == "folder":
         return "File folder"
-    extension = PurePosixPath(str(name or "")).suffix.lstrip(".").upper()
+    if extension is None:
+        extension = PurePosixPath(str(name or "")).suffix
+    extension = extension.lstrip(".").upper()
     return f"{extension} File" if extension else "File"
 
 
@@ -1409,10 +1418,12 @@ def _public_file_item(entry, root_path, *, timezone_name="UTC"):
     if not path or not dropbox_integration.path_is_within_root(path, clean_root):
         return None
     relative_path = path[len(clean_root) :].lstrip("/")
-    extension = PurePosixPath(name).suffix.casefold()
+    suffix = PurePosixPath(name).suffix
+    extension = suffix.casefold()
     thumbnail_supported = tag != "folder" and extension in {".jpg", ".jpeg", ".png", ".webp"}
     revision = str(entry.get("rev") or entry.get("content_hash") or "")
     modified = _utc_timestamp(entry.get("server_modified")) if tag != "folder" else ""
+    modified_label, modified_tooltip_label = _files_timestamp_labels(modified, timezone_name)
     latest_activity = ""
     if tag == "folder":
         latest_activity = _utc_timestamp(
@@ -1426,26 +1437,22 @@ def _public_file_item(entry, root_path, *, timezone_name="UTC"):
         "desktop_relative_path": relative_path,
         "name": name,
         "tag": tag,
-        "kind": _file_kind(name, tag),
+        "kind": _file_kind(name, tag, extension=extension),
         "extension": extension.lstrip("."),
-        "type": _file_type_label(name, tag),
+        "type": _file_type_label(name, tag, extension=suffix),
         "size": int(entry.get("size") or 0) if tag != "folder" else 0,
         "size_label": "" if tag == "folder" else dropbox_integration.format_file_size(entry.get("size")),
         "tooltip_size_label": "" if tag == "folder" else _tooltip_size_label(entry.get("size")),
         "modified": modified,
-        "modified_label": _format_files_timestamp(modified, timezone_name),
-        "modified_tooltip_label": _format_files_timestamp(
-            modified,
-            timezone_name,
-            include_zone=True,
-        ),
+        "modified_label": modified_label,
+        "modified_tooltip_label": modified_tooltip_label,
         "latest_activity": latest_activity,
         "latest_activity_tooltip_label": _format_files_timestamp(
             latest_activity,
             timezone_name,
             include_zone=True,
         ),
-        "tooltip_type": _file_tooltip_type_label(name, tag),
+        "tooltip_type": _file_tooltip_type_label(name, tag, extension=suffix),
         "status": "Online",
         "protected": path.casefold() == clean_root.casefold(),
         "revision": revision,

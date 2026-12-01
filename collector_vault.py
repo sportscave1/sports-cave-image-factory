@@ -1476,14 +1476,11 @@ def _line_item_variant_id(line_item):
 def process_framed_order_paid(order_payload):
     payload = dict(order_payload or {})
     configured_variant_id = _configured_frame_variant_id()
-    if not configured_variant_id:
-        return {"updated": 0}
     matched_lines = [
         line_item
         for line_item in (payload.get("line_items") or [])
-        if _line_item_variant_id(line_item) == configured_variant_id or (
-            _canonical_gid("Product", line_item.get("product_id")) == _configured_frame_product_id()
-            and line_item.get("sku") in FRAME_SKUS
+        if (configured_variant_id and _line_item_variant_id(line_item) == configured_variant_id) or (
+            line_item.get("sku") in FRAME_SKUS
         )
     ]
     request_references = {_line_item_properties(line).get("_sports_cave_frame_request", "") for line in matched_lines}
@@ -1505,8 +1502,11 @@ def process_framed_order_paid(order_payload):
                     framed_shopify_order_name=%s,
                     ordered_at=COALESCE(ordered_at, now()),
                     updated_at=now()
-                WHERE request_reference = ANY(%s)
+                WHERE request_reference::text = ANY(%s::text[])
                   AND shopify_customer_id = ANY(%s)
+                  AND (request_reference::text, frame_product_id) IN (
+                    SELECT * FROM unnest(%s::text[], %s::text[])
+                  )
                   AND (request_reference::text, frame_variant_id) IN (
                     SELECT * FROM unnest(%s::text[], %s::text[])
                   )
@@ -1518,6 +1518,8 @@ def process_framed_order_paid(order_payload):
                     str(payload.get("name") or "").strip(),
                     list(request_references),
                     customer_id_candidates(customer_id),
+                    [_line_item_properties(line).get("_sports_cave_frame_request", "") for line in matched_lines],
+                    [_canonical_gid("Product", line.get("product_id")) for line in matched_lines],
                     [_line_item_properties(line).get("_sports_cave_frame_request", "") for line in matched_lines],
                     [_line_item_variant_id(line) for line in matched_lines],
                 ),

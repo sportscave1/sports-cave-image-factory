@@ -22,7 +22,12 @@ const context={doc:{querySelector(selector){
   return rows.orders;
 },createElement(){return {setAttribute(){},textContent:''};}},later(){throw Error('unexpected retry');}};
 vm.createContext(context);
-const code=source.slice(source.indexOf('const updateSidebarBadge ='),source.indexOf('const applyEmailStatus ='));
+// Extract badge helpers only; review listeners have their own integration tests.
+context.root={dataset:{}};
+context.state={config:{ordersEnabled:true,reviewsEnabled:false}};
+context.notificationsButton={badge:null,querySelector(){return this.badge;},
+  appendChild(node){this.badge=node;node.remove=()=>this.badge=null;},setAttribute(){}};
+const code=source.slice(source.indexOf('const updateSidebarBadge ='),source.indexOf('const updateReviewBadge ='));
 vm.runInContext(code+';this.badge=updateSidebarBadge;this.orders=updateOrdersBadge;',context);
 context.orders(7,'7');
 for(const isExpanded of [false,true]) {

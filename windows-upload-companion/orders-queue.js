@@ -19,6 +19,7 @@ async function ordersQueueTick() {
   try {
     const token = (await chrome.storage.local.get('staffQueueCredential')).staffQueueCredential;
     if (!token) return false;
+    if(typeof ordersProgressFlush==='function')await ordersProgressFlush();
     const interrupted=(await chrome.storage.local.get('ordersBrowserPending')).ordersBrowserPending;
     if(interrupted && typeof prodigiReceipt==='function') {
       if(interrupted.ordersSignInDetected&&typeof prodigiPauseForSignin==='function')await prodigiPauseForSignin(interrupted);
@@ -39,12 +40,16 @@ async function ordersQueueTick() {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json',
         'X-Sports-Cave-Orders-Version':typeof ordersRuntimeVersion==='function'?ordersRuntimeVersion():'1.7.48',
         'X-Sports-Cave-Orders-Upload-Recovery':'1',
+        'X-Sports-Cave-Orders-Lease':'1',
         ...(signinWaiting?{'X-Sports-Cave-Orders-Signin-Waiting':'1'}:{}),
         ...(typeof preferred==='string'&&/^[A-Za-z0-9-]{1,100}$/.test(preferred)?{'X-Sports-Cave-Orders-Continue':preferred}:{}),
         'X-Sports-Cave-Orders-Browser':'1','X-Sports-Cave-Orders-QA':'1','X-Sports-Cave-Orders-Tax':'1','X-Sports-Cave-Orders-Products':'1','X-Sports-Cave-Orders-QA-Batch':'1','X-Sports-Cave-Orders-Reset':'1','X-Sports-Cave-Orders-Merge':'1','X-Sports-Cave-Orders-Sequential':'1','X-Sports-Cave-Orders-Upload-Ready':'1','X-Sports-Cave-Orders-Fresh-Page':'1','X-Sports-Cave-Orders-Page-Ready':'1','X-Sports-Cave-Orders-Empty-Editor':'1','X-Sports-Cave-Orders-Item-QA':'1'},
-      body:'{}', credentials:'omit', signal:AbortSignal.timeout(150000),
+      body:'{}', credentials:'omit', signal:AbortSignal.timeout(25000),
     });
-    if (!response.ok) return false;
+    if (!response.ok) {
+      await chrome.storage.local.set({ordersQueueDiagnostic:{code:'POLL_HTTP_'+response.status,at:Date.now(),retry_at:Date.now()+30000}});
+      return false;
+    }
     const result = await response.json();
     if(result.browser && typeof prodigiBrowserRun==='function')
       result.job={...result.job,...await prodigiBrowserRun(result.browser)};
@@ -58,6 +63,7 @@ async function ordersQueueTick() {
     return true;
   } catch {
     // Reconnection reads the same durable upload intent; it never resends blindly.
+    await chrome.storage.local.set({ordersQueueDiagnostic:{code:'POLL_INTERRUPTED',at:Date.now(),retry_at:Date.now()+30000}}).catch(()=>{});
     return false;
   } finally { clearInterval(keepAlive); ordersTickRunning = false;if(continueReady)continueOrdersSoon(); }
 }

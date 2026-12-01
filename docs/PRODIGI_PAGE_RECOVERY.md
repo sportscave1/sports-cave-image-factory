@@ -36,3 +36,30 @@ the frozen/missing/unidentified content-script cases, exhausted fresh context,
 ownership/navigation/sign-in races, legacy receipt recovery, source/order
 changes, and used-permit rejection. PostgreSQL cases use disposable PGlite and
 synthetic orders; live orders must never be used as failure fixtures.
+
+On 29 November, One-Two Finish exposed a separate lost-handoff case: the server
+had committed an unused browser claim, but no progress record existed for that
+claim. The stale-page check required matching progress, so a response lost before
+the first browser acknowledgement could remain in Browser uploading indefinitely.
+The evidence does not distinguish a lost response from a worker interruption.
+
+A claim older than five minutes can now recover when progress is absent or
+belongs to an older generation. Recent or malformed telemetry prevents recovery.
+Every retry still independently checks the source, unchanged supplier business
+state, empty assets and unused Reset/product authority. Its old token is retired
+atomically; a late callback cannot obtain Save permission. Used Save permits,
+sign-in waits, submissions and write intents are excluded. Three replacement
+handoffs are allowed; persistent missing acknowledgements yield the item for
+review so other queue work can continue. This server change works with 1.7.67
+without another browser reload.
+
+The delivery path also ran multiple supplier reconciliation passes before
+returning a claimed plan. Those slow reads can exceed the MV3 fetch response
+window (30 seconds, per Chrome's service-worker lifecycle documentation), leaving
+the server with an unused claim that the browser never received. For Companion
+1.7.67 and newer, poll now claims ready work first and schedules reconciliation
+and idle preparation in one bounded background pass. Idle polls never create a
+late handoff after preparation; the next poll claims the prepared work. The
+existing optimistic stage checks and durable supplier permits still arbitrate
+concurrent activity. Offline transport tests block reconciliation while verifying
+the handoff response has already arrived, and cover single-flight/error release.

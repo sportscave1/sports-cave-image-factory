@@ -3622,7 +3622,9 @@ def list_human_work_events(
     limit_sql = "LIMIT %s OFFSET %s" if safe_limit is not None else ""
     if safe_limit is not None:
         params.extend((safe_limit, safe_offset))
-    with connect() as conn:
+    # Reuse the existing bounded read transport; keep the shorter dashboard
+    # timeout transaction-local on its autocommit connections.
+    with read_connection() as conn, conn.transaction():
         with conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
             cur.execute(
@@ -16980,6 +16982,10 @@ def process_paid_order(
     for line_index, line_item in line_items_for_allocation:
         if not isinstance(line_item, dict):
             line_item = {}
+        from certificate_frame_fulfilment import is_certificate_line
+        if is_certificate_line(line_item):
+            mapping_methods.add('certificate_fulfilment')
+            continue
         quantity = max(1, int(line_item.get("quantity") or 1))
         line_item_id = str(
             line_item.get("shopify_line_item_id")
@@ -22574,7 +22580,7 @@ def list_hybrid_order_rows(limit=50, search=""):
         return rows
 
     total_started = time.perf_counter()
-    limit_value = max(min(int(limit or 50), 200), 1)
+    limit_value = max(min(int(limit or 50), 5000), 1)
     raw_search = str(search or "").strip()
     search_value = f"%{raw_search.casefold()}%"
     search_where = ""

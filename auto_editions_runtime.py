@@ -127,6 +127,10 @@ def _loop():
                         jobs.forget_expired_output(row['id'])
                 last_cleanup=time.monotonic()
             if time.monotonic()-last_orders>15:
+                try:
+                    from orders_reconciliation import kick as recover_orders
+                    recover_orders()
+                except Exception:LOG.warning('ORDERS recovery scheduler will retry')
                 admit_orders(jobs.connect)
                 last_orders=time.monotonic()
             if run_package():continue

@@ -1915,6 +1915,8 @@ def load_hybrid_orders_snapshot(limit=50, search=""):
     if hasattr(backend, 'connect'):
         import certificate_frame_fulfilment as frames
         rows = frames.merge_rows(rows, backend.connect, search=str(search or ''))
+        # The live feed consumes this order directly, without the page's sort.
+        rows = sorted(rows, key=_row_allocation_key, reverse=True)
     print(f"PERF Orders row conversion {time.perf_counter() - convert_started:.3f}s rows={len(rows)}", flush=True)
     last_synced = max(
         (_safe_iso(row.get("synced_at")) for row in raw_rows if row.get("synced_at")),

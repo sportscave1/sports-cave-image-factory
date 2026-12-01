@@ -28,6 +28,13 @@ class CredentialSpec:
 
 CREDENTIAL_REGISTRY = (
     CredentialSpec(
+        key="instagram",
+        display_name="Instagram",
+        username_env="IG_USERNAME",
+        password_env="IG_PASSWORD",
+        permission_key="credential_instagram",
+    ),
+    CredentialSpec(
         key="prodigi",
         display_name="Prodigi",
         username_env="PRODIGI_USERNAME",

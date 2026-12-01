@@ -120,8 +120,9 @@ def test_saved_values_and_selected_options_are_preserved():
     )
     text = prompt(row)
     for value in ('Synthetic Athlete', 'sc-edition-limit-75', 'Collection/42', '"quantity": 7',
-                  '"tracked": false', 'EXACTSKU', '388.00', '"taxable": false', 'Confirmed material'):
+                  '"tracked": false', 'EXACTSKU', '"taxable": false', 'Confirmed material'):
         assert value in text
+    assert '388.00' not in text  # Saved prices never become upload authority.
     assert 'Facebook & Instagram' not in text
     assert 'Limited to 100' not in text and 'sc-edition-limit-100' not in text
     row['data']['upload_operation']['product_id'] = 'gid://shopify/Product/123'
@@ -130,7 +131,8 @@ def test_saved_values_and_selected_options_are_preserved():
     row['mode'] = 'UPDATE'
     text = prompt(row)
     assert 'gid://shopify/Product/123' in text and 'saved-handle' in text
-    assert 'six Price fields' in text and 'including blanks' in text
+    assert 'LIVE PRICE LOCK' in text and 'null/blank compare-at' in text
+    assert '388.00' not in text
 
 
 def test_approved_extra_manifest_and_actual_order():
@@ -179,15 +181,61 @@ def test_plain_legacy_template_is_normalized_too():
     assert 'BRUTAL DRAFT RULE' not in text
 
 
-def test_existing_full_update_keeps_price_exception_and_scope():
+def test_existing_full_update_preserves_live_prices_and_scope():
     row = fixture('UPDATE')
     row['data'].update(update_scope='full_standardisation', pricing_update=True, rewrite_description=True)
     text = prompt(row)
     assert '45–70' in text
-    assert 'Small to A$169 and Medium to A$209' in text
-    assert 'Large/XL/unframed prices' in text
+    assert 'omit price and compareAtPrice' in text
+    assert 'pricing_update flags and Full Standardisation are not pricing authority' in text
+    assert 'Small to A$169' not in text
     assert 'Preserve existing status and publication state' in text
     assert 'set ACTIVE' not in text
+
+
+@pytest.mark.parametrize('mode', ['UPDATE', 'SMART'])
+@pytest.mark.parametrize('automatic', [False, True])
+def test_live_price_lock_covers_existing_refresh_handoffs(mode, automatic):
+    row = fixture('UPDATE')
+    metadata = context_from_row(row)
+    metadata.update(upload_intent='refresh', shopify_product_id='gid://shopify/Product/123',
+                    update_scope='full_standardisation', pricing_update=True,
+                    variants=[dict(Frame='Black', Size='XL', price='888.88', compare_at_price='999.99')])
+    text = build(mode, row['data']['name'], source=current_source(row), metadata=metadata,
+                 automatic=automatic, load=lambda key, default, **kw: default)
+    assert 'LIVE PRICE LOCK' in text
+    assert 'omit price and compareAtPrice' in text
+    assert 'Do not resend baseline prices' in text
+    assert 'nested variants in productSet' in text
+    assert 'freshly read the same variant IDs' in text
+    assert '888.88' not in text and '999.99' not in text
+    assert 'Price AUD | Compare-at AUD' not in text
+
+
+def test_old_saved_pricing_cannot_override_live_source_in_any_upload_mode():
+    from product_upload_compact import build as compact
+    for mode in ('UPDATE', 'DRAFT', 'LIVE'):
+        text = compact(mode, 'approved.psd', None, {}, {
+            4: ['Preserve product subject', 'Apply the old price A$888.88'],
+            5: ['Set XL to A$777.77', 'Use these pricing values: 666.66', 'Black | XL | 555.55 | 999.99', 'Keep SKU unique'],
+        })
+        assert not any(v in text for v in ('888.88', '777.77', '666.66', '555.55', '999.99'))
+        assert 'Preserve product subject' in text and 'Keep SKU unique' in text
+        assert 'Price AUD | Compare-at AUD' not in text
+        if mode == 'UPDATE':
+            assert 'LIVE PRICE LOCK' in text
+        else:
+            assert 'VERIFY LIVE PRICES' in text
+            assert 'source cannot be verified or matching live prices disagree' in text
+
+
+def test_smart_new_design_recovery_retains_live_price_lock():
+    row = fixture('LIVE')
+    text = build('SMART', row['data']['name'], source=current_source(row),
+                 metadata=context_from_row(row), load=lambda key, default, **kw: default)
+    assert 'media-only existing-product update' in text
+    assert 'LIVE PRICE LOCK' in text
+    assert 'omit price and compareAtPrice' in text
 
 
 def test_context_whitelist_and_metadata_race(monkeypatch):

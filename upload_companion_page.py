@@ -9,7 +9,7 @@ def extension_package():
     source = Path(__file__).parent / 'windows-upload-companion'
     archive = BytesIO()
     with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as bundle:
-        for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'design-queue.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'orders-queue.js', 'orders-progress.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
+        for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'design-queue.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'orders-queue.js', 'orders-progress.js', 'orders-execution.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
             bundle.write(source / filename, filename)
     return archive.getvalue()
 
@@ -175,6 +175,10 @@ def _connection(online, *, name='Companion'):
 def render_queue(user=None):
     import streamlit as st
     from product_upload_staff_queue import list_jobs, settings
+    from product_upload_gallery import render as render_upload_connection
+    # Existing installed extensions already support this wake message. Keep it
+    # outside cached status reads; never claim or restart jobs during rendering.
+    render_upload_connection(key='upload-queue-reconnect', mode='queue-wake', persistent=True)
 
     @st.fragment(run_every=2 if st.session_state.get('companion-visible-now', True) else None)
     def history():
@@ -184,6 +188,9 @@ def render_queue(user=None):
         if value is None: return
         status, control = value['status'], value['control']
         _connection(status['online'])
+        if status['online'] and status.get('upload_polling') is False:
+            st.info('The desktop is connected, but upload polling has not checked in. '
+                    'This page is reconnecting the upload queue. Saved jobs stay in place.')
         _summary(status['jobs'], designs=False, paused=not control['enabled'])
         with st.container(border=True):
             left, right = st.columns([2, 1])

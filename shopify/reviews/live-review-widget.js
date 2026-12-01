@@ -1,6 +1,48 @@
 (() => {
   if (customElements.get('sc-customer-reviews')) return;
 
+  // Keep totals current even while the photo/gallery feed is below the fold.
+  // One small request per page; hidden tabs and disconnected widgets stop work.
+  const summarySync = {
+    widgets: new Set(),
+    async refresh() {
+      clearTimeout(this.timer);
+      if (document.hidden || !this.widgets.size || this.pending) return;
+      this.pending = true;
+      try {
+        const response = await fetch('https://sports-cave-image-factory.onrender.com/reviews/public?summary=1', {
+          credentials: 'omit', signal: AbortSignal.timeout(12000)
+        });
+        if (!response.ok) throw new Error('Reviews unavailable');
+        const data = await response.json();
+        for (const widget of this.widgets) widget.nativeSummary(data.summary);
+      } catch {
+        // Preserve readable last-known totals; retry on the next visible tick.
+      } finally {
+        this.pending = false;
+        if (this.widgets.size && !document.hidden) this.timer = setTimeout(() => this.refresh(), 60000);
+      }
+    },
+    visibility() {
+      clearTimeout(summarySync.timer);
+      if (!document.hidden) summarySync.refresh();
+    },
+    add(widget) {
+      this.widgets.add(widget);
+      if (this.widgets.size === 1) {
+        document.addEventListener('visibilitychange', this.visibility);
+        this.refresh();
+      }
+    },
+    remove(widget) {
+      this.widgets.delete(widget);
+      if (!this.widgets.size) {
+        clearTimeout(this.timer);
+        document.removeEventListener('visibilitychange', this.visibility);
+      }
+    }
+  };
+
   const rivalsReviewId = '4c91276a-636b-4eae-944a-d9912d65900e';
   const sixForTheKingReviewId = '013c8326-eeb9-41c0-8a3a-07ee648bcf2a';
   const cantStopTryingReviewId = '3cea26d2-792c-42c7-a283-48e1d8cf5c54';
@@ -89,6 +131,7 @@
         this.querySelector('[data-review-media]').replaceChildren();
         this.opener?.focus({ preventScroll: true });
       }, options);
+      summarySync.add(this);
       if (this.dataset.layout === 'carousel' && this.dataset.shop === 'sportscave-nb.myshopify.com') {
         if (this.formDialog) {
           this.startFeaturedReviews();
@@ -108,6 +151,7 @@
     }
 
     disconnectedCallback() {
+      summarySync.remove(this);
       this.controller?.abort();
       this.controller = null;
       this.observer?.disconnect();
@@ -218,7 +262,7 @@
       if (!rating || count == null) return;
       const element = this.querySelector('[data-review-summary]');
       const summary = rating + '/' + count;
-      if (element.dataset.value === summary) return;
+      if (element.dataset.value === summary) { this.mirrorTitleSummary(element); return; }
       element.dataset.value = summary;
       const score = node('strong', '', rating + ' / 5');
       const stars = node('span', 'sc-reviews__summary-star', '★★★★★');
@@ -229,6 +273,18 @@
       stars.setAttribute('aria-hidden', 'true');
       element.replaceChildren(stars, score, document.createTextNode(count + ' reviews'));
       element.hidden = false;
+      this.mirrorTitleSummary(element);
+    }
+
+    mirrorTitleSummary(element) {
+      const [rating, count] = (element.dataset.value || '').split('/');
+      if (!rating || !/^\d+$/.test(count || '')) return;
+      document.querySelectorAll('.scx-review-text').forEach(target => {
+        const score = target.querySelector('strong'), total = target.querySelector('span:last-child');
+        const label = `${count} reviews`, value = Number(rating).toFixed(1);
+        if (score && score.textContent !== value) score.textContent = value;
+        if (total && total.textContent !== label) total.textContent = label;
+      });
     }
 
     updateReadMore() {
@@ -352,12 +408,7 @@
       const tick = node('span', 'sc-reviews__tick', '✓');
       tick.setAttribute('aria-hidden', 'true');
       verified.append(tick, document.createTextNode('Verified buyer'));
-      if (review.shopVerified) {
-        const badge = document.createElement('img');
-        badge.src = 'https://cdn.shopify.com/static/shop/Verified%20by%20Shop_Gray_EN.svg';
-        badge.style.objectFit = 'contain'; badge.alt = 'Verified by Shop'; badge.width = 100; badge.height = 18; badge.loading = 'lazy'; badge.decoding = 'async';
-        credit.append(badge);
-      } else if (review.verified) credit.append(verified);
+      if (review.verified || review.shopVerified) credit.append(verified);
       container.append(credit);
     }
 
@@ -467,13 +518,9 @@
   }
 
   nativeSummary(summary) {
-    if (!Number.isSafeInteger(summary?.count) || summary.count < 0) return;
-    document.querySelectorAll('sc-customer-reviews').forEach(widget => widget.summary(Number(summary.average || 0).toFixed(2), String(summary.count)));
-    document.querySelectorAll('.scx-review-text').forEach(target => {
-      const rating = target.querySelector('strong'), count = target.querySelector('span:last-child');
-      if (rating) rating.textContent = Number(summary.average || 0).toFixed(1);
-      if (count) count.textContent = `${summary.count} reviews`;
-    });
+    if (!Number.isSafeInteger(summary?.count) || summary.count < 0 ||
+        !Number.isFinite(summary.average) || summary.average < 0 || summary.average > 5) return;
+    document.querySelectorAll('sc-customer-reviews').forEach(widget => widget.summary(Number(summary.average).toFixed(2), String(summary.count)));
   }
 
   nativeApply(data, append = false) {
@@ -567,9 +614,3 @@
 
   });
 })();
-
-// One small first-page request supplies badge data and primes the below-fold widget.
-// Remaining pages wait until the review section approaches the viewport.
-customElements.whenDefined('sc-customer-reviews').then(() => {
-  document.querySelector('sc-customer-reviews')?.nativeFeed().catch(() => {});
-});

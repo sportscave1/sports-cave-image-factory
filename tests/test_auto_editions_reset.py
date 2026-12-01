@@ -45,6 +45,55 @@ def selected(sql):
     sql.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s',(PID,));return dict(sql.fetchone())
 
 
+def unimported_design(design):
+    from auto_editions_reset import UNIMPORTED_PACKET_FAILURE
+    d,sql,reset,old=design
+    sql.execute('CREATE TABLE IF NOT EXISTS auto_edition_review_jobs(product_gid text,state text)')
+    sql.execute('DELETE FROM auto_edition_layouts WHERE product_gid=%s',(PID,))
+    sql.execute("UPDATE auto_edition_onboarding SET status='Blocked',preparation_hash=NULL,reason=%s WHERE product_gid=%s",(UNIMPORTED_PACKET_FAILURE,PID))
+    return selected(sql)
+
+
+def test_unimported_packet_explicit_reprocess_uses_fresh_source_and_retains_history(design,tmp_path):
+    d,sql,reset,old=design;row=unimported_design(design)
+    before=protected(sql);archive=deepcopy(rows(sql,'auto_edition_preparations'));rid=str(uuid.uuid4())
+    kwargs=dict(expected_source=row['source'],expected_checkpoint=(None,row['updated_at']),unimported=True)
+    assert reset.request(PID,rid,'admin',**kwargs)=='Discovering'
+    assert reset.request(PID,rid,'admin',**kwargs)=='Discovering'
+    assert protected(sql)==before and rows(sql,'auto_edition_preparations')==archive
+    assert discover(design)['stage']=='Queued'
+    job=d.queue.claim('host')
+    assert job['replacement']['id']==rid
+    new=complete(design,job['lease_token'],tmp_path)
+    assert new['reset_request_id']==rid and selected(sql)['replacement']['stage']=='Complete'
+    assert protected(sql)==before
+    assert len(rows(sql,'auto_edition_preparations'))==len(archive)+1
+
+
+@pytest.mark.parametrize('changed',['source','checkpoint','layout','imported','reason','lease','job','review','cancel','deferred','manual'])
+def test_unimported_packet_reprocess_never_overrides_protected_state(design,changed):
+    d,sql,reset,old=design;row=unimported_design(design)
+    kwargs=dict(expected_source=row['source'],expected_checkpoint=(None,row['updated_at']),unimported=True)
+    if changed=='source':kwargs['expected_source']={**row['source'],'revision':'b2'}
+    if changed=='checkpoint':kwargs['expected_checkpoint']=(None,None)
+    if changed=='layout':
+        Preparations(d.connect).approve(ae.fingerprint(old),dict(shopify_product_gid=PID,shopify_variant_id='*'),'existing-owner')
+    if changed=='imported':sql.execute('UPDATE auto_edition_onboarding SET preparation_hash=%s WHERE product_gid=%s',(ae.fingerprint(old),PID))
+    if changed=='reason':sql.execute("UPDATE auto_edition_onboarding SET reason='Unverified checksum error' WHERE product_gid=%s",(PID,))
+    if changed=='lease':sql.execute("UPDATE auto_edition_onboarding SET lease_until=now()+interval '1 minute' WHERE product_gid=%s",(PID,))
+    if changed=='job':
+        sql.execute("INSERT INTO auto_edition_jobs(id,status,payload,actor_id) VALUES(%s,'Queued',%s::jsonb,'synthetic-host')",('d'*64,json.dumps(dict(identity=dict(source=dict(product_gid=PID))))))
+    if changed=='review':sql.execute("INSERT INTO auto_edition_review_jobs VALUES(%s,'Processing')",(PID,))
+    if changed=='cancel':sql.execute("UPDATE auto_edition_onboarding SET reset_cancellation='{\"stage\":\"Cancelling\"}' WHERE product_gid=%s",(PID,))
+    if changed=='deferred':sql.execute('UPDATE auto_edition_onboarding SET priority=0 WHERE product_gid=%s',(PID,))
+    if changed=='manual':sql.execute("UPDATE auto_edition_onboarding SET replacement='{\"manual_required\":true}' WHERE product_gid=%s",(PID,))
+    before=selected(sql)
+    unchanged={t:deepcopy(rows(sql,t)) for t in ('product_psd_mappings','auto_edition_layouts','edition_products','edition_allocations','synthetic_certificates')}
+    with pytest.raises(ValueError):reset.request(PID,str(uuid.uuid4()),'admin',**kwargs)
+    assert selected(sql)==before
+    for table,original in unchanged.items():assert rows(sql,table)==original
+
+
 def protected(sql):
     result={}
     for table in ('product_psd_mappings','auto_edition_layouts','edition_allocations','synthetic_certificates'):
@@ -92,7 +141,8 @@ def test_same_file_id_fresh_reset_atomic_switch_and_all_history_preserved(design
     assert ae.fingerprint(new)!=ae.fingerprint(old)
     assert selected(sql)['preparation_hash']==ae.fingerprint(new)
     assert selected(sql)['replacement']['stage']=='Complete'
-    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Review'
+    # Assert the retained checkpoint, before the public Repair label overlay.
+    assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Review'
     assert protected(sql)==before # unchanged mapping ID does not get rewritten
     assert reset.request(PID,rid,'admin')=='Complete' # lost response cannot enqueue again
     assert d.queue.completed_receipt(PID,str(job['lease_token']),'host')['preparation_hash']==ae.fingerprint(new)
@@ -123,7 +173,7 @@ def test_failed_discovery_retains_original_working_design(design,failure):
     else:discover(design,fresh,entries)
     assert selected(sql)['replacement']['stage']=='Failed'
     assert snapshot(selected(sql))==active and protected(sql)==before
-    value=status.batch(d.connect,[PID],writable=True)['rows'][0]
+    value=status.batch(d.connect,[PID],writable=True,evidence=True)['rows'][0]
     assert value['status']=='Failed' and value['reset_allowed'] is True
     assert d.queue.claim('host') is None
 
@@ -151,7 +201,7 @@ def test_latest_revision_same_id_and_failure_does_not_switch_active_state(design
     job=d.queue.claim('host')
     d.queue.checkpoint(PID,str(job['lease_token']),'host','Needs PSD Repair','Original fonts need repair.')
     assert selected(sql)['replacement']['stage']=='Failed'
-    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Needs Repair'
+    assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Needs Repair'
     assert snapshot(selected(sql))==active and protected(sql)==before
 
 
@@ -373,7 +423,7 @@ def test_not_connected_product_uses_same_safe_discovery_and_queue(store,tmp_path
     job=d.queue.claim('host')
     complete((d,sql,reset,None),job['lease_token'],tmp_path)
     assert rows(sql,'product_psd_mappings')[0]['dropbox_file_id']=='id:original'
-    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Review'
+    assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Review'
 
 
 def test_authorised_manual_add_can_supersede_a_pending_reset_without_hanging_queue(design):
@@ -481,7 +531,7 @@ def test_existing_import_upload_and_checkpoint_path_is_reused(design,tmp_path,mo
         assert response.status_code==200,response.body
         assert len(uploads)==3 and selected(sql)['replacement']['stage']=='Complete'
         assert selected(sql)['preparation_hash']==ae.fingerprint(manifest)
-        assert status.batch(d.connect,[PID])['rows'][0]['status']=='Review'
+        assert status.batch(d.connect,[PID],evidence=True)['rows'][0]['status']=='Review'
 
 
 def test_334_product_reset_status_performance_against_verified_baseline(store):
