@@ -38,6 +38,86 @@ def write(store,value):
     with store() as c,c.cursor() as q:prep.save(q,value)
 
 
+def test_defer_cooldown_is_never_an_empty_item_recovery_proof(waiting):
+    _,provider,_,_=waiting
+    recovery.defer(KEY)
+    value=prep.read(1)
+    assert not value.get('upload_recovery')
+    assert datetime.fromisoformat(value['upload_retry_at'])>datetime.now(timezone.utc)
+    assert recovery.recover({'id':'owner'})==0 and not provider.writes
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_expired_editor_after_cooldown_can_claim_the_same_untouched_item(waiting,legacy):
+    store,provider,old,_=waiting
+    value=prep.read(1);value['product_browser']={'verified':True}
+    value['browser'].update(lease_required=True,last_stage='orientation',
+        claimed_at=(datetime.now(timezone.utc)-timedelta(minutes=3)).isoformat())
+    if legacy:value['upload_recovery']={'retry_at':prep.now()}
+    write(store,value)
+    if not legacy:recovery.defer(KEY)
+    assert browser._recover_ready_editor({'id':'owner'},KEY,page_supported=True)
+    assert not prep.read(1).get('upload_recovery')
+    plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
+    assert plan and plan['order_id']==old['order_id'] and plan['item_id']==old['item_id']
+    assert plan['sha256']==old['sha256'] and plan['token']!=old['token']
+    assert browser.finish(KEY,old['token'])['status']=='Handoff unavailable'
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'])
+    assert not provider.writes
+
+
+def test_defer_cooldown_preserves_an_existing_verified_recovery_proof(waiting):
+    _,provider,_,_=waiting
+    assert recovery.recover({'id':'owner'})==1
+    plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
+    browser.finish(KEY,plan['token'],'orientation',error='The expected Prodigi control did not finish loading.')
+    proof=deepcopy(prep.read(1)['upload_recovery'])
+    recovery.defer(KEY)
+    assert prep.read(1)['upload_recovery']==proof
+    assert prep.read(1).get('upload_retry_at') and not provider.writes
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_owner_resume_after_cooldown_keeps_the_original_save_fences(waiting,legacy):
+    store,provider,old,_=waiting
+    if legacy:
+        value=prep.read(1);value['upload_recovery']={'retry_at':prep.now()};write(store,value)
+    else:recovery.defer(KEY)
+    browser.resume_unstarted({'id':'owner'},KEY)
+    plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
+    assert plan and plan['order_id']==old['order_id'] and plan['item_id']==old['item_id']
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    assert not provider.writes
+
+
+@pytest.mark.parametrize('change',['recipient','quantity','artwork','shipping','source','save','submission'])
+def test_legacy_cooldown_is_retired_only_after_the_original_receipt_is_proved(waiting,change):
+    store,provider,_,_=waiting
+    value=prep.read(1);marker={'retry_at':prep.now()};value['upload_recovery']=deepcopy(marker)
+    if change=='recipient':provider.data['recipient']={'name':'Changed synthetic recipient'}
+    if change=='quantity':provider.data['items'][0]['quantity']=2
+    if change=='artwork':provider.data['items'][0]['assets']=[{'url':'unexpected.jpg'}]
+    if change=='shipping':provider.data['shippingMethod']='Express'
+    if change=='source':value['snapshot']['output']['sha256']='f'*64
+    if change=='save':value['browser']['started']=True
+    if change=='submission':value['submission']={'intent_at':prep.now()}
+    write(store,value)
+    with pytest.raises(ValueError):browser.resume_unstarted({'id':'owner'},KEY)
+    assert prep.read(1)['upload_recovery']==marker and prep.read(1).get('browser')
+    assert not provider.writes
+
+
+def test_substantive_incomplete_recovery_is_never_treated_as_a_cooldown(waiting):
+    store,provider,_,_=waiting
+    value=prep.read(1);proof={'retry_at':prep.now(),'source_sha256':'f'*64}
+    value['upload_recovery']=deepcopy(proof);write(store,value)
+    browser.resume_unstarted({'id':'owner'},KEY)
+    assert prep.read(1)['upload_recovery']==proof
+    assert browser.claim(exact_item_supported=True,upload_recovery_supported=True) is None
+    assert prep.read(1)['status']=='Needs review' and not provider.writes
+
+
 def test_existing_product_recovers_original_asset_without_reset_or_repeating_save(waiting):
     _,provider,old,_=waiting
     assert not prep.read(1).get('product_browser') and not prep.read(1).get('reset_authorisation')

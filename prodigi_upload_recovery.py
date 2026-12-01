@@ -35,6 +35,19 @@ STAGES = {'download','open','signin','readiness','row','editor','picker','transf
 LEGACY_READBACK_MESSAGE = 'Supplier order changed or Save was not permitted. Review this exact draft. Browser stage: readback.'
 
 
+def clear_deferred_retry(value):
+    """Call only after independently verifying the same unused, empty item.
+
+    Older defer() calls put a cooldown in the recovery-proof field. That exact
+    metadata-only shape carries no authority. Keep every substantive proof;
+    changed, incomplete or consumed proof must still fail its normal checks.
+    """
+    marker=value.get('upload_recovery')
+    if isinstance(marker,dict) and set(marker)=={'retry_at'}:
+        value.pop('upload_recovery')
+    value.pop('upload_retry_at',None)
+
+
 def recoverable_receipt(value):
     receipt=value.get('browser') or {}
     if receipt.get('last_stage') in STAGES and receipt.get('client_error') in ERRORS:return True
@@ -109,7 +122,8 @@ def recover(user):
                 AND value->'last_failure'->>'error_type'='ValueError'
                 AND value->'last_failure'->>'message'=%s))
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
-            AND COALESCE((value->'upload_recovery'->>'retry_at')::timestamptz,'epoch')<now()
+            AND COALESCE((value->>'upload_retry_at')::timestamptz,
+                (value->'upload_recovery'->>'retry_at')::timestamptz,'epoch')<now()
             ORDER BY updated_at LIMIT 2""", (list(STAGES), list(ERRORS), LEGACY_READBACK_MESSAGE))
         keys = [row['key'] for row in cur.fetchall()]
     recovered = 0
@@ -133,7 +147,8 @@ def defer(key):
         value=browser.read(cur,key)
         if value.get('status')!='Needs review' or (value.get('browser') or {}).get('started') is not False:return
         value.pop('upload_retry_pending',None) # A changed/unsupported candidate must stay visible for review.
-        value.setdefault('upload_recovery',{})['retry_at']=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()
+        # A failed dependency check cannot manufacture or alter recovery proof.
+        value['upload_retry_at']=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()
         browser.save(cur,key,value)
 
 
@@ -151,7 +166,8 @@ def recover_one(key):
                 or receipt.get('verified') or not recoverable_receipt(value)
                 or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):
             return False
-        if previous.get('retry_at') and datetime.fromisoformat(previous['retry_at']) > datetime.now(timezone.utc):
+        retry_at=value.get('upload_retry_at') or previous.get('retry_at')
+        if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             return False
         snap, order, item = browser.checked(value, provider, resolver, False)
         if (browser.has_existing_artwork(item) or (item.get('assets') or []) != receipt.get('empty_slots', [])
@@ -170,6 +186,7 @@ def recover_one(key):
         # Removing the old token and recording the replacement proof commit together.
         value.pop('browser'); value.pop('last_failure', None)
         value.pop('upload_retry_pending',None)
+        value.pop('upload_retry_at',None)
         value.update(upload_recovery=recovery, status=browser.WAITING,
             message='Recovering this unchanged empty item; reusing the verified uploaded JPG when available. No Save was repeated.')
         browser.save(cur, key, value)
