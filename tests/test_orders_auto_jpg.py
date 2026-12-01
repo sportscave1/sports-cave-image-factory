@@ -68,3 +68,38 @@ def test_fresh_ready_jpg_bypasses_waiting_cooldown_and_queues_only_once(database
     monkeypatch.setattr(prep,'request',lambda user,aid:calls.append(aid))
     assert auto.admit(jobs.connect)==1 and calls==[1]
     assert auto.admit(jobs.connect)==0 and calls==[1]
+
+
+def test_provider_failure_rotates_one_unit_and_admits_other_paid_units(database,monkeypatch,caplog):
+    jobs,sql=database;tables(sql);calls=[]
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    sql.execute("INSERT INTO edition_orders SELECT n,'p','#TEST'||n,'assigned',true,true,NULL,now() FROM generate_series(2,4) n")
+    def resolve(aid):
+        if aid==1:raise RuntimeError('private-provider-detail')
+        return {'id':'job-'+str(aid)},None
+    monkeypatch.setattr(runtime,'job_for',resolve)
+    monkeypatch.setattr(runtime,'stores',lambda:(None,SimpleNamespace(enqueue=lambda job,actor:(calls.append(job['id']) or {'status':'Queued'}))))
+    assert auto.admit(jobs.connect)==3
+    assert calls==['job-2','job-3']
+    sql.execute("SELECT value FROM app_settings WHERE key='orders_auto_jpg:1'")
+    retry=sql.fetchone()['value']
+    assert retry['status']=='Retrying' and retry['error_type']=='RuntimeError'
+    assert 'private-provider-detail' not in caplog.text and 'private-provider-detail' not in json.dumps(retry)
+    assert auto.admit(jobs.connect)==1 and calls==['job-2','job-3','job-4']
+
+
+def test_fulfilment_dependency_failure_does_not_block_next_artwork(database,monkeypatch):
+    import prodigi_preparation as prep,orders_automatic as automatic,auto_editions as ae
+    jobs,sql=database;tables(sql);calls=[]
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    sql.execute("INSERT INTO edition_orders VALUES(2,'p','#TEST2','assigned',true,true,NULL,now())")
+    identity={'allocation_id':1}
+    jobs.enqueue({'id':ae.fingerprint(identity),'identity':identity},'fixture')
+    sql.execute("UPDATE auto_edition_jobs SET status='Ready'")
+    monkeypatch.setattr(runtime,'stores',lambda:(None,SimpleNamespace(enqueue=lambda job,actor:(calls.append(job['id']) or {'status':'Queued'}))))
+    monkeypatch.setattr(runtime,'job_for',lambda aid:({'id':'job-'+str(aid)},None))
+    monkeypatch.setattr(automatic,'owner',lambda:{'id':'fixture'})
+    monkeypatch.setattr(prep,'request',lambda *args:(_ for _ in ()).throw(ConnectionError('synthetic outage')))
+    assert auto.admit(jobs.connect)==2 and calls==['job-2']
+    sql.execute("SELECT value FROM app_settings WHERE key='orders_auto_jpg:1'")
+    assert sql.fetchone()['value']['status']=='Retrying'

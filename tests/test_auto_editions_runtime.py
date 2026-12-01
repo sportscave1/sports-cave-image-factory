@@ -1,5 +1,39 @@
 from unittest.mock import Mock,patch
+import pytest
 import auto_editions_runtime as runtime
+
+
+@pytest.mark.parametrize('failed_stage',['artwork','fulfilment'])
+def test_admission_stage_failure_keeps_independent_existing_work_running(failed_stage,caplog):
+    import sys
+    from types import SimpleNamespace
+    events=[]
+    def run(stage):
+        events.append(stage)
+        if stage==failed_stage:raise RuntimeError('private-provider-detail')
+    modules={
+        'orders_auto_jpg':SimpleNamespace(admit=lambda connect:run('artwork')),
+        'orders_automatic':SimpleNamespace(admit=lambda:run('fulfilment')),
+        'prodigi_submission':SimpleNamespace(kick=lambda:run('submission')),
+    }
+    with patch.dict(sys.modules,modules):runtime.admit_orders(Mock())
+    assert events==['artwork','fulfilment','submission']
+    assert 'stage='+failed_stage in caplog.text and 'kind=RuntimeError' in caplog.text
+    assert 'private-provider-detail' not in caplog.text
+
+
+def test_background_admission_recovers_fulfilment_when_jpg_store_is_unavailable(monkeypatch):
+    import orders_automatic as automatic
+    from types import SimpleNamespace
+    admit=Mock();wake=Mock()
+    monkeypatch.setattr(runtime,'enabled',lambda:True)
+    monkeypatch.setattr(runtime,'stores',Mock(side_effect=RuntimeError('synthetic store outage')))
+    monkeypatch.setattr(runtime,'start_worker',wake)
+    monkeypatch.setattr(automatic,'admit',admit)
+    monkeypatch.setattr(automatic.threading,'Thread',lambda target,**kwargs:SimpleNamespace(start=target))
+    automatic.kick()
+    admit.assert_called_once_with();wake.assert_called_once_with()
+    assert not automatic._gate.locked()
 
 
 def test_links_match_shopify_gid_and_numeric_representations_only_for_approved_variant():
