@@ -12,6 +12,7 @@ import math
 import re
 import threading
 import time
+from contextlib import closing
 from functools import wraps
 from pathlib import Path
 
@@ -256,32 +257,28 @@ def verify_preparation_pixels(manifest, root, number):
     refs = sorted({1, number, manifest['edition_total']})
     proofs = []
     identity = fingerprint(manifest)
-    with compose(manifest, root, refs[0]) as actual:
+    with closing(compose(manifest, root, refs[0])) as actual:
         profile = actual.info.get('icc_profile', b'')
         for index, n in enumerate(refs):
             if index:
                 _paste_number(manifest, root, n, actual, profile)
             reference = root/f'reference-{n}.png'
-            with Image.open(reference) as expected:
+            with closing(Image.open(reference)) as expected:
                 if expected.mode != 'RGB' or expected.size != actual.size:
                     raise ValueError('Photoshop reference has different geometry or colour mode.')
                 if expected.info.get('icc_profile', b'') != profile:
                     raise ValueError('Photoshop reference has a different colour profile.')
-                try:
-                    if _pixels_differ(actual,expected):
-                        raise ValueError('Cloud composition differs from the Photoshop reference.')
-                finally:expected.close()
+                if _pixels_differ(actual,expected):
+                    raise ValueError('Cloud composition differs from the Photoshop reference.')
             proofs.append(dict(number=n, reference_sha256=file_hash(reference),
                                preparation_hash=identity, pixel_exact=True))
         original_path = root/'original.png'
-        with Image.open(original_path) as original:
+        with closing(Image.open(original_path)) as original:
             if (original.mode != actual.mode or original.size != actual.size
                     or original.info.get('icc_profile', b'') != profile):
                 raise ValueError('Original artwork geometry or colour profile differs.')
-            try:
-                if _pixels_differ(actual,original,ignore=manifest['number_region']):
-                    raise ValueError('Preparation changed artwork outside the approved number region.')
-            finally:original.close()
+            if _pixels_differ(actual,original,ignore=manifest['number_region']):
+                raise ValueError('Preparation changed artwork outside the approved number region.')
     return proofs, dict(original_sha256=file_hash(original_path), outside_number_exact=True,
                         preparation_hash=identity)
 
@@ -291,7 +288,7 @@ def render_jpg(manifest, root, number, destination):
     """Worker primitive. Caller must enforce auth/allocation/approval on each job."""
     destination = Path(destination)
     timings={}
-    with compose(manifest, root, number,timings=timings) as image:
+    with closing(compose(manifest, root, number,timings=timings)) as image:
         expected_profile=image.info.get('icc_profile',b'')
         started=time.monotonic()
         image.save(destination, format='JPEG', quality=100, subsampling=0,
@@ -324,15 +321,13 @@ def compare_reference(manifest, root, number, photoshop_png):
     lossless composition, then independently inspect encoded output quality.
     """
     from PIL import Image, ImageChops
-    with compose(manifest, root, number) as actual, Image.open(photoshop_png) as expected:
+    with closing(compose(manifest, root, number)) as actual, closing(Image.open(photoshop_png)) as expected:
         if expected.mode != 'RGB' or expected.size != actual.size:
             raise ValueError('Photoshop reference has different geometry or colour mode.')
         if expected.info.get('icc_profile', b'') != actual.info.get('icc_profile', b''):
             raise ValueError('Photoshop reference has a different colour profile.')
-        try:
-            if _pixels_differ(actual,expected):
-                raise ValueError('Cloud composition differs from the Photoshop reference.')
-        finally:expected.close()
+        if _pixels_differ(actual,expected):
+            raise ValueError('Cloud composition differs from the Photoshop reference.')
     return {'number': number, 'reference_sha256': file_hash(photoshop_png),
             'preparation_hash': fingerprint(manifest), 'pixel_exact': True}
 
@@ -365,13 +360,11 @@ def status(manifest=None, approval=None):
 def compare_original_outside_number(manifest, root, number, original_png):
     """Prove preparation did not alter the source composition beyond its number."""
     from PIL import Image, ImageChops
-    with compose(manifest, root, number) as actual, Image.open(original_png) as original:
+    with closing(compose(manifest, root, number)) as actual, closing(Image.open(original_png)) as original:
         if (original.mode != actual.mode or original.size != actual.size
                 or original.info.get('icc_profile', b'') != actual.info.get('icc_profile', b'')):
             raise ValueError('Original artwork geometry or colour profile differs.')
-        try:
-            if _pixels_differ(actual,original,ignore=manifest['number_region']):
-                raise ValueError('Preparation changed artwork outside the approved number region.')
-        finally:original.close()
+        if _pixels_differ(actual,original,ignore=manifest['number_region']):
+            raise ValueError('Preparation changed artwork outside the approved number region.')
     return {'original_sha256': file_hash(original_png), 'outside_number_exact': True,
             'preparation_hash': fingerprint(manifest)}

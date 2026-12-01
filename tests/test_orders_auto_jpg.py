@@ -1,4 +1,5 @@
 import json
+import pytest
 from types import SimpleNamespace
 from test_auto_editions_jobs import database
 import orders_auto_jpg as auto
@@ -29,6 +30,39 @@ def test_only_new_valid_orders_are_automatically_admitted_in_small_batches(datab
     assert sql.fetchone()['value']['status']=='Queued'
 
 
+def test_changed_source_queues_guarded_native_recovery_instead_of_a_terminal_repair(database,monkeypatch):
+    import sys
+    import orders_automatic as automatic
+    from auto_editions_cloud import PreparationBlocked
+    jobs,sql=database;tables(sql);calls=[]
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    monkeypatch.setattr(runtime,'stores',lambda:(None,None))
+    monkeypatch.setattr(runtime,'job_for',lambda _:(_ for _ in ()).throw(PreparationBlocked('changed',code='source_changed')))
+    monkeypatch.setattr(automatic,'owner',lambda:{'id':'admin'})
+    monkeypatch.setitem(sys.modules,'orders_source_recovery',SimpleNamespace(request=lambda connect,aid,actor:calls.append((aid,actor['id'])) or True))
+    assert auto.admit(jobs.connect)==1
+    sql.execute("SELECT value FROM app_settings WHERE key='orders_auto_jpg:1'")
+    journal=sql.fetchone()['value']
+    assert calls==[(1,'admin')] and journal['status']=='Repairing' and journal['error_code']=='source_changed'
+
+
+def test_legacy_source_revision_failure_is_rechecked_without_reopening_other_repairs(database,monkeypatch):
+    import sys
+    import orders_automatic as automatic
+    from auto_editions_cloud import PreparationBlocked
+    jobs,sql=database;tables(sql)
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    sql.execute("INSERT INTO app_settings(key,value,updated_at) VALUES('orders_auto_jpg:1','{\"status\":\"Repair\"}',now()-interval '1 minute')")
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',('prodigi_prepare_failure:1',json.dumps(dict(active=True,message='Mapping or Dropbox revision changed; prepare and approve again.',last_failure={'error_type':'PreparationBlocked'}))))
+    monkeypatch.setattr(runtime,'stores',lambda:(None,None))
+    monkeypatch.setattr(runtime,'job_for',lambda _:(_ for _ in ()).throw(PreparationBlocked('changed',code='source_changed')))
+    monkeypatch.setattr(automatic,'owner',lambda:{'id':'admin'})
+    monkeypatch.setitem(sys.modules,'orders_source_recovery',SimpleNamespace(request=lambda *_:True))
+    assert auto.admit(jobs.connect)==1
+    sql.execute("SELECT value FROM app_settings WHERE key='orders_auto_jpg:1'")
+    assert sql.fetchone()['value']['status']=='Repairing'
+
+
 def test_blocked_preparation_uses_existing_repair_queue_and_never_sends_to_supplier(database,monkeypatch):
     jobs,sql=database;tables(sql)
     monkeypatch.setattr(runtime,'stores',lambda:(None,None))
@@ -37,6 +71,33 @@ def test_blocked_preparation_uses_existing_repair_queue_and_never_sends_to_suppl
     assert auto.admit(jobs.connect)==1
     sql.execute("SELECT value FROM app_settings WHERE key='orders_auto_jpg:1'")
     assert sql.fetchone()['value']['status']=='Repairing'
+
+
+@pytest.mark.parametrize('failure',[None,
+    dict(active=False,message=auto.SOURCE_CHANGED_MESSAGE,last_failure={'error_type':'PreparationBlocked'}),
+    dict(active=True,message='Different failure',last_failure={'error_type':'PreparationBlocked'}),
+    dict(active=True,message=auto.SOURCE_CHANGED_MESSAGE,last_failure={'error_type':'ValueError'})])
+def test_legacy_repair_does_not_reopen_without_the_exact_active_source_failure(database,monkeypatch,failure):
+    jobs,sql=database;tables(sql)
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    sql.execute("INSERT INTO app_settings(key,value,updated_at) VALUES('orders_auto_jpg:1','{\"status\":\"Repair\"}',now()-interval '1 minute')")
+    if failure:sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',('prodigi_prepare_failure:1',json.dumps(failure)))
+    monkeypatch.setattr(runtime,'stores',lambda:(None,None))
+    monkeypatch.setattr(runtime,'job_for',lambda _:pytest.fail('Unrelated repairs must remain stopped.'))
+    assert auto.admit(jobs.connect)==0
+
+
+def test_source_change_requires_the_existing_admin_owner(database,monkeypatch):
+    import orders_automatic as automatic
+    from auto_editions_cloud import PreparationBlocked
+    jobs,sql=database;tables(sql)
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,to_jsonb(%s::text))',(auto.SINCE,'2020-01-01T00:00:00Z'))
+    monkeypatch.setattr(runtime,'stores',lambda:(None,None))
+    monkeypatch.setattr(runtime,'job_for',lambda _:(_ for _ in ()).throw(PreparationBlocked('changed',code='source_changed')))
+    monkeypatch.setattr(automatic,'owner',lambda:None)
+    assert auto.admit(jobs.connect)==1
+    sql.execute("SELECT value FROM app_settings WHERE key='orders_auto_jpg:1'")
+    assert sql.fetchone()['value']['status']=='Needs review'
 
 
 def test_orders_header_is_bounded_local_and_exposes_real_status(database,monkeypatch):

@@ -6,6 +6,47 @@ from test_auto_editions import package
 from test_auto_editions_package import archive
 
 
+@pytest.fixture
+def pillow10_cleanup(monkeypatch):
+    """Production's 10.4 cleanup rejects a second close of the file sentinel."""
+    from PIL import ImageFile
+    from PIL._util import DeferredError
+    def close_fp(image):
+        previous=getattr(image,'_fp',None)
+        if previous:
+            if previous!=image.fp:previous.close()
+            image._fp=DeferredError(ValueError('Operation on closed image'))
+        if image.fp:image.fp.close()
+    def exit_image(image,*_):
+        if hasattr(image,'fp'):
+            if getattr(image,'_exclusive_fp',False):image._close_fp()
+            image.fp=None
+    monkeypatch.setattr(ImageFile.ImageFile,'_close_fp',close_fp)
+    monkeypatch.setattr(ImageFile.ImageFile,'__exit__',exit_image)
+
+
+@pytest.mark.parametrize('check',['package','reference','outside'])
+def test_pixel_validation_supports_production_pillow10_cleanup(tmp_path,pillow10_cleanup,check):
+    from auto_editions_package import unpack
+    path,destination,manifest=archive(tmp_path)
+    root=tmp_path/'source'
+    if check=='package':
+        _,proofs=unpack(path,destination,manifest['source'],2,2)
+        assert all(p['pixel_exact'] for p in proofs[:-1]) and proofs[-1]['outside_number_exact']
+    elif check=='reference':
+        assert ae.compare_reference(manifest,root,2,root/'reference-2.png')['pixel_exact']
+    else:
+        assert ae.compare_original_outside_number(manifest,root,2,root/'original.png')['outside_number_exact']
+
+
+def test_production_cleanup_does_not_mask_a_real_pixel_mismatch(tmp_path,pillow10_cleanup):
+    _,_,manifest=archive(tmp_path);root=tmp_path/'source'
+    with Image.open(root/'reference-2.png') as image:
+        image.putpixel((0,0),(1,2,3));image.save(root/'changed.png')
+    with pytest.raises(ValueError,match='differs from the Photoshop reference'):
+        ae.compare_reference(manifest,root,2,root/'changed.png')
+
+
 def tall_package(root):
     manifest=package(root)
     Image.new('RGB',(200,401),'navy').save(root/'master.png')
