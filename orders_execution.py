@@ -14,6 +14,7 @@ import prodigi_stage as stages
 from companion_poll_transaction import connection
 
 POLICY = 'acknowledged-execution-v1'
+QA_RETRY_POLICY = 'acknowledged-qa-retries-v2'
 SECONDS = 90
 SLOTS = BoundedSemaphore(1)
 FIELDS = {'artwork': ('browser', 'Browser uploading'),
@@ -131,11 +132,13 @@ def recover(user, limit=2):
               OR (value->>'status'='Checking dashboard QA' AND value->'dashboard_qa'->>'lease_required'='true')
               OR (value->>'status'='Needs review' AND value->'dashboard_qa'->>'lease_required'='true'
                     AND value->'dashboard_qa'->>'started'='false'
-                    AND COALESCE((value->>'execution_qa_recoveries')::int,0)<3
+                    AND (COALESCE((value->>'execution_qa_recoveries')::int,0)<3
+                         OR (value->'last_failure'->>'code'='execution.qa.RetryExhausted'
+                             AND COALESCE(value->>'execution_qa_retry_policy','')<>%s))
                     AND COALESCE(value->'last_failure'->>'code','')<>'execution.qa.ChangedDraft'))
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             AND COALESCE(value->'signin_wait'->>'state','')<>'waiting'
-            AND NOT value ? 'submission' ORDER BY updated_at LIMIT %s""", (limit,))
+            AND NOT value ? 'submission' ORDER BY updated_at LIMIT %s""", (QA_RETRY_POLICY,limit))
         keys = [r['key'] for r in q.fetchall()]
     changed = 0
     for key in keys:
@@ -179,7 +182,8 @@ def _recover_execution(user, key):
         if value.get('status')=='Needs review' and receipt.get('started'):return False
         if (datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds() <= SECONDS:
             return False
-        if alive(value, read(q, value, kind), kind):return False
+        lease=read(q,value,kind)
+        if alive(value, lease, kind):return False
         if kind == 'artwork':
             if not receipt.get('started'):return False  # Existing empty-item recovery owns this case.
             readback = True
@@ -190,13 +194,21 @@ def _recover_execution(user, key):
             units = []
             for aid in ids:
                 unit = browser.read(q, prep.PREFIX+str(aid)); other = unit.get(field) or {}
-                if (unit.get('status') not in (qa.ACTIVE,'Needs review') or unit.get('submission')
+                if (unit.get('status') not in (qa.ACTIVE,'Needs review') or unit.get('submission') or unit.get('hidden')
+                        or unit.get('order_id')!=value.get('order_id') or other.get('batch',ids)!=ids
+                        or other.get('verified') or not other.get('lease_required')
                         or other.get('token_hash') != receipt.get('token_hash')
                         or (unit.get('signin_wait') or {}).get('state') == 'waiting'):
                     return False
                 units.append(unit)
             uncertain = any((u.get(field) or {}).get('started') for u in units)
-            exhausted = any(u.get('execution_qa_recoveries', 0) >= 3 for u in units)
+            # A committed claim is not evidence the desktop received it. Poll
+            # responses can be lost before accept; those must not consume the
+            # executed-QA budget or permanently strand a whole supplier order.
+            acknowledged=(lease.get('policy')==POLICY and lease.get('claim')==receipt.get('token_hash'))
+            legacy_unreceived=(not acknowledged and all(
+                u.get('execution_qa_retry_policy')!=QA_RETRY_POLICY for u in units))
+            exhausted = not legacy_unreceived and any(u.get('execution_qa_recoveries', 0) >= 3 for u in units)
             invalid=False
             if not uncertain:
                 provider, resolver, _, _ = browser.context(key)
@@ -212,12 +224,23 @@ def _recover_execution(user, key):
             for unit in units:
                 if uncertain or exhausted or invalid:
                     unit.update(status='Needs review', message='Interrupted QA needs saved-state review; other orders can continue.')
+                    if exhausted:unit['execution_qa_retry_policy']=QA_RETRY_POLICY
                     prep.record_failure(unit, 'execution.qa', unit['message'], 'UncertainPermit' if uncertain else 'ChangedDraft' if invalid else 'RetryExhausted')
                 else:
-                    unit.setdefault('dashboard_qa_history', []).append({k:unit[field].get(k) for k in ('claimed_at','started','item_only')})
+                    unit.setdefault('dashboard_qa_history', []).append({
+                        **{k:unit[field].get(k) for k in ('claimed_at','started','item_only')},
+                        'reason':'execution_expired' if acknowledged else 'handoff_unacknowledged',
+                        'prior_recoveries':unit.get('execution_qa_recoveries',0)})
                     unit.pop(field);unit.pop('last_failure', None)
-                    unit.update(status=qa.WAITING, message='Retrying interrupted QA; verified artwork retained.',
-                                execution_qa_recoveries=unit.get('execution_qa_recoveries', 0)+1)
+                    attempts=unit.get('execution_qa_delivery_retries',0)+(not acknowledged)
+                    unit.update(status=qa.WAITING,
+                                message='Retrying interrupted QA; verified artwork retained.' if acknowledged else 'Waiting to deliver QA to Companion; verified artwork retained.',
+                                execution_qa_retry_policy=QA_RETRY_POLICY,
+                                execution_qa_recoveries=(0 if legacy_unreceived else unit.get('execution_qa_recoveries',0))+int(acknowledged),
+                                execution_qa_delivery_retries=attempts)
+                    if not acknowledged:
+                        unit['qa_delivery_retry_at']=(datetime.now(timezone.utc)+timedelta(
+                            seconds=min(300,15*2**min(attempts-1,5)))).isoformat()
                 browser.save(q, prep.PREFIX+str(unit['allocation_id']), unit)
     if readback:
         browser.recheck(user, key)  # Readback only; never grants another Save.

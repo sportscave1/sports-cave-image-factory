@@ -271,7 +271,7 @@ def enqueue(value,provider,resolver,persist,*,verified_order=None):
 @stages.stale_result(None)
 def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False,sequential_supported=False,item_qa_supported=False,preferred_order='',lease_supported=False):
     with stages.edit(browser.LOCK) as q:
-        q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 5",(WAITING,preferred_order))
+        q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) AND COALESCE((value->>'qa_delivery_retry_at')::timestamptz,'epoch')<=now() ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 5",(WAITING,preferred_order))
         candidates=q.fetchall()
         for row in candidates:
             value=row['value'];key=row['key']
@@ -292,6 +292,7 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
                         if not sequential_supported or not item_qa_supported:continue
                         item_only=True
                     if len(values)>100:raise ValueError('More than 100 numbered items require a separate order review.')
+                    if any(v.get('qa_delivery_retry_at') and datetime.fromisoformat(v['qa_delivery_retry_at'])>datetime.now(timezone.utc) for v in values):continue
                     if any(v['allocation_id']!=value['allocation_id'] and v.get('status')==ACTIVE for v in values):continue
                     if any(v.get('submission') and not v.get('merge_pending') for v in values):raise ValueError('A submitted item cannot enter a new draft QA batch.')
                     if any(intent(v['snapshot'].get('shipping'))!=intent(snap.get('shipping')) for v in values):

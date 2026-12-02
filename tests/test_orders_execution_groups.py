@@ -92,3 +92,70 @@ def test_blocked_first_qa_candidate_does_not_starve_the_next_eligible_edition(pa
             prep.save(q,unit)
     plan=qa.claim(exact_item_supported=True)
     assert plan['key']=='prodigi_prepare:2' and not p.writes
+
+
+def age_qa():
+    with prep.connect() as c,c.cursor() as q:
+        for aid in (1,2):
+            value=prep.read(aid)
+            value['dashboard_qa']['claimed_at']=(datetime.now(timezone.utc)-timedelta(minutes=6)).isoformat()
+            prep.save(q,value)
+
+
+def test_unreceived_group_claim_does_not_consume_executed_retry_budget(pair,monkeypatch):
+    plan,p=grouped(pair,monkeypatch);age_qa()
+    assert execution.recover({'id':'fixture'})==1
+    for aid in (1,2):
+        saved=prep.read(aid)
+        assert saved['status']==qa.WAITING and saved['execution_qa_recoveries']==0
+        assert saved['execution_qa_delivery_retries']==1
+        assert saved['dashboard_qa_history'][-1]['reason']=='handoff_unacknowledged'
+        assert saved['browser']['verified'] and 'dashboard_qa' not in saved
+    # Neither the old token nor a sibling can bypass the delivery cooldown.
+    assert qa.finish(plan['key'],plan['token'],None)['status']=='Handoff unavailable'
+    assert qa.claim(exact_item_supported=True,batch_supported=True,lease_supported=True) is None
+    assert not p.writes
+
+
+@pytest.mark.parametrize('change',['none','address','shipping','artwork','source','submitted','hidden','consumed','acknowledged'])
+def test_legacy_exhausted_unreceived_group_requires_fresh_unchanged_proof(pair,monkeypatch,change):
+    plan,p=grouped(pair,monkeypatch);age_qa()
+    if change=='acknowledged':ack(plan,'qa');expire('qa')
+    with prep.connect() as c,c.cursor() as q:
+        for aid in (1,2):
+            value=prep.read(aid);value.update(status='Needs review',execution_qa_recoveries=3)
+            prep.record_failure(value,'execution.qa','Interrupted QA needs saved-state review; other orders can continue.','RetryExhausted')
+            if aid==2:
+                if change=='submitted':value['submission']={'confirmed':True}
+                if change=='hidden':value['hidden']=True
+                if change=='consumed':value['dashboard_qa']['started']=True
+                if change=='source':value['snapshot']['number']=999
+            prep.save(q,value)
+    if change=='address':p.data['recipient']['address']['line1']='Changed'
+    if change=='shipping':p.data['shippingMethod']='Express'
+    if change=='artwork':p.data['items'][1]['assets'][0]['url']='https://fixture/changed'
+    execution.recover({'id':'fixture'})
+    if change=='none':
+        assert all(prep.read(aid)['status']==qa.WAITING and prep.read(aid)['execution_qa_recoveries']==0 for aid in (1,2))
+    else:
+        assert all(prep.read(aid)['status']=='Needs review' and prep.read(aid).get('dashboard_qa') for aid in (1,2))
+        if change=='acknowledged':assert execution.recover({'id':'fixture'})==0
+    assert not p.writes
+
+
+def test_acknowledged_recovery_consumes_budget_and_new_claim_can_resume_after_cooldown(pair,monkeypatch):
+    plan,p=grouped(pair,monkeypatch);age_qa()
+    execution.recover({'id':'fixture'})
+    with prep.connect() as c,c.cursor() as q:
+        for aid in (1,2):
+            value=prep.read(aid);value['qa_delivery_retry_at']=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat();prep.save(q,value)
+    fresh=qa.claim(exact_item_supported=True,batch_supported=True,lease_supported=True)
+    assert fresh and fresh['token']!=plan['token']
+    ack(fresh,'qa');age_qa()
+    leader=fresh['key'].removeprefix(prep.PREFIX)
+    with prep.connect() as c,c.cursor() as q:
+        q.execute("UPDATE app_settings SET value=jsonb_set(value,'{lease_until}',%s::jsonb) WHERE key=%s",
+                  (json.dumps((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()),'orders_execution:'+leader+':qa'))
+    assert execution.recover({'id':'fixture'})==1
+    assert all(prep.read(aid)['execution_qa_recoveries']==1 for aid in (1,2))
+    assert not p.writes
