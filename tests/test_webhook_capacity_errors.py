@@ -179,3 +179,20 @@ def test_confirmed_capacity_refusal_uses_existing_sold_out_ui_and_retry_workflow
     assert result['ingestion_status'] == 'retryable_error'
     assert result['errors']
     allocator.assert_called_once()
+
+
+@pytest.mark.parametrize('sku',['SC-FCC-A4-BLK','SC-FCC-A4-OAK','SC-FCC-A4-WHT'])
+def test_paid_certificate_frame_never_allocates_an_ordinary_artwork_edition(sku):
+    order={'shopify_order_id':'gid://shopify/Order/1','financial_status':'PAID',
+           'line_items':[{'shopify_line_item_id':'gid://shopify/LineItem/1','quantity':1,'sku':sku}]}
+    with ExitStack() as stack:
+        for name in ('_persist_order_snapshot','_set_order_ingestion_outcome','_sync_perf_log'):
+            stack.enter_context(patch.object(db,name))
+        stack.enter_context(patch.object(db,'shopify_order_eligibility',return_value={'eligible':True}))
+        stack.enter_context(patch.object(db,'_order_effective_datetime',return_value=None))
+        stack.enter_context(patch.object(db,'connect',return_value=MagicMock()))
+        resolver=stack.enter_context(patch.object(db,'resolve_edition_product_for_order_line'))
+        allocator=stack.enter_context(patch.object(db,'allocate_edition_line_units_atomic'))
+        result=db.process_paid_order(order,ensure_schema_first=False,generate_certificates=False,sync_product_metafields=False)
+    resolver.assert_not_called();allocator.assert_not_called()
+    assert result['assignments_created']==0

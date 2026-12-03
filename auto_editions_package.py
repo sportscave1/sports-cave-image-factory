@@ -72,6 +72,8 @@ def unpack(archive,root,source,number,total,*,resumable=False):
                     raise ValueError('ICC export mismatch: package profile evidence differs.')
     from auto_editions_artwork_recovery import verify_package
     verify_package(root,manifest)
-    proofs=[ae.compare_reference(manifest,root,n,root/f'reference-{n}.png') for n in refs]
-    proofs.append(ae.compare_original_outside_number(manifest,root,number,root/'original.png'))
+    # Reuse one decoded master and bounded pixel-comparison strips for every
+    # independent reference. Full image differences can exhaust the web worker.
+    proofs,original=ae.verify_preparation_pixels(manifest,root,number)
+    proofs.append(original)
     return manifest,proofs

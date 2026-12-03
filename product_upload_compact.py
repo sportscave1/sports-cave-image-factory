@@ -3,12 +3,19 @@
 No network, file transfers, Shopify writes, or edition mutations.
 """
 from product_sport_tags import EDITION_TAG_RULES
+from product_upload_price_policy import EXISTING_PRICE_PROTECTION, NEW_PRODUCT_LIVE_PRICING, without_saved_pricing
 
 import json
 import re
 from difflib import SequenceMatcher
 
-VERSION = 'compact-upload-v2-edition-ownership'
+VERSION = 'compact-upload-v3-live-price-lock'
+
+EXISTING_PRODUCT_CONTINUATION = """EXISTING PRODUCT — AUTHORISED CONTINUATION
+Running this upload prompt requests the selected workflow, including updating its verified existing listing. An existing product is a normal update/recovery path, not by itself a refusal reason or a reason to ask for routine confirmation again. This does not override actual tool approvals, denied permissions or safety policies.
+Before writing, resolve the saved product ID/handle and operation tag using read-only Shopify tools. Verify that they identify this design; if supplied identifiers disagree, do not choose one silently. Read the product's current media, variant IDs, commercial values and publication state. Record the exact stable product ID and use it for every subsequent write and readback. Never infer the target from an athlete name, similar title or search rank alone.
+For an existing product, send only fields required by the selected update scope. Retain completed work and reuse matching uploaded media rather than uploading duplicates. New-product setup instructions, reference prices and default quantities do not authorise resetting an existing listing. Preserve its ID, handle/URL, variant IDs/options/SKUs, prices and compare-at values, inventory, sales history, edition fields/counters/allocations, unrelated media, tags and collection memberships unless a specific change is explicitly authorised. Follow the selected mode's publication instructions; read back the same product to verify the requested changes.
+If a capability is missing or a tool denies a write, retain completed work, report the exact operation and returned reason, and continue independent authorised work. Do not claim that all existing-product updates are prohibited. Do not bypass a denial, invent success, recreate the product or repeatedly request the same denied action. Ask only for the missing identity or actual required approval when that is necessary."""
 
 EDITION_SYNC_RULES = """Edition Ops owns all sports_cave edition metafields. Uploads must not create, update or delete sports_cave.edition_enabled, edition_archived, edition_status, edition totals/numbers/counters or sold-out flags, including through product create/update inputs. In particular, never set edition_enabled=false as a temporary publication, missing-PSD or setup-pending safeguard, and never force it true to bypass a deliberate restriction. Leave missing edition fields absent so the normal OS webhook can initialize them; preserve existing fields unchanged. Observe the storefront's existing unavailable state without writing flags or changing the theme, inventory or checkout to manufacture that state. PSD attachment is independent of automatic edition registration. If setup is pending, report it and return to Mapping; do not disable the edition. These ownership rules override conflicting saved upload requirements and supplied metafield values."""
 FIELDS = (
@@ -207,7 +214,7 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
     if source and source.get('upload_id') and not m.get('operation_tag'):
         from product_upload_identity import tag
         m['operation_tag'] = tag(source['upload_id'])
-    extras = additions or {}
+    extras = {section: without_saved_pricing(lines) for section, lines in (additions or {}).items()}
     def extra(section):
         return ('\nSaved additional requirements:\n' + '\n'.join(extras[section])) if extras.get(section) else ''
     limit = next((m[k] for k in ('confirmed_limit', 'edition_limit', 'edition_total')
@@ -248,7 +255,8 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
         '\nReuse the saved Shopify product ID or the product with this operation tag on retries; never create duplicates. Add the operation tag in the initial create/update, preserving other tags.' +
         (f'\nAdd edition-limit tag sc-edition-limit-{limit}.' if limit is not None and m.get('limited_edition') is not False
          else '\nAdd sc-edition-limit-N only when N is confirmed; no assumed edition limit.') +
-        '\n' + edition_rules,
+        '\n' + edition_rules + ('\n\n' + EXISTING_PRODUCT_CONTINUATION if is_update else
+                                '\nAn existing retry target alone is not a blocker; resume the same listing.'),
         '2. DROPBOX FOLDER AND ORDERED WEBP MANIFEST\n' +
         (prompt_section(source).strip() if source else 'No saved Dropbox folder: use the original WEBP attachments. Standard approved order: 1 Black frame; 2 Man cave; 3 Office; 4 Living room; 5 Size guide; 6 Oak frame; 7 White frame; 8 Unframed. Use an explicitly approved differing manifest if supplied.'),
         '3. RETRIEVAL AND SHOPIFY MEDIA TRANSFER\n' +
@@ -256,7 +264,7 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
          'Use the supplied original WEBP files with Shopify’s image uploader local-file/imageFile input, then use its returned Shopify URLs. Retry recoverable failures and report unfinished steps.') +
         '\nPreserve original filenames, WEBP content and approved order; no conversion, redesign or thumbnail substitution. Use actual supported tools and network access; never invent local files, tool results or successful uploads.',
     ]
-    supplied_copy = {k: m[k] for k in ('customer_facing_title', 'pricing_update', 'rewrite_description', 'change_handle', 'description_html', 'seo_title', 'meta_description', 'vendor',
+    supplied_copy = {k: m[k] for k in ('customer_facing_title', 'rewrite_description', 'change_handle', 'description_html', 'seo_title', 'meta_description', 'vendor',
                      'product_type', 'category', 'metafields', 'selected_collections', 'existing_tags', 'tags') if k in m}
     # Saved metadata is input to an external uploader, not permission to mirror
     # OS-owned state. Preserve unrelated category/custom fields in the brief.
@@ -291,11 +299,11 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
         extra(4) + '\n' + EDITION_TAG_RULES +
         '\nApply this classification in every mode, including when a saved prompt limits additions to sport tags.')
     rows = variant_rows(m)
-    table = ['Frame | Size | Price AUD | Compare-at AUD | Saving | Approx. discount | SKU',
-             '--- | --- | --- | --- | --- | --- | ---']
+    # Never export cached/default prices, even for new-product instructions.
+    columns = ('Frame', 'Size', 'sku')
+    table = ['Frame | Size | SKU', '--- | --- | ---']
     for row in rows:
-        table.append(' | '.join(str(row.get(k, '—')) for k in
-                               ('Frame', 'Size', 'price', 'compare_at_price', 'saving', 'discount', 'sku')))
+        table.append(' | '.join(str(row.get(k, '—')) for k in columns))
     inventory = ('Set available quantity exactly 20 at the normal Sports Cave fulfilment location for all 16 variants; use current inventory-item/location IDs and compareQuantity, SET 20 on retry, never increment. Preserve other locations.'
                  if selected == 'LIVE' else 'Do not invent or reset quantities; preserve existing stock/location values.')
     saved_inventory = {k: m[k] for k in ('inventory', 'inventory_location_id') if k in m}
@@ -304,15 +312,14 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
     variant_settings = [{k: v for k, v in r.items() if k not in ('price', 'compare_at_price', 'saving', 'discount', 'sku')} for r in rows]
     variant_settings = [r for r in variant_settings if len(r) > 2]
     sections.append('5. EXACT VARIANTS, PRICING AND INVENTORY\n' +
-        ('Reference matrix only: preserve existing values outside the selected update scope and the price exception below.\n' if is_update else '') +
+        ((EXISTING_PRICE_PROTECTION if is_update else NEW_PRODUCT_LIVE_PRICING) + '\n') +
         'Options in order: Frame = Black, Oak, White, Unframed; Size uses these exact labels in order:\n' +
-        '\n'.join(SIZES) + '\nExactly 16 Frame × Size combinations, in the table order. Price is selling price; compare-at is RRP. Do not recalculate supplied values.\n' +
+        '\n'.join(SIZES) + '\nFor new products, exactly 16 Frame × Size combinations in table order; preserve existing variants on updates. Price is selling price; compare-at is RRP.\n' +
         '\n'.join(table) +
         '\nFor new SKUs, use one product-specific uppercase alphanumeric PREFIX; no spaces/punctuation. Check uniqueness. Existing unique SKUs stay unchanged unless rebuilding is requested or they are missing/invalid.' +
         '\nDefault for authorised variant setup unless an explicit saved value is listed: tracked true where supported; inventory policy CONTINUE (continue selling when out of stock); requires shipping true; taxable true. ' + inventory +
         ('\nPer-variant settings: ' + encoded(variant_settings) if variant_settings else '') +
-        ('\nExisting-product price protection: only an explicitly requested pricing update may set Black/Oak/White Small to A$169 and Medium to A$209 (six Price fields). Preserve every compare-at/RRP including blanks, Large/XL/unframed prices, international prices, savings and discounts. No media-only price changes.'
-         if is_update else '') + extra(5))
+        extra(5))
     mappings = {frame: frame.lower() + '-frame' if frame != 'Unframed' else 'unframed' for frame in FRAMES}
     if source:
         # Manifest mappings may include approved additional roles; retain them.

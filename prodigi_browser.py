@@ -26,7 +26,7 @@ def context(key):
     import re
     import prodigi_sandbox as sandbox
     if re.fullmatch(r'prodigi_prepare:\d+', key):
-        return Client(), prep.resolve, prep.artwork_link, False
+        return Client(), prep.resolve, prep.browser_artwork_link, False
     if re.fullmatch(r'prodigi_sandbox_test:[a-f0-9-]{36}', key):
         import os
         if os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()!='true':
@@ -64,6 +64,30 @@ def snapshot(value, resolver, sandbox):
     return value['snapshot']
 
 
+def price_differences(before, current):
+    """Bounded quote diagnostics only; never a replacement business baseline."""
+    from decimal import Decimal, InvalidOperation
+    import re
+    def money(item,key):
+        if key not in item:return {'state':'absent'}
+        raw=item[key]
+        if raw is None:return {'state':'null'}
+        if not isinstance(raw,dict) or set(raw)!={'amount','currency'}:return {'state':'invalid'}
+        try:amount=Decimal(str(raw['amount']))
+        except (InvalidOperation,ValueError):return {'state':'invalid'}
+        if not amount.is_finite() or amount<0 or len(str(amount))>40 or not re.fullmatch('[A-Z]{3}',str(raw['currency'])):return {'state':'invalid'}
+        return dict(state='quoted',amount=str(amount),currency=raw['currency'])
+    old={str(i.get('id')):i for i in before.get('items',[])[:50]}
+    result=[]
+    for item in current.get('items',[])[:50]:
+        iid=str(item.get('id',''))
+        if iid not in old or not re.fullmatch('[A-Za-z0-9-]{1,100}',iid):continue
+        for key in ('unitPrice','lineTotal'):
+            original,latest=money(old[iid],key),money(item,key)
+            if original!=latest:result.append(dict(item_id=iid,field=key,before=original,after=latest))
+    return result
+
+
 def business(order, target, *, after_save=False, before=None):
     """Pin everything except this item's artwork and its editor sizing."""
     result = {k:deepcopy(order.get(k)) for k in
@@ -80,10 +104,26 @@ def business(order, target, *, after_save=False, before=None):
             # quantities and every sibling artwork/placement remain pinned.
             for key in ('unitPrice','lineTotal'):
                 money=result['items'][-1].get(key)
+                if money is None:result['items'][-1].pop(key,None)
                 if isinstance(money,dict):money.pop('amount',None)
                 if before is not None and str(item['id'])!=str(target):
                     previous=[i for i in before.get('items',[]) if str(i.get('id'))==str(item['id'])]
                     raw=item.get(key)
+                    # GET /orders can omit both supplier-calculated quote fields
+                    # after Save. This is artwork readback, not price approval:
+                    # preserve the last currency only in this comparison. Fresh
+                    # whole-order QA still pins the actual response before Submit.
+                    if len(previous)==1 and all(k not in item for k in ('unitPrice','lineTotal')):
+                        from decimal import Decimal, InvalidOperation
+                        import re
+                        quotes=[previous[0].get(k) for k in ('unitPrice','lineTotal')]
+                        def valid_quote(q):
+                            if not isinstance(q,dict) or set(q)!={'amount','currency'}:return False
+                            try:amount=Decimal(str(q['amount']))
+                            except (InvalidOperation,ValueError):return False
+                            return amount.is_finite() and amount>=0 and bool(re.fullmatch('[A-Z]{3}',str(q['currency'])))
+                        if all(valid_quote(q) for q in quotes) and quotes[0]['currency']==quotes[1]['currency']:
+                            result['items'][-1][key]={'currency':previous[0][key]['currency']}
                     if len(previous)==1 and previous[0].get(key) is None and isinstance(raw,dict):
                         # The first artwork can make previously unpriced siblings
                         # acquire calculated prices. Existing currencies stay pinned.
@@ -159,14 +199,17 @@ def has_existing_artwork(item):
 
 
 @stages.stale_result(None)
-def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preferred_order=''):
+def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preferred_order='',lease_supported=False):
     import os
+    from prodigi_reset import RETRY_MESSAGES
     with stages.edit(LOCK) as cur:
         cur.execute('''SELECT key,value FROM app_settings WHERE
             (key LIKE 'prodigi_prepare:%%' OR key LIKE 'prodigi_sandbox_test:%%')
             AND (key LIKE 'prodigi_prepare:%%' OR %s)
-            AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false)
-            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,preferred_order))
+            AND (value->>'status'=%s OR (value->>'status'='Needs review'
+                AND value->>'message'=ANY(%s) AND value ? 'reset_authorisation'))
+            AND NOT COALESCE((value->>'hidden')::boolean,false)
+            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             if key.startswith('prodigi_sandbox_test:'):
@@ -179,12 +222,23 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 continue
             if value.get('browser') or value.get('write_intent'):
                 continue  # An uncertain upload is never automatically repeated.
+            if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             try:
                 snap, order, item = checked(value, provider, resolver, sandbox)
                 from prodigi_initial_artwork import require_current
                 require_current(value,snap)
+                if not sandbox and value.get('reset_authorisation'):
+                    from prodigi_reset import advance_authorisation,replacement_allowed
+                    if value['status']=='Needs review':
+                        # The original unused owner Reset is still authoritative.
+                        # A failed readback leaves it stopped; no new generation,
+                        # supplier write or Save permit is inferred from a message.
+                        try:advance_authorisation(cur,value,order,item,provider,resolver)
+                        except ValueError:continue
+                        if not replacement_allowed(value,order,item):continue
+                    else:advance_authorisation(cur,value,order,item,provider,resolver)
                 replace=has_existing_artwork(item)
                 if recovery and (sandbox or replace or recovery.get('source_sha256')!=snap['output']['sha256']
                         or business(order,item['id'])!=recovery.get('before')
@@ -223,6 +277,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,
                     before=business(order,item['id']),empty_slots=deepcopy(item.get('assets') or []), claimed_at=prep.now(), environment=provider.mode)
                 if reused_asset:value['browser']['library_asset_id']=reused_asset
+                if lease_supported:value['browser']['lease_required']=True
                 save(cur,key,value)
                 host = 'sandbox-beta-dashboard.pwinty.com' if sandbox else 'dashboard.prodigi.com'
                 return dict(key=key,token=token,environment=provider.mode,order_id=value['order_id'],
@@ -230,6 +285,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     order_url=f'https://{host}/orders/{value["order_id"]}/detail',artwork_url=url,
                     sha256=snap['output']['sha256'],bytes=snap['output']['bytes'],dimensions=snap['dimensions'],
                     filename=filename,exact_item=exact_item_supported,
+                    **({'lease_required':True} if lease_supported else {}),
                     **({'fresh_empty_item':True} if recovery else {}),
                     **({'library_asset_id':reused_asset} if reused_asset else {}),
                     **({'selected_empty_product':True} if not sandbox and exact_item_supported and not replace
@@ -255,6 +311,8 @@ def permit(key,token,sha256):
     with stages.edit(LOCK) as cur:
         value=authorised(cur,key,token)
         browser=value['browser']
+        from orders_execution import require as require_execution
+        require_execution(cur,key,'artwork',token,value)
         if browser['started'] or value['status']!='Browser uploading' or (value.get('signin_wait') or {}).get('state')=='waiting':
             raise ValueError('This Save permit has already been used. Recheck manually.')
         age=datetime.now(timezone.utc)-datetime.fromisoformat(browser['claimed_at'])
@@ -392,6 +450,8 @@ def resume_unstarted(user,key):
         if (has_existing_artwork(item) or (item.get('assets') or [])!=receipt.get('empty_slots',[])
                 or business(order,item['id'])!=receipt['before']):
             raise ValueError('The supplier item changed. Preserve it and recheck instead of uploading again.')
+        from prodigi_upload_recovery import clear_deferred_retry
+        clear_deferred_retry(value)
         value.setdefault('browser_history',[]).append({k:receipt.get(k) for k in
             ('claimed_at','filename','started','last_stage')})
         value.pop('browser',None);value.pop('last_failure',None)
@@ -411,9 +471,9 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
     prep.require_user(user)
     from companion_poll_transaction import connection
     with connection(prep.connect) as conn,conn.cursor() as cur:
-        cur.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+        cur.execute("""SELECT key,value->'browser'->>'token_hash' AS claim FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
             AND (value->>'status'='Needs review' OR (%s AND value->>'status'='Browser uploading'
-                 AND (value->'browser'->>'claimed_at')::timestamptz<now()-interval '5 minutes'))
+                 AND (value->'browser'->>'claimed_at')::timestamptz<now()-interval '90 seconds'))
             AND value->'browser'->>'started'='false'
             AND COALESCE(value->'signin_wait'->>'state','')<>'waiting'
             AND ((value->'browser'->>'last_stage'='page'
@@ -427,26 +487,30 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation'))
               OR (%s AND value->>'status'='Browser uploading'
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation')
-                  AND COALESCE(value->>'readiness_recovery_policy','')<>'fresh-owned-context-v1')
+                  AND (COALESCE(value->>'readiness_recovery_policy','')<>'fresh-owned-context-v1'
+                    OR COALESCE((value->>'unacknowledged_handoff_recoveries')::int,0)<=3))
               OR (%s AND value->'browser'->>'last_stage'='permit'
                   AND value->>'message' LIKE 'Prodigi returned HTTP 429;%%'
                   AND COALESCE((value->>'api_rate_recoveries')::int,0)<1
                   AND COALESCE((value->>'api_rate_retry_at')::timestamptz,'epoch')<now()
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation'))
+              OR value->'browser'->>'lease_required'='true'
               OR (%s AND value->'browser'->>'last_stage'='uploaded'
                   AND value->'browser'->>'client_error'='The expected Prodigi control did not finish loading.'
                   AND COALESCE((value->>'processing_recoveries')::int,0)<1
                   AND (value->'product_browser'->>'verified'='true' OR value ? 'reset_authorisation')))
             AND NOT value ? 'submission'
+            AND COALESCE(value->'last_failure'->>'code','') NOT IN ('execution.artwork.RetryExhausted','execution.artwork.ChangedDraft')
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY updated_at LIMIT 2""",(page_supported,page_supported,page_supported,page_supported,processing_supported))
-        keys=[row['key'] for row in cur.fetchall()]
+        keys=[(row['key'],row.get('claim')) for row in cur.fetchall()]
     recovered=recover_saved_uploads(user)
-    for key in keys:
+    for key,claim in keys:
         try:
             recovered+=bool(_recover_ready_editor(user,key,page_supported=page_supported,processing_supported=processing_supported))
         except (ValueError,PermissionError):
-            pass  # Changed artwork/address/source stays stopped for review.
+            from orders_execution import hold_changed
+            recovered+=bool(hold_changed(key,claim,'artwork'))
     if recovered:
         import logging
         logging.getLogger(__name__).info('ORDERS_EMPTY_EDITOR_RECOVERY resumed=%d',recovered)
@@ -454,11 +518,16 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
 
 
 def saved_readback_candidate(value):
-    """One read-only retry for a saved upload, never a new supplier permit."""
+    """Backed-off read-only reconciliation; never grants another Save permit."""
     receipt=value.get('browser') or {}
     if (value.get('status')!='Needs review' or receipt.get('started') is not True
-            or receipt.get('last_stage')!='save' or value.get('saved_readback_recoveries',0)>=1
+            or receipt.get('last_stage') not in ('save','readback')
             or value.get('submission') or value.get('hidden')):return False
+    retry_at=value.get('saved_readback_retry_at')
+    if retry_at:
+        try:
+            if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
+        except (TypeError,ValueError):return False
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
     import re
     paths=receipt.get('readback_changed_fields')
@@ -466,28 +535,135 @@ def saved_readback_candidate(value):
         re.fullmatch(r'items\[\d+\]\.(?:unitPrice|lineTotal|assets|sizing)(?:[.\[].*)?',path) for path in paths))
 
 
+def missing_save_candidate(value):
+    receipt=value.get('browser') or {};previous=value.get('missing_save_recovery') or {}
+    eligible=bool(value.get('status')=='Needs review' and receipt.get('started') is True
+        and receipt.get('last_stage') in ('save','readback') and not receipt.get('verified')
+        and not receipt.get('client_error') and not value.get('submission') and not value.get('write_intent')
+        and not value.get('hidden') and previous.get('attempts',0)<1
+        and value.get('message','').startswith('Browser upload is not confirmed. No automatic retry will occur.'))
+    if not eligible:return False
+    try:
+        stamp=datetime.now(timezone.utc)
+        return ((stamp-datetime.fromisoformat(receipt['save_permitted_at'])).total_seconds()>=60
+            and (not previous.get('next_check_at') or datetime.fromisoformat(previous['next_check_at'])<=stamp))
+    except (KeyError,ValueError,TypeError):return False
+
+
+@stages.stale_result(False)
+def recover_missing_save(key):
+    """Two stable empty reads and verified library bytes precede a new permit."""
+    provider,resolver,_,sandbox=context(key)
+    if sandbox:return False
+    with stages.edit(LOCK) as q:
+        value=read(q,key)
+        if not missing_save_candidate(value):return False
+        receipt=value['browser'];stamp=datetime.now(timezone.utc)
+        try:age=(stamp-datetime.fromisoformat(receipt['save_permitted_at'])).total_seconds()
+        except (KeyError,TypeError,ValueError):return False
+        if age<60:return False
+        from inbox_companion import submission_guard
+        submission_guard(value)
+        snap,order,item=checked(value,provider,resolver,False)
+        # Use the same post-Save quote comparison as independent artwork
+        # readback. A completely omitted optional quote pair cannot strand a
+        # proved empty draft. The observations below still hash the full actual
+        # response, requiring two identical reads before retiring the old token.
+        before,_=verified_sibling_baseline(q,value,order,item['id'],provider,resolver)
+        comparable_business=business(order,item['id'],after_save=True,before=before)
+        original_business=business(before,item['id'],after_save=True)
+        from prodigi_reset import consumed_reset_empty_recovery
+        reset_empty=consumed_reset_empty_recovery(value,receipt,order,item)
+        if (has_existing_artwork(item) or (not reset_empty and has_existing_artwork({'assets':receipt.get('empty_slots',[])}))
+            or (not reset_empty and bool(item.get('assets')) and item['assets']!=receipt.get('empty_slots',[]))
+            or comparable_business!=original_business
+            or receipt.get('companion_sha256')!=snap['output']['sha256']):return False
+        previous=value.get('missing_save_recovery') or {}
+        observed=dict(business_hash=prep.digest(business(order,item['id'])),
+            slots_hash=prep.digest(item.get('assets') or []),source_sha256=snap['output']['sha256'])
+        if any(previous.get(k)!=v for k,v in observed.items()):
+            value['missing_save_recovery']=dict(**observed,observed_at=prep.now(),attempts=0,
+                next_check_at=(stamp+timedelta(seconds=30)).isoformat())
+            save(q,key,value);return False
+        try:elapsed=(stamp-datetime.fromisoformat(previous['observed_at'])).total_seconds()
+        except (KeyError,ValueError,TypeError):return False
+        if elapsed<30:return False
+        from prodigi_upload_recovery import reusable_asset
+        value['missing_save_recovery']['next_check_at']=(stamp+timedelta(seconds=60)).isoformat()
+        save(q,key,value)
+        try:asset_id=reusable_asset(provider,receipt['filename'],snap)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning('ORDERS_MISSING_SAVE_LIBRARY deferred key=%s',key)
+            return False
+        # The previous Save is not replayed. Its token is retired atomically.
+        # A fresh handoff rechecks this exact empty item before one new Save.
+        value['browser_history']=(value.get('browser_history',[])+[dict(
+            claimed_at=receipt.get('claimed_at'),filename=receipt['filename'],started=True,
+            last_stage='save',recovery='confirmed_empty_after_save')])[-8:]
+        value['missing_save_recovery']={**previous,'attempts':1,'recovered_at':prep.now()}
+        value['upload_recovery']=dict(attempts=1,retry_at=prep.now(),
+            source_sha256=snap['output']['sha256'],filename=receipt['filename'],asset_id=asset_id,
+            before=deepcopy(business(order,item['id'])),empty_slots=deepcopy(item.get('assets') or []))
+        if reset_empty:
+            # Both raw supplier reads proved the authorised replacement left
+            # this exact item empty. Preserve its consumed authorisation, then
+            # re-arm only the same generation/source. Reuse a verified library
+            # file, or upload the identical pinned JPG if it never persisted.
+            proof=value['reset_authorisation']
+            value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
+            proof.pop('used_at')
+            proof.update(before=deepcopy(business(order,item['id'])),assets=deepcopy(item.get('assets') or []),
+                recovery_policy='confirmed-empty-reset-save-v1',rearmed_at=prep.now(),
+                previous_save_permitted_at=receipt['save_permitted_at'])
+        value.pop('browser');value.pop('last_failure',None)
+        value.update(status=WAITING,message='Two independent reads confirmed the unchanged empty item. '+
+            ('Reusing the checksum-verified JPG' if asset_id else 'Uploading the same checksum-pinned JPG under a new filename')+' with a fresh Save permit.')
+        save(q,key,value);return True
+
+
 def recover_saved_uploads(user):
-    """Reconcile a timed-out Save once using persisted proof; never issue a write."""
+    """Re-read uncertain Saves before any bounded, independently proved recovery."""
     prep.require_user(user)
     from companion_poll_transaction import connection
     with connection(prep.connect) as conn,conn.cursor() as cur:
         cur.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
           AND value->>'status'='Needs review' AND value->'browser'->>'started'='true'
-          AND value->'browser'->>'last_stage'='save'
-          AND COALESCE((value->>'saved_readback_recoveries')::int,0)<1
+          AND value->'browser'->>'last_stage' IN ('save','readback')
           AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
           ORDER BY updated_at LIMIT 20""")
-        keys=[row['key'] for row in cur.fetchall() if saved_readback_candidate(row['value'])][:2]
+        rows=cur.fetchall()
+        keys=[row['key'] for row in rows if saved_readback_candidate(row['value'])][:2]
+        missing=[row['key'] for row in rows if missing_save_candidate(row['value'])][:2]
     recovered=0
     for key in keys:
         def receipt(q):
             value=read(q,key);b=value.get('browser') or {}
             if not saved_readback_candidate(value):
                 raise PermissionError('Saved artwork recovery is unavailable.')
-            value['saved_readback_recoveries']=1
+            attempts=value.get('saved_readback_recoveries',0)+1
+            value['saved_readback_recoveries']=attempts
+            value['saved_readback_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(attempts-1,5)))).isoformat()
             return value
         result=_finish(key,receipt,'readback')
         recovered+=result.get('status') not in ('Needs review','Handoff unavailable')
+    for key in missing:
+        def receipt(q):
+            value=read(q,key)
+            if not missing_save_candidate(value):
+                raise PermissionError('Missing artwork recovery is unavailable.')
+            return value
+        # A delayed supplier attachment must be verified, never overwritten.
+        try:
+            result=_finish(key,receipt,'readback')
+            if result.get('status') not in ('Needs review','Handoff unavailable'):
+                recovered+=1
+                continue
+            recovered+=bool(recover_missing_save(key))
+        except (ValueError,PermissionError):pass
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning('ORDERS_MISSING_SAVE_RECOVERY deferred key=%s',key)
     return recovered
 
 
@@ -497,16 +673,34 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
     with stages.edit(LOCK) as q:
         value=read(q,key);receipt=value.get('browser') or {}
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
-        stalled=False
-        if page_supported and value.get('status')=='Browser uploading' and value.get('readiness_recovery_policy')!=READINESS_POLICY:
+        if (value.get('last_failure') or {}).get('code')=='execution.artwork.RetryExhausted':return False
+        stalled=False;unacknowledged=False
+        if page_supported and (value.get('status')=='Browser uploading' or
+                (receipt.get('lease_required') and value.get('status')=='Needs review')):
             try:
-                age=(datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds()
-                q.execute('SELECT key,value FROM app_settings WHERE key=%s',('orders_runtime:'+str(value['allocation_id']),))
-                seen=q.fetchone();seen=seen['value'] if seen else {}
-                stale=(datetime.now(timezone.utc)-datetime.fromisoformat(seen['seen_at'])).total_seconds()>90
-                stalled=age>300 and stale and seen.get('claim')==receipt.get('token_hash')
+                stamp=datetime.now(timezone.utc)
+                claimed=datetime.fromisoformat(receipt['claimed_at'])
+                age=(stamp-claimed).total_seconds()
+                if receipt.get('lease_required'):
+                    from orders_execution import read as execution_read,alive
+                    lease=execution_read(q,value,'artwork')
+                    if alive(value,lease,'artwork'):return False
+                    # Diagnostic telemetry cannot expire an acknowledged lease.
+                    # Only its authoritative deadline can retire an unused plan.
+                    unacknowledged=age>90
+                    stalled=unacknowledged
+                else:
+                    q.execute('SELECT key,value FROM app_settings WHERE key=%s',('orders_runtime:'+str(value['allocation_id']),))
+                    seen=q.fetchone();seen=seen['value'] if seen else {}
+                    last_seen=datetime.fromisoformat(seen['seen_at']) if seen else None
+                    stale=last_seen is None or (stamp-last_seen).total_seconds()>90
+                    unacknowledged=age>300 and stale and (not seen or
+                        (seen.get('claim')!=receipt.get('token_hash') and last_seen<claimed))
+                    stalled=unacknowledged or (age>300 and stale and seen.get('claim')==receipt.get('token_hash')
+                        and value.get('readiness_recovery_policy')!=READINESS_POLICY)
             except (KeyError,TypeError,ValueError):pass
-        if (value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False or value.get('submission'):return False
+        if ((value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False
+            or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
         rate_wait=(page_supported and receipt.get('last_stage')=='permit'
                    and value.get('message','').startswith('Prodigi returned HTTP 429;')
                    and value.get('api_rate_recoveries',0)<1)
@@ -519,7 +713,7 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
         if readiness:
             attempts=value.get('readiness_recoveries',0)
             if page_supported and value.get('readiness_recovery_policy')!=READINESS_POLICY:attempts=0
-            if attempts>=1:return False
+            if attempts>=1 and not unacknowledged:return False
             _,order,item=checked(value,provider,resolver,sandbox)
             from prodigi_reset import replacement_allowed
             if not ((value.get('product_browser') or {}).get('verified') is True or replacement_allowed(value,order,item)):return False
@@ -534,12 +728,22 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
         _,order,item=checked(value,provider,resolver,sandbox)
         if (has_existing_artwork(item) or (item.get('assets') or [])!=receipt.get('empty_slots',[])
             or business(order,item['id'])!=receipt.get('before')):return False
+        if unacknowledged and value.get('unacknowledged_handoff_recoveries',0)>=3:
+            value.update(status='Needs review',message='The companion did not acknowledge three replacement handoffs. This item has yielded the queue; check the desktop connection.')
+            prep.record_failure(value,'execution.artwork',value['message'],'RetryExhausted')
+            save(q,key,value)
+            return True
+        from prodigi_upload_recovery import clear_deferred_retry
+        clear_deferred_retry(value)
         value.setdefault('browser_history',[]).append({k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage')})
         if rate_wait:value['api_rate_recoveries']=value.get('api_rate_recoveries',0)+1
         if processing_wait:value['processing_recoveries']=value.get('processing_recoveries',0)+1
         if readiness:
-            value['readiness_recoveries']=attempts+1
-            if page_supported:value['readiness_recovery_policy']=READINESS_POLICY
+            if unacknowledged:
+                value['unacknowledged_handoff_recoveries']=value.get('unacknowledged_handoff_recoveries',0)+1
+            else:
+                value['readiness_recoveries']=attempts+1
+                if page_supported:value['readiness_recovery_policy']=READINESS_POLICY
         value.pop('browser',None);value.pop('last_failure',None)
         value.update(status=WAITING,message='Retrying the unchanged empty item in a fresh companion page; no Save was repeated.')
         save(q,key,value)
@@ -560,6 +764,7 @@ def _finish(key,read_receipt,stage,client_error=''):
         if client_error:value['browser']['client_error']=str(client_error)[:240]
         if value['browser'].get('verified'):
             return {'status':value['status']}
+        value.pop('upload_retry_pending',None)
         try:
             snap,order,item=checked(value,provider,resolver,sandbox)
             # Saving the first artwork makes Prodigi calculate target-item prices.
@@ -573,26 +778,33 @@ def _finish(key,read_receipt,stage,client_error=''):
             if not value['browser']['started'] or current_business!=expected_business:
                 from prodigi_product_browser import changed_fields
                 value['browser']['readback_changed_fields']=changed_fields(expected_business,current_business)
+                value['browser']['readback_price_differences']=price_differences(before,order)
                 page_wait=(stage in ('open','readiness') and client_error in (
                     'The woken order page did not expose its identity.',
-                    'The exact Prodigi order page did not become ready; check its loading or sign-in state.'))
+                    'The exact Prodigi order page did not become ready; check its loading or sign-in state.',
+                    'The supplier browser response was interrupted. Verify the saved order before continuing.',
+                    'The supplier order tab closed. Verify its saved state before continuing.'))
                 upload_wait=(stage=='uploaded' and client_error in (
                     'Prodigi image upload did not finish within the allowed time.',
                     'Prodigi image library stayed busy after the uploaded image became available.',
                     'Prodigi image selection did not finish after the verified library image became ready.',
                     'The uploaded image did not become available in the Prodigi picker.',
-                    'The expected Prodigi control did not finish loading.'))
+                    'The expected Prodigi control did not finish loading.',
+                    'Prodigi image processing stopped responding before Save.',
+                    'The supplier browser response was interrupted. Verify the saved order before continuing.',
+                    'The supplier order tab closed. Verify its saved state before continuing.'))
                 if (value['browser']['started'] is False and (page_wait or upload_wait)
                         and business(order,item['id'])==before
                         and not has_existing_artwork(item)
                         and (item.get('assets') or [])==value['browser'].get('empty_slots',[])):
+                    value['upload_retry_pending']=True
                     reason='page stopped responding' if page_wait else 'upload or image selection did not complete'
                     raise ValueError('The supplier '+reason+' before artwork Save. The saved draft is unchanged; safe recovery is pending.')
                 raise ValueError('Supplier order changed or Save was not permitted. Review this exact draft.')
             if value['browser'].get('companion_sha256')!=snap['output']['sha256']:
                 raise ValueError('The paired companion source checksum was not confirmed.')
             assets=item.get('assets') or []
-            if len(assets)!=1 or assets[0].get('printArea')!='default':
+            if len(assets)!=1 or assets[0].get('printArea')!='default' or not has_existing_artwork(item):
                 raise ValueError('Browser upload is not confirmed. No automatic retry will occur.')
             asset_id,raw_verified=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
                 value['browser']['filename'],snap['output'],snap['dimensions'])
@@ -611,6 +823,7 @@ def _finish(key,read_receipt,stage,client_error=''):
                 status='Ready for manual payment' if all(qa['checks'].values()) else 'Needs QA',
                 message='Companion verified the numbered JPG checksum; supplier product, uploaded asset and full-image fit verified. '+
                     ('Payment and production remain manual.' if not qa['blockers'] else ' '.join(qa['blockers'])))
+            value['browser']['readback_price_differences']=price_differences(before,order)
             value['browser'].update(verified=True,verified_at=prep.now(),
                 original_sha256=snap['output']['sha256'],original_asset_id=asset_id,
                 supplier_original_bytes_verified=raw_verified,full_image_fit_verified=True)

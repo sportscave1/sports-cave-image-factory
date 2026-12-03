@@ -13,6 +13,7 @@ SETTING='inbox_companion_settings'
 PREFIX='inbox_companion_request:'
 FLAG='inbox_companion_order:'
 _gate=threading.Lock()
+_scan_gate=threading.Lock()
 
 def available():return os.getenv('SPORTS_CAVE_INBOX_COMPANION_ENABLED','').lower()=='true'
 
@@ -269,23 +270,27 @@ def confirm(job):
     job.update(state='done',message=label,completed_at=prep.now())
     with prep.connect() as c,c.cursor() as q:save(q,job['key'],job);flag(q,job,label,blocking=job['kind']!='address')
 
-def tick(actor,*,scan_only=False):
+def tick(actor,*,scan_only=False,actions_only=False):
     import os_accounts
     prep.require_user(actor)
     if not os_accounts.can_access_page(actor,'Email'):raise PermissionError('Email access required.')
     if not available():return {'enabled':False}
     config=read(SETTING)
     if not config.get('enabled'):return {'enabled':False}
+    if scan_only and actions_only:raise ValueError('Choose one Inbox operation.')
+    if not actions_only and _scan_gate.acquire(blocking=False):
+        try:
+            from support_email_provider import ImapProvider,load_configuration,MailboxError
+            from support_email_runtime import Deferred
+            from support_email_store import load_orders
+            imap=ImapProvider(load_configuration(),background=True)
+            try:scan(config,imap,load_orders)
+            except (MailboxError,Deferred):pass
+        finally:_scan_gate.release()
+    if scan_only:return {'enabled':True}
     if not _gate.acquire(blocking=False):return {'enabled':True,'busy':True}
     try:
-        from support_email_provider import ImapProvider,load_configuration,MailboxError
-        from support_email_runtime import Deferred
         from prodigi_client import ProdigiError
-        from support_email_store import load_orders
-        imap=ImapProvider(load_configuration(),background=True)
-        try:scan(config,imap,load_orders)
-        except (MailboxError,Deferred):pass # Durable requests can progress during a mailbox reconnect.
-        if scan_only:return {'enabled':True}
         for job in pending():
             try:browser=plan(job)
             except ProdigiError:continue # A supplier outage must not starve another ready customer request.
@@ -310,3 +315,23 @@ def review(actor,key):
             raise ValueError('Wait for the current request to finish before reviewing.')
         job.update(state='reviewed',reviewed_by=str(actor['id']),reviewed_at=prep.now())
         save(q,key,job);flag(q,job,'Customer request reviewed · supplier hold unchanged',blocking=False)
+        current=read(FLAG+job['shopify_order_id'],q)
+        if current.get('request')==key and current.get('blocking') is False:
+            # Resume only work stopped solely by this reviewed request. Fresh QA
+            # rechecks source/address before the configured submission worker;
+            # no artwork, supplier hold, email or submission is replayed here.
+            from prodigi_dashboard_qa import CHECKS
+            identity=order_identity(job['shopify_order_id'])
+            q.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->'snapshot'->'identity'->>'order_id'=ANY(%s) FOR UPDATE NOWAIT",
+                      ([identity,'gid://shopify/Order/'+identity],))
+            for row in q.fetchall():
+                unit=row['value']
+                if (unit.get('status')!='Needs QA' or unit.get('message')!='Paused customer request — review the Inbox Companion flag before submission.'
+                    or unit.get('submission') or unit.get('last_failure') or unit.get('merge_pending') or unit.get('hidden')
+                    or (unit.get('browser') or {}).get('verified') is not True
+                    or (unit.get('dashboard_qa') or {}).get('verified') is not True
+                    or not all((unit.get('checks') or {}).get(k) is True for k in CHECKS)):continue
+                unit.pop('dashboard_qa',None)
+                unit.update(status='Checking QA',message='Customer request reviewed. Refreshing QA before configured submission; numbered artwork is preserved.')
+                unit.setdefault('history',[]).append(dict(at=prep.now(),event='reviewed_customer_request_qa_queued',request=key))
+                prep.save(q,unit)

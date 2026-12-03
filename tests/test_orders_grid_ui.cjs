@@ -1,9 +1,40 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const core=require('../components/orders_prodigi_grid/grid-core.js');
 const rows=Array.from({length:103},(_,i)=>({id:'allocation:'+i,cells:{prodigi:i%2?'Complete':'Needs certificate'},state:{tone:i===2?'success':''}}));
+
+test('customer review holds stay actionable but are not labelled as failed orders',()=>{
+ const held={review:{status:'Customer hold',customer_hold:true,has_error:false,can_restart:false},state:{tone:'warning'}};
+ assert.equal(core.fulfilmentLabel(held),'Customer hold');
+ assert.equal(core.category(held),'attention');
+ const failed={review:{status:'Needs QA',customer_hold:true,has_error:true,can_restart:false}};
+ assert.equal(core.fulfilmentLabel(failed),'× Needs attention');
+ assert.equal(core.category(failed),'attention');
+});
+
+test('existing supplier production and queue labels remain independent of customer review',()=>{
+ assert.equal(core.fulfilmentLabel({review:{status:'Complete',supplier_status:'in_production'}}),'In production');
+ assert.equal(core.fulfilmentLabel({review:{status:'Submitted',supplier_status:'on_hold'}}),'Submitted · on hold');
+ assert.equal(core.fulfilmentLabel({review:{status:'Ready for manual payment',submission_enabled:true}}),'Submitting');
+});
+test('pending automatic preparation steps are queued while active work and errors remain explicit',()=>{
+ for(const status of ['Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Waiting for order','Checking QA']){
+  assert.equal(core.fulfilmentLabel({review:{status,has_error:false,can_restart:false}}),'Queued');
+  assert.equal(core.category({review:{status,has_error:false,can_restart:false}}),'progress');
+ }
+ assert.equal(core.fulfilmentLabel({review:{status:'Browser uploading',has_error:false}}),'Browser uploading');
+ assert.equal(core.fulfilmentLabel({review:{status:'Needs review',has_error:true}}),'× Needs attention');
+});
 test('fifty-row pages preserve every unit including the last partial page',()=>{
  const pages=[0,1,2].map(p=>core.pageRows(rows,p));assert.deepEqual(pages.map(p=>p.length),[50,50,3]);
  assert.deepEqual(pages.flat().map(r=>r.id),rows.map(r=>r.id));assert.equal(core.PAGE_SIZE,50);
+});
+
+test('the latest 5000 orders remain reachable in fifty-row pages',()=>{
+ const history=Array.from({length:5000},(_,i)=>({id:'allocation:'+i}));
+ const pages=Array.from({length:100},(_,page)=>core.pageRows(history,page));
+ assert(pages.every(page=>page.length===50));
+ assert.deepEqual(pages.flat().map(row=>row.id),history.map(row=>row.id));
+ assert.deepEqual(core.pageRows(history,100),[]);
 });
 test('page selection preserves other-page identities and does not change the rows',()=>{
  const selected=new Set(['allocation:100']);const next=core.togglePage(selected,core.pageRows(rows,0),true);
@@ -18,6 +49,7 @@ test('ready filter requires saved QA success rather than a missing-certificate l
 });
 
 test('countdown stays Submitted and completion follows the worker rather than stale certificate data',()=>{
+ assert.equal(core.category({cells:{prodigi:'✓ Complete'},state:{tone:'complete'},review:{status:'Waiting',can_restart:true}}),'complete');
  assert.equal(core.category({cells:{prodigi:'Complete'},review:{status:'Submitted'},state:{tone:'success'}}),'ready');
  assert.equal(core.category({cells:{prodigi:'Needs certificate'},review:{status:'Complete'},state:{tone:'success'}}),'complete');
  assert.equal(core.category({cells:{prodigi:'Needs certificate'},review:{status:'Queued',can_restart:false},state:{tone:'pending'}}),'progress');

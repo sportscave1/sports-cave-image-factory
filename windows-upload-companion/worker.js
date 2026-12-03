@@ -13,6 +13,7 @@ importScripts('design-queue.js');
 importScripts('ad-queue.js');
 importScripts('orders-queue.js');
 importScripts('orders-progress.js');
+importScripts('orders-execution.js');
 importScripts('prodigi-browser.js');
 importScripts('prodigi-signin.js');
 importScripts('orders-wake.js');
@@ -120,8 +121,9 @@ async function health(receipt) {
   const record = (await chrome.storage.local.get(key))[key] || {state:'ready'};
   const active = exact ? pending.has(receipt) : pending.size > 0;
   const version = chrome.runtime.getManifest().version;
-  const ordersState = await chrome.storage.local.get([staffDeviceKey, 'ordersCompanionLast']);
-  const orders = {paired: Boolean(ordersState[staffDeviceKey]), last: ordersState.ordersCompanionLast || null};
+  const ordersState = await chrome.storage.local.get([staffDeviceKey, 'ordersCompanionLast','ordersQueueDiagnostic','ordersProgressOutbox']);
+  const orders = {paired: Boolean(ordersState[staffDeviceKey]), last: ordersState.ordersCompanionLast || null,
+    diagnostic:ordersState.ordersQueueDiagnostic||null,pending_progress:Array.isArray(ordersState.ordersProgressOutbox)?ordersState.ordersProgressOutbox.length:0};
   if (record.state === 'sending' && !active) return {
     state:'uncertain', reason:'Check the last ChatGPT tab for the sent prompt.', time:record.time, version,
   };

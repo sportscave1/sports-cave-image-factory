@@ -1363,6 +1363,13 @@ def psd_open_metadata(access_token, file_id, *, include_preview=True):
             metadata["preview_url"] = str(getattr(shared, "preview_url", "") or "")
         return metadata
     except Exception as error:
+        detail = getattr(error, 'error', None)
+        if detail is not None and callable(getattr(detail, 'is_path', None)) and detail.is_path():
+            path_error = detail.get_path()
+            if path_error.is_not_found():
+                raise DropboxOriginalDownloadError(
+                    'The mapped PSD is missing from Dropbox. Restore the original source before preparing this edition.'
+                ) from error
         raise _dropbox_error(error, "Dropbox PSD is unavailable.") from error
 
 

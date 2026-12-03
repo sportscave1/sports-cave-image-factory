@@ -5,6 +5,7 @@ Only prompt text changes: Python interpolation expressions are immutable slots.
 import ast
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
@@ -73,6 +74,21 @@ class Prompt:
         return name.replace('SPORTS_CAVE_', '').replace('_', ' ').replace('-', ' ').strip().title()
 
 
+@lru_cache(maxsize=32)
+def _catalog_entries(source):
+    """Reuse immutable text extraction for identical source, never retain its AST.
+
+    The caller still reads each file: same-size edits, restored timestamps and
+    source replacement must be visible immediately, including to release checks.
+    """
+    result = []
+    for name, node in assignments(source):
+        text, _ = slots(node)
+        if len(text) >= 180 and not any(term in name for term in ('SQL', 'CSS', 'HTML', 'JAVASCRIPT')):
+            result.append((name, text))
+    return tuple(result)
+
+
 def catalog(root=ROOT):
     result = []
     for path, category in TEXT_FILES.items():
@@ -83,10 +99,8 @@ def catalog(root=ROOT):
         for path in paths:
             if not (root / path).is_file():
                 continue
-            for name, node in assignments((root / path).read_text(encoding='utf-8')):
-                text, _ = slots(node)
-                if len(text) >= 180 and not any(term in name for term in ('SQL', 'CSS', 'HTML', 'JAVASCRIPT')):
-                    result.append(Prompt(path, name, category, text))
+            for name, text in _catalog_entries((root / path).read_text(encoding='utf-8')):
+                result.append(Prompt(path, name, category, text))
     return sorted(result, key=lambda p: (p.category, p.title, p.path))
 
 

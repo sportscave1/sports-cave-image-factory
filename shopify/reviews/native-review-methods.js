@@ -46,13 +46,9 @@ class NativeReviewMethods {
   }
 
   nativeSummary(summary) {
-    if (!Number.isSafeInteger(summary?.count) || summary.count < 0) return;
-    document.querySelectorAll('sc-customer-reviews').forEach(widget => widget.summary(Number(summary.average || 0).toFixed(2), String(summary.count)));
-    document.querySelectorAll('.scx-review-text').forEach(target => {
-      const rating = target.querySelector('strong'), count = target.querySelector('span:last-child');
-      if (rating) rating.textContent = Number(summary.average || 0).toFixed(1);
-      if (count) count.textContent = `${summary.count} reviews`;
-    });
+    if (!Number.isSafeInteger(summary?.count) || summary.count < 0 ||
+        !Number.isFinite(summary.average) || summary.average < 0 || summary.average > 5) return;
+    document.querySelectorAll('sc-customer-reviews').forEach(widget => widget.summary(Number(summary.average).toFixed(2), String(summary.count)));
   }
 
   nativeApply(data, append = false) {

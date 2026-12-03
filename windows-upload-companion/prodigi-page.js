@@ -1,9 +1,10 @@
 function prodigiOrderPageReady(state,pathname,headings) {
   // Supplier resources can keep DOMContentLoaded pending after the order renders.
   // Readiness alone grants no action: every supplier permit still runs separately.
+  // textContent joins Prodigi's copy button directly to the order number.
   const match=pathname.match(/^\/orders\/([A-Za-z0-9-]+)\/detail$/);
   return ['interactive','complete'].includes(state)&&Boolean(match)&&headings.length===1&&
-    new RegExp('^'+match[1]+'(?:\\s|$)').test(headings[0].replace(/\s+/g,' ').trim());
+    headings[0].replace(/\s+/g,' ').replace(/\s*Copy to clipboard$/,'').trim()===match[1];
 }
 function prodigiExactRow(row,sku,colour) {
   const clean=e=>(e?.innerText||e?.textContent||'').replace(/\s+/g,' ').trim();
@@ -63,7 +64,12 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   if(matches.length>1)throw Error('The exact uploaded library image is ambiguous.');
   if(!matches.length)return null;
   const tile=matches[0];
-  if(!Array.isArray(plan.dimensions)||!text(tile).replace(/\s/g,'').includes(plan.dimensions.join('x')+'px'))
+  const dimensions=Array.from(text(tile).replace(/\s/g,'').matchAll(/(\d+)[x\u00d7](\d+)px/g));
+  // The caption can render before the supplier's dimension metadata. Missing
+  // metadata is still loading; a present mismatch remains fatal before selection.
+  if(!dimensions.length)return null;
+  if(!Array.isArray(plan.dimensions)||dimensions.length!==1||
+      Number(dimensions[0][1])!==plan.dimensions[0]||Number(dimensions[0][2])!==plan.dimensions[1])
     throw Error('The uploaded library image dimensions differ.');
   if(plan.library_asset_id){
     const images=Array.from(tile.querySelectorAll('img'));
@@ -75,12 +81,29 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   return tile.disabled?null:tile;
 }
 async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible) {
-  let attempts=0,lastSelectAt=null,authSince=null,busySince=null,imageSeen=false,uploading=false;
+  let attempts=0,reopens=0,emptySince=null,lastSelectAt=null,authSince=null,busySince=null,imageSeen=false,uploading=false;
   const selectionError='Prodigi image selection did not finish after the verified library image became ready.';
   try{return await wait(()=>{
     pin();
     const library=picker(),loaded=editor();
-    if(!library)return loaded&&text(loaded).includes('Uploaded image:')&&loaded;
+    if(!library){
+      if(loaded&&text(loaded).includes('Uploaded image:'))return loaded;
+      // Some supplier selections close the picker without attaching the image.
+      // The picker can also close before its first completed tile is observed.
+      // Reopen only an explicitly empty editor and reselect the same verified
+      // tile. This cannot upload another file or consume the server Save permit.
+      if(loaded?.querySelectorAll){
+        if(emptySince===null)emptySince=Date.now();
+        if(Date.now()-emptySince<20000)return null;
+        if(attempts>=3||reopens>=3)throw Error(selectionError);
+        const add=prodigiControls(loaded,'button').filter(e=>visible(e)&&!e.disabled&&
+          (e.getAttribute('aria-label')||text(e))==='Add image');
+        if(add.length>1)throw Error('The empty image editor is ambiguous.');
+        if(add.length===1){pin();add[0].click();reopens++;emptySince=Date.now();lastSelectAt=Date.now();}
+      }
+      return null;
+    }
+    emptySince=null;
     // A completed library tile can appear before the uploader settles. Clicking
     // during that transition can be ignored by the supplier's selection handler.
     if(/Invalid JWT token|Error code:\s*401/i.test(text(library))){

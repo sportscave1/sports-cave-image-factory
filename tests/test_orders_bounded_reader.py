@@ -146,6 +146,21 @@ class OrdersBoundedReaderRegressionTests(unittest.TestCase):
         snapshot = order_allocator._snapshot_rows_from_supabase_order_rows(rows)
         self.assertEqual(150, len(snapshot))
 
+    def test_latest_5000_preserves_all_fulfilment_units_and_caps_larger_requests(self):
+        for requested in (5000, 5001):
+            with self.subTest(requested=requested):
+                database, rows, _ = self._load(order_count=1_000_000, limit=requested)
+                self.assertEqual(5000, database.statements[0][1][-1])
+                identities = {row['shopify_order_id'] for row in rows}
+                self.assertEqual(5000, len(identities))
+                self.assertIn('gid://shopify/Order/1000000', identities)
+                self.assertIn('gid://shopify/Order/995001', identities)
+                self.assertNotIn('gid://shopify/Order/995000', identities)
+                self.assertEqual(10000, len(rows))
+                self.assertEqual(4, len(database.statements))
+                snapshot = order_allocator._snapshot_rows_from_supabase_order_rows(rows)
+                self.assertEqual(10000, len(snapshot))
+
     def test_latest_window_is_selected_before_every_enrichment(self):
         database, rows, _elapsed_ms = self._load()
 

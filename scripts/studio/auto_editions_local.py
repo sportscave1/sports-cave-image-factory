@@ -419,7 +419,7 @@ def start(grant,resume_folder=None,initial_context=None,package_transport=0,uplo
         JOBS[key]['generation']=json.loads((folder/'job-state.json').read_text()).get('generation') if resume_folder else __import__('companion_package_identity').generation()
         if resume_folder:JOBS[key]['recovery_failures']=json.loads((folder/'job-state.json').read_text()).get('recovery_failures',0)
         journal(JOBS[key])
-        package=find_reusable_package(verified,generation=__import__('companion_package_identity').generation() if JOBS[key]['upload_protocol']==1 else None,max_bytes=package_budget(JOBS[key]))
+        package=find_reusable_package(verified,generation=__import__('companion_package_identity').generation() if JOBS[key]['upload_protocol']==1 or JOBS[key]['package_transport']==1 else None,max_bytes=package_budget(JOBS[key]))
         if (folder/'upload-session.json').exists():
             package=folder/'prepared.zip'
             if not package.is_file() or package.is_symlink():raise ValueError('Retained resumable package missing; automatic regeneration refused.')

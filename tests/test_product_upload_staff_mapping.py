@@ -37,9 +37,10 @@ def test_reset_rearms_mapping_version_without_losing_moved_psd(monkeypatch):
 
 
 @pytest.mark.parametrize('refresh,old_mapping,lost_move_response',
-    [(refresh, old, lost) for refresh, old in [(False, None), (True, None), (True, 'different'), (True, 'same')]
+    [(refresh, old, lost) for refresh, old in [(False, None), (False, 'same'), (True, None), (True, 'different'), (True, 'same')]
      for lost in [False, True, 'already_moved']] + [(True, fault, False) for fault in ['changed', 'busy', 'wrong_target']]
-     + [(True, 'different', kind) for kind in ['collision', 'collision_lost']])
+     + [(True, 'different', kind) for kind in ['collision', 'collision_lost']]
+     + [(False, 'same', 'busy_recovery')])
 def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monkeypatch, lost_move_response, refresh, old_mapping):
     service, intake_id, original, listing = setup(env, arrived=False)
     store, sql, provider = env
@@ -133,6 +134,14 @@ def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monk
         path = f'{folder}/WEBP/{name}'
         provider.files.setdefault(path, dict(id='id:' + name, rev='new', content_hash='a' * 64,
                                              size=90, path_display=path, name=name))
+    if lost_move_response == 'busy_recovery':
+        sql.execute("UPDATE auto_edition_onboarding SET status='Preparing' WHERE product_gid=%s", (PID,))
+        queue.tick(token, {})
+        waiting = queue.list_jobs('staff-fixture')['jobs'][0]
+        assert waiting['stage'] == 5 and 'waiting for existing Auto Editions' in waiting['detail']
+        assert not provider.api.move_path.called
+        assert read_edition(store.connect, PID) == before
+        sql.execute("UPDATE auto_edition_onboarding SET status='Needs PSD Repair' WHERE product_gid=%s", (PID,))
     collision = lost_move_response in ('collision', 'collision_lost')
     if collision:
         from copy import deepcopy
@@ -232,3 +241,19 @@ def test_refresh_mapping_rejects_any_other_shopify_listing():
     shopify.shopify_gid.side_effect = lambda kind, value: value
     with pytest.raises(ValueError, match='other than the saved refresh target'):
         published_product(row, saved, shopify)
+
+
+@pytest.mark.parametrize('verified,same_file,target', [
+    (False, True, None), (True, False, None), (True, True, 'gid://shopify/Product/111')])
+def test_live_recovery_cannot_replace_unverified_or_different_file(env, monkeypatch, verified, same_file, target):
+    from product_upload_refresh_mapping import run
+    from psd_directory import ROOT
+
+    service, key, source, _ = setup(env)
+    store, sql, provider = env
+    sql.execute("INSERT INTO product_psd_mappings(shopify_product_gid,dropbox_file_id,file_path,source,actor_id) VALUES(%s,%s,%s,'manual',%s)",
+                (PID, source['id'] if same_file else 'id:other-master', ROOT + '/retained.psd', ADMIN['id']))
+    monkeypatch.setattr(service, '_saved_package', lambda *a: dict(verified=verified, target=target))
+    assert run(service, key, ADMIN, 'version', 'job', product_id=PID) is None
+    assert not provider.api.move_path.called
+    assert count(sql, 'auto_edition_onboarding') == 0

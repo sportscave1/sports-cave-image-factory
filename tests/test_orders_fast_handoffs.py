@@ -5,6 +5,111 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 import prodigi_preparation as prep
 import prodigi_preparation_api as api
+from prodigi_preparation_api import _prepare_waiting_orders as prepare_existing_queue
+
+
+@pytest.fixture(autouse=True)
+def no_background_provider_io(monkeypatch):
+    monkeypatch.setattr(api,'_prepare_waiting_orders',lambda:None)
+    monkeypatch.setattr('orders_runtime.record_poll',lambda *_:None)
+
+
+def test_execution_capability_is_negotiated_for_each_supported_browser_stage(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    seen=[]
+    for name in ('prodigi_browser.claim','prodigi_dashboard_qa.claim','prodigi_product_browser.claim'):
+        monkeypatch.setattr(name,lambda **kw:seen.append(kw))
+    request=SimpleNamespace(headers={'x-sports-cave-orders-lease':'1','x-sports-cave-orders-browser':'1',
+        'x-sports-cave-orders-qa':'1','x-sports-cave-orders-products':'1'})
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
+    assert asyncio.run(api.ready_handoff(request,False)) is None
+    assert len(seen)==3 and all(v['lease_supported'] is True for v in seen)
+
+
+def test_continuous_ready_handoffs_admit_older_orders_only_after_response(monkeypatch):
+    calls=[];sent=[]
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:None)
+    monkeypatch.setattr('orders_automatic.kick',lambda:None)
+    monkeypatch.setattr('prodigi_submission.kick',lambda:None)
+    monkeypatch.setattr('prodigi_status_sync.kick',lambda:None)
+    async def ready(*_):return {'key':'existing-ready-handoff'}
+    monkeypatch.setattr(api,'ready_handoff',ready)
+    def prepare():
+        assert sent and sent[-1]['type']=='http.response.body'
+        calls.append('queued-admission')
+    monkeypatch.setattr(api,'_prepare_waiting_orders',prepare)
+    app=Starlette(routes=[Route('/tick',api.tick,methods=['POST'])])
+    async def observe(scope,receive,send):
+        async def capture(message):sent.append(message);await send(message)
+        await app(scope,receive,capture)
+    client=TestClient(observe)
+    for _ in range(3):
+        response=client.post('/tick',content='{}',headers={'Authorization':'Bearer '+'x'*43})
+        assert response.status_code==200 and response.json()['browser']['key']=='existing-ready-handoff'
+    assert calls==['queued-admission']*3
+
+
+def test_current_companion_receives_handoff_while_reconciliation_is_blocked(monkeypatch):
+    from threading import Event
+    entered,released,finished=Event(),Event(),Event()
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:{'id':'fixture'})
+    for name in ['orders_automatic.kick','prodigi_submission.kick','prodigi_status_sync.kick']:
+        monkeypatch.setattr(name,lambda:None)
+    monkeypatch.setattr(api,'_record_runtime_version',lambda _:None)
+    async def ready(*_):return {'key':'ready-fixture'}
+    monkeypatch.setattr(api,'ready_handoff',ready)
+    def blocked(*_):
+        entered.set()
+        try:assert released.wait(5)
+        finally:finished.set()
+    monkeypatch.setattr(api,'_recover_waiting_orders',blocked)
+    try:
+        response=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])])).post('/tick',content='{}',
+            headers={'Authorization':'Bearer '+'x'*43,'X-Sports-Cave-Orders-Version':'1.7.67'})
+        assert response.status_code==200 and response.json()['browser']=={'key':'ready-fixture'}
+        assert entered.wait(1) and not finished.is_set()
+        assert api._kick_recovery({'id':'fixture'},{},False) is False
+    finally:
+        released.set();assert finished.wait(2)
+
+
+def test_current_idle_poll_never_issues_a_late_handoff_after_slow_preparation(monkeypatch):
+    calls=[]
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:{'id':'fixture'})
+    for name in ['orders_automatic.kick','prodigi_submission.kick','prodigi_status_sync.kick']:
+        monkeypatch.setattr(name,lambda:None)
+    monkeypatch.setattr(api,'_record_runtime_version',lambda _:None)
+    async def ready(*_):
+        calls.append('claim')
+        return {'key':'prepared-fixture'} if 'prepare' in calls else None
+    monkeypatch.setattr(api,'ready_handoff',ready)
+    def kickoff(actor,capabilities,idle):
+        calls.append('recover')
+        if idle:calls.append('prepare')
+    monkeypatch.setattr(api,'_kick_recovery',kickoff)
+    client=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])]))
+    headers={'Authorization':'Bearer '+'x'*43,'X-Sports-Cave-Orders-Version':'1.7.67'}
+    first=client.post('/tick',content='{}',headers=headers)
+    assert first.status_code==200 and first.json()['browser'] is None
+    assert calls==['claim','recover','prepare']
+    second=client.post('/tick',content='{}',headers=headers)
+    assert second.json()['browser']=={'key':'prepared-fixture'}
+    assert calls==['claim','recover','prepare','claim','recover']
+
+
+def test_background_reconciliation_failure_releases_its_single_flight_slot(monkeypatch,caplog):
+    class InlineThread:
+        def __init__(self,target,**_):self.target=target
+        def start(self):self.target()
+    monkeypatch.setattr(api,'Thread',InlineThread)
+    def unavailable(*_):raise TimeoutError('private-provider-url')
+    monkeypatch.setattr(api,'_recover_waiting_orders',unavailable)
+    for _ in range(2):assert api._kick_recovery({'id':'fixture'},{},False) is True
+    assert 'kind=TimeoutError' in caplog.text and 'private-provider-url' not in caplog.text
 
 def test_unavailable_permit_logs_phase_and_error_type_without_private_values(monkeypatch,caplog):
     monkeypatch.setattr(api,'desktop',lambda _,**kw:None)
@@ -167,3 +272,21 @@ def test_processing_recovery_only_admitted_by_fixed_upload_worker(monkeypatch,ca
     response=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])])).post('/tick',content='{}',headers=headers)
     assert response.status_code==200
     assert calls==[(actor,dict(page_supported=True,**({'processing_supported':True} if capable else {})))]
+@pytest.mark.parametrize('authorised',[False,True])
+def test_server_admission_advances_existing_queue_without_browser_poll_or_new_rows(monkeypatch,authorised):
+    import orders_automatic as automatic
+    import certificate_frame_fulfilment as frames
+    calls=[]
+    monkeypatch.setattr(api,'_prepare_waiting_orders',prepare_existing_queue)
+    monkeypatch.setattr(automatic,'_last',0)
+    monkeypatch.setattr(automatic.time,'monotonic',lambda:100)
+    monkeypatch.setattr(prep,'enabled',lambda:True)
+    monkeypatch.setattr('prodigi_submission.setting',lambda:{})
+    monkeypatch.setattr(automatic,'owner',lambda _:({'id':'synthetic-admin'} if authorised else None))
+    monkeypatch.setattr(prep,'tick',lambda **kw:calls.append(kw))
+    monkeypatch.setattr('orders_dependency_recovery.recover',lambda _:None)
+    monkeypatch.setattr(frames,'reconcile_paid',lambda *a:None)
+    monkeypatch.setattr(frames,'admit',lambda *a:0)
+    monkeypatch.setattr('order_allocator.load_hybrid_orders_snapshot',lambda **kw:{'rows':[]})
+    assert automatic.admit()==0
+    assert calls==([{'queued_only':True}] if authorised else [])

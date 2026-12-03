@@ -6,6 +6,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
+from threading import BoundedSemaphore
 
 LABELS = ('Waiting for desktop companion', 'Preparing the original PSD', 'Generating mockups',
           'Saving WebPs to Dropbox', 'Opening the ChatGPT project',
@@ -14,6 +15,10 @@ LABELS = ('Waiting for desktop companion', 'Preparing the original PSD', 'Genera
 PERCENT = (0, 12, 34, 62, 83, 93, 100, 0)
 LOG = logging.getLogger(__name__)
 CONTROL_KEY = 'product_upload_queue_enabled'
+POLL_KEY = 'product_upload_queue_last_poll'
+# Claims are short and serial. Orders/design activity must not consume every
+# admission slot before the upload queue can authenticate and claim its next job.
+_UPLOAD_POLL_SLOTS = BoundedSemaphore(1)
 STALL_MINUTES = 30
 CANCELLED = 'Cancelled by user.'
 MAPPING_RESUME = 'Verified publication · waiting to resume PSD mapping'
@@ -28,7 +33,7 @@ def enqueue(user, source, title, sport, *, ad_country=None, start=False):
     if ad_country is not None:
         import design_publish_ad as ad
         sport, ad_country = ad.check_request(user, sport, ad_country)
-    from design_review_page import final_psd
+    from design_review_validation import final_psd
     if not final_psd(source) or not source.get('id') or not source.get('rev'):
         raise ValueError('Choose a current PSD from Design Studio Review.')
     resume = start and can_control_queues(user)
@@ -112,9 +117,18 @@ def list_jobs(actor=None, *, display_only=False):
             # for Meta. The independent Ads panel owns that unfinished work.
         cur.execute('SELECT seen_at FROM product_upload_desktop WHERE singleton')
         desktop = cur.fetchone()
+        cur.execute('SELECT updated_at FROM app_settings WHERE key=%s', (POLL_KEY,))
+        upload_poll = cur.fetchone()
+        enabled = _enabled(cur)
     online = bool(desktop and desktop['seen_at'] and
                   desktop['seen_at'] > datetime.now(timezone.utc) - timedelta(seconds=95))
-    return dict(jobs=jobs, online=online)
+    polling = bool(upload_poll and upload_poll['updated_at'] > datetime.now(timezone.utc) - timedelta(seconds=95))
+    for job in jobs:
+        if job['stage'] == 0:
+            job['label'] = ('Queue paused' if not enabled else
+                            'Queued · waiting for upload slot' if polling else
+                            'Upload connection needs recovery' if online else LABELS[0])
+    return dict(jobs=jobs, online=online, upload_polling=polling)
 
 
 def public(row):
@@ -350,12 +364,14 @@ def can_control_queues(user):
 def desktop_tick(token):
     # Updating the singleton row serializes claims even across server processes.
     from companion_poll_transaction import connection
-    with connection(connect) as conn, conn.cursor() as cur:
+    with connection(connect, slots=_UPLOAD_POLL_SLOTS) as conn, conn.cursor() as cur:
         cur.execute('''UPDATE product_upload_desktop SET seen_at=now()
             WHERE singleton AND token_hash=%s RETURNING actor_id''', (digest(token),))
         device = cur.fetchone()
         if not device:
             raise PermissionError('Pair this Edge profile in Companion → Companion Queues.')
+        cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,'true'::jsonb,now())
+            ON CONFLICT(key) DO UPDATE SET updated_at=now()''', (POLL_KEY,))
         cur.execute('SELECT * FROM product_upload_staff_jobs WHERE stage BETWEEN 1 AND 5')
         job = cur.fetchone()
         if not job and _enabled(cur):

@@ -218,7 +218,7 @@
       if (!rating || count == null) return;
       const element = this.querySelector('[data-review-summary]');
       const summary = rating + '/' + count;
-      if (element.dataset.value === summary) return;
+      if (element.dataset.value === summary) { this.mirrorTitleSummary(element); return; }
       element.dataset.value = summary;
       const score = node('strong', '', rating + ' / 5');
       const stars = node('span', 'sc-reviews__summary-star', '★★★★★');
@@ -229,6 +229,18 @@
       stars.setAttribute('aria-hidden', 'true');
       element.replaceChildren(stars, score, document.createTextNode(count + ' reviews'));
       element.hidden = false;
+      this.mirrorTitleSummary(element);
+    }
+
+    mirrorTitleSummary(element) {
+      const [rating, count] = (element.dataset.value || '').split('/');
+      if (!rating || !/^\d+$/.test(count || '')) return;
+      document.querySelectorAll('.scx-review-text').forEach(target => {
+        const score = target.querySelector('strong'), total = target.querySelector('span:last-child');
+        const label = `${count} reviews`, value = Number(rating).toFixed(1);
+        if (score && score.textContent !== value) score.textContent = value;
+        if (total && total.textContent !== label) total.textContent = label;
+      });
     }
 
     updateReadMore() {
@@ -352,12 +364,7 @@
       const tick = node('span', 'sc-reviews__tick', '✓');
       tick.setAttribute('aria-hidden', 'true');
       verified.append(tick, document.createTextNode('Verified buyer'));
-      if (review.shopVerified) {
-        const badge = document.createElement('img');
-        badge.src = 'https://cdn.shopify.com/static/shop/Verified%20by%20Shop_Gray_EN.svg';
-        badge.style.objectFit = 'contain'; badge.alt = 'Verified by Shop'; badge.width = 100; badge.height = 18; badge.loading = 'lazy'; badge.decoding = 'async';
-        credit.append(badge);
-      } else if (review.verified) credit.append(verified);
+      if (review.verified || review.shopVerified) credit.append(verified);
       container.append(credit);
     }
 
@@ -467,13 +474,9 @@
   }
 
   nativeSummary(summary) {
-    if (!Number.isSafeInteger(summary?.count) || summary.count < 0) return;
-    document.querySelectorAll('sc-customer-reviews').forEach(widget => widget.summary(Number(summary.average || 0).toFixed(2), String(summary.count)));
-    document.querySelectorAll('.scx-review-text').forEach(target => {
-      const rating = target.querySelector('strong'), count = target.querySelector('span:last-child');
-      if (rating) rating.textContent = Number(summary.average || 0).toFixed(1);
-      if (count) count.textContent = `${summary.count} reviews`;
-    });
+    if (!Number.isSafeInteger(summary?.count) || summary.count < 0 ||
+        !Number.isFinite(summary.average) || summary.average < 0 || summary.average > 5) return;
+    document.querySelectorAll('sc-customer-reviews').forEach(widget => widget.summary(Number(summary.average).toFixed(2), String(summary.count)));
   }
 
   nativeApply(data, append = false) {
@@ -567,9 +570,3 @@
 
   });
 })();
-
-// One small first-page request supplies badge data and primes the below-fold widget.
-// Remaining pages wait until the review section approaches the viewport.
-customElements.whenDefined('sc-customer-reviews').then(() => {
-  document.querySelector('sc-customer-reviews')?.nativeFeed().catch(() => {});
-});

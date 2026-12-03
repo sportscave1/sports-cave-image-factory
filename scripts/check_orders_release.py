@@ -9,12 +9,17 @@ PYTHON=['test_prodigi_initial_artwork.py','test_orders_release_gate.py','test_pr
  'test_prodigi_verified_sibling.py','test_inbox_companion.py','test_prodigi_product_browser.py','test_prodigi_browser.py','test_prodigi_dashboard_qa.py',
  'test_prodigi_order_group.py','test_prodigi_submission.py','test_prodigi_stage.py','test_prodigi_reset.py',
  'test_orders_fast_handoffs.py','test_orders_runtime.py','test_orders_qa_scaling.py','test_orders_prodigi_grid.py',
- 'test_orders_feed.py','test_orders_fragment_context.py','test_orders_wake.py','test_orders_auto_jpg.py','test_companion_poll_transaction.py','test_orders_release_package.py']
+ 'test_orders_feed.py','test_orders_fragment_context.py','test_orders_wake.py','test_orders_auto_jpg.py','test_companion_poll_transaction.py','test_orders_release_package.py','test_orders_customer_hold.py','test_orders_dependency_recovery.py',
+ 'test_prodigi_missing_save_recovery.py','test_certificate_frame_fulfilment.py','test_collector_collection_offers.py','test_orders_unified.py']
+PYTHON += ['test_orders_source_recovery.py','test_auto_editions.py','test_auto_editions_package.py','test_auto_editions_cloud.py','test_auto_editions_memory.py','test_prodigi_reset_missing_save.py','test_orders_execution.py','test_orders_execution_groups.py','test_orders_reconciliation.py',
+           'test_prodigi_external_status.py','test_prodigi_status_sync.py','test_orders_backlog.py','test_orders_pagination.py','test_orders_prefetch.py','test_auto_editions_asset_cache.py']
 NODE=['test_email_phase4_operations.cjs','test_email_phase3_experience.cjs','test_email_phase2_timing.cjs','test_email_companion_receipts.cjs','test_support_email_component.cjs','test_email_reader_component.cjs','test_email_send_status.cjs',
  'test_prodigi_upload_stall.cjs','test_prodigi_page_recovery.cjs','test_prodigi_signin_recovery.cjs','test_prodigi_upload_recovery.cjs','test_prodigi_signin.cjs','test_inbox_companion.cjs','test_orders_progress.cjs','test_prodigi_wait.cjs','test_orders_fault_soak.cjs','test_prodigi_browser.cjs',
  'test_orders_companion.cjs','test_prodigi_dashboard_qa.cjs','test_orders_wake.cjs','test_queue_wake_lifetime.cjs',
  'test_upload_companion_worker_lifetime.cjs','test_upload_companion_origin.cjs','test_orders_live_feed.cjs',
- 'test_orders_row_patching.cjs','test_orders_grid_ui.cjs']
+ 'test_orders_row_patching.cjs','test_orders_grid_ui.cjs','test_prodigi_minimized_window.cjs']
+NODE += ['test_orders_execution.cjs','test_orders_progress_outbox.cjs','test_orders_pagination.cjs']
+PYTHON += ['test_orders_qa_delivery.py']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -34,7 +39,7 @@ def main():
     for name,command in commands.items():
         started=time.monotonic()
         try:
-            run=subprocess.run(command,cwd=root,env=env,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=300 if name=='email' else 900)
+            run=subprocess.run(command,cwd=root,env=env,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=300 if name=='email' else 1800 if name=='python' else 900)
         except subprocess.TimeoutExpired as error:
             def decoded(value):return value.decode('utf-8','replace') if isinstance(value,bytes) else value or ''
             run=subprocess.CompletedProcess(command,124,stdout=decoded(error.stdout),

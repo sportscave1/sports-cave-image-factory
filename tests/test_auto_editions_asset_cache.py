@@ -29,3 +29,21 @@ def test_cache_bounds_and_wrong_digest(tmp_path):
     source.write_bytes(b'too large')
     cache.remember(hashlib.sha256(source.read_bytes()).hexdigest(), source)
     assert list(cache.entries) == [second]
+
+
+def test_a_slow_copy_does_not_hold_the_shared_cache_lock(tmp_path,monkeypatch):
+    import threading
+    cache=AssetCache(32);source=tmp_path/'source';source.write_bytes(b'first')
+    digest=hashlib.sha256(b'first').hexdigest();cache.remember(digest,source)
+    entered,release=threading.Event(),threading.Event();original=cache._verified_copy
+    def blocked(src,dst,sha):
+        if str(dst).endswith('slow'):
+            entered.set();assert release.wait(3)
+        return original(src,dst,sha)
+    monkeypatch.setattr(cache,'_verified_copy',blocked)
+    thread=threading.Thread(target=lambda:cache.copy(digest,tmp_path/'slow'));thread.start()
+    try:
+        assert entered.wait(1)
+        assert cache.copy(digest,tmp_path/'fast')
+    finally:release.set();thread.join(2)
+    assert not thread.is_alive() and (tmp_path/'slow').read_bytes()==b'first'

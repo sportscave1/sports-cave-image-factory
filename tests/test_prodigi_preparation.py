@@ -61,7 +61,7 @@ class Provider:
 
 @pytest.mark.parametrize('change,reason', [
     (lambda o:o.update(id='100'), 'different order'),
-    (lambda o:o.update(status='paused'), 'editable draft'),
+    (lambda o:o.update(status='in_production'), 'editable draft'),
     (lambda o:o.update(allowedActions=['resume']), 'editable draft'),
     (lambda o:o.update(merchantReference='wrong'), 'order reference'),
     (lambda o:o['items'][0].update(quantity=2), 'one separately'),
@@ -232,8 +232,12 @@ def test_normal_dashboard_link_and_companion_login_isolation():
     assert supplier_scripts[0]['matches']==['https://dashboard.prodigi.com/orders/*/detail',
         'https://sandbox-beta-dashboard.pwinty.com/orders/*/detail']
     scripts=[match for content in manifest['content_scripts'] for match in content['matches']]
-    assert not any('<all_urls>' in match or '/login' in match for match in scripts)
-    assert {match for match in scripts if 'prodigi' in match or 'pwinty' in match}==set(supplier_scripts[0]['matches'])
+    assert not any('<all_urls>' in match for match in scripts)
+    # The existing sign-in recovery is restricted to this exact supplier host.
+    assert [match for match in scripts if '/login' in match] == ['https://dashboard.prodigi.com/login*']
+    login_scripts=[content for content in manifest['content_scripts'] if 'https://dashboard.prodigi.com/login*' in content['matches']]
+    assert login_scripts[0]['js']==['prodigi-signin-page.js']
+    assert {match for match in scripts if 'prodigi' in match or 'pwinty' in match}==set(supplier_scripts[0]['matches'])|{'https://dashboard.prodigi.com/login*'}
     import io,zipfile
     from upload_companion_page import extension_package
     with zipfile.ZipFile(io.BytesIO(extension_package())) as archive:
@@ -351,6 +355,21 @@ def test_real_sql_new_requests_use_browser_even_if_old_api_acceptance_flag_is_se
     queue.tick()
     assert not p.writes
     assert queue.read(1)['status']=='Awaiting browser upload'
+
+
+def test_background_admission_skips_active_qa_and_never_writes_supplier(store,monkeypatch):
+    p=Provider();monkeypatch.setattr(queue,'Client',lambda:p)
+    pending=value();pending.update(allocation_id=2)
+    pending['snapshot']['allocation_id']=2;pending['fingerprint']=queue.digest(pending['snapshot'])
+    active=value();active.update(status='Checking QA',order_id='different-order')
+    with store() as c,c.cursor() as cur:
+        queue.save(cur,active);queue.save(cur,pending)
+    before=deepcopy(queue.read(1))
+    monkeypatch.setattr(queue,'resolve',lambda _:deepcopy(pending['snapshot']))
+    monkeypatch.setattr(queue,'artwork_link',lambda _:pytest.fail('No bytes transferred by queue admission'))
+    result=queue.tick(queued_only=True)
+    assert result['allocation_id']==2 and result['status']=='Awaiting browser upload'
+    assert queue.read(1)==before and not p.writes
 
 
 def test_live_api_artwork_patch_is_blocked_even_with_legacy_acceptance_enabled(monkeypatch):

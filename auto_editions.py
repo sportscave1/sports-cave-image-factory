@@ -12,6 +12,7 @@ import math
 import re
 import threading
 import time
+from contextlib import closing
 from functools import wraps
 from pathlib import Path
 
@@ -180,14 +181,21 @@ def compose(manifest, root, number, *, timings=None):
     canvas = manifest['dimensions']
     x0, y0, x1, y1 = manifest['number_region']
     started=time.monotonic()
-    with Image.open(asset_path(root, manifest['master'])) as source:
+    result = Image.open(asset_path(root, manifest['master']))
+    try:
+        source = result
         if source.mode=='RGBA' and source.getchannel('A').getextrema()[0]<255:
             low,high=source.getchannel('A').getextrema()
             raise ValueError(f'Saved artwork exports RGBA with non-opaque alpha ({low}-{high}). An approved opaque composition is required; no background was guessed or painted.')
         if source.format != 'PNG' or source.mode != 'RGB' or list(source.size) != canvas:
             raise ValueError('Master must be a lossless RGB PNG at the prepared size.')
-        result = source.copy()
+        # Keep the decoded master itself. Copying a 95 MP RGB image allocates
+        # another full Pillow frame before any verification can begin.
+        source.load()
         profile = source.info.get('icc_profile', b'')
+    except Exception:
+        result.close()
+        raise
     if timings is not None:timings['master_decode_copy_ms']=round((time.monotonic()-started)*1000,3)
     started=time.monotonic()
     try:
@@ -211,6 +219,27 @@ def _paste_number(manifest, root, number, result, profile):
         result.paste(patch, (x0, y0))
 
 
+def _pixels_differ(left, right, *, ignore=None):
+    """Compare every pixel with bounded scratch space, including the last row."""
+    from PIL import ImageChops
+    width,height=left.size
+    for top in range(0,height,128):
+        bottom=min(top+128,height)
+        a=left.crop((0,top,width,bottom));b=right.crop((0,top,width,bottom))
+        difference=None
+        try:
+            difference=ImageChops.difference(a,b)
+            if ignore:
+                x0,y0,x1,y1=ignore
+                first,last=max(top,y0),min(bottom,y1)
+                if first<last:difference.paste((0,0,0),(x0,first-top,x1,last-top))
+            if difference.getbbox() is not None:return True
+        finally:
+            if difference is not None:difference.close()
+            a.close();b.close()
+    return False
+
+
 @serial_render
 def verify_preparation_pixels(manifest, root, number):
     """All independent proofs, with one master decode scoped to this call.
@@ -228,39 +257,28 @@ def verify_preparation_pixels(manifest, root, number):
     refs = sorted({1, number, manifest['edition_total']})
     proofs = []
     identity = fingerprint(manifest)
-    with compose(manifest, root, refs[0]) as actual:
+    with closing(compose(manifest, root, refs[0])) as actual:
         profile = actual.info.get('icc_profile', b'')
         for index, n in enumerate(refs):
             if index:
                 _paste_number(manifest, root, n, actual, profile)
             reference = root/f'reference-{n}.png'
-            with Image.open(reference) as expected:
+            with closing(Image.open(reference)) as expected:
                 if expected.mode != 'RGB' or expected.size != actual.size:
                     raise ValueError('Photoshop reference has different geometry or colour mode.')
                 if expected.info.get('icc_profile', b'') != profile:
                     raise ValueError('Photoshop reference has a different colour profile.')
-                difference = ImageChops.difference(actual, expected)
-                try:
-                    if difference.getbbox() is not None:
-                        raise ValueError('Cloud composition differs from the Photoshop reference.')
-                finally:
-                    difference.close()
-                    expected.close()
+                if _pixels_differ(actual,expected):
+                    raise ValueError('Cloud composition differs from the Photoshop reference.')
             proofs.append(dict(number=n, reference_sha256=file_hash(reference),
                                preparation_hash=identity, pixel_exact=True))
         original_path = root/'original.png'
-        with Image.open(original_path) as original:
+        with closing(Image.open(original_path)) as original:
             if (original.mode != actual.mode or original.size != actual.size
                     or original.info.get('icc_profile', b'') != profile):
                 raise ValueError('Original artwork geometry or colour profile differs.')
-            difference = ImageChops.difference(actual, original)
-            try:
-                difference.paste((0, 0, 0), tuple(manifest['number_region']))
-                if difference.getbbox() is not None:
-                    raise ValueError('Preparation changed artwork outside the approved number region.')
-            finally:
-                difference.close()
-                original.close()
+            if _pixels_differ(actual,original,ignore=manifest['number_region']):
+                raise ValueError('Preparation changed artwork outside the approved number region.')
     return proofs, dict(original_sha256=file_hash(original_path), outside_number_exact=True,
                         preparation_hash=identity)
 
@@ -270,7 +288,7 @@ def render_jpg(manifest, root, number, destination):
     """Worker primitive. Caller must enforce auth/allocation/approval on each job."""
     destination = Path(destination)
     timings={}
-    with compose(manifest, root, number,timings=timings) as image:
+    with closing(compose(manifest, root, number,timings=timings)) as image:
         expected_profile=image.info.get('icc_profile',b'')
         started=time.monotonic()
         image.save(destination, format='JPEG', quality=100, subsampling=0,
@@ -303,13 +321,12 @@ def compare_reference(manifest, root, number, photoshop_png):
     lossless composition, then independently inspect encoded output quality.
     """
     from PIL import Image, ImageChops
-    with compose(manifest, root, number) as actual, Image.open(photoshop_png) as expected:
+    with closing(compose(manifest, root, number)) as actual, closing(Image.open(photoshop_png)) as expected:
         if expected.mode != 'RGB' or expected.size != actual.size:
             raise ValueError('Photoshop reference has different geometry or colour mode.')
         if expected.info.get('icc_profile', b'') != actual.info.get('icc_profile', b''):
             raise ValueError('Photoshop reference has a different colour profile.')
-        difference = ImageChops.difference(actual, expected).getbbox()
-        if difference is not None:
+        if _pixels_differ(actual,expected):
             raise ValueError('Cloud composition differs from the Photoshop reference.')
     return {'number': number, 'reference_sha256': file_hash(photoshop_png),
             'preparation_hash': fingerprint(manifest), 'pixel_exact': True}
@@ -343,13 +360,11 @@ def status(manifest=None, approval=None):
 def compare_original_outside_number(manifest, root, number, original_png):
     """Prove preparation did not alter the source composition beyond its number."""
     from PIL import Image, ImageChops
-    with compose(manifest, root, number) as actual, Image.open(original_png) as original:
+    with closing(compose(manifest, root, number)) as actual, closing(Image.open(original_png)) as original:
         if (original.mode != actual.mode or original.size != actual.size
                 or original.info.get('icc_profile', b'') != actual.info.get('icc_profile', b'')):
             raise ValueError('Original artwork geometry or colour profile differs.')
-        with ImageChops.difference(actual, original) as difference:
-            difference.paste((0, 0, 0), tuple(manifest['number_region']))
-            if difference.getbbox() is not None:
-                raise ValueError('Preparation changed artwork outside the approved number region.')
+        if _pixels_differ(actual,original,ignore=manifest['number_region']):
+            raise ValueError('Preparation changed artwork outside the approved number region.')
     return {'original_sha256': file_hash(original_png), 'outside_number_exact': True,
             'preparation_hash': fingerprint(manifest)}

@@ -96,6 +96,20 @@ def run_one(jobs,resolver=job_for):
     return True
 
 
+def admit_orders(connect):
+    from importlib import import_module
+    # Each stage has its own durable journal. A dependency failure in artwork
+    # admission must not suppress fulfilment or already verified submissions.
+    for stage,module,function,args in (
+        ('artwork','orders_auto_jpg','admit',(connect,)),
+        ('fulfilment','orders_automatic','admit',()),
+        ('submission','prodigi_submission','kick',()),
+    ):
+        try:getattr(import_module(module),function)(*args)
+        except Exception as error:
+            LOG.warning('ORDERS admission deferred stage=%s kind=%s',stage,type(error).__name__)
+
+
 def _loop():
     last_cleanup=0;last_orders=0
     while enabled():
@@ -114,13 +128,10 @@ def _loop():
                 last_cleanup=time.monotonic()
             if time.monotonic()-last_orders>15:
                 try:
-                    from orders_auto_jpg import admit
-                    admit(jobs.connect)
-                    from orders_automatic import admit as admit_fulfilment
-                    admit_fulfilment()
-                    from prodigi_submission import kick
-                    kick()
-                except Exception:LOG.warning('ORDERS automatic JPG admission temporarily unavailable')
+                    from orders_reconciliation import kick as recover_orders
+                    recover_orders()
+                except Exception:LOG.warning('ORDERS recovery scheduler will retry')
+                admit_orders(jobs.connect)
                 last_orders=time.monotonic()
             if run_package():continue
             # Numbered customer JPGs precede background preparation/acceptance.

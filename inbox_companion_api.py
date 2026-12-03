@@ -25,7 +25,12 @@ async def endpoint(request):
         action=request.url.path.rsplit('/',1)[-1]
         if action=='tick':
             if data!={}:raise ValueError('Inbox tick accepts no job instructions.')
-            result=await run_in_threadpool(inbox.tick,actor,scan_only=request.headers.get('x-inbox-scan-only')=='1')
+            scan_only=request.headers.get('x-inbox-scan-only')=='1'
+            actions_only=request.headers.get('x-inbox-actions-only')=='1'
+            if scan_only and actions_only:raise ValueError('Choose one Inbox operation.')
+            options=dict(scan_only=scan_only)
+            if actions_only:options['actions_only']=True
+            result=await run_in_threadpool(inbox.tick,actor,**options)
         else:
             if not inbox.available() or not (await run_in_threadpool(inbox.read,inbox.SETTING)).get('enabled'):
                 raise PermissionError('Inbox Companion is disabled.')

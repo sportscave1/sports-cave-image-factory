@@ -56,7 +56,7 @@ def save(value):
 @pytest.mark.parametrize('change',[
     lambda v,p:v.update(submission={'intent_at':'recorded'}),
     lambda v,p:p.data.update(charges=[{'id':'paid'}]),
-    lambda v,p:p.data.update(status='paused'),
+    lambda v,p:p.data.update(status='on_hold'),
     lambda v,p:p.data.update(shipments=[{'id':'shipped'}]),
     lambda v,p:p.data.update(statusHistory=[dict(status='in_production')]),
     lambda v,p:p.data['items'][0].update(merchantReference='another-line'),
@@ -199,6 +199,50 @@ def test_fresh_context_worker_can_retire_only_stale_unused_empty_handoff(draft,c
     assert not p.writes
 
 
+@pytest.mark.parametrize('case',[
+    'no_progress','old_generation','previous_readiness_recovery','recent_claim','recent_progress',
+    'malformed_progress','used_permit','changed_asset','changed_address','changed_source',
+    'submission','write_intent','signin_wait','hidden','exhausted',
+])
+def test_unacknowledged_upload_claim_expires_without_replaying_save(draft,case):
+    from datetime import datetime,timezone,timedelta
+    p,s=draft;p.data['items'][0]['assets']=[]
+    v=reset.reset_order({'id':'owner'},1);prep.run(v,p,prep.resolve,None,save)
+    plan=browser.claim(exact_item_supported=True,reset_supported=True)
+    v=prep.read(1);stamp=datetime.now(timezone.utc)
+    v['browser']['claimed_at']=(stamp-timedelta(minutes=1 if case=='recent_claim' else 6)).isoformat()
+    if case=='previous_readiness_recovery':v.update(readiness_recovery_policy=browser.READINESS_POLICY,readiness_recoveries=1)
+    if case=='used_permit':v['browser']['started']=True
+    if case=='changed_asset':p.data['items'][0]['assets']=[dict(url='https://fixture/unexpected',printArea='default')]
+    if case=='changed_address':p.data['recipient']['address']['line1']='Changed synthetic address'
+    if case=='changed_source':s['output']['sha256']='b'*64
+    if case=='submission':v['submission']={'status':'submitted'}
+    if case=='write_intent':v['write_intent']=True
+    if case=='signin_wait':v['signin_wait']={'state':'waiting'}
+    if case=='hidden':v['hidden']=True
+    if case=='exhausted':v['unacknowledged_handoff_recoveries']=3
+    save(v)
+    if case in ('old_generation','recent_progress','malformed_progress'):
+        record=dict(claim='older-claim',seen_at=(stamp-timedelta(minutes=10)).isoformat())
+        if case=='recent_progress':record.update(claim=v['browser']['token_hash'],seen_at=stamp.isoformat())
+        if case=='malformed_progress':record['seen_at']='invalid'
+        with prep.connect() as c,c.cursor() as q:
+            q.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',('orders_runtime:1',json.dumps(record)))
+    recovered=case in ('no_progress','old_generation','previous_readiness_recovery')
+    assert browser.recover_selected_empty_editors({'id':'owner'},page_supported=True)==int(recovered or case=='exhausted')
+    assert not p.writes
+    if recovered:
+        assert prep.read(1)['status']==browser.WAITING
+        assert prep.read(1)['unacknowledged_handoff_recoveries']==1
+        assert browser.finish(plan['key'],plan['token'])['status']=='Handoff unavailable'
+        with pytest.raises(PermissionError):browser.permit(plan['key'],plan['token'],plan['sha256'])
+        replacement=browser.claim(exact_item_supported=True,reset_supported=True)
+        assert replacement['token']!=plan['token'] and replacement['item_id']==plan['item_id']
+        assert browser.permit(replacement['key'],replacement['token'],replacement['sha256'])=={'permitted':True}
+    elif case=='exhausted':
+        assert prep.read(1)['status']=='Needs review' and browser.claim(exact_item_supported=True,reset_supported=True) is None
+
+
 @pytest.mark.parametrize('case',['unchanged','used_permit','changed_asset','exhausted','cooldown'])
 def test_rate_limited_unused_save_recovers_without_replaying_a_permit(draft,case):
     p,s=draft;p.data['items'][0]['assets']=[]
@@ -238,7 +282,7 @@ def test_processing_timeout_recovery_needs_fixed_worker_and_unchanged_empty_orde
         assert next_plan['token']!=plan['token'] and next_plan['selected_empty_product']
 
 
-@pytest.mark.parametrize('case',['repriced','changed_currency','changed_sibling_image','changed_quantity','changed_address','unused_permit','exhausted','wrong_original'])
+@pytest.mark.parametrize('case',['repriced','changed_currency','changed_sibling_image','changed_quantity','changed_address','unused_permit','previously_exhausted','cooldown','wrong_original'])
 def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch,case):
     p,s=draft;v=prep.read(1)
     sibling=deepcopy(p.data['items'][0]);sibling.update(id='89',merchantReference='fixture-sibling')
@@ -254,7 +298,8 @@ def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch
     if case=='changed_quantity':sibling['quantity']=2
     if case=='changed_address':p.data['recipient']['address']['line1']='Changed'
     if case=='unused_permit':v['browser']['started']=False
-    if case=='exhausted':v['saved_readback_recoveries']=1
+    if case=='previously_exhausted':v['saved_readback_recoveries']=4
+    if case=='cooldown':v['saved_readback_retry_at']='2999-01-01T00:00:00+00:00'
     save(v);verified=[]
     monkeypatch.setattr('prodigi_full_qa.enabled',lambda:False)
     monkeypatch.setattr(browser,'original_file',lambda *a:'https://fixture/original')
@@ -263,10 +308,10 @@ def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch
         if case=='wrong_original':raise ValueError('Original differs')
         return 'fixture-asset',True
     monkeypatch.setattr(browser,'verify_original',original)
-    assert browser.recover_saved_uploads({'id':'owner'})==(1 if case=='repriced' else 0),prep.read(1).get('message')
+    assert browser.recover_saved_uploads({'id':'owner'})==(1 if case in ('repriced','previously_exhausted') else 0),prep.read(1).get('message')
     row=prep.read(1)
     assert not p.writes
-    if case=='repriced':
+    if case in ('repriced','previously_exhausted'):
         assert row['browser']['verified'] and row['browser']['original_sha256']==s['output']['sha256']
         assert 'last_failure' not in row and len(verified)==1
     else:assert not row['browser']['verified']

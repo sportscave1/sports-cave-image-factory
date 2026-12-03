@@ -53,6 +53,37 @@ def pinned_order(order):
     return result
 
 
+def shipping_reprice_recheck(value,order,evidence):
+    """Allow one new QA pass, never approval, after permitted shipping repricing."""
+    from decimal import Decimal, InvalidOperation
+    receipt=value.get('dashboard_qa') or {};before=receipt.get('before') or {}
+    planned=receipt.get('shipping') or {};target=planned.get('target')
+    if (receipt.get('started') is not True or value.get('qa_shipping_reprice_rechecks',0)>=1
+            or clean(before.get('shippingMethod'))==target or clean(order.get('shippingMethod'))!=target
+            or not prep.editable_order(order)):
+        return False
+    shipping=evidence.get('shipping') if isinstance(evidence,dict) else None
+    if not isinstance(shipping,dict) or set(shipping)!={'options','selected'}:return False
+    try:
+        if shipping['selected']!=target or shipping_choice(shipping['options'],intent(value['snapshot'].get('shipping')),shipping['selected'])!=target:return False
+    except (ValueError,KeyError):return False
+    original,current=pinned_order(before),pinned_order(order)
+    changed=original!=current or shipping['options']!=planned.get('options')
+    for pinned in (original,current):
+        for item in pinned['items']:
+            for key in ('unitPrice','lineTotal'):
+                money=item.get(key)
+                if money is None:continue
+                if not isinstance(money,dict) or set(money)!={'amount','currency'}:return False
+                try:amount=Decimal(str(money['amount']))
+                except (InvalidOperation,ValueError):return False
+                if not amount.is_finite() or amount<0 or not __import__('re').fullmatch('[A-Z]{3}',str(money['currency'])):return False
+                # Supplier-calculated amounts may settle when shipping changes.
+                # Currency and every other order/item field remain pinned.
+                money.pop('amount')
+    return changed and original==current
+
+
 def current_for_order(value,order,resolver):
     snap=browser.snapshot(value,resolver,False)
     item=prep.validate_order(order,snap,value['order_id'],value['item_id'],binding=value.get('consolidation_binding'))
@@ -238,50 +269,53 @@ def enqueue(value,provider,resolver,persist,*,verified_order=None):
 
 
 @stages.stale_result(None)
-def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False,sequential_supported=False,item_qa_supported=False,preferred_order=''):
+def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False,sequential_supported=False,item_qa_supported=False,preferred_order='',lease_supported=False):
     with stages.edit(browser.LOCK) as q:
-        q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 1",(WAITING,preferred_order))
-        row=q.fetchone()
-        if not row:return None
-        value=row['value'];key=row['key']
-        if value.get('dashboard_qa'):return None
-        provider,resolver,_,_=browser.context(key)
-        resolver=stages.resolver_once(resolver)
-        try:
-            snap,order,item=current(value,provider,resolver)
-            if len(order.get('items',[]))>1 and not exact_item_supported:return None
-            tax_required=clean((snap.get('recipient') or {}).get('address',{}).get('countryCode'))=='us'
-            if tax_required and not tax_supported:return None
-            token=secrets.token_urlsafe(32)
-            values=[value];item_only=False
-            if batch_supported and len(order.get('items',[]))>1:
-                from prodigi_order_group import members,WaitingForItems
-                try:values=members(value,order,resolver)
-                except WaitingForItems:
-                    if not sequential_supported or not item_qa_supported:return None
-                    item_only=True
-                if len(values)>100:raise ValueError('More than 100 numbered items require a separate order review.')
-                if any(v['allocation_id']!=value['allocation_id'] and v.get('status')==ACTIVE for v in values):return None
-                if any(v.get('submission') and not v.get('merge_pending') for v in values):raise ValueError('A submitted item cannot enter a new draft QA batch.')
-                if any(intent(v['snapshot'].get('shipping'))!=intent(snap.get('shipping')) for v in values):
-                    raise ValueError('Items in one supplier order have different shipping requirements.')
-            batch=[v['allocation_id'] for v in values]
-            stamp=prep.now()
-            for unit in values:
-                current_for_order(unit,order,resolver)
-                previous=unit.get('dashboard_qa')
-                if previous:unit.setdefault('dashboard_qa_history',[]).append({k:previous.get(k) for k in ('policy','claimed_at','checked_at','verified')})
-                unit['dashboard_qa']=dict(token_hash=prep.digest(token),claimed_at=stamp,before=order,started=False,policy=POLICY,tax_policy=TAX_POLICY,tax_required=tax_required,batch=batch,item_only=item_only,colour_policy='canonical-v1')
-                unit.update(status=ACTIVE,message='Checking this edition before preparing the next item.' if item_only else 'Checking all numbered items, shipping, inserts and tax in one QA pass.')
-                browser.save(q,prep.PREFIX+str(unit['allocation_id']),unit)
-            return dict(kind='qa',key=key,token=token,environment='live',order_id=value['order_id'],item_id=value['item_id'],exact_item=exact_item_supported,
-                order_url='https://dashboard.prodigi.com/orders/'+value['order_id']+'/detail',
-                reference=order['merchantReference'],sku=item['sku'],colour=canonical_colour(snap),fresh_saved_order=True,
-                shipping_intent=intent(snap.get('shipping')),branding_set=SET,tax_declaration=True,tax_required=tax_required,
-                **({'item_only':True} if item_only else {}),
-                **({'items':[dict(item_id=v['item_id'],sku=v['snapshot']['mapping']['prodigi_code'],colour=canonical_colour(v['snapshot'])) for v in values]} if len(values)>1 else {}))
-        except ValueError as error:
-            value.update(status='Needs review',message=str(error));prep.record_failure(value,'dashboard_qa',str(error));browser.save(q,key,value)
+        q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) AND COALESCE((value->>'qa_delivery_retry_at')::timestamptz,'epoch')<=now() ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 5",(WAITING,preferred_order))
+        candidates=q.fetchall()
+        for row in candidates:
+            value=row['value'];key=row['key']
+            if value.get('dashboard_qa'):continue
+            provider,resolver,_,_=browser.context(key)
+            resolver=stages.resolver_once(resolver)
+            try:
+                snap,order,item=current(value,provider,resolver)
+                if len(order.get('items',[]))>1 and not exact_item_supported:continue
+                tax_required=clean((snap.get('recipient') or {}).get('address',{}).get('countryCode'))=='us'
+                if tax_required and not tax_supported:continue
+                token=secrets.token_urlsafe(32)
+                values=[value];item_only=False
+                if batch_supported and len(order.get('items',[]))>1:
+                    from prodigi_order_group import members,WaitingForItems
+                    try:values=members(value,order,resolver)
+                    except WaitingForItems:
+                        if not sequential_supported or not item_qa_supported:continue
+                        item_only=True
+                    if len(values)>100:raise ValueError('More than 100 numbered items require a separate order review.')
+                    if any(v.get('qa_delivery_retry_at') and datetime.fromisoformat(v['qa_delivery_retry_at'])>datetime.now(timezone.utc) for v in values):continue
+                    if any(v['allocation_id']!=value['allocation_id'] and v.get('status')==ACTIVE for v in values):continue
+                    if any(v.get('submission') and not v.get('merge_pending') for v in values):raise ValueError('A submitted item cannot enter a new draft QA batch.')
+                    if any(intent(v['snapshot'].get('shipping'))!=intent(snap.get('shipping')) for v in values):
+                        raise ValueError('Items in one supplier order have different shipping requirements.')
+                batch=[v['allocation_id'] for v in values]
+                stamp=prep.now()
+                for unit in values:
+                    current_for_order(unit,order,resolver)
+                    previous=unit.get('dashboard_qa')
+                    if previous:unit.setdefault('dashboard_qa_history',[]).append({k:previous.get(k) for k in ('policy','claimed_at','checked_at','verified')})
+                    unit['dashboard_qa']=dict(token_hash=prep.digest(token),claimed_at=stamp,before=order,started=False,policy=POLICY,tax_policy=TAX_POLICY,tax_required=tax_required,batch=batch,item_only=item_only,colour_policy='canonical-v1')
+                    if lease_supported:unit['dashboard_qa'].update(lease_required=True,execution_allocation_id=value['allocation_id'])
+                    unit.update(status=ACTIVE,message='Checking this edition before preparing the next item.' if item_only else 'Checking all numbered items, shipping, inserts and tax in one QA pass.')
+                    browser.save(q,prep.PREFIX+str(unit['allocation_id']),unit)
+                return dict(kind='qa',key=key,token=token,environment='live',order_id=value['order_id'],item_id=value['item_id'],exact_item=exact_item_supported,
+                    **({'lease_required':True} if lease_supported else {}),
+                    order_url='https://dashboard.prodigi.com/orders/'+value['order_id']+'/detail',
+                    reference=order['merchantReference'],sku=item['sku'],colour=canonical_colour(snap),fresh_saved_order=True,
+                    shipping_intent=intent(snap.get('shipping')),branding_set=SET,tax_declaration=True,tax_required=tax_required,
+                    **({'item_only':True} if item_only else {}),
+                    **({'items':[dict(item_id=v['item_id'],sku=v['snapshot']['mapping']['prodigi_code'],colour=canonical_colour(v['snapshot'])) for v in values]} if len(values)>1 else {}))
+            except ValueError as error:
+                value.update(status='Needs review',message=str(error));prep.record_failure(value,'dashboard_qa',str(error));browser.save(q,key,value)
 
 
 def authorised(q,key,token):
@@ -311,6 +345,8 @@ def permit(key,token,evidence):
     resolver=stages.resolver_once(resolver)
     with stages.edit(browser.LOCK) as q:
         value,receipt=authorised(q,key,token)
+        from orders_execution import require as require_execution
+        require_execution(q,key,'qa',token,value)
         if value.get('merge_pending'):
             from prodigi_consolidation import check_write
             check_write(value,provider,resolver)
@@ -387,7 +423,7 @@ def evaluate(value,snapshot,order,item,evidence,*,identity_verified,asset_resolv
     assets=item.get('assets') or []
     checks=item_checks(value,snapshot,order,item,evidence,identity_verified=identity_verified)
     checks.update(shipping=quote_ok,certificate=selected,packing_slip=selected,inserts_available=available)
-    checks['final_check']=all(checks.values()) and not order.get('issues') and (order.get('status')=='draft' or bool(value.get('consolidation_binding') and value.get('merge_pending') and order.get('status')=='paused'))
+    checks['final_check']=all(checks.values()) and not order.get('issues') and (prep.editable_order(order) or bool(value.get('consolidation_binding') and value.get('merge_pending') and order.get('status')=='paused'))
     labels={'product_option':'Product/SKU differs.','frame':'Frame colour differs.','size':'Size mapping differs.',
         'artwork_upload':'Exact saved design is not verified.','edition_number':'Allocated edition number is not verified.',
         'sent_to_production':'Full-image fit/orientation is not verified.','image_quality':'Prodigi image quality must show Excellent.',
@@ -442,6 +478,18 @@ def finish(key,token,evidence,error=''):
                     raise ValueError('Grouped QA item IDs differ from the pinned order.')
             elif rows is not None:raise ValueError('Unexpected grouped QA evidence.')
             stamp=prep.now();updates=[]
+            # Shipping can reroute production and recalculate prices/FX quotes.
+            # Retire this receipt and obtain a fresh permit/DOM check; never
+            # approve different prices using the previous quote or replay a JPG.
+            if all(shipping_reprice_recheck(unit,order,evidence) for unit in values):
+                for unit in values:
+                    unit.setdefault('dashboard_qa_history',[]).append(dict(
+                        reason='supplier_shipping_reprice',checked_at=stamp,verified=False))
+                    unit.pop('dashboard_qa')
+                    unit.update(qa_shipping_reprice_rechecks=unit.get('qa_shipping_reprice_rechecks',0)+1,
+                        status=WAITING,message='Prodigi recalculated prices after shipping selection; rechecking current quotes and all saved order details.')
+                    browser.save(q,prep.PREFIX+str(unit['allocation_id']),unit)
+                return {'status':WAITING}
             for unit in values:
                 other=unit['dashboard_qa']
                 if not other.get('started'):raise ValueError('A grouped QA shipping permit is missing.')

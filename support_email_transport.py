@@ -76,6 +76,9 @@ def connect_tls(host, port, timeout, context):
     raw = connect_tcp(host, port, timeout)
     started = time.monotonic()
     try:
+        # Address fallback can reduce the TCP attempt timeout to one second.
+        # That budget must not become the TLS/login/read timeout of a good wire.
+        raw.settimeout(timeout)
         return context.wrap_socket(raw, server_hostname=host)
     except BaseException as error:
         raw.close()

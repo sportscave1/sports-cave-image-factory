@@ -44,6 +44,23 @@ class CollectionOffersTests(unittest.TestCase):
         self.assertIn("request_reference::text, frame_variant_id", sql)
         self.assertEqual(params[-2:], ([reference], [oak]))
 
+    def test_paid_frame_product_does_not_require_obsolete_single_variant_setting(self):
+        import os
+        reference = "12345678-1234-4234-8234-123456789012"
+        env = _frame_environment(); env.pop('FRAMED_CERTIFICATE_VARIANT_ID', None)
+        product_id=env.pop('FRAMED_CERTIFICATE_PRODUCT_ID')
+        payload = {"id": 99, "customer": {"id": 101}, "line_items": [{
+            "product_id": product_id, "variant_id": 2,
+            "sku": "SC-FCC-A4-OAK", "properties": [{"name": "_sports_cave_frame_request", "value": reference}]}]}
+        connection = MagicMock()
+        cursor = connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = []
+        with patch.dict(os.environ, env, clear=True), patch.object(collector_vault.supabase_backend, "connect", return_value=connection), patch("certificate_frame_fulfilment.ingest_paid", return_value=0) as ingest:
+            collector_vault.process_framed_order_paid(payload)
+        self.assertTrue(cursor.execute.called)
+        ingest.assert_called_once()
+        self.assertEqual(ingest.call_args.args[0], payload)
+
     def test_only_known_available_certificate_skus_are_offered(self):
         product = _frame_product_payload()["product"]
         base = product["variants"]["nodes"][0]

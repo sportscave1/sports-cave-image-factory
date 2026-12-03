@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 BASE = 2 ** 52
 PREFIX = 'certificate_frame_unit:'
-POLICY = 'issued-certificate-source-v1'
+POLICY = 'issued-certificate-current-a4-v2'
 LOG = logging.getLogger(__name__)
 
 
@@ -26,6 +26,55 @@ def is_unit(value):
 
 def allocation_id(order_id, line_id, ordinal):
     return BASE + int(hashlib.sha256(f'{order_id}|{line_id}|{ordinal}'.encode()).hexdigest()[:12], 16)
+
+
+def is_certificate_line(line):
+    # Certificate SKUs must never enter the artwork edition allocator, even when
+    # their request metadata needs repair.
+    return line.get('sku') in ('SC-FCC-A4-BLK', 'SC-FCC-A4-OAK', 'SC-FCC-A4-WHT')
+
+
+def paid_mirror_payload(raw, order_id, order_name):
+    import collector_vault as vault
+    raw = dict(raw or {})
+    if (str(raw.get('financial_status') or '').lower() != 'paid' or raw.get('cancelled_at')
+            or raw.get('refunds') or raw.get('refund_pending') or (raw.get('_orders_refund') or {}).get('blocked')):
+        raise ValueError('Certificate reconciliation requires a paid unchanged order.')
+    raw['admin_graphql_api_id'] = order_id
+    raw['name'] = raw.get('name') or order_name
+    customer = dict(raw.get('customer') or {})
+    customer['id'] = customer.get('id') or raw.get('shopify_customer_id') or raw.get('customer_id')
+    raw['customer'] = customer
+    raw['line_items'] = [dict(line, id=line.get('id') or line.get('shopify_line_item_id'),
+        variant_id=line.get('variant_id') or line.get('shopify_variant_id'),
+        product_id=line.get('product_id') or line.get('shopify_product_id')) for line in raw.get('line_items', [])]
+    return raw
+
+
+def reconcile_paid(connect, limit=3):
+    """Repair a missed paid-event fanout through the same owner/request checks."""
+    import collector_vault as vault
+    with connect() as c, c.cursor() as q:
+        q.execute("""SELECT DISTINCT o.shopify_order_id,o.raw_json FROM shopify_orders o
+          JOIN collector_frame_requests r ON EXISTS (
+            SELECT 1 FROM jsonb_array_elements(COALESCE(o.raw_json->'line_items','[]'::jsonb)) line
+            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(line->'properties','[]'::jsonb)) prop
+            WHERE prop->>'name'='_sports_cave_frame_request' AND prop->>'value'=r.request_reference::text)
+          WHERE lower(o.raw_json->>'financial_status')='paid'
+          AND (r.status<>'ordered' OR NOT EXISTS (SELECT 1 FROM app_settings u
+            WHERE u.key LIKE 'certificate_frame_unit:%%'
+            AND u.value->>'request_reference'=r.request_reference::text))
+          LIMIT %s""", (max(1,min(limit,3)),))
+        rows=q.fetchall()
+    for row in rows:
+        try:
+            oid=vault._canonical_gid('Order',row['shopify_order_id'])
+            raw=row['raw_json']
+            payload=paid_mirror_payload(raw,oid,raw.get('name') or raw.get('order_name') or raw.get('shopify_order_name') or '')
+            vault.process_framed_order_paid(payload)
+        except Exception as error:
+            LOG.warning('Certificate paid reconciliation deferred kind=%s',type(error).__name__)
+    return len(rows)
 
 
 def ingest_paid(payload, connect):
@@ -120,15 +169,36 @@ def unit(aid, connect):
     return current, {'source_kind': 'framed_certificate', 'verified': True, 'state': 'Linked'}
 
 
+def completed_certificate_reference(value, connect):
+    """A framed copy already has an issued certificate; never mint another."""
+    current, certificate, _, _ = _read(value['allocation_id'], connect)
+    snapshot = value.get('snapshot') or {}
+    if (snapshot.get('source_kind') != 'framed_certificate'
+            or snapshot.get('number') != current['edition_number']
+            or snapshot.get('total') != current['edition_total']
+            or snapshot.get('identity',{}).get('source',{}).get('certificate_row_id') != current['certificate_row_id']):
+        raise ValueError('The submitted framed copy does not match its original issued certificate.')
+    import collector_vault as vault
+    asset = vault._asset_reference(certificate, 'pdf')
+    if not asset:raise ValueError('The original issued certificate PDF is unavailable.')
+    if asset.get('storage') == 'https' and urlparse(asset.get('url','')).hostname == 'cdn.shopify.com':
+        return asset['url']
+    public = vault._certificate_public_row(dict(certificate, certificate_row_id=current['certificate_row_id']))
+    if not public.get('pdf_url'):raise ValueError('The original account certificate reference is unavailable.')
+    return 'https://sports-cave-image-factory.onrender.com' + public['pdf_url']
+
+
 def job_for(aid, connect):
     import auto_editions as ae
     import collector_vault as vault
-    current, certificate, _, _ = _read(aid, connect)
+    current, certificate, _, request = _read(aid, connect)
     asset = vault._asset_reference(certificate, 'print') or vault._asset_reference(certificate, 'pdf')
     if not asset:
         raise ValueError('The original full-quality certificate file is unavailable.')
+    from certificate_frame_print import specification
     source = dict(product_gid=current['shopify_product_gid'], certificate_row_id=current['certificate_row_id'],
                   request_reference=current['request_reference'], asset=asset,
+                  print_spec=specification(current, certificate, request),
                   revision=str(certificate.get('updated_at') or certificate.get('generated_at') or ''))
     preparation = ae.fingerprint(source)
     identity = dict(allocation_id=current['id'], order_id=current['shopify_order_id'],
@@ -208,16 +278,16 @@ def execute(job, assets):
     from auto_editions_asset_cache import output_assets
     with tempfile.TemporaryDirectory(prefix='sc-framed-certificate-') as folder:
         path = Path(folder) / 'certificate.jpg'
-        content = fetch_source(job['source']['asset'])
         with ae._RENDER_LOCK:
-            evidence = render(content, job['source']['asset']['mime_type'], path)
+            from certificate_frame_print import render as render_current
+            evidence = render_current(job, path)
         output = assets.publish_output(job, path)
         if output.get('sha256') != evidence['sha256']:
             raise ValueError('Archived certificate JPG differs from the verified output.')
         output_assets.remember(evidence['sha256'], path)
     return dict(**evidence, output=output, status='Ready', retained=True, test_only=False,
         edition_number=job['number'], edition_total=job['total'],
-        filename=Path(output['path']).name, timings={}, print_spec={'basis': 'Issued certificate; supplier QA required'})
+        filename=Path(output['path']).name, timings={}, print_spec={'basis': 'Current A4 certificate template; unchanged issued identity; supplier QA required'})
 
 
 def resolve(aid, connect):
@@ -238,7 +308,7 @@ def resolve(aid, connect):
         product=current['product_title'], shipping=raw.get('shipping_method') or ((raw.get('shipping_lines') or [{}])[0].get('title', '')), number=job['number'], total=job['total'],
         recipient=prep.shopify_recipient(raw, current['shopify_order_id']), dimensions=result['dimensions'],
         rendered_number=result['edition_number'], rendered_total=result['edition_total'],
-        certificate_evidence={k: result[k] for k in ('source_dimensions', 'source_sha256', 'sha256')},
+        certificate_evidence={k: result[k] for k in ('source_dimensions', 'source_sha256', 'sha256', 'print_format', 'print_spec_sha256', 'template_sha256')},
         production_evidence={'certificate_source_verified': True}, draft_preparation=True)
 
 
@@ -255,20 +325,36 @@ def admit(actor, connect, limit=3):
         if count >= limit:
             break
         try:
-            if prep.read(current['id']):
-                continue
+            existing = prep.read(current['id'])
+            if existing and not upgradeable(existing):continue
             job = job_for(current['id'], connect)
+            if existing and existing.get('snapshot',{}).get('job_id') == job['id']:continue
             saved = jobs.read(job['id'])
             if not saved:
                 jobs.enqueue(job, str(actor['id'])); runtime.start_worker()
             elif saved['status'] == 'Ready':
-                prep.request(actor, current['id'])
+                if existing:
+                    from prodigi_reset import reset_order
+                    reset_order(actor, current['id'])
+                else:prep.request(actor, current['id'])
             else:
                 continue
             count += 1
         except (ValueError, PermissionError):
             LOG.warning('Certificate fulfilment admission needs source/order review')
     return count
+
+
+def upgradeable(existing):
+    """Only a settled unpaid certificate draft may receive the new print file."""
+    if existing.get('snapshot',{}).get('source_kind') != 'framed_certificate':return False
+    if existing.get('status') not in ('Needs review','Needs QA','Ready for manual payment','Waiting for order',
+            'Queued','Preparing JPG','Awaiting browser upload','Awaiting product selection'):return False
+    if any(existing.get(k) for k in ('submission','write_intent','document_write_intent','merge_pending','hidden')):return False
+    for key in ('browser','product_browser'):
+        receipt=existing.get(key) or {}
+        if receipt.get('started') and not receipt.get('verified'):return False
+    return True
 
 
 def merge_rows(rows, connect, search=''):
@@ -297,6 +383,8 @@ def merge_rows(rows, connect, search=''):
             product=current['product_title'], variant=current['variant_title'],
             customer=raw.get('customer_name') or (raw.get('shipping_address') or {}).get('name', ''),
             date=raw.get('created_at') or '', has_saved_allocation=True, assignment_status='assigned',
+            created_at=raw.get('created_at') or '',
+            processed_at=raw.get('processed_at') or raw.get('created_at') or '',
             certificate_status='Uploaded',
             customer_name=(raw.get('shipping_address') or {}).get('name', ''),
             purchase_date=raw.get('created_at') or '', product_image_url='https://sports-cave-image-factory.onrender.com' + preview if preview else '',
@@ -319,10 +407,14 @@ def download_links(rows, jobs):
 def identity_proof(snapshot):
     import auto_editions_runtime as runtime
     job,_=runtime.job_for(snapshot['allocation_id'])
+    from certificate_frame_print import FORMAT, DIMENSIONS, spec_hash
+    evidence=snapshot.get('certificate_evidence',{})
     return bool(job.get('source_kind')=='framed_certificate' and job['id']==snapshot['job_id']
         and job['number']==snapshot['number']==snapshot.get('rendered_number')
         and job['total']==snapshot['total']==snapshot.get('rendered_total')
-        and snapshot.get('certificate_evidence',{}).get('sha256')==snapshot.get('output',{}).get('sha256'))
+        and evidence.get('sha256')==snapshot.get('output',{}).get('sha256')
+        and evidence.get('print_format')==FORMAT and snapshot.get('dimensions')==DIMENSIONS
+        and evidence.get('print_spec_sha256')==evidence.get('source_sha256')==spec_hash(job['source']['print_spec']))
 
 
 def approve(snapshot,provider,asset_id):
@@ -357,7 +449,7 @@ def approve(snapshot,provider,asset_id):
         source_sha256=snapshot['certificate_evidence']['source_sha256'],source_ppi=ppi,required_ppi=dpi,
         physical_mm=physical,icc_sha256=icc_sha,certificate_source_verified=True,number_verified=True,
         supplier_asset_validated=valid,print_ready=not blockers,blockers=blockers,checked_at=prep.now(),
-        basis='Exact issued certificate, original edition identity, archived print encoding and supplier validation')
+        basis='Current A4 certificate presentation, original issued identity, archived print encoding and supplier validation')
 
 
 def evidence_matches(approval,snapshot):

@@ -6,6 +6,7 @@ durable checkpoints. Network/file validation runs outside the commit transaction
 import json
 import logging
 import os
+import threading
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -104,10 +105,11 @@ def current_identity(value,digest,source,colour_evidence):
 
 
 def supersede_replaced_test_layout(cur,q,record,layouts,value):
-    """Only a completed, audited replacement may move an automatic TEST layout.
+    """Only a completed, audited replacement may move an unrestricted TEST layout.
 
     Called inside the fenced technical commit, after fresh cloud/source checks.
-    Restricted, visual and production approvals are never carried forward.
+    Historical human TEST approvals are archived, never carried forward. The
+    replacement receives only its freshly verified technical certificate.
     """
     pending=q.get('replacement') or {};previous=pending.get('previous') or {}
     m=record['manifest'];digest=record['hash']
@@ -119,16 +121,27 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
         and pending.get('id')==m.get('reset_request_id')
         and pending.get('preparation_hash')==digest and pending.get('source')==m['source']
         and previous.get('status')=='Cloud Ready' and (previous.get('source')==m['source'] or updated)
-        and previous.get('file_id')==q['file_id'] and previous.get('edition_total')==m['edition_total']
+        and previous.get('file_id')==q['file_id']
+        and previous.get('edition_total') in (None,m['edition_total'])
         and previous.get('preparation_hash')==layouts[0]['preparation_hash'])
     if not allowed:raise ValueError('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
     old=layouts[0];approval=old['approval']
     cur.execute('SELECT * FROM auto_edition_preparations WHERE hash=%s',(old['preparation_hash'],))
     retained=cur.fetchone()
+    # Early Cloud Ready imports did not persist q.edition_total and used this
+    # exact, unrestricted human TEST schema. A completed same-file revision
+    # replacement may retire it; no human/production authority is inherited.
+    legacy=(updated and previous.get('source')!=m['source']
+        and set(approval)=={'actor_id','preparation_hash','test_only','pixel_exact','visual_approved'}
+        and approval.get('test_only') is True and approval.get('pixel_exact') is True
+        and approval.get('visual_approved') is True and bool(approval.get('actor_id')))
+    automatic=(set(approval)==set(value) and retained is not None
+        and current(approval,retained['manifest'])
+        and approval.get('evidence_hash')==ae.fingerprint(dict(proofs=retained['proofs'],receipts=retained['receipts'])))
     if (not retained or retained['manifest']['source']!=previous.get('source')
-            or retained['manifest']['edition_total']!=m['edition_total'] or set(approval)!=set(value)
-            or not current(approval,retained['manifest'])
-            or approval.get('evidence_hash')!=ae.fingerprint(dict(proofs=retained['proofs'],receipts=retained['receipts']))
+            or ae.fingerprint(retained['manifest'])!=old['preparation_hash']
+            or retained['manifest']['edition_total']!=m['edition_total']
+            or not (automatic or legacy)
             or ae.status(retained['manifest'],approval)!='TEST READY'):
         raise ValueError('Retained layout is restricted or its technical evidence changed; explicit review is required.')
     cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s AND actor_id=%s
@@ -278,7 +291,8 @@ class Technical:
                 JOIN auto_edition_onboarding q ON q.product_gid=t.product_gid AND q.preparation_hash=t.preparation_hash AND q.updated_at=t.checkpoint_at
                 JOIN product_psd_mappings m ON m.shopify_product_gid=q.product_gid
                 JOIN auto_edition_preparations p ON p.hash=q.preparation_hash
-                WHERE (t.state='Pending' AND t.retry_at<=now() OR t.state='Processing' AND t.lease_until<now())
+                WHERE (t.state='Pending' AND t.retry_at<=now() OR t.state='Processing'
+                  AND (t.lease_until<now() OR t.updated_at<now()-interval '5 minutes'))
                 AND (%s::text IS NULL OR t.product_gid=%s) AND """+ELIGIBLE+" ORDER BY t.created_at,t.product_gid FOR UPDATE OF t SKIP LOCKED LIMIT 1",(pid,pid))
             row=cur.fetchone()
             if not row:return None
@@ -286,12 +300,37 @@ class Technical:
                 cur.execute("UPDATE auto_edition_technical_checks SET state='Failed',reason='Technical verification interrupted three times. Retry verification after checking connectivity.',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s",(row['product_gid'],row['preparation_hash'],row['checkpoint_at']))
                 return None
             cur.execute("""UPDATE auto_edition_technical_checks SET state='Processing',attempts=attempts+1,
-                lease_token=%s,lease_until=now()+interval '45 minutes',updated_at=now()
+                lease_token=%s,lease_until=now()+interval '90 seconds',updated_at=now()
                 WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s RETURNING *""",(str(uuid.uuid4()),row['product_gid'],row['preparation_hash'],row['checkpoint_at']))
             claimed=dict(cur.fetchone())
             from auto_editions_onboarding_store import Queue
             Queue.audit(cur,claimed['product_gid'],ACTOR,'technical_claimed',dict(hash=claimed['preparation_hash'],attempt=claimed['attempts'],lease=str(claimed['lease_token'])))
             return claimed
+
+    def renew(self,job):
+        """Only a still-live validation owner can renew; never revive a token."""
+        with self.connect() as conn,conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout='10s'")
+            cur.execute("""UPDATE auto_edition_technical_checks
+                SET lease_until=now()+interval '90 seconds',updated_at=now()
+                WHERE product_gid=%s AND preparation_hash=%s AND lease_token=%s
+                  AND state='Processing' AND lease_until>now() RETURNING product_gid""",
+                (job['product_gid'],job['preparation_hash'],str(job['lease_token'])))
+            return cur.fetchone() is not None
+
+    @contextmanager
+    def heartbeat(self,job):
+        stopped=threading.Event()
+        def beat():
+            while not stopped.wait(30):
+                try:
+                    if not self.renew(job):return
+                except Exception:
+                    # The final commit still requires an unexpired owner token.
+                    logging.getLogger(__name__).warning('Technical lease renewal unavailable product=%s',job['product_gid'])
+        worker=threading.Thread(target=beat,name='technical-lease',daemon=True);worker.start()
+        try:yield
+        finally:stopped.set();worker.join(timeout=1)
 
     def run_one(self,assets,*,pid=None,local_root=None):
         # The authorised technical rollout reuses the existing approved registry
@@ -302,6 +341,9 @@ class Technical:
     def _run_one(self,assets,*,pid=None,local_root=None):
         self.seed();job=self.claim(pid)
         if not job:return None
+        with self.heartbeat(job):return self.verify(job,assets,local_root=local_root)
+
+    def verify(self,job,assets,*,local_root=None):
         pid=job['product_gid'];digest=job['preparation_hash']
         from auto_editions_store import Preparations
         record=Preparations(self.connect).read(digest)
