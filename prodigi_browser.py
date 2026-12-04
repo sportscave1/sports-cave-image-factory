@@ -227,6 +227,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             try:
                 snap, order, item = checked(value, provider, resolver, sandbox)
+                from prodigi_initial_artwork import require_current
+                require_current(value,snap)
                 if not sandbox and value.get('reset_authorisation'):
                     from prodigi_reset import advance_authorisation,replacement_allowed
                     if value['status']=='Needs review':
@@ -317,6 +319,8 @@ def permit(key,token,sha256):
         if age.total_seconds()>900:
             raise ValueError('The browser handoff expired before Save.')
         snap,order,item=checked(value,provider,resolver,sandbox)
+        from prodigi_initial_artwork import require_current
+        require_current(value,snap)
         if value.get('merge_pending'):
             from prodigi_consolidation import check_write
             check_write(value,provider,resolver)

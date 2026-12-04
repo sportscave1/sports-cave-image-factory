@@ -394,6 +394,14 @@ def _request(user, allocation_id, order_id='', item_id=''):
                 if saved['status'] in ('Needs QA','Needs review') and not any(saved.get(k) for k in ('browser','write_intent','document_write_intent')):
                     if order_id and any(saved.get(k) and saved[k]!=value[k] for k in ('order_id','item_id')):
                         raise ValueError('The existing supplier target cannot be changed by a retry.')
+                    # A retry may not re-pin changed artwork or mint fresh
+                    # replacement authority for an already observed draft.
+                    if saved.get('initial_artwork_permission') or saved.get('reset_authorisation'):
+                        if not source_matches(saved,snapshot):
+                            raise ValueError('The authorised replacement source changed. Review this same order before Reset.')
+                        from copy import deepcopy
+                        for field in ('initial_artwork_permission','reset_generation','reset_authorisation'):
+                            if field in saved:value[field]=deepcopy(saved[field])
                     value.update(order_id=saved.get('order_id') or order_id,item_id=saved.get('item_id') or item_id,
                         history=saved.get('history',[])+[dict(at=now(),actor=str(user['id']),event='untouched_preflight_rechecked')])
                     save(cur,value);return value
@@ -406,6 +414,9 @@ def _request(user, allocation_id, order_id='', item_id=''):
                     saved.update(browser_requested=True,status='Queued',message='Waiting for companion browser upload')
                     save(cur,saved)
                 return saved  # Double clicks never reset a completed/uncertain upload.
+        from prodigi_initial_artwork import permission
+        scope=permission(user,snapshot)
+        if scope:value['initial_artwork_permission']=scope
         value['history'].append(dict(at=now(), actor=str(user['id']), event='requested'))
         save(cur, value)
     return value
@@ -472,6 +483,8 @@ def run(value, provider, resolver, link, persist):
     if value.get('browser_requested') or os.getenv('SPORTS_CAVE_PRODIGI_DRAFT_EDIT_ACCEPTED', '').lower() != 'true':
         if value.get('browser'):
             raise ValueError('A browser upload was already attempted. Review the same supplier item; no automatic retry.')
+        from prodigi_initial_artwork import authorise
+        authorise(value,snapshot,order,item)
         value['status'] = 'Awaiting browser upload'
         value['message'] = 'Exact draft found. Waiting for the companion browser upload; payment and production remain manual.'
         persist(value)
