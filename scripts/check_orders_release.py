@@ -39,7 +39,7 @@ def main():
     for name,command in commands.items():
         started=time.monotonic()
         try:
-            run=subprocess.run(command,cwd=root,env=env,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=300 if name=='email' else 1800 if name=='python' else 900)
+            run=subprocess.run(command,cwd=root,env=env,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=300 if name=='email' else 2400 if name=='python' else 900)
         except subprocess.TimeoutExpired as error:
             def decoded(value):return value.decode('utf-8','replace') if isinstance(value,bytes) else value or ''
             run=subprocess.CompletedProcess(command,124,stdout=decoded(error.stdout),

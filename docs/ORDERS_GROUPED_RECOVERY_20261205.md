@@ -98,3 +98,10 @@ the already single-use PATCH remain outside those transactions. A concurrent
 Reset, claim or owner pause discards the pending result. The database timeout
 is unchanged. Sources are shared only within one independent verification
 phase, reducing repeated order/mapping reads without retaining a stale cache.
+
+The follow-up full gate reached 1,192 passing tests out of 1,218 collected before
+its thirty-minute Python limit, with no failing test recorded. Its retained
+output reached the last consolidation suite. Allow forty minutes for that full
+Python run and fifty for the enclosing job; all suites, timeout failure handling
+and no-skips requirements remain mandatory. Email, Node and topology passed in
+the timed-out run. Re-run the full gate on the final revision before release.
