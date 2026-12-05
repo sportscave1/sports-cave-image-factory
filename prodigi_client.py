@@ -20,6 +20,10 @@ class ProdigiError(ValueError):
     pass
 
 
+class ReadUnavailable(ProdigiError):
+    """A transient read failure carries no evidence of a supplier mutation."""
+
+
 def identifier(value):
     value = str(value or '')
     if not re.fullmatch(r'[A-Za-z0-9-]{1,100}', value):
@@ -85,14 +89,16 @@ class Client:
                     with _READ_SLOTS:response=send()
                 else:response=send()
             except requests.RequestException:
-                raise ProdigiError('Prodigi did not acknowledge the request. Reconcile the same item before retrying.') from None
+                kind=ReadUnavailable if method=='GET' else ProdigiError
+                raise kind('Prodigi did not acknowledge the request. Reconcile the same item before retrying.') from None
             if method!='GET' or response.status_code!=429 or attempt==attempts-1:break
             delay=read_retry_delay(response,attempt)
             if delay>15:break # Do not disregard a longer supplier cooldown or exceed the action deadline.
             time.sleep(delay)
         if response.status_code not in (200, 201):
             # Provider bodies can contain addresses, signed URLs and credentials.
-            error=ProdigiError(f'Prodigi returned HTTP {response.status_code}; no replacement order was created.')
+            kind=ReadUnavailable if method=='GET' and response.status_code in (429,500,502,503,504) else ProdigiError
+            error=kind(f'Prodigi returned HTTP {response.status_code}; no replacement order was created.')
             if method=='GET' and response.status_code==429:error.retry_after=read_retry_delay(response,attempt)
             raise error
         envelope = response.json()

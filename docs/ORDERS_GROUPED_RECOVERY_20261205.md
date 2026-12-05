@@ -41,7 +41,9 @@ copy. The server proves each new item independently. It records one durable
 intent before each new item's reference edit and the original quantity edit.
 Those API PATCH bodies contain only `merchantReference` or `quantity: 1`;
 artwork, editor data and metadata are omitted and preserved. Lost acknowledgements
-only trigger readback. An unused pre-permit token can be retired after fresh
+only trigger readback. Temporary read timeouts, rate limits and server outages
+retain the exact intent for later readback rather than creating a permanent
+failure or sending another edit. An unused pre-permit token can be retired after fresh
 unchanged-draft verification, with bounded retries and backoff.
 
 Only after all item IDs, references, ordinals and the unchanged total quantity

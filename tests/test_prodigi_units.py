@@ -273,3 +273,28 @@ def test_an_unused_sibling_reset_can_advance_only_a_verified_split_structure(gro
     else:
         assert reset.replacement_allowed(v,p.data,target) and v['reset_authorisation_history']==[old]
         assert v['reset_authorisation']['verified_unit_splits']==[key] and not v['reset_authorisation'].get('used_at')
+
+
+def test_transient_add_readback_outage_keeps_exact_intent_without_another_add(grouped):
+    from prodigi_client import ReadUnavailable
+    store,p,_=grouped;key,plan=permitted_add(grouped);add_blank(p);read=p.order
+    p.order=lambda _:(_ for _ in ()).throw(ReadUnavailable('Synthetic read outage'))
+    assert merge.finish(plan['key'],plan['token'],'product-readback')['status']==units.PHASE
+    assert units.claim() is None and job(store,key)['add']['started'] is True
+    p.order=read;assert units.claim() is None
+    assert len(job(store,key)['copies'])==1 and not job(store,key).get('add') and not p.writes
+
+
+def test_edit_readback_outage_never_causes_permanent_failure_or_a_second_patch(grouped):
+    from prodigi_client import ReadUnavailable
+    store,p,_=grouped;key,plan=permitted_add(grouped);add_blank(p)
+    merge.finish(plan['key'],plan['token'],'product-readback');patch=p.separate_numbered_item;read=p.order
+    def edit_then_read_outage(*args):
+        patch(*args);p.order=lambda _:(_ for _ in ()).throw(ReadUnavailable('Synthetic read outage'))
+    p.separate_numbered_item=edit_then_read_outage
+    units.advance();units.advance()
+    assert job(store,key)['phase']==units.PHASE and job(store,key).get('edit') and len(p.writes)==1
+    p.order=read;p.separate_numbered_item=patch
+    units.advance();assert not job(store,key).get('edit') and len(p.writes)==1
+    units.advance();units.advance()
+    assert job(store,key)['phase']=='Complete' and len(p.writes)==2

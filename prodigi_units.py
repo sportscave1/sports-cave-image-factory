@@ -11,6 +11,7 @@ import secrets
 
 import prodigi_preparation as prep
 import prodigi_browser as browser
+from prodigi_client import ReadUnavailable
 
 POLICY='separate-numbered-units-v1'
 PHASE='Separating numbered copies'
@@ -182,6 +183,7 @@ def claim():
         row=q.fetchone()
         if not row:return None
         try:return plan(q,row['key'],row['value'],prep.Client(),prep.resolve)
+        except ReadUnavailable:return None # Keep the exact pending intent for a later read.
         except ValueError as error:stop(q,row['key'],row['value'],str(error))
 
 
@@ -224,6 +226,7 @@ def finish(q,key,job,provider,resolver):
         if (job.get('add') or {}).get('started') is False:
             retry_unused(q,key,job,provider,resolver)
         else:reconcile_add(q,key,job,provider,resolver)
+    except ReadUnavailable:pass # The existing Add intent is reconciled by a later claim.
     except ValueError as error:stop(q,key,job,str(error))
     return {'status':job['phase']}
 
@@ -268,7 +271,9 @@ def advance():
             send=operations[len(job['edits'])]
             job['edit']=dict(**send,before=browser.business(order,''),intent_at=prep.now())
             save(q,key,job)
-        except ValueError as error:stop(q,key,job,str(error))
+        except ReadUnavailable:send=None
+        except ValueError as error:
+            send=None;stop(q,key,job,str(error))
     if send:
         try:prep.Client().separate_numbered_item(job['order_id'],send['item_id'],send['body'])
         except ValueError:pass # Durable intent forbids a second PATCH, including after a timeout.
@@ -276,6 +281,7 @@ def advance():
             q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,));job=read_job(q,key)
             if job['phase']==PHASE and job.get('edit'):
                 try:reconcile_edit(q,key,job,prep.Client(),prep.resolve)
+                except ReadUnavailable:pass # Do not turn a provider outage into a failed edit or send it twice.
                 except ValueError as error:stop(q,key,job,str(error))
 
 
