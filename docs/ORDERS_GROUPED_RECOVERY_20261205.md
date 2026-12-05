@@ -105,3 +105,25 @@ output reached the last consolidation suite. Allow forty minutes for that full
 Python run and fifty for the enclosing job; all suites, timeout failure handling
 and no-skips requirements remain mandatory. Email, Node and topology passed in
 the timed-out run. Re-run the full gate on the final revision before release.
+
+### SC3659 expired handoff follow-up
+
+Allocation1116's `Browser uploading` label represented an unused handoff claimed
+at05:33UTC, rather than an active upload. More than four hours later it still
+had `started=false`, no Save/write/submission intent and no current execution
+lease. The only lease belonged to its older upload attempt. Earlier reporting
+treated the issued handoff as active work.
+
+Ordinary preconfigured-item recovery could issue this handoff without a
+product-selection or Reset receipt, but expired-editor recovery required one
+of those receipts before retiring it. A synthetic regression reproduced that
+exact missing transition. The stale label then blocked numbered-copy admission.
+
+Expired, lease-required, unused artwork handoffs now receive fresh source,
+supplier identity, empty-slot and independently verified sibling checks. Their
+token retirement and copy-repair admission commit together. A renewed lease,
+changed source or consumed Save discards that transition. Unseparated copies
+take priority over new sibling claims. An upload recovery proof can advance
+through a completed audited split before a fresh claim. The next Save still
+pins the complete current response and remains single-use. No current lease is
+revoked and no artwork Save or production completion is inferred from a label.

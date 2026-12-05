@@ -204,14 +204,57 @@ def recover_one(key):
         return True
 
 
-def verified_baseline(cur,value,order,item,provider,resolver):
+def retire_expired_handoff(cur,value,provider,resolver,*,order=None):
+    """Retire an expired unused claim with its freshly verified queue transition."""
+    from orders_execution import read,alive,SECONDS
+    receipt=value.get('browser') or {}
+    if (value.get('status')!='Browser uploading' or receipt.get('lease_required') is not True
+            or receipt.get('started') is not False or receipt.get('verified')
+            or value.get('reset_authorisation')
+            or (value.get('last_failure') or {}).get('code')=='execution.artwork.RetryExhausted'
+            or (value.get('signin_wait') or {}).get('state')=='waiting'
+            or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
+    try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds()
+    except (KeyError,TypeError,ValueError):return False
+    if age<=SECONDS or alive(value,read(cur,value,'artwork'),'artwork'):return False
+    from inbox_companion import submission_guard
+    submission_guard(value)
+    snap=browser.snapshot(value,resolver,False)
+    if order is None:order=provider.order(value['order_id'])
+    item=prep.validate_order(order,snap,value['order_id'],value['item_id'],binding=value.get('consolidation_binding'))
+    if (browser.has_existing_artwork(item) or (item.get('assets') or [])!=receipt.get('empty_slots',[])):
+        return False
+    prefix=f'SC-{value["allocation_id"]}-{snap["job_id"][:16]}-'
+    if not re.fullmatch(re.escape(prefix)+r'[a-f0-9]{8}\.jpg',str(receipt.get('filename',''))):return False
+    previous=value.get('upload_recovery') or {}
+    if previous.get('source_sha256') not in (None,snap['output']['sha256']):return False
+    before,verification=verified_baseline(cur,value,order,item,provider,resolver)
+    proof={**previous,'source_sha256':snap['output']['sha256'],'filename':receipt['filename'],
+        'asset_id':receipt.get('library_asset_id'),'before':before,
+        'empty_slots':deepcopy(item.get('assets') or []),'retry_at':prep.now(),
+        'verification':verification,'retirement_policy':'expired-unused-artwork-v1'}
+    clear_deferred_retry(value)
+    value['browser_history']=(value.get('browser_history',[])+[dict(
+        **{k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage')},
+        reason='expired_unused_handoff')])[-8:]
+    count=value.get('unacknowledged_handoff_recoveries',0)
+    value.pop('browser');value.pop('upload_retry_pending',None);value.pop('last_failure',None)
+    value.update(upload_recovery=proof,unacknowledged_handoff_recoveries=count+1,
+        status=browser.WAITING,message='Expired unused handoff retired after fresh source and empty-item verification. Queued for a new guarded upload.')
+    if count>=3:
+        value.update(status='Needs review',message='The companion did not acknowledge three replacement handoffs. This item has yielded the queue; check the desktop connection.')
+        prep.record_failure(value,'execution.artwork',value['message'],'RetryExhausted')
+    return True
+
+
+def verified_baseline(cur,value,order,item,provider,resolver,*,before=None):
     """Adopt independently proved sibling progress before a new empty claim.
 
     No Save authority is created here. The old token is retired atomically, and
     claim and permit pin the entire new response again, including quote amounts.
     """
     from prodigi_reset import selected_sibling_baseline,same_reset_business
-    before=deepcopy(value['browser']['before'])
+    before=deepcopy(value['browser']['before'] if before is None else before)
     original=deepcopy(before)
     current=browser.business(order,item['id'])
     if before==current:return before,{}
