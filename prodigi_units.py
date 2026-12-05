@@ -77,6 +77,21 @@ def require_available(q,value):
     if pending_root(q,value):raise ValueError('Numbered copies are being separated; this supplier order is not accepting another write yet.')
 
 
+def awaiting_units(q,value):
+    """Give unresolved imported quantity lines priority before another claim."""
+    if not value.get('order_id') or value.get('environment')=='sandbox':return False
+    q.execute("""SELECT candidate.key FROM app_settings AS candidate
+        WHERE candidate.key LIKE 'prodigi_prepare:%%' AND candidate.value->>'order_id'=%s
+        AND candidate.value->>'status' IN ('Needs review','Queued')
+        AND candidate.value->'snapshot'->'identity'->>'ordinal'='1'
+        AND NOT candidate.value ? 'unit_split' AND NOT candidate.value ? 'consolidation_binding'
+        AND EXISTS (SELECT 1 FROM app_settings AS copy WHERE copy.key LIKE 'prodigi_prepare:%%'
+            AND copy.value->'snapshot'->'identity'->>'order_id'=candidate.value->'snapshot'->'identity'->>'order_id'
+            AND copy.value->'snapshot'->'identity'->>'line_id'=candidate.value->'snapshot'->'identity'->>'line_id'
+            AND copy.value->'snapshot'->'identity'->>'ordinal'<>'1') LIMIT 1""",(value['order_id'],))
+    return bool(q.fetchone())
+
+
 def same(before,after):
     from prodigi_reset import same_reset_business
     left,right=deepcopy(before),deepcopy(after)
@@ -210,10 +225,13 @@ def admit():
                 sibling_query="SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s ORDER BY key"
                 q.execute(sibling_query,(oid,));siblings_before=q.fetchall()
                 siblings=[r['value'] for r in siblings_before]
+                order=prep.Client().order(oid)
+                from prodigi_upload_recovery import retire_expired_handoff
+                retired=[v for v in siblings if retire_expired_handoff(q,v,prep.Client(),resolver,order=order)]
                 if any(v.get('submission') or v.get('status') in ('Browser uploading','Selecting product','Checking dashboard QA')
                     or any((v.get(k) or {}).get('started') and not (v[k].get('verified'))
                     for k in ('browser','product_browser','dashboard_qa')) for v in siblings):continue
-                order=prep.Client().order(oid);item=next(i for i in order['items'] if str(i['id'])==iid)
+                item=next(i for i in order['items'] if str(i['id'])==iid)
                 if str(order.get('id'))!=oid:raise ValueError('Supplier readback returned a different order during numbered separation.')
                 guard(units,order,item,resolver)
                 q.execute("""SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
@@ -234,6 +252,7 @@ def admit():
                 for value in units:
                     value.update(unit_split=key,status=PHASE,message='Giving each edition its own supplier item before artwork and fresh whole-order QA.')
                     prep.save(q,value)
+                for value in retired:prep.save(q,value)
                 return key
             except (ValueError,KeyError,StopIteration):continue
 

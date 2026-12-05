@@ -396,13 +396,91 @@ def test_an_old_unused_save_permit_cannot_race_a_new_structural_hold(grouped,mon
     monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
     monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ENABLED','false')
     monkeypatch.setattr(browser,'context',lambda _: (p,prep.resolve,lambda _:('https://fixture/source','a'*32),False))
+    first=prep.read(1);first['status']='Preparing';put(store,first)
     plan=browser.claim(exact_item_supported=True);assert plan and plan['item_id']=='91'
+    first['status']='Needs review';put(store,first)
     assert units.admit() is None
     with store() as c,c.cursor() as q:
         units.save(q,'prodigi_merge:'+'f'*32,dict(kind='unit-split',phase=units.PHASE,order_id='99'))
     with pytest.raises(ValueError,match='not accepting another write'):
         browser.permit(plan['key'],plan['token'],plan['sha256'])
     assert prep.read(3)['browser']['started'] is False and not p.writes
+
+
+def expired_sibling(grouped):
+    store,p,_=grouped;v=sibling_source(grouped,'Browser uploading')
+    v['browser']=dict(started=False,lease_required=True,token_hash=prep.digest('old-handoff'),
+        claimed_at=(datetime.now(timezone.utc)-timedelta(hours=4)).isoformat(),
+        filename='SC-3-'+v['snapshot']['job_id'][:16]+'-12345678.jpg',
+        before=browser.business(p.data,'91'),empty_slots=[])
+    put(store,v);return v
+
+
+@pytest.mark.parametrize('kind',['artwork','product','qa'])
+def test_unseparated_copies_take_priority_before_any_new_sibling_handoff(grouped,monkeypatch,kind):
+    import prodigi_product_browser as product
+    import prodigi_dashboard_qa as qa
+    state={'artwork':browser.WAITING,'product':product.WAITING,'qa':qa.WAITING}[kind]
+    sibling_source(grouped,state)
+    monkeypatch.setattr(browser,'context',lambda _:pytest.fail('Unseparated copies must precede another handoff'))
+    assert {'artwork':browser.claim,'product':product.claim,'qa':qa.claim}[kind]() is None
+
+
+@pytest.mark.parametrize('price_changed',[False,True])
+def test_expired_sibling_is_retired_atomically_then_rebases_through_completed_separation(grouped,monkeypatch,price_changed):
+    store,p,_=grouped;old=expired_sibling(grouped);key=units.admit();assert key
+    v=prep.read(3);assert not v.get('browser') and v['status']==browser.WAITING
+    assert v['snapshot']==old['snapshot'] and not p.writes
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ENABLED','false')
+    monkeypatch.setattr(browser,'context',lambda _: (p,prep.resolve,lambda _:('https://fixture/source','a'*32),False))
+    assert browser.claim(exact_item_supported=True,upload_recovery_supported=True) is None
+    plan=units.claim();merge.permit(plan['key'],plan['token'],plan['sha256']);add_blank(p)
+    merge.finish(plan['key'],plan['token']);units.advance();units.advance();units.advance()
+    fresh=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
+    assert fresh and fresh['item_id']=='91' and fresh['fresh_empty_item'] is True
+    assert prep.read(3)['upload_recovery']['verification']['verified_unit_splits']
+    assert browser.finish(fresh['key'],'old-handoff')['status']=='Handoff unavailable'
+    if price_changed:
+        p.data['items'][-1].update(unitPrice={'amount':'12','currency':'USD'},lineTotal={'amount':'12','currency':'USD'})
+        with pytest.raises(ValueError,match='changed before Save'):browser.permit(fresh['key'],fresh['token'],fresh['sha256'])
+        assert prep.read(3)['browser']['started'] is False
+    else:
+        assert browser.permit(fresh['key'],fresh['token'],fresh['sha256'])=={'permitted':True}
+        with pytest.raises(ValueError):browser.permit(fresh['key'],fresh['token'],fresh['sha256'])
+
+
+@pytest.mark.parametrize('change',['live_lease','started','artwork','source','hold','submission','write','document','signin','exhausted'])
+def test_stale_sibling_retirement_preserves_every_active_source_and_write_guard(grouped,monkeypatch,change):
+    store,p,sources=grouped;v=expired_sibling(grouped)
+    if change=='live_lease':
+        save_job(store,'orders_execution:3:artwork',dict(policy='acknowledged-execution-v1',claim=v['browser']['token_hash'],
+            lease_until=(datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()))
+    if change=='started':v['browser']['started']=True
+    if change=='artwork':p.data['items'][-1]['assets']=[{'url':'preserve'}]
+    if change=='source':sources[3]['output']['sha256']='d'*64
+    if change=='hold':
+        monkeypatch.setenv('SPORTS_CAVE_INBOX_COMPANION_ENABLED','true')
+        save_job(store,'inbox_companion_order:123',{'blocking':True})
+    if change=='submission':v['submission']={'intent':True}
+    if change=='write':v['write_intent']={'intent':True}
+    if change=='document':v['document_write_intent']={'intent':True}
+    if change=='signin':v['signin_wait']={'state':'waiting'}
+    if change=='exhausted':v['last_failure']={'code':'execution.artwork.RetryExhausted'}
+    put(store,v)
+    assert units.admit() is None and prep.read(3).get('browser')==v['browser'] and not p.writes
+
+
+def test_late_execution_ack_during_retirement_discards_the_whole_admission(grouped,monkeypatch):
+    store,p,_=grouped;v=expired_sibling(grouped);resolve=prep.resolve;changed=[]
+    def late_ack(aid):
+        if aid==3 and not changed:
+            save_job(store,'orders_execution:3:artwork',dict(policy='acknowledged-execution-v1',claim=v['browser']['token_hash'],
+                lease_until=(datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()));changed.append(True)
+        return resolve(aid)
+    monkeypatch.setattr(prep,'resolve',late_ack)
+    assert units.admit() is None and changed and not prep.read(1).get('unit_split')
+    assert prep.read(3)['browser']==v['browser'] and not p.writes
 
 
 def test_every_structural_supplier_and_source_check_runs_without_a_transaction(grouped,monkeypatch):

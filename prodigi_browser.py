@@ -212,8 +212,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
-            from prodigi_units import pending_root
-            if pending_root(cur,value):continue
+            from prodigi_units import pending_root,awaiting_units
+            if pending_root(cur,value) or awaiting_units(cur,value):continue
             if key.startswith('prodigi_sandbox_test:'):
                 import os
                 if os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()!='true':continue
@@ -242,6 +242,13 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                         if not replacement_allowed(value,order,item):continue
                     else:advance_authorisation(cur,value,order,item,provider,resolver)
                 replace=has_existing_artwork(item)
+                if (recovery and not sandbox and not replace
+                        and recovery.get('source_sha256')==snap['output']['sha256']
+                        and (item.get('assets') or [])==recovery.get('empty_slots')
+                        and business(order,item['id'])!=recovery.get('before')):
+                    from prodigi_upload_recovery import verified_baseline
+                    baseline,verification=verified_baseline(cur,value,order,item,provider,resolver,before=recovery['before'])
+                    recovery.update(before=baseline,verification=verification)
                 if recovery and (sandbox or replace or recovery.get('source_sha256')!=snap['output']['sha256']
                         or business(order,item['id'])!=recovery.get('before')
                         or (item.get('assets') or [])!=recovery.get('empty_slots')):
@@ -674,8 +681,13 @@ def recover_saved_uploads(user):
 @stages.stale_result(False)
 def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=False):
     provider,resolver,_,sandbox=context(key)
+    resolver=stages.resolver_once(resolver)
     with stages.edit(LOCK) as q:
         value=read(q,key);receipt=value.get('browser') or {}
+        if page_supported and not sandbox:
+            from prodigi_upload_recovery import retire_expired_handoff
+            if retire_expired_handoff(q,value,provider,resolver):
+                save(q,key,value);return True
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
         if (value.get('last_failure') or {}).get('code')=='execution.artwork.RetryExhausted':return False
         stalled=False;unacknowledged=False

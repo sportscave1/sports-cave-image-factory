@@ -275,8 +275,8 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
         candidates=q.fetchall()
         for row in candidates:
             value=row['value'];key=row['key']
-            from prodigi_units import pending_root
-            if pending_root(q,value):continue
+            from prodigi_units import pending_root,awaiting_units
+            if pending_root(q,value) or awaiting_units(q,value):continue
             if value.get('dashboard_qa'):continue
             provider,resolver,_,_=browser.context(key)
             resolver=stages.resolver_once(resolver)

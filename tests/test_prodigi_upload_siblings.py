@@ -10,6 +10,18 @@ from test_prodigi_preparation import store
 from test_auto_editions_jobs import database
 
 
+def test_expired_unreceived_recovery_handoff_on_preconfigured_item_is_retired(waiting):
+    from datetime import datetime,timedelta,timezone
+    store,p,_,_=waiting
+    assert recovery.recover({'id':'owner'})==1
+    old=browser.claim(exact_item_supported=True,upload_recovery_supported=True,lease_supported=True)
+    v=prep.read(1);assert not v.get('product_browser') and not v.get('reset_authorisation')
+    v['browser']['claimed_at']=(datetime.now(timezone.utc)-timedelta(hours=4)).isoformat();write(store,v)
+    assert browser._recover_ready_editor({'id':'owner'},KEY,page_supported=True)
+    assert prep.read(1)['status']==browser.WAITING and not prep.read(1).get('browser')
+    assert browser.finish(KEY,old['token'])['status']=='Handoff unavailable' and not p.writes
+
+
 def sibling(waiting,monkeypatch,*,selected=False):
     store,p,_,resolver=waiting;v=prep.read(1)
     old=deepcopy(p.data['items'][0]);old.update(id='89',merchantReference='sibling-line',assets=[],sizing='fillPrintArea')
@@ -48,6 +60,17 @@ def test_verified_sibling_progress_advances_only_a_new_empty_claim(waiting,monke
     p.data['items'][1]['unitPrice']['amount']='13.00'
     with pytest.raises(ValueError,match='changed before Save'):browser.permit(KEY,plan['token'],plan['sha256'])
     assert prep.read(1)['browser']['started'] is False and not p.writes
+
+
+def test_expired_unused_handoff_accepts_only_verified_sibling_progress(waiting,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    store,p,_,_=sibling(waiting,monkeypatch,selected=True)
+    v=prep.read(1);v.update(status='Browser uploading')
+    v['browser'].update(lease_required=True,claimed_at=(datetime.now(timezone.utc)-timedelta(hours=4)).isoformat())
+    write(store,v)
+    assert browser.recover_selected_empty_editors({'id':'owner'},page_supported=True)==1
+    latest=prep.read(1);assert latest['status']==browser.WAITING and not latest.get('browser')
+    assert latest['upload_recovery']['verification']['verified_siblings']==['89'] and not p.writes
 
 
 @pytest.mark.parametrize('change',['unverified','unstarted','sibling_source','original_asset','target_asset','address','quantity','shipping','currency','partial_quote','source','save','intent'])
