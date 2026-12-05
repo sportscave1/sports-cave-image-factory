@@ -298,3 +298,13 @@ def test_edit_readback_outage_never_causes_permanent_failure_or_a_second_patch(g
     units.advance();assert not job(store,key).get('edit') and len(p.writes)==1
     units.advance();units.advance()
     assert job(store,key)['phase']=='Complete' and len(p.writes)==2
+
+
+def test_separation_cannot_admit_an_order_id_changed_between_independent_reads(grouped):
+    _,p,_=grouped;read=p.order;calls=[]
+    def changed(key):
+        result=read(key);calls.append(key)
+        if len(calls)>1:result['id']='other-order'
+        return result
+    p.order=changed
+    assert units.admit() is None and not p.writes and not prep.read(1).get('unit_split')

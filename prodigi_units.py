@@ -130,6 +130,7 @@ def admit():
                 units=values(q,job);source_group(units,prep.resolve)
                 oid,iid=prep.discover(first['snapshot'],prep.Client())
                 order=prep.Client().order(oid);item=next(i for i in order['items'] if str(i['id'])==iid)
+                if str(order.get('id'))!=oid:raise ValueError('Supplier readback returned a different order during numbered separation.')
                 guard(units,order,item,prep.resolve)
                 # A live/uncertain sibling write cannot race a structural edit.
                 q.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s",(oid,))
