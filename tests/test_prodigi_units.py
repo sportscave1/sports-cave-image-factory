@@ -22,6 +22,10 @@ def save_job(store,key,v):
     with store() as c,c.cursor() as q:units.save(q,key,v)
 
 
+def recheck_now(store,key):
+    saved=job(store,key);saved.pop('next_check_at',None);save_job(store,key,saved)
+
+
 @pytest.fixture
 def grouped(store,monkeypatch):
     p=Provider();p.mode='live';p.data['items'][0]['quantity']=2
@@ -281,7 +285,7 @@ def test_transient_add_readback_outage_keeps_exact_intent_without_another_add(gr
     p.order=lambda _:(_ for _ in ()).throw(ReadUnavailable('Synthetic read outage'))
     assert merge.finish(plan['key'],plan['token'],'product-readback')['status']==units.PHASE
     assert units.claim() is None and job(store,key)['add']['started'] is True
-    p.order=read;assert units.claim() is None
+    p.order=read;recheck_now(store,key);assert units.claim() is None
     assert len(job(store,key)['copies'])==1 and not job(store,key).get('add') and not p.writes
 
 
@@ -294,7 +298,7 @@ def test_edit_readback_outage_never_causes_permanent_failure_or_a_second_patch(g
     p.separate_numbered_item=edit_then_read_outage
     units.advance();units.advance()
     assert job(store,key)['phase']==units.PHASE and job(store,key).get('edit') and len(p.writes)==1
-    p.order=read;p.separate_numbered_item=patch
+    p.order=read;p.separate_numbered_item=patch;recheck_now(store,key)
     units.advance();assert not job(store,key).get('edit') and len(p.writes)==1
     units.advance();units.advance()
     assert job(store,key)['phase']=='Complete' and len(p.writes)==2
@@ -308,3 +312,94 @@ def test_separation_cannot_admit_an_order_id_changed_between_independent_reads(g
         return result
     p.order=changed
     assert units.admit() is None and not p.writes and not prep.read(1).get('unit_split')
+
+
+def test_two_grouped_lines_in_one_supplier_root_are_admitted_serially(grouped,monkeypatch):
+    store,p,sources=grouped
+    for aid,ordinal in ((3,1),(4,2)):
+        v=deepcopy(prep.read(ordinal));v.update(allocation_id=aid,order_id='99' if ordinal==1 else '',item_id='91' if ordinal==1 else '')
+        v['snapshot'].update(allocation_id=aid,number=aid+20,rendered_number=aid+20,job_id=str(aid)*64)
+        v['snapshot']['identity']['line_id']='second-line';v['snapshot']['identity']['ordinal']=ordinal
+        v['snapshot']['output']['sha256']=str(aid)*64;v['fingerprint']=prep.digest(v['snapshot'])
+        sources[aid]=deepcopy(v['snapshot']);put(store,v)
+    second=deepcopy(p.data['items'][0]);second.update(id='91',merchantReference='second-line');p.data['items'].append(second)
+    monkeypatch.setattr(units,'allocation_ids',lambda q,v:[1,2] if v['allocation_id']==1 else [3,4])
+    key=units.admit();assert key and units.admit() is None
+    assert not prep.read(3).get('unit_split') and not p.writes
+    plan=units.claim();merge.permit(plan['key'],plan['token'],plan['sha256']);add_blank(p)
+    merge.finish(plan['key'],plan['token'],'product-readback');units.advance();units.advance();units.advance()
+    assert job(store,key)['phase']=='Complete'
+    next_key=units.admit();assert next_key and next_key!=key and prep.read(3)['unit_split']==next_key
+    assert job(store,next_key)['before']['items'][0]['quantity']==1
+
+
+def test_one_supplier_read_outage_cannot_starve_other_numbered_repairs(grouped,monkeypatch):
+    from prodigi_client import ReadUnavailable
+    store,p,_=grouped;first=units.admit();old=units.claim()
+    second='prodigi_merge:'+'f'*32
+    with store() as c,c.cursor() as q:
+        units.save(q,second,dict(kind='unit-split',phase=units.PHASE,order_id='other-root',marker='healthy'))
+        q.execute("UPDATE app_settings SET updated_at=now()-interval '1 day' WHERE key=%s",(first,))
+    original=deepcopy(job(store,first)['add'])
+    def read_plan(q,key,saved,*_):
+        if key==first:raise ReadUnavailable('Synthetic single-root outage')
+        return {'key':'healthy-plan'}
+    monkeypatch.setattr(units,'plan',read_plan)
+    assert units.claim() is None
+    assert units.claim()=={'key':'healthy-plan'}
+    deferred=job(store,first)
+    assert deferred['add']==original and deferred['phase']==units.PHASE and deferred.get('next_check_at')
+    assert not p.writes
+
+
+def sibling_source(grouped,state):
+    store,p,sources=grouped
+    target=deepcopy(p.data['items'][0]);target.update(id='91',merchantReference='other-line',quantity=1)
+    p.data['items'].append(target)
+    v=deepcopy(prep.read(1));v.update(allocation_id=3,item_id='91',status=state)
+    v['snapshot'].update(allocation_id=3,job_id='c'*64)
+    v['snapshot']['identity']['line_id']='other-line';v['snapshot']['output']['sha256']='c'*64
+    v['fingerprint']=prep.digest(v['snapshot']);sources[3]=deepcopy(v['snapshot']);put(store,v)
+    return v
+
+
+def test_an_active_unpermitted_sibling_blocks_structural_admission(grouped):
+    store,p,_=grouped;v=sibling_source(grouped,'Browser uploading');v['browser']={'started':False};put(store,v)
+    assert units.admit() is None and not p.writes and not prep.read(1).get('unit_split')
+
+
+def test_admission_discards_a_snapshot_if_another_claim_started_during_supplier_reads(grouped):
+    store,p,_=grouped;v=sibling_source(grouped,browser.WAITING);read=p.order;calls=[]
+    def starts_claim(key):
+        result=read(key);calls.append(key)
+        if len(calls)==2:
+            latest=prep.read(3);latest.update(status='Browser uploading',browser={'started':False});put(store,latest)
+        return result
+    p.order=starts_claim
+    assert units.admit() is None and prep.read(3)['status']=='Browser uploading'
+    assert not prep.read(1).get('unit_split') and not p.writes
+
+
+@pytest.mark.parametrize('kind',['artwork','product','qa'])
+def test_pending_root_does_not_issue_another_supplier_write_handoff(grouped,monkeypatch,kind):
+    import prodigi_product_browser as product
+    import prodigi_dashboard_qa as qa
+    states={'artwork':browser.WAITING,'product':product.WAITING,'qa':qa.WAITING}
+    store,p,_=grouped;sibling_source(grouped,states[kind]);assert units.admit()
+    monkeypatch.setattr(browser,'context',lambda _:pytest.fail('A structural hold must precede all supplier reads/claims'))
+    assert {'artwork':browser.claim,'product':product.claim,'qa':qa.claim}[kind]() is None
+    assert not prep.read(3).get('browser') and not p.writes
+
+
+def test_an_old_unused_save_permit_cannot_race_a_new_structural_hold(grouped,monkeypatch):
+    store,p,_=grouped;sibling_source(grouped,browser.WAITING)
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ENABLED','false')
+    monkeypatch.setattr(browser,'context',lambda _: (p,prep.resolve,lambda _:('https://fixture/source','a'*32),False))
+    plan=browser.claim(exact_item_supported=True);assert plan and plan['item_id']=='91'
+    assert units.admit() is None
+    with store() as c,c.cursor() as q:
+        units.save(q,'prodigi_merge:'+'f'*32,dict(kind='unit-split',phase=units.PHASE,order_id='99'))
+    with pytest.raises(ValueError,match='not accepting another write'):
+        browser.permit(plan['key'],plan['token'],plan['sha256'])
+    assert prep.read(3)['browser']['started'] is False and not p.writes

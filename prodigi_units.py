@@ -17,6 +17,18 @@ POLICY='separate-numbered-units-v1'
 PHASE='Separating numbered copies'
 
 
+def pending_root(q,value):
+    if not value.get('order_id') or value.get('environment')=='sandbox':return False
+    q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
+        AND value->>'kind'='unit-split' AND value->>'order_id'=%s
+        AND value->>'phase'<>'Complete' LIMIT 1""",(value['order_id'],))
+    return bool(q.fetchone())
+
+
+def require_available(q,value):
+    if pending_root(q,value):raise ValueError('Numbered copies are being separated; this supplier order is not accepting another write yet.')
+
+
 def same(before,after):
     from prodigi_reset import same_reset_business
     left,right=deepcopy(before),deepcopy(after)
@@ -80,6 +92,17 @@ def allocation_ids(q,value):
 
 def save(q,key,job):
     from prodigi_consolidation import save_job
+    job.pop('next_check_at',None)
+    job['read_failures']=0
+    save_job(q,key,job)
+
+
+def defer_read(q,key,job):
+    """Retain every intent, rotate this dependency and leave other roots ready."""
+    from prodigi_consolidation import save_job
+    count=min(6,job.get('read_failures',0)+1)
+    job.update(read_failures=count,next_check_at=(datetime.now(timezone.utc)+
+        timedelta(seconds=min(300,15*2**(count-1)))).isoformat(),last_read_failure=dict(at=prep.now(),code='SupplierReadUnavailable'))
     save_job(q,key,job)
 
 
@@ -129,19 +152,34 @@ def admit():
                 job=dict(kind='unit-split',unit_ids=ids)
                 units=values(q,job);source_group(units,prep.resolve)
                 oid,iid=prep.discover(first['snapshot'],prep.Client())
+                sibling_query="SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s ORDER BY key"
+                q.execute(sibling_query,(oid,));siblings_before=q.fetchall()
+                siblings=[r['value'] for r in siblings_before]
+                if any(v.get('submission') or v.get('status') in ('Browser uploading','Selecting product','Checking dashboard QA')
+                    or any((v.get(k) or {}).get('started') and not (v[k].get('verified'))
+                    for k in ('browser','product_browser','dashboard_qa')) for v in siblings):continue
                 order=prep.Client().order(oid);item=next(i for i in order['items'] if str(i['id'])==iid)
                 if str(order.get('id'))!=oid:raise ValueError('Supplier readback returned a different order during numbered separation.')
                 guard(units,order,item,prep.resolve)
-                # A live/uncertain sibling write cannot race a structural edit.
-                q.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s",(oid,))
-                siblings=[r['value'] for r in q.fetchall()]
-                if any(v.get('submission') or any((v.get(k) or {}).get('started') and not (v[k].get('verified'))
-                    for k in ('browser','product_browser','dashboard_qa')) for v in siblings):continue
+                q.execute("""SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
+                    AND value->>'kind'='unit-split' AND value->>'order_id'=%s
+                    AND value->>'phase'<>'Complete' LIMIT 1""",(oid,))
+                if q.fetchone():continue # Finish this root's existing structural change first.
                 q.execute('SELECT 1 FROM app_settings WHERE key=%s',('prodigi_submit_order:'+oid,))
                 if q.fetchone():continue
                 key='prodigi_merge:'+prep.digest(dict(order=oid,line=item['merchantReference'],ids=ids))[:32]
                 q.execute('SELECT 1 FROM app_settings WHERE key=%s',(key,))
                 if q.fetchone():continue
+                # Network/source reads are complete. Serialize only this short
+                # admission commit with preparation and browser permits. A claim
+                # that started meanwhile makes the observation stale; its Save
+                # is never revoked or raced by a structural edit.
+                for lock in (prep.LOCK,browser.LOCK):
+                    q.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',(lock,))
+                    if not q.fetchone()['acquired']:return
+                q.execute(sibling_query,(oid,))
+                if q.fetchall()!=siblings_before:return
+                if values(q,job)!=units:return
                 before=browser.business(order,'')
                 job.update(policy=POLICY,phase=PHASE,order_id=oid,original_item_id=iid,
                     before=before,current=before,copies=[],edits=[],created_at=prep.now())
@@ -180,11 +218,14 @@ def claim():
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',(LOCK,))
         if not q.fetchone()['acquired']:return None
-        q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%' AND value->>'kind'='unit-split' AND value->>'phase'=%s ORDER BY updated_at LIMIT 1",(PHASE,))
+        q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
+            AND value->>'kind'='unit-split' AND value->>'phase'=%s
+            AND COALESCE((value->>'next_check_at')::timestamptz,'epoch')<=now()
+            ORDER BY updated_at LIMIT 1""",(PHASE,))
         row=q.fetchone()
         if not row:return None
         try:return plan(q,row['key'],row['value'],prep.Client(),prep.resolve)
-        except ReadUnavailable:return None # Keep the exact pending intent for a later read.
+        except ReadUnavailable:defer_read(q,row['key'],row['value']);return None
         except ValueError as error:stop(q,row['key'],row['value'],str(error))
 
 
@@ -227,7 +268,7 @@ def finish(q,key,job,provider,resolver):
         if (job.get('add') or {}).get('started') is False:
             retry_unused(q,key,job,provider,resolver)
         else:reconcile_add(q,key,job,provider,resolver)
-    except ReadUnavailable:pass # The existing Add intent is reconciled by a later claim.
+    except ReadUnavailable:defer_read(q,key,job)
     except ValueError as error:stop(q,key,job,str(error))
     return {'status':job['phase']}
 
@@ -257,7 +298,10 @@ def advance():
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',(LOCK,))
         if not q.fetchone()['acquired']:return
-        q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%' AND value->>'kind'='unit-split' AND value->>'phase'=%s ORDER BY updated_at LIMIT 1",(PHASE,))
+        q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
+            AND value->>'kind'='unit-split' AND value->>'phase'=%s
+            AND COALESCE((value->>'next_check_at')::timestamptz,'epoch')<=now()
+            ORDER BY updated_at LIMIT 1""",(PHASE,))
         row=q.fetchone()
         if not row:return
         key,job=row['key'],row['value']
@@ -272,7 +316,8 @@ def advance():
             send=operations[len(job['edits'])]
             job['edit']=dict(**send,before=browser.business(order,''),intent_at=prep.now())
             save(q,key,job)
-        except ReadUnavailable:send=None
+        except ReadUnavailable:
+            send=None;defer_read(q,key,job)
         except ValueError as error:
             send=None;stop(q,key,job,str(error))
     if send:
@@ -282,7 +327,7 @@ def advance():
             q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,));job=read_job(q,key)
             if job['phase']==PHASE and job.get('edit'):
                 try:reconcile_edit(q,key,job,prep.Client(),prep.resolve)
-                except ReadUnavailable:pass # Do not turn a provider outage into a failed edit or send it twice.
+                except ReadUnavailable:defer_read(q,key,job)
                 except ValueError as error:stop(q,key,job,str(error))
 
 

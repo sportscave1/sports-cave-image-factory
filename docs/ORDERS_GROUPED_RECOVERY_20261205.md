@@ -46,6 +46,13 @@ retain the exact intent for later readback rather than creating a permanent
 failure or sending another edit. An unused pre-permit token can be retired after fresh
 unchanged-draft verification, with bounded retries and backoff.
 
+Structural repairs serialize per supplier root. Admission rechecks sibling
+receipts under the preparation/browser locks only after external reads finish;
+an intervening claim discards admission. Pending structure is enrolled in each
+ordinary artwork/product/QA claim and permit's optimistic commit boundary, so
+an unused older handoff cannot race the repair. Unavailable readbacks back off
+per repair and cannot starve another supplier root.
+
 Only after all item IDs, references, ordinals and the unchanged total quantity
 are verified are the original preparations returned to `Queued`. Their original
 source snapshots stay immutable. Existing upload, Save, whole-order QA and
