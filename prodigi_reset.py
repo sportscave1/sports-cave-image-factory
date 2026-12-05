@@ -173,7 +173,10 @@ def advance_authorisation(cur,value,order,item,provider,resolver):
     if replacement_allowed(value,order,item):return
     if not authorisation_scope(value,order,item):return
     proof=value['reset_authorisation']
-    selected,products=selected_sibling_baseline(cur,value,order,item['id'],resolver)
+    from prodigi_units import verified_baseline
+    separated,splits=verified_baseline(cur,value,proof['before'],order,resolver)
+    selected,products=selected_sibling_baseline(cur,
+        {**value,'reset_authorisation':{**proof,'before':separated}},order,item['id'],resolver)
     baseline,verified=browser.verified_sibling_baseline(cur,
         {'allocation_id':value['allocation_id'],'browser':{'before':selected}},
         order,item['id'],provider,resolver)
@@ -181,7 +184,7 @@ def advance_authorisation(cur,value,order,item,provider,resolver):
     if not same_reset_business(baseline,current):return
     value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
     proof.update(before=current,refreshed_at=prep.now(),refresh_policy='verified-sibling-reset-v2',
-        verified_siblings=verified,verified_selected_siblings=products)
+        verified_siblings=verified,verified_selected_siblings=products,verified_unit_splits=splits)
 
 
 def selected_sibling_baseline(cur,value,order,target,resolver):

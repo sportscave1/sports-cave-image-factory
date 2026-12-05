@@ -336,6 +336,8 @@ def verified_baseline(q,value,before,order,resolver):
     still need their own original-byte/selection verification in upload recovery.
     """
     result=deepcopy(before);verified=[]
+    if len(order.get('items',[]))<=len(result.get('items',[])) or not any(i.get('quantity',0)>1 for i in result.get('items',[])):
+        return result,verified
     q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
         AND value->>'kind'='unit-split' AND value->>'phase'='Complete'
         AND value->>'order_id'=%s ORDER BY updated_at LIMIT 10""",(str(order['id']),))

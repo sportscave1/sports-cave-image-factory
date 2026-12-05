@@ -252,3 +252,24 @@ def test_quantity_three_preserves_every_ordinal_and_total(grouped,monkeypatch):
     for _ in range(4):units.advance()
     assert job(store,key)['phase']=='Complete' and [i['quantity'] for i in p.data['items']]==[1,1,1]
     assert [prep.read(aid)['item_id'] for aid in (1,2,3)]==['88','89','90']
+
+
+@pytest.mark.parametrize('changed',[False,True])
+def test_an_unused_sibling_reset_can_advance_only_a_verified_split_structure(grouped,changed):
+    import prodigi_reset as reset
+    store,p,_=grouped
+    target=deepcopy(p.data['items'][0]);target.update(id='91',merchantReference='other-line',quantity=1)
+    p.data['items'].append(target)
+    v=dict(allocation_id=3,reset_generation='generation',reset_authorisation=dict(generation='generation',
+        order_id='99',item_id='91',assets=[],before=browser.business(p.data,'91')))
+    old=deepcopy(v['reset_authorisation']);key,plan=permitted_add(grouped);add_blank(p)
+    merge.finish(plan['key'],plan['token'],'product-readback');units.advance();units.advance();units.advance()
+    if changed:p.data['recipient']['address']['line1']='Unexpected'
+    with store() as c,c.cursor() as q:
+        if changed:
+            with pytest.raises(ValueError):reset.advance_authorisation(q,v,p.data,target,p,prep.resolve)
+        else:reset.advance_authorisation(q,v,p.data,target,p,prep.resolve)
+    if changed:assert v['reset_authorisation']==old
+    else:
+        assert reset.replacement_allowed(v,p.data,target) and v['reset_authorisation_history']==[old]
+        assert v['reset_authorisation']['verified_unit_splits']==[key] and not v['reset_authorisation'].get('used_at')
