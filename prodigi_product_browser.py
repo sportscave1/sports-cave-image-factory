@@ -15,6 +15,7 @@ import prodigi_stage as stages
 WAITING = 'Awaiting product selection'
 ACTIVE = 'Selecting product'
 READBACK_POLICY='supplier-empty-slot-readback-v2'
+DELIVERY_RETRY_POLICY='acknowledged-product-delivery-v1'
 
 
 def business(order, target):
@@ -256,10 +257,11 @@ def recover_readbacks(user):
           AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
           AND NOT value ? 'submission' AND NOT value ? 'browser'
           AND NOT value ? 'write_intent'
-          AND COALESCE(value->'last_failure'->>'code','')<>'execution.product.RetryExhausted'
+          AND (COALESCE(value->'last_failure'->>'code','')<>'execution.product.RetryExhausted'
+            OR COALESCE(value->>'product_delivery_retry_policy','')<>%s)
           AND NOT COALESCE((value->>'hidden')::boolean,false)
           AND (NOT value ? 'product_readback_retry_at' OR value->>'product_readback_retry_at'<=%s)
-          ORDER BY updated_at LIMIT 2""",((datetime.now(timezone.utc)-timedelta(minutes=15)).isoformat(),prep.now()))
+          ORDER BY updated_at LIMIT 2""",((datetime.now(timezone.utc)-timedelta(minutes=15)).isoformat(),DELIVERY_RETRY_POLICY,prep.now()))
         keys=[r['key'] for r in q.fetchall()]
     return sum(_recover_readback(key) for key in keys)
 
@@ -269,15 +271,17 @@ def _recover_readback(key):
     with stages.edit(browser.LOCK) as q:
         value=browser.read(q,key);receipt=value.get('product_browser') or {}
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
-        expired_unused=False
+        expired_unused=False;acknowledged=True
         if value.get('status')==ACTIVE or (value.get('status')=='Needs review' and receipt.get('lease_required') and receipt.get('started') is False):
             if (receipt.get('verified') or type(receipt.get('started')) is not bool
                     or any(k in value for k in ('submission','browser','write_intent'))):return False
             try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds()
             except (KeyError,TypeError,ValueError):return False
             if receipt.get('lease_required'):
-                from orders_execution import read as execution_read,alive
-                if age<=90 or alive(value,execution_read(q,value,'product'),'product'):return False
+                from orders_execution import read as execution_read,alive,POLICY
+                lease=execution_read(q,value,'product')
+                if age<=90 or alive(value,lease,'product'):return False
+                acknowledged=lease.get('policy')==POLICY and lease.get('claim')==receipt.get('token_hash')
             elif age<=900:return False
             from inbox_companion import submission_guard
             try:submission_guard(value)
@@ -292,13 +296,21 @@ def _recover_readback(key):
             or (not expired_unused and receipt.get('client_stage') not in ('product-select','product-readback')) or value.get('submission') or value.get('browser')
             or not readback_due(value)):return False
         count=value.get('product_readback_recoveries',0) if value.get('product_readback_recovery_policy')==READBACK_POLICY else 0
-        if receipt.get('lease_required') and receipt.get('started') is False and count>=3:
-            value.update(status='Needs review',message='Product selection could not start after three verified retries. Other orders continue.')
+        executed=value.get('product_execution_recoveries',0)
+        if value.get('product_delivery_retry_policy')!=DELIVERY_RETRY_POLICY:
+            executed=count if acknowledged else 0
+        if receipt.get('lease_required') and receipt.get('started') is False and executed>=3:
+            value.update(status='Needs review',product_delivery_retry_policy=DELIVERY_RETRY_POLICY,
+                product_execution_recoveries=executed,
+                message='Product selection could not start after three verified retries. Other orders continue.')
             prep.record_failure(value,'execution.product',value['message'],'RetryExhausted')
             browser.save(q,key,value)
             return False
         value.update(product_readback_recoveries=count+1,product_readback_recovery_policy=READBACK_POLICY,
             product_readback_retry_at=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(count,5)))).isoformat())
+        if receipt.get('lease_required') and receipt.get('started') is False:
+            value.update(product_delivery_retry_policy=DELIVERY_RETRY_POLICY,
+                product_execution_recoveries=executed+int(acknowledged))
         if receipt.get('started') is False:
             if not expired_unused and (receipt.get('client_stage')!='product-select'
                     or receipt.get('client_error')!='The blank item changed before selection.'):return False
