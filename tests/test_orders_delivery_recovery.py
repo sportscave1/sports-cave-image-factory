@@ -11,6 +11,7 @@ from test_prodigi_preparation import store, offline
 from test_prodigi_units import grouped, job, save_job, put
 from test_prodigi_upload_recovery import waiting, write, KEY
 from test_prodigi_browser import handoff
+import orders_reconciliation as reconciliation
 
 
 @pytest.mark.parametrize('change', ['none', 'consumed', 'source', 'recipient', 'quantity', 'paid', 'edit', 'other_error'])
@@ -43,6 +44,52 @@ def test_numbered_copy_recovery_preserves_consumed_adds_and_all_source_business_
     else:
         assert current['phase'] == 'Needs review' and current['add'] == value['add']
     assert not provider.writes
+
+
+def test_current_desktop_durable_upload_task_restores_the_retired_unused_artwork(waiting):
+    store, provider, _, _ = waiting
+    assert upload.recover({'id': 'owner'}) == 1
+    old = browser.claim(exact_item_supported=True, upload_recovery_supported=True, lease_supported=True)
+    value = prep.read(1)
+    value['browser']['claimed_at'] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    value['unacknowledged_handoff_recoveries'] = 3
+    write(store, value)
+    assert browser._recover_ready_editor({'id': 'owner'}, KEY, page_supported=True)
+    stopped = prep.read(1)
+    assert stopped['last_failure']['code'] == 'execution.artwork.RetryExhausted'
+    reconciliation.execute(dict(config=dict(capabilities={}), value=dict(kind='upload')), {'id': 'owner'})
+    assert prep.read(1)['status'] == 'Needs review'
+    reconciliation.execute(dict(config=dict(capabilities={'x-sports-cave-orders-upload-recovery': '1'}),
+                                value=dict(kind='upload')), {'id': 'owner'})
+    current = prep.read(1)
+    assert current['status'] == browser.WAITING
+    assert current['delivery_recovery_policy'] == delivery.POLICY
+    assert current['snapshot'] == stopped['snapshot']
+    assert browser.finish(KEY, old['token'])['status'] == 'Handoff unavailable'
+    assert not provider.writes
+
+
+def test_current_desktop_durable_merge_task_restores_stopped_unconsumed_copies(grouped):
+    store, provider, _ = grouped
+    key = units.admit()
+    old = units.claim()
+    value = job(store, key)
+    value.update(phase='Needs review', message=delivery.SPLIT_ERROR, unused_retries=3)
+    save_job(store, key, value)
+    for aid in value['unit_ids']:
+        unit = prep.read(aid)
+        unit.update(status='Needs review', last_failure={'stage': 'unit_split'})
+        put(store, unit)
+    reconciliation.execute(dict(config=dict(capabilities={}), value=dict(kind='merge')), {'id': 'owner'})
+    assert job(store, key)['phase'] == 'Needs review'
+    reconciliation.execute(dict(config=dict(capabilities={'x-sports-cave-orders-merge': '1'}),
+                                value=dict(kind='merge')), {'id': 'owner'})
+    current = job(store, key)
+    assert current['phase'] == units.PHASE
+    assert current['delivery_recovery_policy'] == delivery.POLICY
+    assert not current.get('add') and current['unit_ids'] == value['unit_ids']
+    assert not provider.writes
+    with pytest.raises(PermissionError): units.handoff(old['key'], old['token'], sha256=old['sha256'])
 
 
 @pytest.mark.parametrize('change', ['none', 'source', 'recipient', 'artwork', 'write', 'submission', 'reset', 'hidden', 'signin'])
