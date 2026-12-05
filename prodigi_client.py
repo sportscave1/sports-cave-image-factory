@@ -1,7 +1,8 @@
 """Restricted Prodigi v5 adapter for existing orders and audited cancellations.
 
 No create or resume operation. Submission has a separate owner-activated gate;
-duplicate cancellation requires the server consolidation workflow and readback.
+duplicate cancellation and numbered quantity/reference edits require durable
+server workflows and independent readback. Live artwork API edits stay blocked.
 """
 import os
 import re
@@ -142,6 +143,26 @@ class Client:
 
     def assets(self):
         return self.request('GET','/assets?limit=100',listing=True)
+
+    def separate_numbered_item(self,order_id,item_id,body):
+        """Only the durable numbered-unit workflow calls this exact draft edit.
+
+        Omitted assets/metadata/editor fields are preserved by Prodigi v5.
+        A transport failure is reconciled through the committed intent, not retried.
+        """
+        from prodigi_consolidation import supported
+        import prodigi_preparation as prep
+        allowed=(body=={'quantity':1} and type(body['quantity']) is int or
+            isinstance(body,dict) and set(body)=={'merchantReference'} and
+            bool(re.fullmatch(r'SC-unit-[1-9][0-9]*',str(body['merchantReference']))))
+        if self.mode!='live' or not prep.enabled() or not supported() or not allowed:
+            raise ProdigiError('The exact numbered quantity/reference edit is unavailable.')
+        try:
+            response=self.transport.request('PATCH','https://api.prodigi.com/v5/orders/'+identifier(order_id)+'/items/'+identifier(item_id),
+                headers={'X-API-Key':self.key,'Content-Type':'application/json'},json=body,timeout=(5,20),allow_redirects=False)
+        except requests.RequestException:
+            raise ProdigiError('Numbered item edit acknowledgement uncertain; read back without repeating the edit.') from None
+        if response.status_code!=200:raise ProdigiError('Numbered item edit was not acknowledged; read back the same draft.')
 
     def asset(self, asset_id):
         return self.request('GET','/assets/'+identifier(asset_id))

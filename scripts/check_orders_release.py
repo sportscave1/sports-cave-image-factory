@@ -19,7 +19,7 @@ NODE=['test_email_phase4_operations.cjs','test_email_phase3_experience.cjs','tes
  'test_upload_companion_worker_lifetime.cjs','test_upload_companion_origin.cjs','test_orders_live_feed.cjs',
  'test_orders_row_patching.cjs','test_orders_grid_ui.cjs','test_prodigi_minimized_window.cjs']
 NODE += ['test_orders_execution.cjs','test_orders_progress_outbox.cjs','test_orders_pagination.cjs']
-PYTHON += ['test_orders_qa_delivery.py']
+PYTHON += ['test_orders_qa_delivery.py','test_prodigi_units.py','test_prodigi_upload_siblings.py','test_prodigi_reset_refresh.py','test_prodigi_consolidation.py']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

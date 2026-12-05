@@ -110,7 +110,9 @@ def execute(task, actor):
         return recover_waiting_item_qa(actor,**({'page_supported':True} if caps.get('x-sports-cave-orders-fresh-page')=='1' else {}))
     if kind=='merge' and caps.get('x-sports-cave-orders-merge')=='1':
         from prodigi_consolidation import record_capability,commit_ready
-        record_capability();return commit_ready()
+        record_capability()
+        from prodigi_units import admit,advance
+        admit();advance();return commit_ready()
     if kind=='prepare':
         from prodigi_preparation_api import _preparation_slots
         if _preparation_slots.acquire(blocking=False):

@@ -247,8 +247,18 @@ def editable_order(order):
 
 def validate_order(order, snapshot, order_id, item_id, *, allow_unselected=False, binding=None):
     if binding:
-        from prodigi_consolidation import bound_order
-        order=bound_order(order,snapshot,binding,item_id)
+        from prodigi_units import POLICY as UNIT_POLICY
+        if binding.get('policy')==UNIT_POLICY:
+            from prodigi_units import bound_order
+            order=bound_order(order,snapshot,binding,item_id)
+            # The original immutable Shopify identity is retained in storage.
+            # This validation view checks the separately audited supplier ref.
+            from copy import deepcopy
+            snapshot=deepcopy(snapshot)
+            snapshot['identity']['line_id']=binding['item_reference']
+        else:
+            from prodigi_consolidation import bound_order
+            order=bound_order(order,snapshot,binding,item_id)
     if str(order.get('id')) != str(order_id):
         raise ProdigiError('Prodigi returned a different order ID.')
     if not editable_order(order):
@@ -396,11 +406,11 @@ def _request(user, allocation_id, order_id='', item_id=''):
                         raise ValueError('The existing supplier target cannot be changed by a retry.')
                     # A retry may not re-pin changed artwork or mint fresh
                     # replacement authority for an already observed draft.
-                    if saved.get('initial_artwork_permission') or saved.get('reset_authorisation'):
+                    if saved.get('initial_artwork_permission') or saved.get('reset_authorisation') or saved.get('consolidation_binding'):
                         if not source_matches(saved,snapshot):
                             raise ValueError('The authorised replacement source changed. Review this same order before Reset.')
                         from copy import deepcopy
-                        for field in ('initial_artwork_permission','reset_generation','reset_authorisation'):
+                        for field in ('initial_artwork_permission','reset_generation','reset_authorisation','consolidation_binding','unit_split'):
                             if field in saved:value[field]=deepcopy(saved[field])
                     value.update(order_id=saved.get('order_id') or order_id,item_id=saved.get('item_id') or item_id,
                         history=saved.get('history',[])+[dict(at=now(),actor=str(user['id']),event='untouched_preflight_rechecked')])

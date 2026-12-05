@@ -51,7 +51,9 @@ def _recover_waiting_orders(actor,headers):
         else:recover_waiting_item_qa(actor)
     if headers.get('x-sports-cave-orders-merge')=='1':
         from prodigi_consolidation import record_capability,commit_ready
-        record_capability();commit_ready()
+        record_capability()
+        from prodigi_units import admit,advance
+        admit();advance();commit_ready()
 
 
 def _kick_recovery(actor,headers,idle):
@@ -120,8 +122,10 @@ async def ready_handoff(request, merge_supported):
     priority={'preferred_order':preferred} if re.fullmatch(r'[A-Za-z0-9-]{1,100}',preferred) else {}
     if request.headers.get('x-sports-cave-orders-lease')=='1':priority['lease_supported']=True
     if merge_supported:
+        from prodigi_units import claim as unit_claim
+        browser=await run_in_threadpool(unit_claim)
         from prodigi_consolidation import claim as merge_claim
-        browser=await run_in_threadpool(merge_claim)
+        if browser is None:browser=await run_in_threadpool(merge_claim)
     # Finish already-uploaded orders before starting another large transfer.
     if browser is None and request.headers.get('x-sports-cave-orders-qa')=='1':
         from prodigi_dashboard_qa import claim as qa_claim
