@@ -64,3 +64,21 @@ artwork, complete QA and the configured fulfilment flow before accepting more
 of the same failure class. Verify grouped separation independently and resolve
 the Curry source preparation separately. Preserve refunded/cancelled orders,
 existing permissions, the sole primary Render service and all original artwork.
+
+## First monitored release
+
+The owner-authorized delivery change merged as `c4571bc2` after required CI run
+`47578323520` passed email, Python, Node and topology without skipped suites.
+All three existing active Render services became live on that exact revision.
+Live polls fell from about 21–22 seconds to about 5.5 seconds. New order SC3670
+allocation 1133 acknowledged product execution at 23:09 UTC, the first observed
+product acknowledgement since the previous failure. This is evidence of delivery,
+not yet evidence of completed supplier QA or fulfilment.
+
+Monitoring also exposed a missing integration: the one-time artwork and copy
+recovery hooks were present in the legacy recovery path, while current leased
+desktops execute `orders_reconciliation.execute`. Connect the same guarded
+helpers to that durable upload/merge dispatcher. New tests seed the actual retired
+artwork and stopped-copy states, enter through the current dispatcher, retain
+capability and source fences, and prove no supplier write or old-token replay.
+Both tests failed against the first release before this correction.
