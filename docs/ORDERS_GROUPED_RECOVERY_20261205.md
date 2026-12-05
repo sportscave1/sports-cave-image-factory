@@ -80,3 +80,21 @@ existing reviewed `main` auto-deploy on the canonical services. Runtime release
 and requeue receipts are retained in the task's ignored local evidence directory.
 Verify release health and accepted recovery; do not wait for all customer orders
 to complete.
+
+### Live admission follow-up
+
+PR46 deployed successfully, but live admission did not create repair jobs. A
+guarded server trace identified `IdleInTransactionSessionTimeout` at the first
+database read following supplier discovery. Independent checks on both affected
+drafts passed the source, quantity, address and product guards. The planning
+transaction had remained idle during external supplier reads, exceeding the
+existing eight-second limit.
+
+Numbered repair admission, Add claims/permits/readbacks and quantity/reference
+readbacks now use short planning transactions and a final optimistic commit.
+Every observed allocation, sibling receipt, capability and owner setting is
+rechecked under the merge, preparation and browser locks. External reads and
+the already single-use PATCH remain outside those transactions. A concurrent
+Reset, claim or owner pause discards the pending result. The database timeout
+is unchanged. Sources are shared only within one independent verification
+phase, reducing repeated order/mapping reads without retaining a stale cache.

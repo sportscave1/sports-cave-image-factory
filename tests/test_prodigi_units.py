@@ -403,3 +403,100 @@ def test_an_old_unused_save_permit_cannot_race_a_new_structural_hold(grouped,mon
     with pytest.raises(ValueError,match='not accepting another write'):
         browser.permit(plan['key'],plan['token'],plan['sha256'])
     assert prep.read(3)['browser']['started'] is False and not p.writes
+
+
+def test_every_structural_supplier_and_source_check_runs_without_a_transaction(grouped,monkeypatch):
+    from test_prodigi_stage import track_connections
+    store,p,_=grouped;active=track_connections(monkeypatch)
+    for name in ('order','find','separate_numbered_item'):
+        original=getattr(p,name)
+        def checked(*args,original=original,**kwargs):
+            assert not active,'Supplier I/O must not retain a database transaction'
+            return original(*args,**kwargs)
+        monkeypatch.setattr(p,name,checked)
+    resolve=prep.resolve;reads=[]
+    def source(aid):
+        assert not active,'Source checks must not retain a database transaction'
+        reads.append(aid);return resolve(aid)
+    monkeypatch.setattr(prep,'resolve',source)
+    key=units.admit();assert key and reads==[1,2]
+    plan=units.claim();merge.permit(plan['key'],plan['token'],plan['sha256'])
+    add_blank(p);merge.finish(plan['key'],plan['token'])
+    units.advance();units.advance();units.advance()
+    assert job(store,key)['phase']=='Complete' and len(p.writes)==2 and not active
+
+
+def test_owner_pause_during_admission_cannot_commit_a_structural_hold(grouped):
+    store,p,_=grouped;read=p.order;changed=[]
+    def pause(oid):
+        if not changed:
+            save_job(store,'orders_submit_after_qa',{'enabled':False});changed.append(True)
+        return read(oid)
+    p.order=pause
+    assert units.admit() is None and changed
+    assert not prep.read(1).get('unit_split') and not p.writes
+
+
+def test_a_capability_heartbeat_during_supplier_reads_does_not_starve_admission(grouped):
+    store,p,_=grouped;key='orders_merge_capability'
+    save_job(store,key,{'policy':merge.POLICY});read=p.order
+    def heartbeat(oid):
+        save_job(store,key,{'policy':merge.POLICY});return read(oid)
+    p.order=heartbeat
+    assert units.admit() and not p.writes
+
+
+def test_a_new_customer_hold_during_supplier_read_cannot_receive_an_add_permit(grouped,monkeypatch):
+    import inbox_companion as inbox
+    from prodigi_stage import Changed
+    store,p,_=grouped;key=units.admit();plan=units.claim();read=p.order
+    monkeypatch.setenv('SPORTS_CAVE_INBOX_COMPANION_ENABLED','true')
+    def hold(oid):
+        save_job(store,inbox.FLAG+'123',{'blocking':True});return read(oid)
+    p.order=hold
+    with pytest.raises(Changed):merge.permit(plan['key'],plan['token'],plan['sha256'])
+    assert job(store,key)['add']['started'] is False and not p.writes
+
+
+def test_a_missing_source_hash_cannot_be_routed_as_a_finish_event(grouped):
+    store,p,_=grouped;key=units.admit();plan=units.claim();before=job(store,key)
+    with pytest.raises(ValueError):merge.permit(plan['key'],plan['token'],None)
+    assert job(store,key)==before and not p.writes
+
+
+@pytest.mark.parametrize('operation',['claim','permit','finish','advance'])
+def test_changed_copy_during_external_check_discards_every_pending_receipt(grouped,operation):
+    store,p,_=grouped;key=units.admit();plan=None
+    if operation!='claim':plan=units.claim()
+    if operation in ('finish','advance'):
+        merge.permit(plan['key'],plan['token'],plan['sha256']);add_blank(p)
+    if operation=='advance':merge.finish(plan['key'],plan['token'])
+    before=job(store,key);read=p.order;changed=[]
+    def reset(oid):
+        if not changed:
+            copy=prep.read(2);copy.update(status='Needs repair',message='New review owns this copy');put(store,copy)
+            changed.append(True)
+        return read(oid)
+    p.order=reset
+    if operation=='claim':assert units.claim() is None
+    elif operation=='advance':units.advance()
+    else:
+        from prodigi_stage import Changed
+        with pytest.raises(Changed):
+            if operation=='permit':merge.permit(plan['key'],plan['token'],plan['sha256'])
+            else:merge.finish(plan['key'],plan['token'])
+    assert changed and job(store,key)==before and not p.writes
+    assert prep.read(2)['status']=='Needs repair'
+
+
+def test_concurrent_unit_add_permits_consume_the_token_only_once(grouped):
+    from prodigi_stage import Changed
+    store,p,_=grouped;key=units.admit();plan=units.claim();read=p.order;winner=[];entered=[]
+    def concurrent(oid):
+        if not entered:
+            entered.append(True);winner.append(merge.permit(plan['key'],plan['token'],plan['sha256']))
+        return read(oid)
+    p.order=concurrent
+    with pytest.raises(Changed):merge.permit(plan['key'],plan['token'],plan['sha256'])
+    assert winner==[dict(permitted=True,order_id='99',operation='add-item')]
+    assert job(store,key)['add']['started'] is True and not p.writes
