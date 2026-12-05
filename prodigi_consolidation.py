@@ -386,14 +386,14 @@ def authorised(q,key,token):
 
 
 def permit(key,token,sha256):
+    from prodigi_units import handoff
+    result=handoff(key,token,sha256=sha256)
+    if result is not None:return result
     holding=key.startswith('mergehold:')
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
         key,job=authorised(q,key,token)
-        if job.get('kind')=='unit-split':
-            if holding:raise ValueError('Numbered copies cannot use a duplicate-order hold.')
-            from prodigi_units import permit as unit_permit
-            return unit_permit(q,key,job,sha256,prep.Client(),prep.resolve)
+        if job.get('kind')=='unit-split':raise ValueError('Numbered repair changed during handoff routing; retry its current event.')
         if holding:
             hold=job['hold']
             if hold['started'] or job['phase']!='Holding duplicate' or not supported():raise ValueError('Duplicate hold permit unavailable.')
@@ -444,14 +444,14 @@ def reconcile_add(q,key,job,values,provider):
 
 
 def finish(key,token,stage='product-readback',error=''):
+    from prodigi_units import handoff
+    result=handoff(key,token,finish_event=True)
+    if result is not None:return result
     holding=key.startswith('mergehold:')
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
         key,job=authorised(q,key,token)
-        if job.get('kind')=='unit-split':
-            if holding:raise ValueError('Numbered copies cannot use a duplicate-order hold.')
-            from prodigi_units import finish as unit_finish
-            return unit_finish(q,key,job,prep.Client(),prep.resolve)
+        if job.get('kind')=='unit-split':raise ValueError('Numbered repair changed during handoff routing; retry its saved event.')
         values=units(q,job['source_units']+job['target_units'])
         try:
             if holding:
