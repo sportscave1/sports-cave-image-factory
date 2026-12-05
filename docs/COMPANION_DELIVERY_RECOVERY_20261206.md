@@ -1,0 +1,66 @@
+# Companion delivery failure — 6 December 2026
+
+Studio task `20261205-2f9ba02e`, owner `codex-companion-orders-20261206-a0f95`.
+The task was registered at base `cd639987`. After explicit release authorization,
+its branch was advanced to already released `44d6d8b776e711314c79adefb9c7cef096540bee`
+and only this repair was reapplied. The dependency patch and an owned pre-alignment
+stash backup are retained in `.local/companion-recovery/` and Git respectively.
+No other task's unfinished changes were copied or edited.
+
+## Verified production findings
+
+The installed desktop reports Companion 1.7.70. Product execution last
+acknowledged at 02:53 UTC on 5 December; artwork at 04:44; QA at 04:46.
+Later affected product claims have `started=false`, no client stage/error and
+no matching execution acknowledgement. Three such lost attempts permanently
+exhausted the product retry budget. Artwork 1124 and 1128 retain independently
+verified expired-unused recovery proofs but were stopped by the same budget.
+
+SC3654 allocations 1109/1110 and SC3659 allocations 1117/1118 stopped before
+the Add permit, after repeated pre-permit loading failures. Other SC3659 items
+correctly wait for those copies. SC3662's Curry allocation 1122 has a distinct
+PSD preparation blocker; its saved formatting error dates to 18 October, and
+its automatic repair request has been `Needs help` since 21 November.
+
+The 5 December grouped-copy change added another slow claim before the
+synchronous handoff response. Current idle polls take about 20–24 seconds,
+close to the installed desktop's 25-second HTTP limit. Claims were committed
+without reaching desktop execution. Requeueing alone did not establish recovery.
+No claim is made that supplier catalogue contents or the user's source PSDs
+caused these undelivered requests.
+
+## Local repair
+
+All leased current-companion handoff planning runs outside the HTTP poll.
+A server-only durable outbox retains the exact original plan, bound to the
+paired credential and browser capabilities. Expired planning owners cannot
+publish. Accepted, consumed, changed, hidden, sign-in-held or submitted work
+cannot be redelivered. Existing fresh-source checks and single-use Select,
+Save and Add permits remain authoritative.
+
+Product recovery counts acknowledged executions separately from undelivered
+requests and can recover unchanged legacy exhausted blanks. A one-time guarded
+transition restores the specific retired unused artwork proofs and stopped
+unused copy Adds after fresh source, allocation and supplier checks. It retains
+the old failure and counter evidence. Changed or uncertain operations remain
+stopped. No edition, certificate, supplier order or customer hold is invented.
+
+Validation so far: 171 delivery/QA/scheduling/product/handoff compatibility tests,
+9 product delivery recovery tests, and 17 stopped-copy/artwork recovery tests
+passed with synthetic providers and disposable local PostgreSQL. No tests were
+skipped. Seventy-one existing Node browser-worker checks also passed. The
+slow-planning regression returned the HTTP response in 90 ms while
+planning remained blocked, then delivered its retained result. Topology and
+whitespace checks passed. Further release and runtime evidence belongs in the
+task's ignored local evidence folder.
+
+## Acceptance still required
+
+This report does not claim a production fix or completed orders. The owner
+explicitly authorized commit, push, merge, deployment and monitored recovery
+on 6 December after reviewing the local repair and its test results.
+After release, verify one real unit through product selection, exact numbered
+artwork, complete QA and the configured fulfilment flow before accepting more
+of the same failure class. Verify grouped separation independently and resolve
+the Curry source preparation separately. Preserve refunded/cancelled orders,
+existing permissions, the sole primary Render service and all original artwork.
