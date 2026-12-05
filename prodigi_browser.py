@@ -212,6 +212,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
+            from prodigi_units import pending_root
+            if pending_root(cur,value):continue
             if key.startswith('prodigi_sandbox_test:'):
                 import os
                 if os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()!='true':continue
@@ -310,6 +312,8 @@ def permit(key,token,sha256):
     provider,resolver,_,sandbox = context(key)
     with stages.edit(LOCK) as cur:
         value=authorised(cur,key,token)
+        from prodigi_units import require_available
+        require_available(cur,value)
         browser=value['browser']
         from orders_execution import require as require_execution
         require_execution(cur,key,'artwork',token,value)

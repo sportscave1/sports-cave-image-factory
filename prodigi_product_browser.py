@@ -67,6 +67,8 @@ def claim(*,preferred_order='',lease_supported=False):
         cur.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20", (WAITING,preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
+            from prodigi_units import pending_root
+            if pending_root(cur,value):continue
             if value.get('hidden') or not value.get('browser_requested') or any(value.get(k) for k in ('browser','write_intent','submission','product_browser')): continue
             try:
                 provider, resolver, _, sandbox = browser.context(key)
@@ -114,6 +116,8 @@ def authorised(cur,key,token):
 def permit(key,token,sha256):
     with stages.edit(browser.LOCK) as cur:
         raw,value=authorised(cur,key,token)
+        from prodigi_units import require_available
+        require_available(cur,value)
         from orders_execution import require as require_execution
         require_execution(cur,key,'product',token,value)
         receipt=value['product_browser']

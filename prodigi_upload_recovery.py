@@ -35,6 +35,12 @@ STAGES = {'download','open','signin','readiness','row','editor','picker','transf
 LEGACY_READBACK_MESSAGE = 'Supplier order changed or Save was not permitted. Review this exact draft. Browser stage: readback.'
 
 
+class ChangedDraft(ValueError):
+    def __init__(self,fields):
+        super().__init__('The empty upload recovery business details changed.')
+        self.fields=fields
+
+
 def clear_deferred_retry(value):
     """Call only after independently verifying the same unused, empty item.
 
@@ -131,17 +137,20 @@ def recover(user):
         try:
             result = recover_one(key)
             recovered += bool(result)
-            if not result:defer(key)
+            if not result:defer(key,'not_eligible')
         except Exception as error:
             # One unavailable draft must not cancel other ready orders' poll.
             logging.getLogger(__name__).warning('Orders upload recovery deferred kind=%s', type(error).__name__)
-            try:defer(key)
+            reason='business_changed' if isinstance(error,ChangedDraft) else 'dependency_'+type(error).__name__
+            if str(error).startswith('Changed sibling artwork'):reason='sibling_artwork_unverified'
+            if str(error).startswith('Changed sibling product'):reason='sibling_product_unverified'
+            try:defer(key,reason,getattr(error,'fields',()))
             except Exception:pass # Database outage is retried by the next poll.
     return recovered
 
 
 @stages.stale_result(None)
-def defer(key):
+def defer(key, reason='verification_unavailable', fields=()):
     """Rotate an unavailable/changed candidate so it cannot starve later orders."""
     with stages.edit(browser.LOCK) as cur:
         value=browser.read(cur,key)
@@ -149,6 +158,7 @@ def defer(key):
         value.pop('upload_retry_pending',None) # A changed/unsupported candidate must stay visible for review.
         # A failed dependency check cannot manufacture or alter recovery proof.
         value['upload_retry_at']=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()
+        value['upload_recovery_check']=dict(at=prep.now(),code=reason,changed_fields=list(fields)[:40])
         browser.save(cur,key,value)
 
 
@@ -170,15 +180,15 @@ def recover_one(key):
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             return False
         snap, order, item = browser.checked(value, provider, resolver, False)
-        if (browser.has_existing_artwork(item) or (item.get('assets') or []) != receipt.get('empty_slots', [])
-                or browser.business(order, item['id']) != receipt.get('before')):
+        if browser.has_existing_artwork(item) or (item.get('assets') or []) != receipt.get('empty_slots', []):
             return False
+        before,verified = verified_baseline(cur,value,order,item,provider,resolver)
         filename,asset_id = reusable_upload(provider,value,receipt,previous,snap)
         attempts = previous.get('attempts', 0) + 1
         recovery = dict(attempts=attempts, retry_at=(datetime.now(timezone.utc) +
             timedelta(seconds=min(900, 60 * 2 ** min(attempts - 1, 4)))).isoformat(),
             source_sha256=snap['output']['sha256'], filename=filename,
-            asset_id=asset_id, before=deepcopy(receipt['before']),
+            asset_id=asset_id, before=before, verification=verified,
             empty_slots=deepcopy(receipt.get('empty_slots', [])))
         value['browser_history'] = (value.get('browser_history', []) + [
             {**{k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage','client_error')},
@@ -187,7 +197,34 @@ def recover_one(key):
         value.pop('browser'); value.pop('last_failure', None)
         value.pop('upload_retry_pending',None)
         value.pop('upload_retry_at',None)
+        value.pop('upload_recovery_check',None)
         value.update(upload_recovery=recovery, status=browser.WAITING,
             message='Recovering this unchanged empty item; reusing the verified uploaded JPG when available. No Save was repeated.')
         browser.save(cur, key, value)
         return True
+
+
+def verified_baseline(cur,value,order,item,provider,resolver):
+    """Adopt independently proved sibling progress before a new empty claim.
+
+    No Save authority is created here. The old token is retired atomically, and
+    claim and permit pin the entire new response again, including quote amounts.
+    """
+    from prodigi_reset import selected_sibling_baseline,same_reset_business
+    before=deepcopy(value['browser']['before'])
+    original=deepcopy(before)
+    current=browser.business(order,item['id'])
+    if before==current:return before,{}
+    from prodigi_units import verified_baseline as separated_baseline
+    before,splits=separated_baseline(cur,value,before,order,resolver)
+    selected,products=selected_sibling_baseline(cur,
+        {'allocation_id':value['allocation_id'],'reset_authorisation':{'before':before}},
+        order,item['id'],resolver)
+    baseline,artworks=browser.verified_sibling_baseline(cur,
+        {'allocation_id':value['allocation_id'],'browser':{'before':selected}},
+        order,item['id'],provider,resolver)
+    if not same_reset_business(baseline,current):
+        from prodigi_product_browser import changed_fields
+        raise ChangedDraft(changed_fields(baseline,current))
+    return current,dict(policy='verified-sibling-upload-v1',before_sha256=prep.digest(original),
+        verified_selected_siblings=products,verified_siblings=artworks,verified_unit_splits=splits,checked_at=prep.now())

@@ -390,6 +390,10 @@ def permit(key,token,sha256):
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
         key,job=authorised(q,key,token)
+        if job.get('kind')=='unit-split':
+            if holding:raise ValueError('Numbered copies cannot use a duplicate-order hold.')
+            from prodigi_units import permit as unit_permit
+            return unit_permit(q,key,job,sha256,prep.Client(),prep.resolve)
         if holding:
             hold=job['hold']
             if hold['started'] or job['phase']!='Holding duplicate' or not supported():raise ValueError('Duplicate hold permit unavailable.')
@@ -443,7 +447,12 @@ def finish(key,token,stage='product-readback',error=''):
     holding=key.startswith('mergehold:')
     with connection(prep.connect) as c,c.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
-        key,job=authorised(q,key,token);values=units(q,job['source_units']+job['target_units'])
+        key,job=authorised(q,key,token)
+        if job.get('kind')=='unit-split':
+            if holding:raise ValueError('Numbered copies cannot use a duplicate-order hold.')
+            from prodigi_units import finish as unit_finish
+            return unit_finish(q,key,job,prep.Client(),prep.resolve)
+        values=units(q,job['source_units']+job['target_units'])
         try:
             if holding:
                 source,_=fresh(job,values,prep.Client(),prep.resolve)
