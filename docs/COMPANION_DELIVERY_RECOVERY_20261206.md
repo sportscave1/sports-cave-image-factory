@@ -82,3 +82,17 @@ helpers to that durable upload/merge dispatcher. New tests seed the actual retir
 artwork and stopped-copy states, enter through the current dispatcher, retain
 capability and source fences, and prove no supplier write or old-token replay.
 Both tests failed against the first release before this correction.
+
+## QA delivery follow-up
+
+Monitoring an original recovered order found QA could be claimed without a
+matching desktop acknowledgement while later product work proceeded. The general
+delivery planner still called the older QA outbox, nesting two delivery windows.
+Current leased HTTP polls always enter the general outbox. Its background planner
+can therefore claim QA directly and retain that single current plan, keeping
+the existing capabilities, QA lease, fresh source checks and one-use permits.
+Legacy inline clients continue to claim QA directly as before.
+
+A regression rejects any nested QA delivery poll inside this planner and failed
+before the correction. A companion check proves the leased HTTP path still
+uses the general outbox and never performs slow QA planning in the request.
