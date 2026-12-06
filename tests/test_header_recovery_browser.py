@@ -21,7 +21,7 @@ def test_initial_failure_recovery_remount_and_identity(tmp_path):
     with sync_playwright() as p:
         browser = p.chromium.launch(channel='msedge', headless=True)
         try:
-            page = browser.new_page(viewport=dict(width=390, height=844))
+            page = browser.new_page(viewport=dict(width=1200, height=844))
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             def route(request):
@@ -44,6 +44,11 @@ def test_initial_failure_recovery_remount_and_identity(tmp_path):
             page.clock.fast_forward(4100)
             expect(page.locator('#sc-os-design-title')).to_have_text('Alice design')
             assert status['requests'] == 2
+            # Mobile retains every card but displays one active queue.
+            page.set_viewport_size(dict(width=390, height=844))
+            expect(page.locator('#sc-os-companion-status > .sc-mobile-current')).to_have_count(1)
+            expect(page.locator('#sc-os-companion-status > .sc-mobile-current')).to_be_visible()
+            page.set_viewport_size(dict(width=1200, height=844))
             # Older completed upload with unfinished ads cannot pin Uploads.
             payload['jobs']=[dict(id='greek',title='Greek Freak',stage=6,label='Published and PSD mapped',percent=100,
                 updated_at='2026-11-18T05:27:00Z',ad=dict(active=True,label='Waiting for catalogue')),
@@ -75,6 +80,7 @@ def test_initial_failure_recovery_remount_and_identity(tmp_path):
             assert 'Alice design' not in page.locator('#sports-cave-os-top-bar').text_content()
             expect(page.locator('#sc-os-upload-card')).to_be_visible()
             assert not errors
+            page.set_viewport_size(dict(width=390, height=844))
             page.screenshot(path=str(tmp_path/'header-outage-mobile.png'))
         finally:
             browser.close()
