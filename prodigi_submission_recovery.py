@@ -142,12 +142,15 @@ def _pending_review(units, record, marker):
                 or unit.get('status') == 'Checking dashboard QA'):
             raise ValueError('A reviewed unit is hidden, finalised or actively checking QA.')
         receipt = unit.get('submission')
+        qa_rejection = (unit.get('status') == 'Needs review' and not unit.get('dashboard_qa')
+            and unit.get('message') == 'A submitted item cannot enter a new draft QA batch.'
+            and (unit.get('last_failure') or {}).get('code') == 'dashboard_qa.VerificationError')
         if receipt:
             eligible(unit,marker['previous_intent_at'],allow_legacy=marker['legacy_review'])
             if any(receipt.get(k) != archived.get(k) for k in keys):
                 raise ValueError('A restored intent differs from the archived review.')
             stale += 1
-        elif (unit.get('status') not in ('Checking QA','Awaiting dashboard QA','Needs QA','Ready for manual payment')
+        elif (not qa_rejection and unit.get('status') not in ('Checking QA','Awaiting dashboard QA','Needs QA','Ready for manual payment')
                 or unit.get('submission_retry') != marker
                 or not any(h.get('recovery_id') == marker['id'] and h.get('receipt') == archived
                            for h in unit.get('submission_history',[]))):

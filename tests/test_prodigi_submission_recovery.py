@@ -210,7 +210,18 @@ def test_resume_recorded_partial_review_keeps_history_and_requires_fresh_qa(pair
     assert fence()['attempted_at'] and fence()['recovered_from']==identifier
 
 
-@pytest.mark.parametrize('case',['spent','source','asset','accepted','actor','hidden','active_qa','settings','second_read','confirmed','expired','history','active_lease','completed'])
+def test_partial_review_continues_known_unstarted_group_qa_rejection(pair,monkeypatch):
+    identifier=partial_review(pair,monkeypatch);unit=prep.read(1)
+    unit.update(status='Needs review',message='A submitted item cannot enter a new draft QA batch.',
+                last_failure={'code':'dashboard_qa.VerificationError'})
+    write(unit)
+    recovery.resume_review({'id':'owner'},1,recovery_id=identifier)
+    refresh_qa(pair,monkeypatch)
+    submit.tick();submit.tick()
+    assert pair[2].submits==['99'] and prep.read(1)['status']==prep.read(2)['status']=='Submitted'
+
+
+@pytest.mark.parametrize('case',['spent','source','asset','accepted','actor','hidden','active_qa','settings','second_read','confirmed','expired','history','active_lease','completed','unknown_review'])
 def test_partial_review_refuses_changed_spent_or_active_work(pair,monkeypatch,case):
     identifier=partial_review(pair,monkeypatch);p=pair[2];user={'id':'owner'}
     if case=='spent':
@@ -233,6 +244,8 @@ def test_partial_review_refuses_changed_spent_or_active_work(pair,monkeypatch,ca
         write(unit)
     if case=='completed':
         unit=prep.read(1);unit['status']='Complete';write(unit)
+    if case=='unknown_review':
+        unit=prep.read(1);unit.update(status='Needs review',message='Unrelated synthetic review.');write(unit)
     if case=='expired':
         later=datetime.now(timezone.utc)+timedelta(hours=2)
         class Clock(datetime):
