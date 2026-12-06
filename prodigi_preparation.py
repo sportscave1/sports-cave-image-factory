@@ -115,9 +115,14 @@ def measure_stage(value):
     value['stage_timing']=dict(stage=stage,entered_at=stamp)
 
 
-def save(cur, value):
+def save(cur, value, *, expected=None):
     measure_stage(value)
     value['updated_at'] = now()
+    if expected is not None:
+        cur.execute('''UPDATE app_settings SET value=%s::jsonb,updated_at=now()
+            WHERE key=%s AND value=%s::jsonb RETURNING key''',
+            (json.dumps(value), PREFIX + str(value['allocation_id']), json.dumps(expected)))
+        return bool(cur.fetchone())
     cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()''',
         (PREFIX + str(value['allocation_id']), json.dumps(value)))

@@ -206,3 +206,13 @@ source, with 101 asset receipts and the required independent pixel proofs. The
 new numbered JPG is 38,839,613 bytes. SC3659 is the remaining monitored order at
 this checkpoint. Full current release and operational acceptance are recorded
 in the task's ignored evidence after the final gate and monitored recovery.
+
+## Concurrent sibling readback correction
+
+Live monitoring after the final submission-boundary release caught a second write race: the grouped status publisher selected sibling JSON before a guarded review committed, then wrote its older rows afterwards. The leader retained recovery 51d977eb-83ff-4de3-bf41-6df062e3ba70 while three siblings reverted to the archived intent. Supplier submission never occurred; all saved artwork and the immutable review record/fence remained available.
+
+Two actual-publisher interleaving regressions reproduced the overwrite for both legacy and new protocol receipts and failed before correction. Grouped status now saves only if the entire JSON still equals its selected version, and it requires matching intent, actor and claim. Two additional legacy-identity regressions also failed before correction and pass with the exact-identity guard.
+
+A narrowly scoped administrator resume_review operation can finish that recorded partial review. It requires its original leader, actor, unexpired marker, archived receipts, unchanged pending fence, two fresh source/draft reads matching the original proof, and no active QA, hidden/completed unit, confirmed/attempted submission or changed ownership. It retains history and the same order/fence, then requires fresh whole-order QA and the normal one-use submission boundary. It never writes artwork or calls supplier Submit itself.
+
+The initial 39 recovery checks and nine final extra checks pass. The broader local suite and a new full release gate are still required. New SC3673 passed all QA and submitted through the new durable submission boundary at approximately 03:43 UTC. Only SC3659 remains unresolved at this checkpoint; no order or payment is represented as completed physical fulfilment.

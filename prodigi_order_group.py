@@ -63,9 +63,9 @@ def publish(value):
     with prep.connect() as c,c.cursor() as q:
         q.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s", (value['order_id'],))
         for row in q.fetchall():
-            unit=row['value'];child=unit.get('submission') or {}
+            unit=row['value'];before=deepcopy(unit);child=unit.get('submission') or {}
             if unit['allocation_id']==value['allocation_id'] or child.get('leader_allocation')!=value['allocation_id']:continue
-            if child.get('claim_id')!=receipt.get('claim_id'):continue
+            if any(child.get(k)!=receipt.get(k) for k in ('claim_id','intent_at','actor')):continue
             if child.get('finalised') or unit['status']=='Complete':continue
             for key in ('confirmed','confirmed_at','supplier_status','checked_at','request_issue'):
                 if key in receipt:child[key]=receipt[key]
@@ -76,7 +76,9 @@ def publish(value):
             unit.update(status=('Certificate pending' if finalised else 'Submitted') if receipt.get('confirmed') else 'Submission uncertain',
                 message=('Production confirmed. Awaiting this edition’s customer certificate.' if finalised else
                     'Submitted to Prodigi · awaiting payment/production under your supplier countdown.') if receipt.get('confirmed') else value['message'])
-            prep.save(q,unit)
+            # Recovery/reset can commit after this SELECT. Never overwrite the
+            # newer complete JSON record with an earlier sibling readback.
+            prep.save(q,unit,expected=before)
 
 
 def refresh_qa(cur,value):

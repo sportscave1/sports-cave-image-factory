@@ -159,6 +159,106 @@ def test_retired_worker_cannot_post_or_restore_its_archived_intent(pair,monkeypa
     assert {aid:prep.read(aid) for aid in (1,2)}==expected and not p.submits
 
 
+@pytest.mark.parametrize('legacy',[False,True])
+def test_group_readback_started_before_recovery_cannot_restore_stale_siblings(pair,monkeypatch,legacy):
+    intent=seed(pair,monkeypatch,legacy=legacy);old=prep.read(1)
+    with prep.connect() as conn,conn.cursor() as q:cursor_type=type(q)
+    original=cursor_type.fetchall;captured={}
+    def after_read(q):
+        rows=original(q)
+        if not captured:
+            captured['started']=True
+            recovery.recover({'id':'owner'},1,expected_intent=intent,allow_legacy=legacy)
+            captured['expected']={aid:prep.read(aid) for aid in (1,2)}
+        return rows
+    monkeypatch.setattr(cursor_type,'fetchall',after_read)
+    group.publish(old)
+    assert {aid:prep.read(aid) for aid in (1,2)}==captured['expected']
+    assert not pair[2].submits
+
+
+@pytest.mark.parametrize('field',['intent_at','actor'])
+def test_legacy_group_readback_must_match_the_exact_sibling_intent(pair,monkeypatch,field):
+    seed(pair,monkeypatch,legacy=True);old=prep.read(1);unit=prep.read(2)
+    unit['submission'][field]='another-intent-or-owner';write(unit)
+    before=prep.read(2)
+    group.publish(old)
+    assert prep.read(2)==before and not pair[2].submits
+
+
+def partial_review(pair,monkeypatch,*,legacy=True):
+    intent=seed(pair,monkeypatch,legacy=legacy);old=prep.read(2)
+    identifier=recovery.recover({'id':'owner'},1,expected_intent=intent,allow_legacy=legacy)
+    write(old)  # Earlier deployed publisher overwrote one child after review.
+    return identifier
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_resume_recorded_partial_review_keeps_history_and_requires_fresh_qa(pair,monkeypatch,legacy):
+    identifier=partial_review(pair,monkeypatch,legacy=legacy);old=fence()
+    assert recovery.resume_review({'id':'owner'},1,recovery_id=identifier)==identifier
+    assert fence()==old and not pair[2].submits and not pair[2].writes
+    for aid in (1,2):
+        unit=prep.read(aid)
+        assert unit['status']=='Checking QA' and not unit.get('submission')
+        assert unit['submission_retry']['id']==identifier and unit['browser']['verified']
+        assert len(unit['submission_history'])==1
+    assert prep.read(2)['submission_history'][0]['late_readback']
+    refresh_qa(pair,monkeypatch)
+    submit.tick();submit.tick()
+    assert pair[2].submits==['99'] and prep.read(1)['status']==prep.read(2)['status']=='Submitted'
+    assert fence()['attempted_at'] and fence()['recovered_from']==identifier
+
+
+@pytest.mark.parametrize('case',['spent','source','asset','accepted','actor','hidden','active_qa','settings','second_read','confirmed','expired','history','active_lease','completed'])
+def test_partial_review_refuses_changed_spent_or_active_work(pair,monkeypatch,case):
+    identifier=partial_review(pair,monkeypatch);p=pair[2];user={'id':'owner'}
+    if case=='spent':
+        saved=fence();saved['attempted_at']=prep.now()
+        with prep.connect() as conn,conn.cursor() as q:q.execute("UPDATE app_settings SET value=%s::jsonb WHERE key='prodigi_submit_order:99'",(json.dumps(saved),))
+    if case=='source':
+        original=prep.resolve
+        def changed(aid):
+            snap=original(aid);snap['number']=99;return snap
+        monkeypatch.setattr(prep,'resolve',changed)
+    if case=='asset':p.data['items'][0]['assets'][0]['url']='https://fixture/changed'
+    if case=='accepted':p.data['status']='on_hold'
+    if case=='actor':user={'id':'another-owner'}
+    if case in ('hidden','active_qa','confirmed','active_lease'):
+        unit=prep.read(2)
+        if case=='hidden':unit['hidden']=True
+        if case=='active_qa':unit['status']='Checking dashboard QA'
+        if case=='confirmed':unit['submission']['confirmed']=True
+        if case=='active_lease':unit['submission']['lease_until']=(datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()
+        write(unit)
+    if case=='completed':
+        unit=prep.read(1);unit['status']='Complete';write(unit)
+    if case=='expired':
+        later=datetime.now(timezone.utc)+timedelta(hours=2)
+        class Clock(datetime):
+            @staticmethod
+            def now(tz):return later
+        monkeypatch.setattr(recovery,'datetime',Clock)
+    if case=='history':
+        key='prodigi_submission_recovery:99:'+identifier
+        with prep.connect() as conn,conn.cursor() as q:
+            q.execute('SELECT value FROM app_settings WHERE key=%s',(key,))
+            record=q.fetchone()['value'];record['receipts']['2']['intent_at']='2020-01-01T00:00:00+00:00'
+            q.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',(json.dumps(record),key))
+    if case=='settings':monkeypatch.setattr(submit,'setting',lambda:{'enabled':False})
+    if case=='second_read':
+        original=p.order;calls=[]
+        def changed(oid):
+            calls.append(oid)
+            if len(calls)>1:p.data['shippingMethod']='Express'
+            return original(oid)
+        p.order=changed
+    before={aid:prep.read(aid) for aid in (1,2)};old=fence()
+    with pytest.raises(ValueError):recovery.resume_review(user,1,recovery_id=identifier)
+    assert {aid:prep.read(aid) for aid in (1,2)}==before and fence()==old
+    assert not p.submits and not p.writes
+
+
 def test_lost_commit_acknowledgement_never_restores_an_unspent_marker(pair,monkeypatch):
     seed(pair,monkeypatch,expire=False)
     value=prep.read(1);units=[value,prep.read(2)]
