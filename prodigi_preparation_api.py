@@ -142,12 +142,9 @@ async def _ready_handoff_inline(request, merge_supported):
     if browser is None and request.headers.get('x-sports-cave-orders-qa')=='1':
         from prodigi_dashboard_qa import claim as qa_claim
         options=dict(tax_supported=request.headers.get('x-sports-cave-orders-tax')=='1',exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',batch_supported=request.headers.get('x-sports-cave-orders-qa-batch')=='1',sequential_supported=request.headers.get('x-sports-cave-orders-sequential')=='1',item_qa_supported=request.headers.get('x-sports-cave-orders-item-qa')=='1',**priority)
-        if priority.get('lease_supported') and _fast_poll(request.headers.get('x-sports-cave-orders-version','')):
-            from orders_qa_delivery import poll
-            delivery=await run_in_threadpool(poll,request.headers.get('authorization','')[7:],options)
-            browser=delivery['plan']
-            if delivery['pending']:return None
-        else:browser=await run_in_threadpool(qa_claim,**options)
+        # Current leased clients already plan inside the general durable outbox.
+        # Claim QA here so its delivery window is not nested behind another poll.
+        browser=await run_in_threadpool(qa_claim,**options)
     # Continue the selected item through upload before choosing a sibling.
     if browser is None and request.headers.get('x-sports-cave-orders-browser')=='1':
         recovery={'upload_recovery_supported':True} if request.headers.get('x-sports-cave-orders-upload-recovery')=='1' else {}

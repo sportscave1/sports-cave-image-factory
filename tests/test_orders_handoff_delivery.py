@@ -23,6 +23,42 @@ HEADERS = {'x-sports-cave-orders-version': '1.7.70', 'x-sports-cave-orders-lease
            'x-sports-cave-orders-products': '1'}
 
 
+def test_general_delivery_plans_qa_once_without_a_nested_delivery_lease(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import prodigi_dashboard_qa as qa
+    import orders_qa_delivery as qa_delivery
+    plan = {'kind': 'qa', 'key': 'prodigi_prepare:1'}
+    seen = []
+    def claim(**options):
+        seen.append(options)
+        return plan
+    monkeypatch.setattr(qa, 'claim', claim)
+    monkeypatch.setattr(qa_delivery, 'poll', lambda *_: pytest.fail('The general outbox must not nest another delivery lease'))
+    request = SimpleNamespace(headers={**HEADERS, 'authorization': 'Bearer ' + TOKEN,
+        'x-sports-cave-orders-qa': '1', 'x-sports-cave-orders-tax': '1',
+        'x-sports-cave-orders-qa-batch': '1', 'x-sports-cave-orders-sequential': '1',
+        'x-sports-cave-orders-item-qa': '1'})
+    assert asyncio.run(api._ready_handoff_inline(request, False)) == plan
+    assert seen == [dict(tax_supported=True, exact_item_supported=True, batch_supported=True,
+                         sequential_supported=True, item_qa_supported=True, lease_supported=True)]
+
+
+def test_leased_qa_http_poll_still_uses_the_general_durable_delivery(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    plan = {'kind': 'qa', 'key': 'prodigi_prepare:1'}
+    seen = []
+    def poll(token, headers):
+        seen.append((token, headers))
+        return plan
+    monkeypatch.setattr(delivery, 'poll', poll)
+    monkeypatch.setattr(api, '_ready_handoff_inline', lambda *_: pytest.fail('Slow QA planning reached the HTTP poll'))
+    headers = {**HEADERS, 'authorization': 'Bearer ' + TOKEN, 'x-sports-cave-orders-qa': '1'}
+    assert asyncio.run(api.ready_handoff(SimpleNamespace(headers=headers), False)) == plan
+    assert seen == [(TOKEN, headers)]
+
+
 @pytest.fixture
 def queued(blank, monkeypatch):
     tasks = []
