@@ -73,6 +73,20 @@ def source_matches(value,fresh):
     return digest(value['snapshot'])==value['fingerprint'] and same_source(value['snapshot'],fresh)
 
 
+def binding_source_matches(snapshot,binding):
+    """Keep the audited snapshot pinned across a shipping display refresh.
+
+    An older binding stores the full original hash. Its saved record must still
+    own that exact binding and snapshot before the normal business-source
+    comparison may ignore the redundant shipping-address display suffix.
+    """
+    if digest(snapshot)==binding.get('snapshot_hash'):return True
+    original=read(snapshot['allocation_id'])
+    return bool(original and original.get('consolidation_binding')==binding
+        and digest(original['snapshot'])==binding.get('snapshot_hash')
+        and source_matches(original,snapshot))
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -412,6 +426,8 @@ def _request(user, allocation_id, order_id='', item_id=''):
                         from copy import deepcopy
                         for field in ('initial_artwork_permission','reset_generation','reset_authorisation','consolidation_binding','unit_split'):
                             if field in saved:value[field]=deepcopy(saved[field])
+                        if saved.get('consolidation_binding'):
+                            value.update(snapshot=deepcopy(saved['snapshot']),fingerprint=saved['fingerprint'])
                     value.update(order_id=saved.get('order_id') or order_id,item_id=saved.get('item_id') or item_id,
                         history=saved.get('history',[])+[dict(at=now(),actor=str(user['id']),event='untouched_preflight_rechecked')])
                     save(cur,value);return value
