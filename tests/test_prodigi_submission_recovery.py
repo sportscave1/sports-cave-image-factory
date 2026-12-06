@@ -25,6 +25,7 @@ def fence():
 
 
 def seed(pair,monkeypatch,*,legacy=False,expire=True):
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ACCEPTED','true')
     monkeypatch.setattr(prep,'require_user',lambda _:None)
     monkeypatch.setattr(recovery,'READ_DELAY',0)
     with monkeypatch.context() as patch:
@@ -46,12 +47,17 @@ def seed(pair,monkeypatch,*,legacy=False,expire=True):
 
 
 def refresh_qa(pair,monkeypatch):
+    p=pair[2]
+    for aid in (1,2):qa.enqueue(prep.read(aid),p,prep.resolve,write)
+    finish_qa(pair,monkeypatch)
+
+
+def finish_qa(pair,monkeypatch):
     import prodigi_browser as browser
     from test_prodigi_dashboard_qa import options,inserts
     p=pair[2]
     monkeypatch.setattr(browser,'context',lambda _:(p,prep.resolve,None,False))
     monkeypatch.setattr(qa,'identity_proof',lambda _:True)
-    for aid in (1,2):qa.enqueue(prep.read(aid),p,prep.resolve,write)
     plan=qa.claim(tax_supported=True,exact_item_supported=True,batch_supported=True)
     qa.permit(plan['key'],plan['token'],dict(options=options(),current='standard',target='budget'))
     p.data['shippingMethod']='Budget'
@@ -70,7 +76,7 @@ def test_review_retains_one_order_fence_requires_new_qa_and_spends_one_post_perm
     assert fence()['allocation_id']==old['allocation_id'] and fence()['retry']['id']==identifier
     for aid in (1,2):
         value=prep.read(aid)
-        assert value['status']=='Checking QA' and not value.get('submission')
+        assert value['status']==qa.WAITING and not value.get('submission')
         assert value['browser']['verified'] and value['submission_history'][-1]['receipt']['intent_at']==intent
     assert not p.submits
     refresh_qa(pair,monkeypatch)
@@ -93,7 +99,7 @@ def test_only_new_provably_unspent_protocol_enters_automatic_recovery(pair,monke
     import os_accounts
     monkeypatch.setattr(os_accounts.PostgresAccountStore,'get_user',lambda *_:{'id':'owner'})
     assert recovery.recover_unspent() is True
-    assert not pair[2].submits and prep.read(1)['status']=='Checking QA'
+    assert not pair[2].submits and prep.read(1)['status']==qa.WAITING
 
 
 def test_old_unmarked_intent_never_enters_automatic_recovery(pair,monkeypatch):
@@ -186,6 +192,152 @@ def test_legacy_group_readback_must_match_the_exact_sibling_intent(pair,monkeypa
     assert prep.read(2)==before and not pair[2].submits
 
 
+@pytest.mark.parametrize('change',['qa','hidden','reset'])
+def test_preparation_read_started_before_batch_claim_cannot_erase_qa_ownership(pair,monkeypatch,change):
+    import prodigi_browser as browser
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ACCEPTED','true')
+    monkeypatch.setattr(browser,'context',lambda _:(pair[2],prep.resolve,None,False))
+    for aid in (1,2):
+        unit=prep.read(aid);unit.pop('dashboard_qa',None)
+        unit['status']='Checking QA' if aid==1 else qa.WAITING;write(unit)
+    original=qa.enqueue;captured={}
+    def enqueue(value,provider,resolver,persist):
+        def after_claim(value):
+            if change=='qa':
+                captured['plan']=qa.claim(tax_supported=True,exact_item_supported=True,batch_supported=True)
+            else:
+                unit=prep.read(1)
+                if change=='hidden':unit['hidden']=True
+                if change=='reset':unit.update(status='Awaiting browser upload',fingerprint='0'*64)
+                write(unit)
+            captured['values']={aid:prep.read(aid) for aid in (1,2)}
+            persist(value)
+        return original(value,provider,resolver,after_claim)
+    monkeypatch.setattr(qa,'enqueue',enqueue)
+    prep.tick()
+    if change=='qa':assert captured['plan'] and all(v['status']==qa.ACTIVE for v in captured['values'].values())
+    assert {aid:prep.read(aid) for aid in (1,2)}==captured['values']
+    assert not pair[2].submits and not pair[2].writes
+
+
+def test_manual_recheck_preserves_a_qa_claim_that_advanced_after_its_read(pair,monkeypatch):
+    import prodigi_browser as browser
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ACCEPTED','true')
+    monkeypatch.setattr(browser,'context',lambda _:(pair[2],prep.resolve,None,False))
+    for aid in (1,2):
+        unit=prep.read(aid);unit.pop('dashboard_qa',None)
+        unit['status']='Checking QA' if aid==1 else qa.WAITING;write(unit)
+    captured={}
+    def after_read(_):
+        captured['plan']=qa.claim(tax_supported=True,exact_item_supported=True,batch_supported=True)
+        captured['values']={aid:prep.read(aid) for aid in (1,2)}
+    monkeypatch.setattr(prep,'restore_missing_recipient',after_read)
+    prep.reconcile({'id':'owner'},1)
+    assert captured['plan']
+    assert {aid:prep.read(aid) for aid in (1,2)}==captured['values']
+    assert not pair[2].submits and not pair[2].writes
+
+
+def review_record(identifier):
+    with prep.connect() as conn,conn.cursor() as q:
+        q.execute('SELECT value FROM app_settings WHERE key=%s',('prodigi_submission_recovery:99:'+identifier,))
+        return q.fetchone()['value']
+
+
+def expired_partial_qa(pair,monkeypatch):
+    import prodigi_browser as browser
+    intent=seed(pair,monkeypatch,legacy=True)
+    identifier=recovery.recover({'id':'owner'},1,expected_intent=intent,allow_legacy=True)
+    marker=dict(fence()['retry'],expires_at='2020-01-01T00:00:00+00:00')
+    for aid in (1,2):
+        unit=prep.read(aid);unit['submission_retry']=marker;write(unit)
+    saved=fence();saved['retry']=marker;record=review_record(identifier);record['marker']=marker
+    with prep.connect() as conn,conn.cursor() as q:
+        q.execute("UPDATE app_settings SET value=%s::jsonb WHERE key='prodigi_submit_order:99'",(json.dumps(saved),))
+        q.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',(json.dumps(record),'prodigi_submission_recovery:99:'+identifier))
+    monkeypatch.setattr(browser,'context',lambda _:(pair[2],prep.resolve,None,False))
+    earlier=prep.read(2)
+    plan=qa.claim(tax_supported=True,exact_item_supported=True,batch_supported=True)
+    assert plan
+    for aid in (1,2):
+        unit=prep.read(aid);unit['dashboard_qa']['claimed_at']='2020-01-01T00:00:00+00:00';write(unit)
+    write(earlier)  # The old preparation worker erased one unstarted batch row.
+    return identifier,plan,marker
+
+
+def test_explicit_fresh_review_retires_only_unspent_qa_and_renews_the_same_fence(pair,monkeypatch):
+    identifier,old_plan,old_marker=expired_partial_qa(pair,monkeypatch)
+    assert recovery.refresh_review({'id':'owner'},1,recovery_id=identifier)==identifier
+    current=fence();record=review_record(identifier)
+    assert current['allocation_id']==1 and current['retry']['id']==identifier
+    assert datetime.fromisoformat(current['retry']['expires_at'])>datetime.now(timezone.utc)
+    assert record['previous_markers']==[old_marker] and record['refreshed']==1
+    for aid in (1,2):
+        unit=prep.read(aid)
+        assert unit['status']==qa.WAITING and unit['submission_retry']==current['retry']
+        assert not unit.get('dashboard_qa') and not unit.get('submission')
+        assert len(unit['submission_history'])==1 and unit['browser']['verified']
+    with pytest.raises((ValueError,PermissionError)):qa.permit(old_plan['key'],old_plan['token'],{})
+    assert not pair[2].writes and not pair[2].submits
+    finish_qa(pair,monkeypatch)  # Direct admission needs no idle preparation pass.
+    submit.tick();submit.tick()
+    assert pair[2].submits==['99'] and prep.read(1)['status']==prep.read(2)['status']=='Submitted'
+    assert fence()['attempted_at'] and fence()['recovered_from']==identifier
+
+
+def test_disabled_full_qa_never_directly_admits_submission_recovery(pair,monkeypatch):
+    intent=seed(pair,monkeypatch,legacy=True)
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ACCEPTED','false')
+    before={aid:prep.read(aid) for aid in (1,2)};old=fence()
+    with pytest.raises(ValueError):recovery.recover({'id':'owner'},1,expected_intent=intent,allow_legacy=True)
+    assert {aid:prep.read(aid) for aid in (1,2)}==before and fence()==old
+    assert not pair[2].submits and not pair[2].writes
+
+
+@pytest.mark.parametrize('case',['post_spent','qa_spent','qa_unsettled','qa_batch','source','asset','accepted','charges','shipments','issues','actor','hidden','certificate','unknown_review','history','settings','second_read','submission','qa_disabled'])
+def test_fresh_review_refuses_spent_changed_or_unsettled_work(pair,monkeypatch,case):
+    identifier,_,_=expired_partial_qa(pair,monkeypatch);p=pair[2];user={'id':'owner'}
+    if case=='post_spent':
+        saved=fence();saved['attempted_at']=prep.now()
+        with prep.connect() as conn,conn.cursor() as q:q.execute("UPDATE app_settings SET value=%s::jsonb WHERE key='prodigi_submit_order:99'",(json.dumps(saved),))
+    if case in ('qa_spent','qa_unsettled','qa_batch','hidden','certificate','submission'):
+        unit=prep.read(1)
+        if case=='qa_spent':unit['dashboard_qa']['started']=True
+        if case=='qa_unsettled':unit['dashboard_qa']['claimed_at']=prep.now()
+        if case=='qa_batch':unit['dashboard_qa']['batch']=[1]
+        if case=='hidden':unit['hidden']=True
+        if case=='certificate':unit['certificate_url']='https://fixture/certificate.pdf'
+        if case=='submission':unit['submission']={'confirmed':True,'attempted_at':prep.now()}
+        write(unit)
+    if case=='unknown_review':
+        unit=prep.read(2);unit.update(status='Needs review',message='Unrelated synthetic owner review.');write(unit)
+    if case=='source':
+        original=prep.resolve
+        def changed(aid):
+            snap=original(aid);snap['number']=99;return snap
+        monkeypatch.setattr(prep,'resolve',changed)
+    if case=='asset':p.data['items'][0]['assets'][0]['url']='https://fixture/changed'
+    if case=='accepted':p.data['status']='on_hold'
+    if case in ('charges','shipments','issues'):p.data[case]=[{'code':'synthetic'}]
+    if case=='actor':user={'id':'another-owner'}
+    if case=='settings':monkeypatch.setattr(submit,'setting',lambda:{'enabled':False})
+    if case=='qa_disabled':monkeypatch.setenv('SPORTS_CAVE_PRODIGI_FULL_QA_ACCEPTED','false')
+    if case=='history':
+        record=review_record(identifier);record['receipts']['1']['intent_at']='2010-01-01T00:00:00+00:00'
+        with prep.connect() as conn,conn.cursor() as q:q.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',(json.dumps(record),'prodigi_submission_recovery:99:'+identifier))
+    if case=='second_read':
+        original=p.order;calls=[]
+        def changed(oid):
+            calls.append(oid)
+            if len(calls)>1:p.data['shippingMethod']='Express'
+            return original(oid)
+        p.order=changed
+    before={aid:prep.read(aid) for aid in (1,2)};old=fence();journal=review_record(identifier)
+    with pytest.raises(ValueError):recovery.refresh_review(user,1,recovery_id=identifier)
+    assert {aid:prep.read(aid) for aid in (1,2)}==before and fence()==old and review_record(identifier)==journal
+    assert not p.submits and not p.writes
+
+
 def partial_review(pair,monkeypatch,*,legacy=True):
     intent=seed(pair,monkeypatch,legacy=legacy);old=prep.read(2)
     identifier=recovery.recover({'id':'owner'},1,expected_intent=intent,allow_legacy=legacy)
@@ -200,7 +352,7 @@ def test_resume_recorded_partial_review_keeps_history_and_requires_fresh_qa(pair
     assert fence()==old and not pair[2].submits and not pair[2].writes
     for aid in (1,2):
         unit=prep.read(aid)
-        assert unit['status']=='Checking QA' and not unit.get('submission')
+        assert unit['status']==qa.WAITING and not unit.get('submission')
         assert unit['submission_retry']['id']==identifier and unit['browser']['verified']
         assert len(unit['submission_history'])==1
     assert prep.read(2)['submission_history'][0]['late_readback']
