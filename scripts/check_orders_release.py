@@ -23,6 +23,7 @@ PYTHON += ['test_orders_qa_delivery.py','test_orders_handoff_delivery.py','test_
 
 PYTHON += ['test_prodigi_expired_save_readback.py']
 PYTHON += ['test_prodigi_submission_recovery.py']
+PYTHON += ['test_prodigi_preparation.py','test_prodigi_full_qa.py','test_prodigi_documents.py','test_prodigi_document_browser.py']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
