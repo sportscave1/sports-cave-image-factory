@@ -198,3 +198,22 @@ def test_old_save_payload_preserves_a_committed_post_marker(pair,monkeypatch):
     assert submit._save(old) is True
     assert prep.read(1)['submission']['phase']=='posting'
     assert prep.read(1)['submission']['attempted_at']==fence()['attempted_at']
+
+
+def test_lock_wait_must_not_spend_a_now_expired_submission_lease(pair,monkeypatch):
+    seed(pair,monkeypatch,expire=False)
+    value=prep.read(1);units=[value,prep.read(2)]
+    clock=[datetime.now(timezone.utc)]
+    class Clock(datetime):
+        @staticmethod
+        def now(tz):return clock[0]
+    monkeypatch.setattr(recovery,'datetime',Clock)
+    original=prep.connect
+    def delayed_connection():
+        clock[0]+=timedelta(minutes=11)
+        return original()
+    monkeypatch.setattr(prep,'connect',delayed_connection)
+    with pytest.raises(ValueError,match='fresh unspent'):
+        recovery.mark_post(value,units,pair[3])
+    monkeypatch.setattr(prep,'connect',original)
+    assert not fence().get('attempted_at') and not pair[2].submits

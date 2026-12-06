@@ -154,7 +154,6 @@ def mark_post(value, units, auth):
     """A committed marker and current ownership are required before the HTTP POST."""
     import prodigi_submission as submit
     receipt = value['submission']
-    stamp = datetime.now(timezone.utc)
     with prep.connect() as conn,conn.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(%s)',(submit.LOCK,))
         q.execute('SELECT value FROM app_settings WHERE key=%s FOR SHARE',(submit.SETTING,))
@@ -164,6 +163,7 @@ def mark_post(value, units, auth):
         current = [r['value'] for r in q.fetchall()]
         if {v['allocation_id']:signature(v) for v in current} != {v['allocation_id']:signature(v) for v in units}:
             raise ValueError('Submission ownership changed before POST.')
+        stamp = datetime.now(timezone.utc)
         for unit in current:
             attempt = unit.get('submission') or {}
             qa = unit.get('dashboard_qa') or {}
