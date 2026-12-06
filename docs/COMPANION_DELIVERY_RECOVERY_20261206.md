@@ -54,9 +54,9 @@ planning remained blocked, then delivered its retained result. Topology and
 whitespace checks passed. Further release and runtime evidence belongs in the
 task's ignored local evidence folder.
 
-## Acceptance still required
+## Original pre-release acceptance requirements
 
-This report does not claim a production fix or completed orders. The owner
+This original checkpoint did not claim a production fix or completed orders. The owner
 explicitly authorized commit, push, merge, deployment and monitored recovery
 on 6 December after reviewing the local repair and its test results.
 After release, verify one real unit through product selection, exact numbered
@@ -150,3 +150,59 @@ recorded failure, and the existing retry cooldown. Reuse the full original-byte,
 source and supplier-state verification. This never retires the spent permit or
 grants another Save. A regression entering through the actual recovery path
 failed before the correction; changed authority and real failures stay blocked.
+
+## Waiting for a known failed sibling
+
+Live recovery exposed repeated whole-order QA for SC3662: Curry and Jordan
+passed, while Kobe retained a verified quality failure. After five minutes the
+passed receipt expired before submission checked the failed sibling. That
+refreshed all three items and used another browser turn without resolving the
+known failure.
+
+Exclude a ready submission candidate while a visible sibling in the same exact
+supplier order remains Needs QA with a verified dashboard result. Preserve those
+receipts until the blocker advances. The existing source, supplier, whole-order
+freshness and one-submission checks still run once it does. Passive submitted
+order and certificate reconciliation remain eligible. An actual tick regression
+failed before the correction; focused checks also prove an independent ready
+order proceeds and a repaired group still requires fresh whole-order QA.
+
+## Submission interrupted during deployment
+
+SC3659's four saved images independently showed Excellent and passed grouped
+QA. Its original primary instance `nsjp9` recorded the one-order submission
+intent at 02:25:38 UTC while Render was retiring it. That instance shut down
+at 02:25:55 and exited at 02:25:57, after the replacement was already live.
+The durable intent correctly prevented another automatic POST. Fresh supplier
+inspection and subsequent normal API readback still showed the same draft.
+
+Distinguish preflight from a possibly started supplier POST. New intents get a
+claim identity; before POST, atomically recheck that identity, every sibling,
+the current owner setting, fresh QA and the original order fence, then commit
+the spent marker. An expired unspent preflight can retain its historical receipt
+and original fence while it enters fresh whole-order QA. A marked POST is never
+automatically replayed. Failed dependency reads back off and yield to other work.
+Lost commit acknowledgements retain the conservative spent state. Retired workers
+cannot restore old receipts or publish over a newer grouped claim.
+
+Old unmarked intents cannot enter automatic recovery. An explicit internal
+administrator review additionally requires the exact old intent, at least fifteen
+minutes of settlement, expired leases, two independent unchanged supplier/source
+reads, a draft that permits submission, no charges, shipments, issues or accepted
+history, and the complete verified group. The old receipts remain archived and the
+same supplier-order fence is retained. The browser then performs fresh full QA
+before that fence can be consumed once. No API route accepts the legacy-review
+flag, and there is no new order, artwork upload, payment-setting or pause override.
+
+The supplier documents idempotency for creation and support tickets, and states
+that other operations do not act on that header. A Submit request must therefore
+retain its conservative uncertainty boundary. See the primary
+[Prodigi v5 contract](https://www.prodigi.com/print-api/docs/).
+
+At 02:46 UTC SC3662's replacement Kobe output was saved with Excellent quality;
+all three items passed final QA and confirmed submission on the configured hold.
+Its new preparation `de27fc8e` is 11340 x 8018 from the unchanged 2953 x 2088
+source, with 101 asset receipts and the required independent pixel proofs. The
+new numbered JPG is 38,839,613 bytes. SC3659 is the remaining monitored order at
+this checkpoint. Full current release and operational acceptance are recorded
+in the task's ignored evidence after the final gate and monitored recovery.

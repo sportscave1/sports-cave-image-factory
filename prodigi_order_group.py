@@ -65,6 +65,7 @@ def publish(value):
         for row in q.fetchall():
             unit=row['value'];child=unit.get('submission') or {}
             if unit['allocation_id']==value['allocation_id'] or child.get('leader_allocation')!=value['allocation_id']:continue
+            if child.get('claim_id')!=receipt.get('claim_id'):continue
             if child.get('finalised') or unit['status']=='Complete':continue
             for key in ('confirmed','confirmed_at','supplier_status','checked_at','request_issue'):
                 if key in receipt:child[key]=receipt[key]
