@@ -96,3 +96,24 @@ Legacy inline clients continue to claim QA directly as before.
 A regression rejects any nested QA delivery poll inside this planner and failed
 before the correction. A companion check proves the leased HTTP path still
 uses the general outbox and never performs slow QA planning in the request.
+
+## Grouped item binding follow-up
+
+Both grouped orders added one blank item with a unique supplier reference.
+The v5 item update contract does not support editing that reference. PR 52
+retains the existing references, sends only the original quantity change, and
+independently reads back the exact quantities before binding each edition.
+SC3659 completed that structural workflow without a repeated Add or PATCH.
+
+Live read-only diagnosis then confirmed its stored snapshot still matched the
+binding hash and the complete business source was unchanged. Only `shipping`
+differed: the Orders display had added an address suffix. The binding validator
+had compared the complete display string even though normal source checks
+already compare the shipping service separately from the full recipient address.
+
+Use that existing business-source comparison only after proving the saved record
+still owns the exact binding and its original snapshot hash. Retain the original
+bound snapshot during a normal preparation retry. Apply the same check to
+consolidated bindings; real address, service, artwork, allocation and supplier
+item changes continue to stop. No source approval, supplier edit or submission
+guard is relaxed. Two synthetic regressions failed before this correction.

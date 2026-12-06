@@ -168,7 +168,7 @@ new item reference are translated for the existing per-unit validation code.
 """
     if (binding.get('policy')!=POLICY or str(order.get('id'))!=str(binding.get('order_id')) or
         str(order.get('merchantReference'))!=str(binding.get('reference')) or
-        str(item_id)!=str(binding.get('item_id')) or prep.digest(snapshot)!=binding.get('snapshot_hash')):
+        str(item_id)!=str(binding.get('item_id')) or not prep.binding_source_matches(snapshot,binding)):
         raise ValueError('Consolidated supplier item binding changed.')
     unpaid(order)
     from prodigi_qa import address_matches

@@ -460,7 +460,7 @@ def adopt(q,key,job,units,order):
 def bound_order(order,snapshot,binding,item_id):
     ready(order)
     identity=snapshot['identity']
-    if (binding.get('policy')!=POLICY or binding.get('snapshot_hash')!=prep.digest(snapshot)
+    if (binding.get('policy')!=POLICY or not prep.binding_source_matches(snapshot,binding)
             or binding.get('allocation_id')!=snapshot['allocation_id'] or binding.get('ordinal')!=identity['ordinal']
             or str(order.get('id'))!=binding.get('order_id') or str(item_id)!=binding.get('item_id')
             or order.get('merchantReference')!=binding.get('reference')):
