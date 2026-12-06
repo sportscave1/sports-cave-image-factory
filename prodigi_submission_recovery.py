@@ -128,6 +128,105 @@ def recover(user, allocation_id, *, expected_intent, allow_legacy=False):
     return recovery_id
 
 
+def _pending_review(units, record, marker):
+    """Only the archived intent or that exact already-recovered unit may exist."""
+    if (datetime.fromisoformat(marker['expires_at']) <= datetime.now(timezone.utc)
+            or sorted(v['allocation_id'] for v in units) != marker['allocations']):
+        raise ValueError('The reviewed allocation group changed.')
+    stale = 0
+    keys = ('intent_at','actor','leader_allocation','items','policy','claim_id','phase',
+            'attempted_at','confirmed','finalised','adopted_paused','observed_external')
+    for unit in units:
+        archived = record['receipts'].get(str(unit['allocation_id']))
+        if (not archived or unit.get('hidden') or unit.get('certificate_url')
+                or unit.get('status') == 'Checking dashboard QA'):
+            raise ValueError('A reviewed unit is hidden, finalised or actively checking QA.')
+        receipt = unit.get('submission')
+        qa_rejection = (unit.get('status') == 'Needs review' and not unit.get('dashboard_qa')
+            and unit.get('message') == 'A submitted item cannot enter a new draft QA batch.'
+            and (unit.get('last_failure') or {}).get('code') == 'dashboard_qa.VerificationError')
+        if receipt:
+            eligible(unit,marker['previous_intent_at'],allow_legacy=marker['legacy_review'])
+            if any(receipt.get(k) != archived.get(k) for k in keys):
+                raise ValueError('A restored intent differs from the archived review.')
+            stale += 1
+        elif (not qa_rejection and unit.get('status') not in ('Checking QA','Awaiting dashboard QA','Needs QA','Ready for manual payment')
+                or unit.get('submission_retry') != marker
+                or not any(h.get('recovery_id') == marker['id'] and h.get('receipt') == archived
+                           for h in unit.get('submission_history',[]))):
+            raise ValueError('The already-recovered unit lost its exact archived review.')
+    if not stale or stale == len(units):
+        raise ValueError('This is not a partially overwritten recovery.')
+
+
+def resume_review(user, allocation_id, *, recovery_id):
+    """Finish one recorded review after an older sibling readback won a race."""
+    import prodigi_submission as submit
+    import prodigi_browser as browser
+    from inbox_companion import submission_guard
+    prep.require_user(user)
+    auth = submit.setting()
+    if not prep.enabled() or not auth.get('enabled'):
+        raise ValueError('Owner-enabled automatic submission is required.')
+    value = prep.read(int(allocation_id))
+    key = 'prodigi_submission_recovery:'+value['order_id']+':'+str(recovery_id)
+    with prep.connect() as conn,conn.cursor() as q:
+        q.execute('SELECT value FROM app_settings WHERE key=%s',(key,))
+        record = (q.fetchone() or {}).get('value') or {}
+    marker = record.get('marker') or {}
+    if (marker.get('id') != recovery_id or marker.get('actor') != str(user['id'])
+            or value.get('submission_retry') != marker
+            or record.get('fence',{}).get('allocation_id') != value['allocation_id']
+            or datetime.fromisoformat(marker['expires_at']) <= datetime.now(timezone.utc)
+            or int(record.get('resumed',0)) >= 3):
+        raise ValueError('The exact original pending review is unavailable.')
+    submission_guard(value)
+    provider = prep.Client()
+    units, first = fresh_group(value,provider,prep.resolve)
+    _pending_review(units,record,marker)
+    before = {v['allocation_id']:signature(v) for v in units}
+    time.sleep(READ_DELAY)
+    units, second = fresh_group(prep.read(value['allocation_id']),provider,prep.resolve)
+    _pending_review(units,record,marker)
+    if (first != second or second != marker['proof']
+            or {v['allocation_id']:signature(v) for v in units} != before):
+        raise ValueError('The reviewed source or supplier draft advanced.')
+    with prep.connect() as conn,conn.cursor() as q:
+        q.execute("SET LOCAL lock_timeout='750ms'")
+        for lock in (submit.LOCK,prep.LOCK,browser.LOCK):
+            q.execute('SELECT pg_advisory_xact_lock(%s)',(lock,))
+        q.execute('SELECT value FROM app_settings WHERE key=%s FOR SHARE',(submit.SETTING,))
+        if (q.fetchone() or {}).get('value') != auth:
+            raise ValueError('Owner submission settings changed during review.')
+        q.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) ORDER BY key FOR UPDATE",(value['order_id'],))
+        current = [r['value'] for r in q.fetchall()]
+        if {v['allocation_id']:signature(v) for v in current} != before:
+            raise ValueError('The reviewed group advanced before recovery resumed.')
+        _pending_review(current,record,marker)
+        q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE',('prodigi_submit_order:'+value['order_id'],))
+        fence = (q.fetchone() or {}).get('value') or {}
+        if fence != dict(record['fence'],retry=marker) or fence.get('attempted_at'):
+            raise ValueError('The pending review fence was spent or changed.')
+        q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE',(key,))
+        if (q.fetchone() or {}).get('value') != record:
+            raise ValueError('The archived review changed.')
+        for unit in current:
+            if unit.get('submission'):
+                late = unit.pop('submission')
+                unit.setdefault('submission_history',[]).append(dict(recovery_id=recovery_id,
+                    receipt=record['receipts'][str(unit['allocation_id'])],late_readback=late))
+                unit['submission_preflight_recoveries']=int(unit.get('submission_preflight_recoveries',0))+1
+            old_qa = unit.pop('dashboard_qa',None)
+            if old_qa:
+                unit.setdefault('dashboard_qa_history',[]).append({k:old_qa.get(k) for k in ('policy','claimed_at','checked_at','verified')})
+            unit.update(submission_retry=marker,status='Checking QA',checks={},
+                        message='Original reviewed draft restored; refreshing whole-order QA before one guarded submission.')
+            prep.save(q,unit)
+        record.update(resumed=int(record.get('resumed',0))+1,resumed_at=prep.now())
+        q.execute('UPDATE app_settings SET value=%s::jsonb,updated_at=now() WHERE key=%s',(json.dumps(record),key))
+    return recovery_id
+
+
 def reserve_fence(q, value, units, receipt):
     key = 'prodigi_submit_order:'+value['order_id']
     fresh = dict(allocation_id=value['allocation_id'],at=prep.now(),claim_id=receipt['claim_id'])
