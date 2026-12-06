@@ -79,4 +79,3 @@ def test_display_refresh_never_accepts_changed_business_source_or_proof(grouped,
         with store() as c, c.cursor() as q: prep.save(q, saved)
     with pytest.raises(ValueError):
         prep.validate_order(provider.data, fresh, '99', '89', binding=binding)
-
