@@ -150,3 +150,19 @@ recorded failure, and the existing retry cooldown. Reuse the full original-byte,
 source and supplier-state verification. This never retires the spent permit or
 grants another Save. A regression entering through the actual recovery path
 failed before the correction; changed authority and real failures stay blocked.
+
+## Waiting for a known failed sibling
+
+Live recovery exposed repeated whole-order QA for SC3662: Curry and Jordan
+passed, while Kobe retained a verified quality failure. After five minutes the
+passed receipt expired before submission checked the failed sibling. That
+refreshed all three items and used another browser turn without resolving the
+known failure.
+
+Exclude a ready submission candidate while a visible sibling in the same exact
+supplier order remains Needs QA with a verified dashboard result. Preserve those
+receipts until the blocker advances. The existing source, supplier, whole-order
+freshness and one-submission checks still run once it does. Passive submitted
+order and certificate reconciliation remain eligible. An actual tick regression
+failed before the correction; focused checks also prove an independent ready
+order proceeds and a repaired group still requires fresh whole-order QA.

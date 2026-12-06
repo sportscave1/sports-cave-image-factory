@@ -192,10 +192,21 @@ def tick():
     with prep.connect() as c,c.cursor() as q:
         q.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',(LOCK,))
         if not q.fetchone()['acquired']:return
-        q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+        # A known failed sibling needs its artwork/QA repaired first. Expiring
+        # the passed sibling's receipt must not repeatedly refresh that whole
+        # blocked group and occupy the browser ahead of other ready orders.
+        # Once the blocker advances, checked() still requires fresh full QA.
+        q.execute("""SELECT key,value FROM app_settings p WHERE key LIKE 'prodigi_prepare:%%'
           AND NOT COALESCE((value->>'hidden')::boolean,false) AND NOT value ? 'merge_pending' AND (
            (value->>'status'='Ready for manual payment' AND %s AND NOT value ? 'submission'
-            AND COALESCE((value->>'submit_check_after')::timestamptz,'epoch')<now()) OR
+            AND COALESCE((value->>'submit_check_after')::timestamptz,'epoch')<now()
+            AND NOT EXISTS (SELECT 1 FROM app_settings blocked
+              WHERE blocked.key LIKE 'prodigi_prepare:%%' AND blocked.key<>p.key
+                AND blocked.value->>'order_id'=p.value->>'order_id'
+                AND COALESCE(p.value->>'order_id','')<>''
+                AND NOT COALESCE((blocked.value->>'hidden')::boolean,false)
+                AND blocked.value->>'status'='Needs QA'
+                AND blocked.value->'dashboard_qa'->>'verified'='true')) OR
            (value->>'status' IN ('Submitting','Submission uncertain','Certificate pending') AND
             (value->>'status'='Certificate pending' OR updated_at<now()-interval '30 seconds')
             AND COALESCE((value->'submission'->>'lease_until')::timestamptz,'epoch')<now()))
