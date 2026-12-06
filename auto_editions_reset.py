@@ -205,7 +205,7 @@ class Reset:
                 replacement=excluded.replacement,updated_at=now()""",(pid,json.dumps(marker)))
         return 'Complete'
 
-    def request(self,pid,request_id,actor,*,expected_source=None,expected_checkpoint=None,unimported=False):
+    def request(self,pid,request_id,actor,*,expected_source=None,expected_checkpoint=None,unimported=False,reprocess_ready=False):
         from auto_editions_discovery import enabled
         if not enabled():raise ValueError('Automatic PSD discovery is disabled.')
         if (not psd.product_id({'shopify_product_gid':pid}) or not isinstance(request_id,str)
@@ -214,6 +214,9 @@ class Reset:
         if not actor:raise PermissionError('An identified administrator is required.')
         if type(unimported) is not bool or unimported and (expected_source is None or expected_checkpoint is None):
             raise ValueError('Unimported recovery requires the exact source and failed checkpoint.')
+        if (type(reprocess_ready) is not bool or reprocess_ready and
+                (unimported or expected_source is None or expected_checkpoint is None)):
+            raise ValueError('Current-source reprocessing requires its exact retained source and checkpoint.')
         with self.connect() as conn,conn.cursor() as cur:
             locks(cur)
             PostgresMappings.product(cur,pid)
@@ -227,6 +230,7 @@ class Reset:
             cur.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s FOR UPDATE',(pid,))
             row=cur.fetchone()
             if unimported and not row:raise ValueError('The failed preparation checkpoint is missing.')
+            if reprocess_ready and not row:raise ValueError('The retained preparation checkpoint is missing.')
             # A delayed retry of an older completed request must never create
             # another redo after a newer reset has taken its place.
             if not row or (row.get('replacement') or {}).get('id')!=request_id:
@@ -237,7 +241,8 @@ class Reset:
                     return {'reset_completed':'Complete','reset_failed':'Failed','reset_queued':'Queued'}.get(prior['event'],'Discovering')
             if row:
                 pending=row.get('replacement') or {}
-                if expected_source is not None and (row.get('source')!=expected_source or not mapping or mapping['dropbox_file_id']!=expected_source['file_id'] or row['status'] not in ('Blocked','Needs PSD Repair') or row['priority']<=0):
+                allowed=('Cloud Ready',) if reprocess_ready else ('Blocked','Needs PSD Repair')
+                if expected_source is not None and (row.get('source')!=expected_source or not mapping or mapping['dropbox_file_id']!=expected_source['file_id'] or row['status'] not in allowed or row['priority']<=0):
                     raise ValueError('Pinned repair source changed, is active, successful or deliberately deferred.')
                 if expected_source is not None:
                     if expected_checkpoint is not None and (row.get('preparation_hash'),row.get('updated_at'))!=expected_checkpoint:
@@ -249,6 +254,21 @@ class Reset:
                             raise ValueError('Only the known unimported packet failure can use native reprocessing.')
                         cur.execute('SELECT 1 FROM auto_edition_layouts WHERE product_gid=%s',(pid,))
                         if cur.fetchone():raise ValueError('An active approved layout protects this design.')
+                        cur.execute("SELECT 1 FROM auto_edition_jobs WHERE payload->'identity'->'source'->>'product_gid'=%s AND status IN ('Queued','Generating') LIMIT 1",(pid,))
+                        if cur.fetchone():raise ValueError('Wait for the owned order artwork operation before reprocessing.')
+                        cur.execute("SELECT 1 FROM auto_edition_review_jobs WHERE product_gid=%s AND state IN ('Pending','Processing') LIMIT 1",(pid,))
+                        if cur.fetchone():raise ValueError('Wait for the owned approval operation before reprocessing.')
+                        if (row.get('reset_cancellation') or {}).get('stage') in ('Cancelling','Confirmed'):
+                            raise ValueError('Reset cancellation must finish before reprocessing.')
+                    elif reprocess_ready:
+                        # Explicit operator recovery of an older successful
+                        # export. Keep its mapping/layout/assets active until
+                        # the same-source native replacement is verified.
+                        cur.execute('SELECT manifest FROM auto_edition_preparations WHERE hash=%s',(row.get('preparation_hash'),))
+                        retained=cur.fetchone()
+                        if (not retained or retained['manifest'].get('source')!=expected_source
+                                or ae.fingerprint(retained['manifest'])!=row.get('preparation_hash')):
+                            raise ValueError('The retained preparation does not prove this exact original source.')
                         cur.execute("SELECT 1 FROM auto_edition_jobs WHERE payload->'identity'->'source'->>'product_gid'=%s AND status IN ('Queued','Generating') LIMIT 1",(pid,))
                         if cur.fetchone():raise ValueError('Wait for the owned order artwork operation before reprocessing.')
                         cur.execute("SELECT 1 FROM auto_edition_review_jobs WHERE product_gid=%s AND state IN ('Pending','Processing') LIMIT 1",(pid,))
@@ -275,10 +295,11 @@ class Reset:
                          previous=snapshot(row),mapping_before=_record(mapping) if mapping else None)
             if expected_source is not None:pending['expected_source']=expected_source
             if unimported:pending['recovery_kind']='unimported_packet'
+            if reprocess_ready:pending['recovery_kind']='current_source_reprocess'
             save(cur,pid,pending)
             cur.execute('UPDATE auto_edition_discovery_cursor SET next_poll_at=now() WHERE id=1')
             Queue.audit(cur,pid,actor,'reset_requested',dict(request_id=request_id,previous=snapshot(row),
-                **({'recovery_kind':'unimported_packet'} if unimported else {})))
+                **({'recovery_kind':pending['recovery_kind']} if pending.get('recovery_kind') else {})))
         return 'Discovering'
 
     def discover(self,token,read_metadata,limit=5):

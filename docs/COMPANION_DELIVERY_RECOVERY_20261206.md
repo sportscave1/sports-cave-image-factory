@@ -117,3 +117,36 @@ bound snapshot during a normal preparation retry. Apply the same check to
 consolidated bindings; real address, service, artwork, allocation and supplier
 item changes continue to stop. No source approval, supplier edit or submission
 guard is relaxed. Two synthetic regressions failed before this correction.
+
+## Older XL export recovery
+
+SC3662's Kobe item independently reported `Good` in the supplier dashboard.
+Its retained export is 8859 × 6264 pixels from the unchanged 2953 × 2088 source;
+the configured owner raster floor for its A1 SKU is 11340 × 8016. The existing
+geometry planner applies that floor to future preparations without changing or
+stretching the PSD, and supplier quality remains a separate required check.
+
+Ordinary Retry protects successful preparations. Add an explicit operator-only
+option to the retained replacement workflow: it requires the exact current
+source and checkpoint, a matching retained manifest, and a Cloud Ready record
+with no active lease, order-image operation, approval or reset cancellation.
+The source pin avoids filename rematching after display titles change. Existing
+mapping, layout, assets, allocations and certificates remain retained while the
+normal native preparation, pixel proofs and upload validation run. The default
+failed-repair path retains its original eligibility rules. No API route accepts
+the new option and no automatic reprocess is enabled.
+
+## Expired Save readback recovery
+
+Curry's saved image independently showed Excellent, but its execution lease
+expired after Save permission. The first guarded readback did not commit a
+result. That left the durable expiry message without a browser completion stage;
+the normal saved-upload recovery query excluded that state, so no later readback
+could finish verification automatically.
+
+Recognize that exact existing expiry state in the current saved-upload recovery
+entry point. Require the consumed Save, its leased claim, no verification or
+recorded failure, and the existing retry cooldown. Reuse the full original-byte,
+source and supplier-state verification. This never retires the spent permit or
+grants another Save. A regression entering through the actual recovery path
+failed before the correction; changed authority and real failures stay blocked.

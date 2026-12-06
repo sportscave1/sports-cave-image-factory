@@ -19,7 +19,9 @@ NODE=['test_email_phase4_operations.cjs','test_email_phase3_experience.cjs','tes
  'test_upload_companion_worker_lifetime.cjs','test_upload_companion_origin.cjs','test_orders_live_feed.cjs',
  'test_orders_row_patching.cjs','test_orders_grid_ui.cjs','test_prodigi_minimized_window.cjs']
 NODE += ['test_orders_execution.cjs','test_orders_progress_outbox.cjs','test_orders_pagination.cjs']
-PYTHON += ['test_orders_qa_delivery.py','test_orders_handoff_delivery.py','test_orders_product_delivery_recovery.py','test_orders_delivery_recovery.py','test_prodigi_units.py','test_prodigi_units_contract.py','test_prodigi_binding_source.py','test_prodigi_upload_siblings.py','test_prodigi_reset_refresh.py','test_prodigi_consolidation.py','test_auto_editions_curry_source_roles.py']
+PYTHON += ['test_orders_qa_delivery.py','test_orders_handoff_delivery.py','test_orders_product_delivery_recovery.py','test_orders_delivery_recovery.py','test_prodigi_units.py','test_prodigi_units_contract.py','test_prodigi_binding_source.py','test_prodigi_upload_siblings.py','test_prodigi_reset_refresh.py','test_prodigi_consolidation.py','test_auto_editions_curry_source_roles.py','test_auto_editions_ready_reprocess.py','test_auto_editions_reset.py']
+
+PYTHON += ['test_prodigi_expired_save_readback.py']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
