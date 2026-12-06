@@ -153,16 +153,14 @@ class Client:
     def separate_numbered_item(self,order_id,item_id,body):
         """Only the durable numbered-unit workflow calls this exact draft edit.
 
-        Omitted assets/metadata/editor fields are preserved by Prodigi v5.
+        Only the documented quantity field is sent for proved blank items.
         A transport failure is reconciled through the committed intent, not retried.
         """
         from prodigi_consolidation import supported
         import prodigi_preparation as prep
-        allowed=(body=={'quantity':1} and type(body['quantity']) is int or
-            isinstance(body,dict) and set(body)=={'merchantReference'} and
-            bool(re.fullmatch(r'SC-unit-[1-9][0-9]*',str(body['merchantReference']))))
+        allowed=body=={'quantity':1} and type(body['quantity']) is int
         if self.mode!='live' or not prep.enabled() or not supported() or not allowed:
-            raise ProdigiError('The exact numbered quantity/reference edit is unavailable.')
+            raise ProdigiError('The exact numbered quantity edit is unavailable.')
         try:
             response=self.transport.request('PATCH','https://api.prodigi.com/v5/orders/'+identifier(order_id)+'/items/'+identifier(item_id),
                 headers={'X-API-Key':self.key,'Content-Type':'application/json'},json=body,timeout=(5,20),allow_redirects=False)

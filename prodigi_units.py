@@ -1,7 +1,8 @@
 """Separate an imported quantity line into one blank supplier item per edition.
 
 The existing paired Add product operation supplies blank items. The only API
-edits are a new item's reference and the original line's quantity. Every edit
+edit is the original line's quantity. Supplier-assigned references stay unchanged
+and are pinned in the per-edition binding. Every edit
 has a committed one-use intent and independent readback; artwork/editor fields
 are never sent. An uncertain Add or PATCH is only read back, never repeated.
 """
@@ -368,6 +369,16 @@ def expected_edit(before,edit):
     matches[0].update(edit['body']);return result
 
 
+def require_copy_references(job, order):
+    """Bind the supplier's own references; v5 cannot PATCH item references."""
+    for iid in [job['original_item_id'], *(copy['item_id'] for copy in job['copies'])]:
+        items = [item for item in order['items'] if str(item['id']) == str(iid)]
+        reference = items[0].get('merchantReference') if len(items) == 1 else None
+        if (not isinstance(reference, str) or not reference.strip()
+                or sum(item.get('merchantReference') == reference for item in order['items']) != 1):
+            raise ValueError('Every numbered item requires its own existing supplier reference.')
+
+
 @stages.stale_result(None)
 def advance():
     """Commit one exact intent, PATCH once outside the lock, then read back only."""
@@ -388,10 +399,15 @@ def advance():
             pending=job.get('edit')
             if pending:return reconcile_edit(q,key,job,prep.Client(),resolver)
             units,order=active_sources(q,job,prep.Client(),resolver)
-            operations=[dict(item_id=c['item_id'],body={'merchantReference':'SC-unit-'+str(c['allocation_id'])}) for c in job['copies']]
-            operations.append(dict(item_id=job['original_item_id'],body={'quantity':1}))
-            if len(job['edits'])==len(operations):return adopt(q,key,job,units,order)
-            send=operations[len(job['edits'])]
+            require_copy_references(job, order)
+            # OrderItemUpdateRequest has no merchantReference field. Keep any
+            # historical verified reference receipts without sending them again.
+            quantities=[edit for edit in job['edits'] if edit['body']=={'quantity':1}]
+            if quantities:
+                if len(quantities)!=1 or quantities[0]['item_id']!=job['original_item_id']:
+                    raise ValueError('The numbered quantity edit history is ambiguous.')
+                return adopt(q,key,job,units,order)
+            send=dict(item_id=job['original_item_id'],body={'quantity':1})
             job['edit']=dict(**send,before=browser.business(order,''),intent_at=prep.now())
             save(q,key,job)
         except ReadUnavailable:

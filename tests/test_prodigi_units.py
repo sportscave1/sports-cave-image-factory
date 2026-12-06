@@ -52,7 +52,7 @@ def grouped(store,monkeypatch):
 
 
 def add_blank(p,*,iid='89'):
-    p.data['items'].append(dict(id=iid,merchantReference=None,sku='GLOBAL-CFP-A2',quantity=1,attributes={'color':'natural'},assets=[]))
+    p.data['items'].append(dict(id=iid,merchantReference=iid,sku='GLOBAL-CFP-A2',quantity=1,attributes={'color':'natural'},assets=[]))
 
 
 def permitted_add(grouped):
@@ -70,13 +70,13 @@ def test_quantity_two_returns_to_normal_queue_with_unique_immutable_unit_binding
     assert merge.finish(plan['key'],plan['token'],'product-readback')['status']==units.PHASE
     assert units.claim() is None
     units.advance();units.advance();units.advance()
-    assert p.writes==[('89',{'merchantReference':'SC-unit-2'}),('88',{'quantity':1})]
+    assert p.writes==[('88',{'quantity':1})]
     assert job(store,key)['phase']=='Complete' and sum(i['quantity'] for i in p.data['items'])==2
     for aid,iid in ((1,'88'),(2,'89')):
         v=prep.read(aid);assert v['status']=='Queued' and v['item_id']==iid
         assert v['snapshot']==original[aid] and not v.get('browser') and not v.get('submission')
         assert prep.validate_order(p.data,sources[aid],'99',iid,binding=v['consolidation_binding'])['id']==iid
-    units.advance();assert len(p.writes)==2 and units.admit() is None
+    units.advance();assert len(p.writes)==1 and units.admit() is None
 
 
 @pytest.mark.parametrize('change',['source','ordinal','quantity','address','artwork','charged','production','mapping','started','missing_allocation'])
@@ -113,7 +113,7 @@ def test_add_readback_rejects_unexpected_changes_without_patching_or_repeating_a
 
 
 @pytest.mark.parametrize('lost_ack',[True,False])
-def test_uncertain_reference_edit_is_read_back_and_never_sent_again(grouped,lost_ack):
+def test_uncertain_quantity_edit_is_read_back_and_never_sent_again(grouped,lost_ack):
     store,p,_=grouped;key,plan=permitted_add(grouped);add_blank(p)
     merge.finish(plan['key'],plan['token'],'product-readback');actual=p.separate_numbered_item
     def interrupted(oid,iid,body):
@@ -125,7 +125,7 @@ def test_uncertain_reference_edit_is_read_back_and_never_sent_again(grouped,lost
     if lost_ack:
         assert not job(store,key).get('edit')
         p.separate_numbered_item=actual;units.advance();units.advance()
-        assert job(store,key)['phase']=='Complete' and len(p.writes)==2
+        assert job(store,key)['phase']=='Complete' and len(p.writes)==1
     else:
         units.advance();units.advance();assert len(p.writes)==1
         saved=job(store,key);saved['edit']['intent_at']=(datetime.now(timezone.utc)-timedelta(minutes=3)).isoformat();save_job(store,key,saved)
@@ -155,7 +155,7 @@ def test_binding_rejects_other_ordinal_source_or_supplier_item(grouped,change):
     if change=='source':snap['output']['sha256']='d'*64
     if change=='item':b['item_id']='88'
     if change=='reference':p.data['items'][1]['merchantReference']='other'
-    if change=='duplicate_reference':p.data['items'][0]['merchantReference']='SC-unit-2'
+    if change=='duplicate_reference':p.data['items'][0]['merchantReference']=p.data['items'][1]['merchantReference']
     if change=='quantity':p.data['items'][1]['quantity']=2
     if change=='address':p.data['recipient']['name']='Different'
     with pytest.raises(ValueError):prep.validate_order(p.data,snap,'99','89',binding=b)
@@ -187,7 +187,7 @@ def test_customer_hold_blocks_all_structural_changes(grouped,monkeypatch):
 
 
 @pytest.mark.parametrize('body',[{'quantity':2},{'quantity':True},{'quantity':1.0},{'quantity':1,'assets':[]},
-    {'merchantReference':'arbitrary'},{'assets':[{'url':'unchanged'}]},{'metadata':{}},None])
+    {'merchantReference':'arbitrary'},{'merchantReference':'SC-unit-2'},{'assets':[{'url':'unchanged'}]},{'metadata':{}},None])
 def test_live_adapter_rejects_every_unscoped_quantity_reference_or_artwork_body(grouped,body):
     from prodigi_client import Client
     from types import SimpleNamespace
@@ -301,7 +301,7 @@ def test_edit_readback_outage_never_causes_permanent_failure_or_a_second_patch(g
     p.order=read;p.separate_numbered_item=patch;recheck_now(store,key)
     units.advance();assert not job(store,key).get('edit') and len(p.writes)==1
     units.advance();units.advance()
-    assert job(store,key)['phase']=='Complete' and len(p.writes)==2
+    assert job(store,key)['phase']=='Complete' and len(p.writes)==1
 
 
 def test_separation_cannot_admit_an_order_id_changed_between_independent_reads(grouped):
@@ -501,7 +501,7 @@ def test_every_structural_supplier_and_source_check_runs_without_a_transaction(g
     plan=units.claim();merge.permit(plan['key'],plan['token'],plan['sha256'])
     add_blank(p);merge.finish(plan['key'],plan['token'])
     units.advance();units.advance();units.advance()
-    assert job(store,key)['phase']=='Complete' and len(p.writes)==2 and not active
+    assert job(store,key)['phase']=='Complete' and len(p.writes)==1 and not active
 
 
 def test_owner_pause_during_admission_cannot_commit_a_structural_hold(grouped):

@@ -82,6 +82,8 @@ def recover_units():
     from prodigi_consolidation import supported
     if not prep.enabled() or not supported():
         return False
+    if recover_reference_edit():
+        return True
     with units.edit() as q:
         q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
             AND value->>'kind'='unit-split' AND value->>'phase'='Needs review'
@@ -111,5 +113,64 @@ def recover_units():
             value.update(status=units.PHASE, message=job['message'])
             if (value.get('last_failure') or {}).get('stage') == 'unit_split':
                 value['delivery_recovery_previous'] = value.pop('last_failure')
+            prep.save(q, value)
+    return True
+
+
+def recover_reference_edit():
+    """Retire an unsupported reference intent only after unchanged readback.
+
+    Never resend it, infer success, retire a quantity intent or add another copy.
+    The normal one-use quantity workflow remains responsible for the next write.
+    """
+    from companion_poll_transaction import connection
+    with connection(prep.connect) as c, c.cursor() as q:
+        q.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
+            AND value->>'kind'='unit-split' AND value->>'phase' IN ('Needs review',%s)
+            AND value->'edit'->'body' ? 'merchantReference' ORDER BY updated_at LIMIT 5""", ('Separating numbered copies',))
+        keys = [row['key'] for row in q.fetchall()]
+    for key in keys:
+        try:
+            if rearm_reference_edit(key):
+                return True
+        except (ValueError, PermissionError):
+            continue
+    return False
+
+
+@stages.stale_result(False)
+def rearm_reference_edit(key):
+    import prodigi_units as units
+    with units.edit() as q:
+        q.execute('SELECT key,value FROM app_settings WHERE key=%s', (key,))
+        row = q.fetchone()
+        job = row['value'] if row else {}
+        edit = job.get('edit') or {}
+        if (job.get('kind') != 'unit-split' or job.get('phase') not in ('Needs review', units.PHASE)
+                or not edit):
+            return False
+        copies = [copy for copy in job['copies'] if copy['item_id'] == edit.get('item_id')]
+        if (job.get('add') or len(copies) != 1
+                or edit.get('body') != {'merchantReference': 'SC-unit-' + str(copies[0]['allocation_id'])}
+                or (job['phase'] == 'Needs review' and job.get('message') !=
+                    'The quantity/reference edit is unconfirmed or the draft changed. The edit will not be repeated.')
+                or not units.same(edit['before'], job['current'])):
+            return False
+        try:
+            values, order = units.active_sources(q, job, prep.Client(), stages.resolver_once(prep.resolve))
+            if len(job['copies']) != len(values) - 1:
+                return False
+            units.require_copy_references(job, order)
+        except (ValueError, PermissionError):
+            return False
+        job.update(reference_edit_recovery_previous=deepcopy(edit),
+                   reference_edit_recovery_policy='retain-supplier-copy-reference-v1', phase=units.PHASE,
+                   message='Unchanged supplier items verified. Retaining their existing references before the guarded quantity edit.')
+        job.pop('edit')
+        units.save(q, key, job)
+        for value in values:
+            value.update(status=units.PHASE, message=job['message'])
+            if (value.get('last_failure') or {}).get('stage') == 'unit_split':
+                value['reference_edit_recovery_previous'] = value.pop('last_failure')
             prep.save(q, value)
     return True
