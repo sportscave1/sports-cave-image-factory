@@ -135,3 +135,18 @@ mapping, layout, assets, allocations and certificates remain retained while the
 normal native preparation, pixel proofs and upload validation run. The default
 failed-repair path retains its original eligibility rules. No API route accepts
 the new option and no automatic reprocess is enabled.
+
+## Expired Save readback recovery
+
+Curry's saved image independently showed Excellent, but its execution lease
+expired after Save permission. The first guarded readback did not commit a
+result. That left the durable expiry message without a browser completion stage;
+the normal saved-upload recovery query excluded that state, so no later readback
+could finish verification automatically.
+
+Recognize that exact existing expiry state in the current saved-upload recovery
+entry point. Require the consumed Save, its leased claim, no verification or
+recorded failure, and the existing retry cooldown. Reuse the full original-byte,
+source and supplier-state verification. This never retires the spent permit or
+grants another Save. A regression entering through the actual recovery path
+failed before the correction; changed authority and real failures stay blocked.

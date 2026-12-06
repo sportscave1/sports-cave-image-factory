@@ -20,6 +20,7 @@ from prodigi_client import Client
 LOCK = 19721124
 WAITING = 'Awaiting browser upload'
 READINESS_POLICY='fresh-owned-context-v1'
+EXPIRED_SAVE_MESSAGE='Execution lease expired after Save permission; verifying the saved artwork.'
 
 
 def context(key):
@@ -531,14 +532,18 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
 def saved_readback_candidate(value):
     """Backed-off read-only reconciliation; never grants another Save permit."""
     receipt=value.get('browser') or {}
+    expired_save=bool(value.get('message')==EXPIRED_SAVE_MESSAGE
+        and receipt.get('lease_required') is True and receipt.get('token_hash')
+        and not receipt.get('verified') and not value.get('last_failure'))
     if (value.get('status')!='Needs review' or receipt.get('started') is not True
-            or receipt.get('last_stage') not in ('save','readback')
+            or (receipt.get('last_stage') not in ('save','readback') and not expired_save)
             or value.get('submission') or value.get('hidden')):return False
     retry_at=value.get('saved_readback_retry_at')
     if retry_at:
         try:
             if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
         except (TypeError,ValueError):return False
+    if expired_save:return True
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
     import re
     paths=receipt.get('readback_changed_fields')
@@ -640,9 +645,9 @@ def recover_saved_uploads(user):
     with connection(prep.connect) as conn,conn.cursor() as cur:
         cur.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
           AND value->>'status'='Needs review' AND value->'browser'->>'started'='true'
-          AND value->'browser'->>'last_stage' IN ('save','readback')
+          AND (value->'browser'->>'last_stage' IN ('save','readback') OR value->>'message'=%s)
           AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
-          ORDER BY updated_at LIMIT 20""")
+          ORDER BY updated_at LIMIT 20""",(EXPIRED_SAVE_MESSAGE,))
         rows=cur.fetchall()
         keys=[row['key'] for row in rows if saved_readback_candidate(row['value'])][:2]
         missing=[row['key'] for row in rows if missing_save_candidate(row['value'])][:2]

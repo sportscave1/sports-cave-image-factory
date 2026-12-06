@@ -187,7 +187,7 @@ def _recover_execution(user, key):
         if kind == 'artwork':
             if not receipt.get('started'):return False  # Existing empty-item recovery owns this case.
             readback = True
-            value.update(status='Needs review', message='Execution lease expired after Save permission; verifying the saved artwork.')
+            value.update(status='Needs review', message=browser.EXPIRED_SAVE_MESSAGE)
             browser.save(q, key, value)
         else:
             ids = receipt.get('batch') or [value['allocation_id']]
