@@ -1734,12 +1734,21 @@ def _certificate_status_from_assignment(assignment):
     return ""
 
 
-def _snapshot_rows_from_supabase_order_rows(raw_rows):
+def _snapshot_rows_from_supabase_order_rows(raw_rows, *, unit_keys=None):
     rows = []
+    wanted = None
+    if unit_keys is not None:
+        wanted = {}
+        for key in unit_keys:
+            identity = (str(key['order_id']).rsplit('/',1)[-1],str(key['line_id']).rsplit('/',1)[-1])
+            wanted.setdefault(identity,set()).add(int(key['unit_index']))
     for raw in raw_rows or []:
         row = dict(raw or {})
         order_raw = _as_dict(row.get("order_raw_json"))
         line_id = str(row.get("shopify_line_item_id") or "").strip()
+        indexes = None if wanted is None else wanted.get((str(row.get('shopify_order_id') or '').rsplit('/',1)[-1],line_id.rsplit('/',1)[-1]),set())
+        if indexes is not None and not indexes:
+            continue
         line_raw = _raw_line_for_id(order_raw, line_id)
         quantity = _coerce_quantity(row.get("quantity") or line_raw.get("quantity") or 1)
         order_name = str(row.get("order_name") or row.get("shopify_order_name") or "")
@@ -1800,6 +1809,8 @@ def _snapshot_rows_from_supabase_order_rows(raw_rows):
                     assignment.get("allocation_index"),
                     assignment_position,
                 )
+                if indexes is not None and allocation_index not in indexes:
+                    continue
                 certificate_url = str(assignment.get("shopify_file_url") or "")
                 certificate_path = str(assignment.get("local_file_path") or "")
                 rows.append(
@@ -1848,7 +1859,7 @@ def _snapshot_rows_from_supabase_order_rows(raw_rows):
             blocker = "Historical backfill required"
         else:
             blocker = "Needs allocation"
-        for index in range(quantity):
+        for index in (range(quantity) if indexes is None else (i-1 for i in sorted(indexes) if 0<i<=quantity)):
             rows.append(
                 {
                     **base,
@@ -1900,21 +1911,32 @@ def load_supabase_orders_snapshot(limit=1000, *, include_summary=True):
     }
 
 
-def load_hybrid_orders_snapshot(limit=50, search=""):
+def load_hybrid_orders_snapshot(limit=50, search="", *, order_ids=None, unit_keys=None):
     backend = _configured_supabase_backend()
     if not backend:
         return None
     started = time.perf_counter()
-    raw_rows = backend.list_hybrid_order_rows(
-        limit=max(int(limit or 50), 1),
-        search=str(search or "").strip(),
-    )
+    options = dict(limit=max(int(limit or 50), 1), search=str(search or "").strip())
+    if order_ids is not None:
+        options["order_ids"] = order_ids
+    if unit_keys is not None:
+        options["unit_keys"] = unit_keys
+    raw_rows = backend.list_hybrid_order_rows(**options)
     list_elapsed = time.perf_counter() - started
     convert_started = time.perf_counter()
-    rows = _snapshot_rows_from_supabase_order_rows(raw_rows)
+    rows = _snapshot_rows_from_supabase_order_rows(raw_rows) if unit_keys is None else _snapshot_rows_from_supabase_order_rows(raw_rows,unit_keys=unit_keys)
     if hasattr(backend, 'connect'):
         import certificate_frame_fulfilment as frames
-        rows = frames.merge_rows(rows, backend.connect, search=str(search or ''))
+        frame_options = dict(search=str(search or ''))
+        if order_ids is not None:
+            frame_options["order_ids"] = order_ids
+        if unit_keys is not None:
+            ids=[str(k['aid']) for k in unit_keys if frames.is_unit(k['aid'])]
+            if ids:
+                from orders_display_reads import frame_rows
+                rows=frame_rows(rows,order_ids=order_ids,unit_ids=ids)
+        else:
+            rows = frames.merge_rows(rows, backend.connect, **frame_options)
         # The live feed consumes this order directly, without the page's sort.
         rows = sorted(rows, key=_row_allocation_key, reverse=True)
     print(f"PERF Orders row conversion {time.perf_counter() - convert_started:.3f}s rows={len(rows)}", flush=True)

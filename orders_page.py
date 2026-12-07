@@ -94,7 +94,7 @@ LOAD_STARTED_KEY = "orders_load_started_at"
 LOAD_SCOPE_KEY = "orders_load_account_scope"
 LOAD_GENERATION_KEY = "orders_load_generation"
 LIVE_CHECKED_AT_KEY = "orders_visibility_checked_at"
-DEFAULT_VISIBLE_ROW_LIMIT = 5000
+DEFAULT_VISIBLE_ROW_LIMIT = 50
 ORDERS_PAGE_LOAD_TIMEOUT_SECONDS = 8
 # Covers the measured 1.03s p95 Latest 50 read without a loading-poll rerun.
 # Requests exceeding this short grace period keep the asynchronous fallback.
@@ -286,9 +286,17 @@ def _configured_supabase_backend():
     return backend
 
 
-def _read_orders_snapshot(search="", limit=DEFAULT_VISIBLE_ROW_LIMIT):
+def _read_orders_snapshot(search="", limit=DEFAULT_VISIBLE_ROW_LIMIT, *, actor=None):
     backend = _configured_supabase_backend()
     if backend:
+        if actor and actor.get('id'):
+            import orders_feed
+            result = orders_feed.page_window(actor,str(search or "").strip(),purpose='initial')
+            saved = orders_feed.recalled(actor,str(search or "").strip(),result['version'])
+            if saved is None:
+                raise RuntimeError("Orders page expired while loading. Please retry.")
+            return dict(rows=saved['raw'],source='supabase_paged',paging=result,
+                database_read=result.get('timing') or {},search=str(search or "").strip())
         if HYBRID_FAST_ORDERS_ENABLED and hasattr(order_allocator, "load_hybrid_orders_snapshot"):
             return order_allocator.load_hybrid_orders_snapshot(
                 limit=max(int(limit or DEFAULT_VISIBLE_ROW_LIMIT), 1),
@@ -358,6 +366,7 @@ def _start_snapshot_load(search="", *, force=False):
         _read_orders_snapshot,
         search=query,
         limit=DEFAULT_VISIBLE_ROW_LIMIT,
+        actor=dict(user),
     )
     st.session_state[LOAD_FUTURE_KEY] = future
     print(
@@ -777,7 +786,8 @@ def _load_snapshot_once(search="", *, force=False):
         return
     start = time.perf_counter()
     try:
-        payload = _read_orders_snapshot(search=query, limit=DEFAULT_VISIBLE_ROW_LIMIT)
+        payload = _read_orders_snapshot(search=query, limit=DEFAULT_VISIBLE_ROW_LIMIT,
+            actor=dict(st.session_state.get('sports_cave_current_user') or {}))
     except Exception as error:
         _record_snapshot_load_error(error, query)
         _perf_log("load snapshot failed", start)
@@ -808,6 +818,7 @@ def _apply_snapshot_payload(payload):
         "error": payload.get("error") or "",
         "database_read": dict(payload.get("database_read") or {}),
         "search": str(payload.get("search") or ""),
+        "paging": payload.get("paging"),
     }
 
 
@@ -816,7 +827,7 @@ def _reload_orders_from_source():
     generation = st.session_state.get(LOAD_GENERATION_KEY)
     user = dict(st.session_state.get('sports_cave_current_user') or {})
     page = st.session_state.get('current_page', 'Orders')
-    payload = _read_orders_snapshot(search=query, limit=DEFAULT_VISIBLE_ROW_LIMIT)
+    payload = _read_orders_snapshot(search=query, limit=DEFAULT_VISIBLE_ROW_LIMIT,actor=user)
     if (st.session_state.get(LOAD_GENERATION_KEY) != generation
             or dict(st.session_state.get('sports_cave_current_user') or {}) != user
             or st.session_state.get('current_page', 'Orders') != page):
@@ -2103,19 +2114,22 @@ def _order_display_resources(rows):
     return mapping, cloud_links
 
 
-def _display_rows(rows, *, normalised=False, resources=None):
+def _display_rows(rows, *, normalised=False, resources=None, include_files=True):
     output = []
-    psd_mapping, cloud_links = resources if resources is not None else _order_display_resources(rows)
+    psd_mapping, cloud_links = ({},{}) if not include_files else resources if resources is not None else _order_display_resources(rows)
     for row in (rows or []) if normalised else [_normalise_row(item) for item in rows or []]:
         display_row = {column: row.get(column, "") for column in VISIBLE_COLUMNS}
-        display_row["file"] = psd_directory.display_link(row, psd_mapping)
-        if row.get('source_kind') == 'framed_certificate':
-            display_row['file'] = (row.get('certificate_pdf_url') or '') + '#Certificate'
-        display_row["print_jpg"] = print_jpg.state(row, psd_mapping.get(psd_directory.product_id(row)))['label']
-        import edition_test
-        if edition_test.eligible(row,psd_mapping.get(psd_directory.product_id(row))):display_row['print_jpg']='/edition-jpg-download#Download JPG'
-        cloud_link=cloud_links.get(str(row.get('edition_order_id') or row.get('id')))
-        if cloud_link:display_row['print_jpg']=cloud_link
+        if include_files:
+            display_row["file"] = psd_directory.display_link(row, psd_mapping)
+            if row.get('source_kind') == 'framed_certificate':
+                display_row['file'] = (row.get('certificate_pdf_url') or '') + '#Certificate'
+            display_row["print_jpg"] = print_jpg.state(row, psd_mapping.get(psd_directory.product_id(row)))['label']
+            import edition_test
+            if edition_test.eligible(row,psd_mapping.get(psd_directory.product_id(row))):display_row['print_jpg']='/edition-jpg-download#Download JPG'
+            cloud_link=cloud_links.get(str(row.get('edition_order_id') or row.get('id')))
+            if cloud_link:display_row['print_jpg']=cloud_link
+        else:
+            display_row.update(file="",print_jpg="")
         if display_row.get("order"):
             display_row["order"] = f"{COPY_ORDER_ICON} {display_row['order']}"
         output.append(display_row)
@@ -2825,11 +2839,12 @@ def _selected_detail_rows(rows):
 def _render_orders_table(rows,selection_guard=None):
     start = time.perf_counter()
     rows = [_normalise_row(row) for row in rows]
-    resources = _order_display_resources(rows[:50])
-    display_rows = _display_rows(rows,normalised=True,resources=resources)
+    paging = (st.session_state.get(META_KEY) or {}).get('paging')
+    resources = ({},{}) if paging else _order_display_resources(rows[:50])
+    display_rows = [] if paging else _display_rows(rows,normalised=True,resources=resources)
     import orders_prodigi_grid as grid
     actor=st.session_state.get('sports_cave_current_user') or {}
-    statuses=grid.read_statuses(rows,actor)
+    statuses={} if paging else grid.read_statuses(rows,actor)
     @st.fragment
     def selection_workspace():
         if selection_guard and not selection_guard():return
@@ -2961,7 +2976,7 @@ def _render_orders_search_form():
         key=SEARCH_KEY,
         placeholder="Order, customer, product, variant, edition",
     )
-    search_cols[1].caption(f"Latest {DEFAULT_VISIBLE_ROW_LIMIT:,}")
+    search_cols[1].caption("50 per page")
     return str(query or "").strip(), False
 
 
@@ -2999,7 +3014,7 @@ def _render_orders_data_area(selection_guard=None):
     if _developer_mode():
         _render_sync_diagnostics(st.session_state.get(SYNC_RESULT_KEY) or {})
 
-    if not rows:
+    if not rows and not meta.get('paging'):
         if not load_error:
             st.info("No saved orders are available in the operational ledger yet.")
         elif _developer_mode():

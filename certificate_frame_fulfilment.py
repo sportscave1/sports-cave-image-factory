@@ -142,6 +142,13 @@ def _read(aid, connect):
         certificate = q.fetchone()
         q.execute("SELECT raw_json FROM shopify_orders WHERE regexp_replace(shopify_order_id,'^.*/','')=%s LIMIT 2", (unit['shopify_order_id'].rsplit('/', 1)[-1],))
         mirrors = q.fetchall()
+    return _checked_read(unit,certificate,mirrors,request)
+
+
+def _checked_read(unit, certificate, mirrors, request):
+    """Shared paid identity checks for action and batched display reads."""
+    if not request or request['status'] != 'ordered' or request['framed_shopify_order_id'] != unit['shopify_order_id'] or request['frame_variant_id'] != unit['shopify_variant_id'] or request['certificate_row_id'] != unit['certificate_row_id']:
+        raise ValueError('Paid certificate request no longer matches this unit.')
     if not certificate or len(mirrors) != 1:
         raise ValueError('Certificate or paid order mirror is missing or ambiguous.')
     raw = mirrors[0]['raw_json'] or {}
@@ -357,23 +364,70 @@ def upgradeable(existing):
     return True
 
 
-def merge_rows(rows, connect, search=''):
+def _read_many(units, connect):
+    """Three batch SELECTs on one lease, with the same paid identity checks."""
+    if not units:
+        return []
+    from orders_page_projection import order_json
+    references=list(dict.fromkeys(u['request_reference'] for u in units))
+    certificate_ids=list(dict.fromkeys(u['certificate_row_id'] for u in units))
+    order_ids=list(dict.fromkeys(str(u['shopify_order_id']).rsplit('/',1)[-1] for u in units))
+    line_ids=list(dict.fromkeys(str(u['shopify_line_item_id']).rsplit('/',1)[-1] for u in units))
+    projection,params=order_json('o.raw_json',line_ids,frames=True)
+    with connect() as c,c.cursor() as q:
+        q.execute('SELECT * FROM collector_frame_requests WHERE request_reference::text=ANY(%s)',(references,))
+        requests={str(r['request_reference']):r for r in q.fetchall()}
+        q.execute("""SELECT c.*,c.id AS certificate_row_id FROM certificates c JOIN (
+            SELECT (jsonb_populate_record(NULL::certificates,jsonb_build_object('id',value))).id AS id
+            FROM jsonb_array_elements(%s::jsonb) value
+        ) wanted ON wanted.id=c.id""",(json.dumps(certificate_ids),))
+        certificates={str(r['id']):r for r in q.fetchall()}
+        q.execute(f"""SELECT o.shopify_order_id,{projection} AS raw_json FROM shopify_orders o
+            WHERE regexp_replace(o.shopify_order_id,'^.*/','')=ANY(%s)""",(*params,order_ids))
+        mirrors={}
+        for row in q.fetchall():
+            mirrors.setdefault(str(row['shopify_order_id']).rsplit('/',1)[-1],[]).append(row)
+    results=[]
+    for unit in units:
+        try:
+            certificate=certificates.get(str(unit['certificate_row_id']))
+            results.append(_checked_read(unit,dict(certificate) if certificate else None,
+                mirrors.get(str(unit['shopify_order_id']).rsplit('/',1)[-1],[]),
+                requests.get(str(unit['request_reference']))))
+        except (ValueError,PermissionError):
+            continue
+    return results
+
+
+def merge_rows(rows, connect, search='', *, order_ids=None, unit_ids=None, display_only=False):
     """Read-only Orders overlay. Artwork rows retain their original data and IDs."""
     import collector_vault as vault
     with connect() as c, c.cursor() as q:
-        q.execute('SELECT value FROM app_settings WHERE key LIKE %s ORDER BY updated_at DESC LIMIT 75', (PREFIX + '%',))
+        if order_ids is None:
+            q.execute('SELECT value FROM app_settings WHERE key LIKE %s ORDER BY updated_at DESC LIMIT 75', (PREFIX + '%',))
+        elif unit_ids is not None:
+            ids=list(dict.fromkeys(PREFIX+str(value) for value in unit_ids if is_unit(value)))
+            if len(ids)>150:
+                raise ValueError('Choose a bounded Orders page.')
+            if not ids:
+                return list(rows)
+            q.execute('SELECT value FROM app_settings WHERE key=ANY(%s) ORDER BY updated_at DESC',(ids,))
+        else:
+            ids = list(dict.fromkeys(str(value).rsplit('/', 1)[-1] for value in order_ids))
+            if not ids:
+                return list(rows)
+            if len(ids) > 150:
+                raise ValueError('Choose a bounded Orders page.')
+            q.execute("""SELECT value FROM app_settings WHERE key LIKE %s
+                AND regexp_replace(value->>'shopify_order_id','^.*/','')=ANY(%s)
+                ORDER BY updated_at DESC""", (PREFIX + '%', ids))
         units = [r['value'] for r in q.fetchall()]
     additions = []
-    for saved in units:
-        if search and search.lower() not in json.dumps(saved).lower():
-            continue
-        try:
-            current, certificate, raw, request = _read(saved['id'], connect)
-        except (ValueError, PermissionError):
-            continue
+    units=[u for u in units if not search or search.lower() in json.dumps(u).lower()]
+    for current, certificate, raw, request in _read_many(units,connect):
         certificate.update(certificate_row_id=current['certificate_row_id'], order_customer_id=request['shopify_customer_id'])
         try:
-            assets = vault._certificate_public_row(certificate)
+            assets = {} if display_only else vault._certificate_public_row(certificate)
         except vault.CollectorVaultError:
             assets = {}
         preview = assets.get('preview_url') or ''

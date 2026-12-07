@@ -12,6 +12,7 @@ import prodigi_preparation as prep
 
 _lock=threading.Lock()
 _builders=threading.BoundedSemaphore(2)
+_page_builders=threading.BoundedSemaphore(2)
 _cache=OrderedDict()
 _building=set()
 _windows=OrderedDict()
@@ -29,7 +30,7 @@ def allowed(actor):
 
 
 def key(actor,query):
-    return str(actor.get('id') or ''),bool(allowed(actor)),query
+    return str(actor.get('id') or ''),actor.get('session_version'),bool(allowed(actor)),query
 
 
 def signature(value):
@@ -47,7 +48,9 @@ def build(actor,query,*,light=False):
     import order_allocator,orders_page,psd_directory
     from orders_display_reads import download_links
     import orders_prodigi_grid as grid
-    source=order_allocator.load_hybrid_orders_snapshot(limit=orders_page.DEFAULT_VISIBLE_ROW_LIMIT,search=query)
+    # Compatibility for older non-paged clients. The page/Next path below never
+    # calls this full-history builder.
+    source=order_allocator.load_hybrid_orders_snapshot(limit=5000,search=query)
     if source is None:raise RuntimeError('Orders are temporarily unavailable.')
     raw=[orders_page._normalise_row(r) for r in source.get('rows',[])]
     if len(raw)>MAX_ROWS:raise ValueError('This result is too large for live updates. Narrow the order search.')
@@ -131,71 +134,113 @@ def seed(actor,query,raw,payload):
         while len(_cache)>8:_cache.popitem(last=False)
 
 
-def page_window(actor,query,page=0,filter='all',opened='',known=None,*,initial=None):
-    if type(page) is not int or not 0<=page<=10000 or filter not in ('all','attention','progress','ready','complete'):
+class OrdersBusy(RuntimeError):
+    """Reject excess listing reads promptly instead of queuing abandoned work."""
+
+
+def page_window(*args, **kwargs):
+    if not _page_builders.acquire(blocking=False):
+        raise OrdersBusy('Orders are busy. Retry shortly.')
+    try:
+        return _read_page_window(*args, **kwargs)
+    finally:
+        _page_builders.release()
+
+
+def _read_page_window(actor, query, page=0, filter='all', opened='', known=None, *,
+                cursor=None, purpose='refresh', initial=None):
+    """Seek in the database, then enrich only this window and its open review."""
+    import orders_listing as listing
+    import order_allocator, orders_page, orders_prodigi_grid as grid, orders_display_reads
+    if type(page) is not int or not 0 <= page <= 10000 or filter not in listing.KINDS:
         raise ValueError('Choose a valid Orders page.')
-    catalog,delayed=snapshot(actor,query,paged=True)
-    import orders_prodigi_grid as grid
-    if initial is None and allowed(actor):
-        # Global counts need current states, not all the large per-item supplier
-        # snapshots. Refresh a small projection while leaving file enrichment to
-        # the requested page and its open review only.
-        fresh=grid.batch_status([r.get('edition_order_id') for r in catalog['raw'] if str(r.get('prodigi','')).lower()!='complete'],summary=True)
-        raw_by_id={grid.row_identity(r):r for r in catalog['raw']}
-        for row in catalog['rows']:
-            raw_row=raw_by_id[row['id']];saved=fresh.get(str(raw_row.get('edition_order_id')))
-            if saved:
-                row['review']=grid.review(saved,raw_row,'')
-                row['state']=grid.action_state(saved,raw_row.get('prodigi',''))
-        catalog['version']=signature([catalog['version'],[(r['id'],category(r),
-            (r.get('review') or {}).get('status'),(r.get('review') or {}).get('order_url'),
-            (r.get('review') or {}).get('updated_at')) for r in catalog['rows']]])
-    counts={kind:0 for kind in ('all','attention','progress','ready','complete')}
-    groups={}
-    for row in catalog['rows']:
-        counts['all']+=1;kind=category(row);counts[kind]+=1
-        if filter=='all' or filter==kind:groups.setdefault(group_key(row),[]).append(row)
-    ordered=[r for group in groups.values() for r in group]
-    page=min(page,max(0,(len(ordered)-1)//50));chosen=ordered[page*50:(page+1)*50]
-    listed={r['id'] for r in chosen};by_id={r['id']:r for r in catalog['rows']}
-    current=by_id.get(opened)
-    if current:
-        siblings=[r for r in catalog['rows'] if group_key(r)==group_key(current)]
-        chosen=chosen+[r for r in siblings[:100] if r['id'] not in listed]
-    chosen_ids={r['id'] for r in chosen}
-    raw=[r for r in catalog['raw'] if grid.row_identity(r) in chosen_ids]
-    rich_key=(key(actor,query),catalog['version'],page,filter,opened)
-    with _lock:
-        cached=_page_rows.get(rich_key)
-        if cached and time.monotonic()-cached['at']>=MAX_AGE:cached=None
-    if initial is not None and all(r['id'] in initial for r in chosen):
-        rich=[deepcopy(initial[r['id']]) for r in chosen]
-    elif cached:
-        rich=deepcopy(cached['rows'])
-    else:
-        import orders_page,psd_directory
-        from orders_display_reads import download_links
-        display=orders_page._display_rows(raw,normalised=True,resources=(psd_directory.page_directory(),download_links(raw)))
-        statuses=grid.batch_status([r.get('edition_order_id') for r in raw]) if allowed(actor) else {}
-        rendered={r['id']:r for r in grid.payload_rows(raw,display,statuses,allowed=allowed(actor))}
-        rich=[rendered[r['id']] for r in chosen]
-    if not cached:
+    started = time.perf_counter()
+    selected = listing.select_page(actor, query, filter, cursor)
+    selected_at=time.perf_counter()
+    info = selected['page_info']
+    if info['page'] != page:
+        raise listing.CursorExpired('This Orders page expired. Refresh the listing.')
+    keys = selected['keys']
+    identity = lambda r: (str(r.get('shopify_order_id') or '').rsplit('/',1)[-1],
+                          str(r.get('shopify_line_item_id') or '').rsplit('/',1)[-1],
+                          int(r.get('allocation_index') or 1))
+    requested = [(str(k['order_id']).rsplit('/',1)[-1],str(k['line_id']).rsplit('/',1)[-1],int(k['unit_index'])) for k in keys]
+    order_ids = list(dict.fromkeys(k['order_id'] for k in keys))
+    review_keys = []
+    # A review outside this page stays bound to its exact account/query window.
+    # Include its original order so the presenter rechecks current source truth.
+    pin = None
+    if opened:
         with _lock:
-            _page_rows[rich_key]=dict(at=time.monotonic(),rows=deepcopy(rich))
-            _page_rows.move_to_end(rich_key)
-            while len(_page_rows)>24:_page_rows.popitem(last=False)
+            for (owner, _), saved in reversed(_windows.items()):
+                if owner != key(actor,query):
+                    continue
+                pin = next((r for r in saved['raw'] if grid.row_identity(r)==opened),None)
+                if pin:
+                    break
+        if pin:
+            review_keys = listing.review_keys(actor,query,str(pin.get('edition_order_id') or ''))
+            order_ids = list(dict.fromkeys(order_ids+[k['order_id'] for k in review_keys]))
+    source = order_allocator.load_hybrid_orders_snapshot(limit=max(1,len(order_ids)),
+        order_ids=order_ids,unit_keys=keys+review_keys) if order_ids else {'rows': []}
+    if source is None:
+        raise RuntimeError('Orders are temporarily unavailable.')
+    raw_by_key = {identity(r):orders_page._normalise_row(r) for r in source.get('rows',[])}
+    if any(k not in raw_by_key for k in requested):
+        raise ValueError('Orders changed while loading this page. Refresh the listing.')
+    raw = [raw_by_key[k] for k in requested]
+    listed = {grid.row_identity(r) for r in raw}
+    if pin:
+        # Rehydrate the open order, including its immutable sibling units. No
+        # previously cached action or status authorises a write.
+        sibling_keys = {(str(k['order_id']).rsplit('/',1)[-1],str(k['line_id']).rsplit('/',1)[-1],int(k['unit_index'])) for k in review_keys}
+        raw.extend(r for k,r in raw_by_key.items() if k in sibling_keys and grid.row_identity(r) not in listed)
+    hydrated_at=time.perf_counter()
+    display = orders_page._display_rows(raw,normalised=True,include_files=False) if raw else []
+    rich = orders_display_reads.payload(raw,display,permitted=allowed(actor),summary=True) if raw else []
+    summary_at=time.perf_counter()
+    if opened:
+        target=next((r for r in raw if grid.row_identity(r)==opened),None)
+        if target:
+            try:
+                target=orders_display_reads.review_row(target)
+                resources=orders_display_reads.resources([target])
+                detail_display=orders_page._display_rows([target],normalised=True,resources=resources)
+                detail=orders_display_reads.payload([target],detail_display,permitted=allowed(actor),summary=False)[0]
+                detail['details_loaded']=True
+                rich=[detail if row['id']==opened else row for row in rich]
+            except Exception as error:
+                __import__('logging').getLogger(__name__).warning('ORDERS_REVIEW deferred kind=%s',type(error).__name__)
+                for row in rich:
+                    if row['id']==opened:
+                        row['details_error']='Review details are temporarily unavailable. Retry.'
+    if len({r['id'] for r in rich}) != len(rich):
+        raise ValueError('Order identities need review before this page can load.')
     for row in rich:
-        row['pinned']=row['id'] not in listed
-        row['revision']=signature([row['revision'],row['pinned']])
-    info=dict(page=page,filter=filter,page_size=50,total=len(ordered),counts=counts,orders=len({group_key(r) for r in catalog['rows']}))
-    version=signature([catalog['version'],info,[(r['id'],r['revision']) for r in rich]])
-    saved=dict(raw=raw,rows=rich,version=version,paged=True,page_info=info)
+        row['pinned'] = row['id'] not in listed
+        row['revision'] = signature([row['revision'],row['pinned']])
+    stable_info = {k:v for k,v in info.items() if 'cursor' not in k}
+    version = signature([stable_info,[(r['id'],r['revision']) for r in rich]])
+    saved = dict(raw=raw,rows=rich,version=version,paged=True,page_info=info)
     with _lock:
-        _windows[(key(actor,query),version)]=saved
+        _windows[(key(actor,query),version)] = saved
         _windows.move_to_end((key(actor,query),version))
-        while len(_windows)>24:_windows.popitem(last=False)
-    result=delta(saved,known or {})
-    result.update(page_info=info,delayed=delayed)
+        while len(_windows)>24:
+            _windows.popitem(last=False)
+    elapsed = (time.perf_counter()-started)*1000
+    result = delta(saved,known or {})
+    result.update(page_info=info,delayed=False,timing=dict(total_ms=round(elapsed,1),
+        index_ms=selected['diagnostic'].get('duration_ms',0),
+        hydrate_ms=round((hydrated_at-selected_at)*1000,1),
+        summary_ms=round((summary_at-hydrated_at)*1000,1),
+        review_ms=round((time.perf_counter()-summary_at)*1000,1)))
+    timings=result['timing']
+    __import__('logging').getLogger(__name__).info(
+        'ORDERS_PAGE purpose=%s page=%d filter=%s units=%d orders=%d changed=%d pinned=%d review_errors=%d '
+        'index_ms=%.1f hydrate_ms=%.1f summary_ms=%.1f review_ms=%.1f duration_ms=%.1f',
+        purpose,page,filter,len(listed),len(order_ids),len(result['rows']),len(rich)-len(listed),
+        sum(bool(r.get('details_error')) for r in rich),timings['index_ms'],timings['hydrate_ms'],
+        timings['summary_ms'],timings['review_ms'],elapsed)
     return result
 
 
@@ -217,7 +262,8 @@ async def feed(request):
             raw.extend(block)
             if len(raw)>MAX_REQUEST_BYTES:raise ValueError('Orders update request is too large.')
         body=json.loads(raw)
-        if not isinstance(body,dict) or set(body) not in ({'query','known'},{'query','known','page','filter','opened'}):raise ValueError('Choose a saved Orders view.')
+        if not isinstance(body,dict) or set(body) not in ({'query','known'},{'query','known','page','filter','opened'},
+            {'query','known','page','filter','opened','cursor','purpose'}):raise ValueError('Choose a saved Orders view.')
         query=body['query'];known=body['known']
         if not isinstance(query,str) or len(query)>200:raise ValueError('Order search is too long.')
         paged='page' in body
@@ -229,9 +275,20 @@ async def feed(request):
             opened=body['opened']
             if not isinstance(opened,str) or (opened and not re.fullmatch(r'[A-Za-z0-9:_.-]{1,150}',opened)):
                 raise ValueError('Choose a valid edition to review.')
-            result=await run_in_threadpool(page_window,actor,query.strip(),body['page'],body['filter'],opened,known)
+            purpose=body.get('purpose','refresh')
+            if purpose not in ('initial','next','previous','filter','refresh'):
+                raise ValueError('Choose a valid Orders request.')
+            result=await run_in_threadpool(page_window,actor,query.strip(),body['page'],body['filter'],opened,known,
+                cursor=body.get('cursor'),purpose=purpose)
+            response=JSONResponse(result,headers=HEADERS)
             elapsed=(time.perf_counter()-started)*1000
-            return JSONResponse(result,headers={**HEADERS,'Server-Timing':f'orders_page;dur={elapsed:.1f}'})
+            response.headers['Server-Timing']=f'orders_page;dur={elapsed:.1f}, '+', '.join(
+                f'orders_{stage};dur={result["timing"][stage+"_ms"]:.1f}'
+                for stage in ('index','hydrate','summary','review'))
+            __import__('logging').getLogger(__name__).info(
+                'ORDERS_HTTP status=200 purpose=%s page=%d filter=%s review=%d changed=%d bytes=%d duration_ms=%.1f',
+                purpose,body['page'],body['filter'],bool(body['opened']),len(result['rows']),len(response.body),elapsed)
+            return response
         saved,delayed=await run_in_threadpool(snapshot,actor,query.strip())
         result=delta(saved,known);elapsed=(time.perf_counter()-started)*1000
         if result['rows'] or result['removed'] or delayed or elapsed>1000:
@@ -240,5 +297,39 @@ async def feed(request):
                 len(saved['rows']),len(result['rows']),len(result['removed']),delayed,elapsed)
         return JSONResponse(dict(**result,delayed=delayed),headers={**HEADERS,'Server-Timing':f'orders_feed;dur={elapsed:.1f}'})
     except Exception as error:
+        from orders_listing import CursorExpired
+        if isinstance(error,(CursorExpired,OrdersBusy)):
+            code='orders_cursor_expired' if isinstance(error,CursorExpired) else 'orders_busy'
+            status=409 if isinstance(error,CursorExpired) else 503
+            __import__('logging').getLogger(__name__).warning(
+                'ORDERS_HTTP status=%d code=%s duration_ms=%.1f',status,code,(time.perf_counter()-started)*1000)
+            return JSONResponse(dict(error=str(error),code=code),status_code=status,
+                headers={**HEADERS,**({'Retry-After':'1'} if status==503 else {})})
         __import__('logging').getLogger(__name__).warning('ORDERS_FEED deferred kind=%s duration_ms=%s',type(error).__name__,round((time.perf_counter()-started)*1000))
+        return failure(error)
+
+
+async def page_counts(request):
+    """Independent aggregate request; never hydrate order/QA/file records."""
+    from files_upload_api import _request_user
+    from product_upload_api import HEADERS, failure
+    import orders_listing
+    started = time.perf_counter()
+    try:
+        actor = await run_in_threadpool(_request_user,request,required_page='Orders')
+        raw = bytearray()
+        async for block in request.stream():
+            raw.extend(block)
+            if len(raw)>4096:
+                raise ValueError('Orders count request is too large.')
+        body = json.loads(raw)
+        if not isinstance(body,dict) or set(body)!={'query'} or not isinstance(body['query'],str) or len(body['query'])>200:
+            raise ValueError('Choose a saved Orders view.')
+        result = await run_in_threadpool(orders_listing.counts,actor,body['query'].strip())
+        elapsed = (time.perf_counter()-started)*1000
+        __import__('logging').getLogger(__name__).info('ORDERS_COUNTS duration_ms=%.1f',elapsed)
+        return JSONResponse(result,headers={**HEADERS,'Server-Timing':f'orders_counts;dur={elapsed:.1f}'})
+    except Exception as error:
+        __import__('logging').getLogger(__name__).warning('ORDERS_COUNTS deferred kind=%s duration_ms=%.1f',
+            type(error).__name__,(time.perf_counter()-started)*1000)
         return failure(error)

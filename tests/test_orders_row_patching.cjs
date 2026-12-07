@@ -8,7 +8,7 @@ test('Reset reports an existing production order without claiming another upload
  let requests=0,refreshes=0;const status={textContent:'old failure'},button={disabled:false};
  const scope=vm.createContext({document:{querySelector:()=>status},
   fetch:async(url,opts)=>{requests++;assert.equal(JSON.parse(opts.body).allocation_id,1054);return {ok:true,json:async()=>({status:'Submitted'})}},
-  refreshProgress:async()=>{refreshes++}});
+  ordersAfterAction:()=>{refreshes++}});
  vm.runInContext(restart,scope);
  await scope.restart({review:{allocation_id:'1054'}},button);
  assert.equal(status.textContent,'Supplier production confirmed; existing order preserved');
@@ -19,7 +19,7 @@ test('an editable draft Reset still reports queued and a rejected Reset keeps it
  for(const ok of [true,false]){
   const status={textContent:'old',classList:{add:()=>{}}},button={disabled:false};
   const scope=vm.createContext({document:{querySelector:()=>status},
-   fetch:async()=>({ok,json:async()=>ok?{status:'Queued'}:{error:'Wrong supplier identity'}}),refreshProgress:async()=>{}});
+   fetch:async()=>({ok,json:async()=>ok?{status:'Queued'}:{error:'Wrong supplier identity'}}),ordersAfterAction:()=>{}});
   vm.runInContext(restart,scope);await scope.restart({review:{allocation_id:'1'}},button);
   assert.equal(status.textContent,ok?'Reset queued \u00b7 starting product, artwork upload and all QA again':'Wrong supplier identity');
   assert.equal(button.disabled,false);

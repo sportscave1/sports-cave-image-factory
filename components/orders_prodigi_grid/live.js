@@ -27,7 +27,8 @@ function patchLiveListing(changed,anchor){
   const nav=document.querySelector('.pagination'),label=nav?.querySelector('span');
   if(label)label.textContent=typeof ordersRange==='function'?ordersRange(filtered.length):filtered.length?(page*SIZE+1)+'–'+Math.min((page+1)*SIZE,filtered.length)+' of '+filtered.length:'0 orders';
   const prev=document.getElementById('orders-prev-page'),next=document.getElementById('orders-next-page');
-  if(prev)prev.disabled=page===0;if(next)next.disabled=(page+1)*SIZE>=(args.feed?.paged?args.page_info.total:filtered.length);
+  const pending=typeof ordersRequestedWindow!=='undefined'&&ordersRequestedWindow&&!feedDelayed;
+  if(prev)prev.disabled=!!pending||page===0;if(next)next.disabled=!!pending||(typeof ordersCanNext==='function'?!ordersCanNext(filtered.length):(page+1)*SIZE>=filtered.length);
   const all=document.getElementById('select-visible-orders');
   if(all){all.checked=shown.length>0&&shown.every(r=>selected.has(r.id));all.indeterminate=shown.some(r=>selected.has(r.id))&&!all.checked;}
   const current=document.querySelector('.drawer'),active=rows.find(r=>r.id===opened);
@@ -44,8 +45,16 @@ function updateFeedNotice(){
   const nav=document.querySelector('.listing nav');if(!nav)return;
   let notice=document.getElementById('orders-update-notice');
   const delayed=feedDelayed||args.statusDelayed;
-  if(delayed&&!notice){notice=node('span','Updates delayed · retrying','pending');notice.id='orders-update-notice';nav.append(notice);}
-  else if(!delayed&&notice)notice.remove();
+  const pending=typeof ordersRequestedWindow!=='undefined'&&ordersRequestedWindow&&!feedDelayed;
+  if((delayed||pending)&&!notice){notice=node('span','','pending');notice.id='orders-update-notice';notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');nav.append(notice);}
+  if(notice&&(delayed||pending)){
+    notice.textContent=pending?(typeof ordersOptimistic!=='undefined'&&ordersOptimistic?'Checking latest orders…':'Loading orders…'):'Orders could not update. Your current page is kept.';
+    const expired=typeof ordersPageExpired!=='undefined'&&ordersPageExpired;
+    if(expired)notice.textContent='This page expired. Your current orders are kept.';
+    if(delayed&&typeof ordersRetry==='function'){const retry=node('button',expired?'Latest orders':'Retry','clear');retry.onclick=ordersRetry;notice.append(retry);}
+  }
+  else if(notice)notice.remove();
+  const listing=document.querySelector('.listing');if(listing)listing.setAttribute('aria-busy',String(!!pending));
 }
 
 async function refreshFeed(){
