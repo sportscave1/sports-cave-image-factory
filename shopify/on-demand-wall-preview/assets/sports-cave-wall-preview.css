@@ -105,4 +105,3 @@
 .sc-wall-v1__cart.is-loading .sc-wall-v1__cart-spinner{display:inline-block}
 [data-sc-wall-overlay] .sc-wall-v1__cart[aria-busy],[data-sc-wall-overlay] .sc-wall-v1__cart.is-added{opacity:1!important;cursor:wait!important}
 @media(prefers-reduced-motion:reduce){.sc-wall-v1__cart-spinner{animation:none}}
-

@@ -55,4 +55,3 @@ document.dispatchEvent(new CustomEvent('sports-cave:wall-artwork-ready'));
 
 
 }());
-
