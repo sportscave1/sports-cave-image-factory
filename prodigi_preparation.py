@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+from copy import deepcopy
 
 from prodigi_client import Client, ProdigiError, identifier
 
@@ -19,6 +20,10 @@ LOCK = 19721121
 
 class UploadFenceLost(ValueError):
     """Another worker owns the durable upload; never overwrite its evidence."""
+
+
+class PreparationChanged(ValueError):
+    """A newer worker advanced this record while source/readback I/O ran."""
 
 
 CHECKS = {
@@ -73,6 +78,20 @@ def source_matches(value,fresh):
     return digest(value['snapshot'])==value['fingerprint'] and same_source(value['snapshot'],fresh)
 
 
+def binding_source_matches(snapshot,binding):
+    """Keep the audited snapshot pinned across a shipping display refresh.
+
+    An older binding stores the full original hash. Its saved record must still
+    own that exact binding and snapshot before the normal business-source
+    comparison may ignore the redundant shipping-address display suffix.
+    """
+    if digest(snapshot)==binding.get('snapshot_hash'):return True
+    original=read(snapshot['allocation_id'])
+    return bool(original and original.get('consolidation_binding')==binding
+        and digest(original['snapshot'])==binding.get('snapshot_hash')
+        and source_matches(original,snapshot))
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -101,9 +120,14 @@ def measure_stage(value):
     value['stage_timing']=dict(stage=stage,entered_at=stamp)
 
 
-def save(cur, value):
+def save(cur, value, *, expected=None):
     measure_stage(value)
     value['updated_at'] = now()
+    if expected is not None:
+        cur.execute('''UPDATE app_settings SET value=%s::jsonb,updated_at=now()
+            WHERE key=%s AND value=%s::jsonb RETURNING key''',
+            (json.dumps(value), PREFIX + str(value['allocation_id']), json.dumps(expected)))
+        return bool(cur.fetchone())
     cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()''',
         (PREFIX + str(value['allocation_id']), json.dumps(value)))
@@ -247,8 +271,18 @@ def editable_order(order):
 
 def validate_order(order, snapshot, order_id, item_id, *, allow_unselected=False, binding=None):
     if binding:
-        from prodigi_consolidation import bound_order
-        order=bound_order(order,snapshot,binding,item_id)
+        from prodigi_units import POLICY as UNIT_POLICY
+        if binding.get('policy')==UNIT_POLICY:
+            from prodigi_units import bound_order
+            order=bound_order(order,snapshot,binding,item_id)
+            # The original immutable Shopify identity is retained in storage.
+            # This validation view checks the separately audited supplier ref.
+            from copy import deepcopy
+            snapshot=deepcopy(snapshot)
+            snapshot['identity']['line_id']=binding['item_reference']
+        else:
+            from prodigi_consolidation import bound_order
+            order=bound_order(order,snapshot,binding,item_id)
     if str(order.get('id')) != str(order_id):
         raise ProdigiError('Prodigi returned a different order ID.')
     if not editable_order(order):
@@ -396,12 +430,14 @@ def _request(user, allocation_id, order_id='', item_id=''):
                         raise ValueError('The existing supplier target cannot be changed by a retry.')
                     # A retry may not re-pin changed artwork or mint fresh
                     # replacement authority for an already observed draft.
-                    if saved.get('initial_artwork_permission') or saved.get('reset_authorisation'):
+                    if saved.get('initial_artwork_permission') or saved.get('reset_authorisation') or saved.get('consolidation_binding'):
                         if not source_matches(saved,snapshot):
                             raise ValueError('The authorised replacement source changed. Review this same order before Reset.')
                         from copy import deepcopy
-                        for field in ('initial_artwork_permission','reset_generation','reset_authorisation'):
+                        for field in ('initial_artwork_permission','reset_generation','reset_authorisation','consolidation_binding','unit_split'):
                             if field in saved:value[field]=deepcopy(saved[field])
+                        if saved.get('consolidation_binding'):
+                            value.update(snapshot=deepcopy(saved['snapshot']),fingerprint=saved['fingerprint'])
                     value.update(order_id=saved.get('order_id') or order_id,item_id=saved.get('item_id') or item_id,
                         history=saved.get('history',[])+[dict(at=now(),actor=str(user['id']),event='untouched_preflight_rechecked')])
                     save(cur,value);return value
@@ -526,9 +562,10 @@ def tick(*,queued_only=False):
         if not row:
             return None
         value = row['value']
+        expected = deepcopy(value)
         document_fenced=bool(value.get('document_write_intent'))
         def persist(v):
-            nonlocal document_fenced
+            nonlocal document_fenced, expected
             with connect() as write_conn, write_conn.cursor() as write_cur:
                 if v.get('order_id') and v.get('item_id'):
                     write_cur.execute('''SELECT 1 FROM app_settings WHERE key LIKE %s AND key<>%s
@@ -538,21 +575,25 @@ def tick(*,queued_only=False):
                         raise UploadFenceLost('This Prodigi item belongs to another numbered allocation.')
                 if v.get('document_write_intent') and not document_fenced:
                     write_cur.execute('''UPDATE app_settings SET value=%s::jsonb,updated_at=now()
-                        WHERE key=%s AND NOT COALESCE((value->>'document_write_intent')::boolean,false) RETURNING key''',
-                        (json.dumps(v),PREFIX+str(v['allocation_id'])))
-                    if not write_cur.fetchone():raise UploadFenceLost('Another worker recorded the document upload. Recheck this same draft.')
+                        WHERE key=%s AND value=%s::jsonb AND NOT COALESCE((value->>'document_write_intent')::boolean,false) RETURNING key''',
+                        (json.dumps(v),PREFIX+str(v['allocation_id']),json.dumps(expected)))
+                    if not write_cur.fetchone():raise PreparationChanged('Document preparation advanced during verification.')
                     document_fenced=True
+                    expected=deepcopy(v)
                     return
                 if v['status'] == 'Uploading':
                     # Durable compare-and-set is an independent second fence if
                     # a network/database failure loses the advisory-lock session.
                     write_cur.execute('''UPDATE app_settings SET value=%s::jsonb,updated_at=now()
-                        WHERE key=%s AND NOT COALESCE((value->>'write_intent')::boolean,false)
-                        RETURNING key''', (json.dumps(v), PREFIX + str(v['allocation_id'])))
+                        WHERE key=%s AND value=%s::jsonb AND NOT COALESCE((value->>'write_intent')::boolean,false)
+                        RETURNING key''', (json.dumps(v), PREFIX + str(v['allocation_id']),json.dumps(expected)))
                     if not write_cur.fetchone():
-                        raise UploadFenceLost('Another worker recorded an upload intent. Reconcile this item.')
+                        raise PreparationChanged('Artwork preparation advanced during verification.')
+                    expected=deepcopy(v)
                     return
-                save(write_cur, v)
+                if not save(write_cur,v,expected=expected):
+                    raise PreparationChanged('Preparation advanced during verification.')
+                expected=deepcopy(v)
         phase=value['status']
         try:
             if value['status']=='Preparing JPG':
@@ -577,14 +618,17 @@ def tick(*,queued_only=False):
                 validate_current_artwork(value['snapshot'])
             phase='artwork_readback' if value.get('write_intent') else 'supplier_match'
             return run(value, Client(), resolve, artwork_link, persist)
+        except PreparationChanged:
+            return read(value['allocation_id'])
         except UploadFenceLost as error:
             current = read(value['allocation_id'])
             if current and not current.get('write_intent'):
+                before = deepcopy(current)
                 # Stop this losing request without overwriting another worker's
                 # durable intent or reserving its supplier item a second time.
                 current.update(status='Needs review', message=str(error))
                 with connect() as stopped_conn, stopped_conn.cursor() as stopped_cur:
-                    save(stopped_cur, current)
+                    if not save(stopped_cur,current,expected=before):return read(value['allocation_id'])
             return current
         except Exception as error:
             value.update(status='Needs review', message=str(error) if isinstance(error, ValueError)
@@ -598,6 +642,7 @@ def tick(*,queued_only=False):
 def reconcile(user, allocation_id):
     require_user(user)
     current = read(allocation_id)
+    expected = deepcopy(current)
     if current and current.get('submission'):
         raise ValueError('Submission is already recorded. Open the same supplier order; only readback and certificate retries are allowed.')
     if current and current.get('product_browser') and not current['product_browser'].get('verified'):
@@ -623,8 +668,8 @@ def reconcile(user, allocation_id):
                 raise ValueError('Previous shipping change is uncertain. Review this same draft before retrying QA.')
         current.update(status='Checking QA',message='Rechecking saved artwork, branding inserts, Excellent quality, shipping and address.')
         with connect() as c,c.cursor() as q:
-            q.execute("UPDATE app_settings SET value=%s::jsonb,updated_at=now() WHERE key=%s AND NOT value ? 'submission' RETURNING key",(json.dumps(current),PREFIX+str(int(allocation_id))))
-            if not q.fetchone():raise ValueError('Submission started during this recheck. Open the supplier order.')
+            q.execute("UPDATE app_settings SET value=%s::jsonb,updated_at=now() WHERE key=%s AND value=%s::jsonb AND NOT value ? 'submission' RETURNING key",(json.dumps(current),PREFIX+str(int(allocation_id)),json.dumps(expected)))
+            if not q.fetchone():return read(allocation_id)
         return current
 
     if document_receipt.get('started') is False and (current or {}).get('status')=='Needs review':
@@ -638,7 +683,8 @@ def reconcile(user, allocation_id):
         return request(user,allocation_id,current.get('order_id',''),current.get('item_id',''))
     if receipt.get('verified') and live_enabled():
         current.update(status='Checking QA',message='Checking all QA evidence for this same draft')
-        with connect() as c,c.cursor() as q:save(q,current)
+        with connect() as c,c.cursor() as q:
+            if not save(q,current,expected=expected):return read(allocation_id)
         return current
     if receipt.get('started') and not receipt.get('verified'):
         from prodigi_browser import recheck
@@ -650,10 +696,11 @@ def reconcile(user, allocation_id):
         if not row:
             raise ValueError('No preparation exists for this allocation.')
         value = row['value']
+        if value != expected or value.get('submission'):return value
         value.update(status='Uploading' if value.get('write_intent') else 'Queued',
                      message='Rechecking the same order and item')
         value['history'].append(dict(at=now(), actor=str(user['id']), event='reconcile_requested'))
-        save(cur, value)
+        if not save(cur,value,expected=expected):return read(allocation_id)
 
 
 def complete_qa(user, allocation_id, answers, packing_slip):

@@ -33,6 +33,8 @@ def _prepare_waiting_orders():
 def _recover_waiting_orders(actor,headers):
     """Existing guarded reconciliation; never issue a browser handoff here."""
     if headers.get('x-sports-cave-orders-upload-recovery')=='1':
+        from orders_delivery_recovery import recover_artwork
+        recover_artwork(actor)
         from prodigi_upload_recovery import recover
         recover(actor)
     if headers.get('x-sports-cave-orders-empty-editor')=='1':
@@ -51,7 +53,11 @@ def _recover_waiting_orders(actor,headers):
         else:recover_waiting_item_qa(actor)
     if headers.get('x-sports-cave-orders-merge')=='1':
         from prodigi_consolidation import record_capability,commit_ready
-        record_capability();commit_ready()
+        record_capability()
+        from prodigi_units import admit,advance
+        from orders_delivery_recovery import recover_units
+        recover_units()
+        admit();advance();commit_ready()
 
 
 def _kick_recovery(actor,headers,idle):
@@ -110,6 +116,14 @@ def desktop(token,*,slots=None):
 
 
 async def ready_handoff(request, merge_supported):
+    if (request.headers.get('x-sports-cave-orders-lease') == '1'
+            and _fast_poll(request.headers.get('x-sports-cave-orders-version', ''))):
+        from orders_handoff_delivery import poll
+        return await run_in_threadpool(poll, request.headers.get('authorization', '')[7:], request.headers)
+    return await _ready_handoff_inline(request, merge_supported)
+
+
+async def _ready_handoff_inline(request, merge_supported):
     # Shared browser authentication is unavailable on this paired desktop.
     # Continue preparation, server readback and status sync without opening more
     # supplier tabs until its durable sign-in wait has reconciled.
@@ -120,18 +134,17 @@ async def ready_handoff(request, merge_supported):
     priority={'preferred_order':preferred} if re.fullmatch(r'[A-Za-z0-9-]{1,100}',preferred) else {}
     if request.headers.get('x-sports-cave-orders-lease')=='1':priority['lease_supported']=True
     if merge_supported:
+        from prodigi_units import claim as unit_claim
+        browser=await run_in_threadpool(unit_claim)
         from prodigi_consolidation import claim as merge_claim
-        browser=await run_in_threadpool(merge_claim)
+        if browser is None:browser=await run_in_threadpool(merge_claim)
     # Finish already-uploaded orders before starting another large transfer.
     if browser is None and request.headers.get('x-sports-cave-orders-qa')=='1':
         from prodigi_dashboard_qa import claim as qa_claim
         options=dict(tax_supported=request.headers.get('x-sports-cave-orders-tax')=='1',exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',batch_supported=request.headers.get('x-sports-cave-orders-qa-batch')=='1',sequential_supported=request.headers.get('x-sports-cave-orders-sequential')=='1',item_qa_supported=request.headers.get('x-sports-cave-orders-item-qa')=='1',**priority)
-        if priority.get('lease_supported') and _fast_poll(request.headers.get('x-sports-cave-orders-version','')):
-            from orders_qa_delivery import poll
-            delivery=await run_in_threadpool(poll,request.headers.get('authorization','')[7:],options)
-            browser=delivery['plan']
-            if delivery['pending']:return None
-        else:browser=await run_in_threadpool(qa_claim,**options)
+        # Current leased clients already plan inside the general durable outbox.
+        # Claim QA here so its delivery window is not nested behind another poll.
+        browser=await run_in_threadpool(qa_claim,**options)
     # Continue the selected item through upload before choosing a sibling.
     if browser is None and request.headers.get('x-sports-cave-orders-browser')=='1':
         recovery={'upload_recovery_supported':True} if request.headers.get('x-sports-cave-orders-upload-recovery')=='1' else {}

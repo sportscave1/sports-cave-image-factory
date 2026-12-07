@@ -115,6 +115,11 @@ def test_four_cards_search_overlay_and_responsive_layout(tmp_path):
             for width in (1600,1280,1024,820,600,390):
                 page.set_viewport_size({'width':width,'height':700})
                 boxes = [page.locator(selector).bounding_box() for selector in cards]
+                if width <= 600:
+                    # Existing mobile design shows one active queue at a time.
+                    assert sum(box is not None for box in boxes) == 1, (width, boxes)
+                    expect(page.locator('#sc-os-companion-status > .sc-mobile-current')).to_be_visible()
+                    boxes = [box for box in boxes if box is not None]
                 assert all(box and box['width'] > 75 and box['x'] >= 0 and box['x']+box['width'] <= width+1 for box in boxes), (width,boxes)
                 assert all(a['x']+a['width'] <= b['x']+1 or b['x']+b['width'] <= a['x']+1 or a['y']+a['height'] <= b['y']+1 or b['y']+b['height'] <= a['y']+1 for i,a in enumerate(boxes) for b in boxes[i+1:]), (width,boxes)
                 assert page.evaluate('document.documentElement.scrollWidth') <= width

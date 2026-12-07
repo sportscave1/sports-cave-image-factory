@@ -116,16 +116,17 @@ def test_delivered_token_still_requires_fresh_unchanged_supplier_check_before_pe
 
 
 def test_http_poll_returns_while_slow_grouped_source_check_is_still_running(queued,monkeypatch):
-    p,_=queued;entered,released,finished=Event(),Event(),Event();original=qa.claim
+    import orders_handoff_delivery as active_delivery
+    p,obsolete_tasks=queued;entered,released,finished=Event(),Event(),Event();original=qa.claim
     def slow(**options):
         entered.set();assert released.wait(5)
         return original(**options)
     def launch(*args):
         def run():
-            try:delivery.prepare(*args)
+            try:active_delivery.prepare(*args)
             finally:finished.set()
         Thread(target=run,daemon=True).start()
-    monkeypatch.setattr(delivery,'launch',launch)
+    monkeypatch.setattr(active_delivery,'launch',launch)
     monkeypatch.setattr(qa,'claim',slow)
     for name in ('orders_automatic.kick','prodigi_submission.kick','prodigi_status_sync.kick','orders_runtime.record_poll'):
         monkeypatch.setattr(name,lambda *a,**k:None)
@@ -141,5 +142,5 @@ def test_http_poll_returns_while_slow_grouped_source_check_is_still_running(queu
         assert time.monotonic()-started<1 and entered.wait(1) and not finished.is_set()
     finally:
         released.set();assert finished.wait(5)
-    plan=delivery.poll(TOKEN,OPTIONS)['plan']
-    assert plan and not p.writes
+    plan=active_delivery.poll(TOKEN,{k.lower():v for k,v in headers.items()})
+    assert plan and not p.writes and not obsolete_tasks

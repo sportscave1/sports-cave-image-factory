@@ -94,6 +94,8 @@ def execute(task, actor):
         from orders_execution import recover
         return recover(actor)
     if kind=='upload' and caps.get('x-sports-cave-orders-upload-recovery')=='1':
+        from orders_delivery_recovery import recover_artwork
+        recover_artwork(actor)
         from prodigi_upload_recovery import recover
         return recover(actor)
     if kind=='empty' and caps.get('x-sports-cave-orders-empty-editor')=='1':
@@ -110,7 +112,11 @@ def execute(task, actor):
         return recover_waiting_item_qa(actor,**({'page_supported':True} if caps.get('x-sports-cave-orders-fresh-page')=='1' else {}))
     if kind=='merge' and caps.get('x-sports-cave-orders-merge')=='1':
         from prodigi_consolidation import record_capability,commit_ready
-        record_capability();return commit_ready()
+        record_capability()
+        from prodigi_units import admit,advance
+        from orders_delivery_recovery import recover_units
+        recover_units()
+        admit();advance();return commit_ready()
     if kind=='prepare':
         from prodigi_preparation_api import _preparation_slots
         if _preparation_slots.acquire(blocking=False):

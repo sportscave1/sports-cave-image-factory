@@ -535,7 +535,7 @@ def test_existing_import_upload_and_checkpoint_path_is_reused(design,tmp_path,mo
 
 
 def test_334_product_reset_status_performance_against_verified_baseline(store):
-    import subprocess,types,statistics,tracemalloc
+    import hashlib,types,statistics,tracemalloc
     d,sql=store
     sql.execute((ROOT/'supabase/migrations/20261015024929_auto_editions_reset_design.sql').read_text())
     sql.execute('DELETE FROM edition_products')
@@ -544,7 +544,9 @@ def test_334_product_reset_status_performance_against_verified_baseline(store):
     sql.execute("""INSERT INTO product_psd_mappings SELECT shopify_product_gid,'id:'||shopify_product_id,
         %s||'/Art '||shopify_product_id||'.psd','','manual','synthetic-admin',now(),now() FROM edition_products""",(asset()['path_display'].rsplit('/',1)[0],))
     sql.execute("INSERT INTO auto_edition_onboarding(product_gid,file_id,priority) SELECT shopify_product_gid,dropbox_file_id,2 FROM product_psd_mappings")
-    source=subprocess.check_output(['git','show','607d10cb743694f5b94b1567897adad8280dd159:auto_editions_status.py'],text=True)
+    # Keep the exact verified source available in shallow CI checkouts too.
+    source=(ROOT/'tests/fixtures/auto_editions_status_baseline_607d10cb.py').read_text(encoding='utf-8')
+    assert hashlib.sha256(source.encode('utf-8')).hexdigest()=='a18bb2f1617236962cd005865e1f3c04f19655afe30ccdc92e7cc9cf363be7f6'
     baseline=types.ModuleType('synthetic_baseline_status');exec(compile(source,'verified_baseline_status.py','exec'),baseline.__dict__)
     ids=['gid://shopify/Product/'+str(n) for n in range(1,335)];metrics={}
     for name,module in (('verified_baseline',baseline),('with_reset',status)):

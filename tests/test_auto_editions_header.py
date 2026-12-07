@@ -101,3 +101,15 @@ def test_import_stages_and_order_handoff_do_not_claim_jpg_completion(store):
     assert job['updated_at']
     sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail||jsonb_build_object('jpg_preparation_hash',%s::text) WHERE event='edition_repair_request'",('a'*64,))
     assert header.snapshot(queue.connect)['jobs'][0]['label']=='Generating order JPGs'
+
+
+def test_latest_repair_uses_id_and_null_does_not_revive_old_state(store):
+    queue, sql = store
+    sql.execute("INSERT INTO auto_edition_onboarding(product_gid,file_id,status) VALUES(%s,'id:fixture','Cloud Ready')", (PID,))
+    sql.execute("INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail,created_at) VALUES(%s,'fixture','edition_repair_request','{\"state\":\"Queued\"}',now())", (PID,))
+    assert header.snapshot(queue.connect)['waiting'] == 1
+    # The latest ID wins even when its timestamp is older and state is absent.
+    sql.execute("INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail,created_at) VALUES(%s,'fixture','edition_repair_request','{}',now()-interval '1 day')", (PID,))
+    value = header.snapshot(queue.connect)
+    assert value['waiting'] == 0
+    assert value['jobs'][0]['label'] == 'Preparation saved'

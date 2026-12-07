@@ -113,7 +113,7 @@ def complete_certificate(value,*,record_qa=True):
     return url
 
 
-def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_post=False,authorisation=None):
+def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_post=False,authorisation=None,before_post=None):
     """Only a caller holding the freshly committed intent may POST once."""
     receipt=value.get('submission') or {}
     if receipt.get('observed_external'):
@@ -122,9 +122,15 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         return value  # Observation never acquires submit, QA or certificate authority.
     if may_post and not receipt.get('adopted_paused'):
         try:
-            current=checked(value,provider,resolver,authorisation or {})
+            units=[]
+            current=checked(value,provider,resolver,authorisation or {},units=units)
             if current.get('status') in ('paused','on_hold'):receipt['adopted_paused']=True
-            else:provider.submit(value['order_id'])
+            else:
+                from prodigi_submission_recovery import POLICY
+                if receipt.get('policy')==POLICY:
+                    if before_post is None:raise ValueError('The exact submission POST fence is required.')
+                    before_post(value,units,authorisation or {})
+                provider.submit(value['order_id'])
         except Exception as error:
             receipt['request_issue']=str(error) if isinstance(error,ValueError) else 'Supplier acknowledgement uncertain.'
     try:
@@ -185,6 +191,11 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
 
 
 def tick():
+    from prodigi_submission_recovery import recover_unspent
+    try:
+        if recover_unspent():return
+    except Exception:
+        __import__('logging').getLogger(__name__).warning('Submission preflight scan deferred')
     from prodigi_consolidation import admit_pending
     if admit_pending() is False:return # another admission/readback owns this decision
     authorisation=setting()
@@ -192,10 +203,21 @@ def tick():
     with prep.connect() as c,c.cursor() as q:
         q.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',(LOCK,))
         if not q.fetchone()['acquired']:return
-        q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+        # A known failed sibling needs its artwork/QA repaired first. Expiring
+        # the passed sibling's receipt must not repeatedly refresh that whole
+        # blocked group and occupy the browser ahead of other ready orders.
+        # Once the blocker advances, checked() still requires fresh full QA.
+        q.execute("""SELECT key,value FROM app_settings p WHERE key LIKE 'prodigi_prepare:%%'
           AND NOT COALESCE((value->>'hidden')::boolean,false) AND NOT value ? 'merge_pending' AND (
            (value->>'status'='Ready for manual payment' AND %s AND NOT value ? 'submission'
-            AND COALESCE((value->>'submit_check_after')::timestamptz,'epoch')<now()) OR
+            AND COALESCE((value->>'submit_check_after')::timestamptz,'epoch')<now()
+            AND NOT EXISTS (SELECT 1 FROM app_settings blocked
+              WHERE blocked.key LIKE 'prodigi_prepare:%%' AND blocked.key<>p.key
+                AND blocked.value->>'order_id'=p.value->>'order_id'
+                AND COALESCE(p.value->>'order_id','')<>''
+                AND NOT COALESCE((blocked.value->>'hidden')::boolean,false)
+                AND blocked.value->>'status'='Needs QA'
+                AND blocked.value->'dashboard_qa'->>'verified'='true')) OR
            (value->>'status' IN ('Submitting','Submission uncertain','Certificate pending') AND
             (value->>'status'='Certificate pending' OR updated_at<now()-interval '30 seconds')
             AND COALESCE((value->'submission'->>'lease_until')::timestamptz,'epoch')<now()))
@@ -236,23 +258,39 @@ def tick():
             if current_units!=expected:return # Reset, merge, sibling or source plan changed.
             # A supplier-wide unique fence also covers an accidental second OS
             # allocation pointing at this same existing provider order.
-            q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO NOTHING RETURNING key',
-                ('prodigi_submit_order:'+value['order_id'],json.dumps({'allocation_id':value['allocation_id'],'at':prep.now()})))
-            if not q.fetchone():
+            from prodigi_submission_recovery import POLICY,reserve_fence
+            import uuid
+            receipt=dict(intent_at=prep.now(),actor=authorisation['actor'],adopted_paused=order.get('status') in ('paused','on_hold'),
+                         policy=POLICY,claim_id=str(uuid.uuid4()),phase='preflight')
+            if not reserve_fence(q,value,units,receipt):
                 value.update(status='Needs review',message='This supplier order already has a submission intent. Review the original handoff.');prep.save(q,value);return
-            value['submission']=dict(intent_at=prep.now(),actor=authorisation['actor'],adopted_paused=order.get('status') in ('paused','on_hold'))
+            value['submission']=receipt
             from prodigi_order_group import reserve
             reserve(q,value,order,authorisation,units=units)
         value.update(status='Submitting' if may_post else value['status'],message='Confirming this exact supplier order. Submission is never blindly retried.')
         value['submission']['lease_until']=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()
         prep.save(q,value)
-    run(value,prep.Client(),prep.resolve,lambda v:_save(v),may_post=may_post and not value['submission'].get('adopted_paused'),authorisation=authorisation)
+    from prodigi_submission_recovery import mark_post
+    run(value,prep.Client(),prep.resolve,lambda v:_save(v),may_post=may_post and not value['submission'].get('adopted_paused'),authorisation=authorisation,before_post=mark_post)
     from prodigi_order_group import publish
     publish(value)
 
 
 def _save(value):
-    with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+    with prep.connect() as c,c.cursor() as q:
+        q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE',(prep.PREFIX+str(value['allocation_id']),))
+        current=(q.fetchone() or {}).get('value') or {}
+        before=current.get('submission') or {};incoming=value.get('submission') or {}
+        if (not before or any(before.get(k)!=incoming.get(k) for k in ('intent_at','actor','claim_id'))
+                or any(current.get(k)!=value.get(k) for k in ('order_id','item_id','fingerprint','hidden'))
+                or before.get('confirmed') and not incoming.get('confirmed')
+                or before.get('finalised') and not incoming.get('finalised')
+                or current.get('certificate_url') and current.get('certificate_url')!=value.get('certificate_url')):
+            return False # A retired/older worker cannot restore its old intent.
+        if before.get('attempted_at'):
+            incoming.update(phase=before.get('phase','posting'),attempted_at=before['attempted_at'])
+        prep.save(q,value)
+        return True
 
 
 def kick():

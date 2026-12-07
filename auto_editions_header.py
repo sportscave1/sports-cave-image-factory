@@ -2,27 +2,29 @@
 import logging
 
 LOG = logging.getLogger(__name__)
-SQL = """WITH summary AS (
+SQL = """WITH latest_repairs AS MATERIALIZED (
+ SELECT a.product_gid,a.detail
+ FROM auto_edition_onboarding_audit a
+ JOIN (SELECT max(id) AS id FROM auto_edition_onboarding_audit
+       WHERE event='edition_repair_request' GROUP BY product_gid) latest
+ ON latest.id=a.id
+), summary AS (
  SELECT count(*) FILTER (WHERE (status='Awaiting preparation' AND priority>0
    OR to_jsonb(auto_edition_onboarding)->'replacement'->>'stage'='Queued'
-   OR (SELECT detail->>'state' FROM auto_edition_onboarding_audit a
-     WHERE a.product_gid=auto_edition_onboarding.product_gid AND event='edition_repair_request' ORDER BY id DESC LIMIT 1)
+   OR r.detail->>'state'
      IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'))
    AND COALESCE(to_jsonb(auto_edition_onboarding)->'reset_cancellation'->>'stage','') NOT IN ('Cancelling','Confirmed')) AS waiting
- FROM auto_edition_onboarding
+ FROM auto_edition_onboarding LEFT JOIN latest_repairs r USING(product_gid)
 ), recent AS (
  SELECT q.product_gid,q.status,q.reason,q.updated_at,q.priority,q.lease_until,q.preparation_hash,
    to_jsonb(q)->'replacement'->>'stage' AS replacement_stage,
    to_jsonb(q)->'reset_cancellation'->>'stage' AS cancellation_stage,
-   (SELECT detail->>'state' FROM auto_edition_onboarding_audit a
-     WHERE a.product_gid=q.product_gid AND event='edition_repair_request' ORDER BY id DESC LIMIT 1) AS repair_state,
-   (SELECT detail->>'jpg_preparation_hash' FROM auto_edition_onboarding_audit a
-     WHERE a.product_gid=q.product_gid AND event='edition_repair_request' ORDER BY id DESC LIMIT 1) AS jpg_preparation_hash
- FROM auto_edition_onboarding q
+   r.detail->>'state' AS repair_state,
+   r.detail->>'jpg_preparation_hash' AS jpg_preparation_hash
+ FROM auto_edition_onboarding q LEFT JOIN latest_repairs r USING(product_gid)
  ORDER BY CASE WHEN status='Preparing' OR to_jsonb(q)->'replacement'->>'stage'='Preparing' THEN 0
    WHEN status='Awaiting preparation' AND priority>0 OR to_jsonb(q)->'replacement'->>'stage' IN ('Queued','Discovering')
-     OR (SELECT detail->>'state' FROM auto_edition_onboarding_audit a
-       WHERE a.product_gid=q.product_gid AND event='edition_repair_request' ORDER BY id DESC LIMIT 1)
+     OR r.detail->>'state'
        IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 1 ELSE 2 END,
    CASE WHEN status='Awaiting preparation' THEN priority END DESC,
    updated_at DESC,product_gid
