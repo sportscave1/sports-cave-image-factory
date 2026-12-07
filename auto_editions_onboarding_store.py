@@ -224,7 +224,7 @@ class Queue:
                 RETURNING product_gid""",(stage,pid,token))
             return bool(cur.fetchone())
 
-    def checkpoint(self, pid, token, actor, status, reason='', source=None, total=None, digest=None, metrics=None, diagnostic=None):
+    def checkpoint(self, pid, token, actor, status, reason='', source=None, total=None, digest=None, metrics=None, diagnostic=None, reserve_technical=False):
         if status not in ('Preparing','Needs PSD Repair','Blocked','Cloud Ready'):
             raise ValueError('Unsupported preparation status.')
         with self.connect() as conn,conn.cursor() as cur:
@@ -240,6 +240,9 @@ class Queue:
                 if source is not None and source!=pending['source']:raise ValueError('Replacement source changed.')
                 if digest:
                     finish(cur,row,digest,actor,reason,metrics)
+                    if reserve_technical:
+                        from auto_editions_technical import Technical
+                        return Technical.reserve_import(cur,pid,digest)
                 elif status!='Preparing':
                     pending.update(stage='Failed',reason=reason,failure_status='Needs Repair' if status=='Needs PSD Repair' else 'Failed')
                     save(cur,pid,pending)
@@ -268,6 +271,9 @@ class Queue:
                         AND done.event='colour_recovered' AND done.detail->>'preparation_hash'=%s) LIMIT 1""",(pid,digest))
                 if digest and cur.fetchone():
                     self.audit(cur,pid,actor,'colour_recovered',dict(preparation_hash=digest,reason='Successful automatic colour recovery'))
+            if reserve_technical and digest:
+                from auto_editions_technical import Technical
+                return Technical.reserve_import(cur,pid,digest)
 
     def completed_receipt(self,pid,token,actor):
         """Recover an acknowledged import only for its original owner and lease."""

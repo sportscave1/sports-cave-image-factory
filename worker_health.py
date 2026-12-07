@@ -169,9 +169,12 @@ def project(rows,states,beats,successes,pause,*,now=None,expected_revision=None,
         proof_reason=state.get('reason') or row.get('reason')
         explanation=diagnostics.operator_details(proof_reason,stage,recorded.get('code') if category=='Failed' else None)
         if stage=='Unknown':stage='Stage unavailable'
+        activity=stamp(row['updated_at'])
+        if stage=='Verifying' and stamp(state.get('checkpoint_at')):
+            activity=max(activity,stamp(state['checkpoint_at']))
         jobs.append(dict(id=row['product_gid'],design=str(row.get('product_title') or row['product_gid'])[:180],priority=row['priority'],
             stage=stage,status='Uploading' if __import__('auto_editions_technical').enabled() and category in ('Active','Queued') else 'Pending' if row.get('wh_requested') and row['status']=='Awaiting preparation' and category=='Queued' else 'Auto Approved' if auto_approved and label=='Cloud Ready' else label,approval_status=state.get('approval_status'),category=category,elapsed_seconds=elapsed if category=='Active' else None,duration_seconds=measured,
-            last_activity=sydney(row.get('updated_at')),last_activity_iso=stamp(row['updated_at']).isoformat(),
+            last_activity=sydney(activity),last_activity_iso=activity.isoformat(),
             checkpoint=__import__('auto_editions_status').CHECKPOINTS.get(row.get('latest_checkpoint'),state.get('checkpoint') or 'No checkpoint'),reason=explanation['description'] if category=='Failed' else state.get('reason',''),
             diagnostic=explanation if category=='Failed' or explanation['code'] in ('PROFILE_MISSING','COLOUR_POLICY_PENDING','PROFILE_INSPECTOR_FAILURE','PROFILE_APPROVED','COLOUR_INCOMPATIBLE') else None,
             colour_recovered=bool(row.get('colour_recovered')),colour_affected=bool(row.get('colour_affected')),attempts=row['attempts'],completed=completed,
@@ -224,7 +227,7 @@ def project(rows,states,beats,successes,pause,*,now=None,expected_revision=None,
     ])
     warnings=[]
     if stalled:warnings.append('Worker has runnable jobs but no verified successful output in 45 minutes.')
-    if current and (current['elapsed_seconds'] or 0)>900:warnings.append('Current job has no measured completion after 15 minutes; inspect its durable stage.')
+    if current and (seconds(current['last_activity_iso'],now) or 0)>900:warnings.append('Current job has no measured progress after 15 minutes; inspect its durable stage.')
     last_progress=recovery.get('last_progress_at')
     if current and not intentional_transfer_wait and recovery.get('product_gid')==current['id'] and last_progress and now.timestamp()-last_progress>900:
         warnings.append('Companion reports no stage change for 15 minutes; current-job progress is not measurable.')

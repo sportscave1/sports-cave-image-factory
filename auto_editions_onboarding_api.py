@@ -488,6 +488,15 @@ async def reconnect(request):
                 auth['access_token'],completed['source']['file_id'],include_preview=False)
             if ae.source_identity(body['product_gid'],meta)!=completed['source']:
                 raise ValueError('Source changed; completed receipt cannot acknowledge this package.')
+            # A durable upload receipt is not itself a Cloud Ready certificate.
+            # Return the exact current projection so the companion can settle
+            # its retained package without re-uploading it or polling forever.
+            from auto_editions_status import batch
+            state=(await run_in_threadpool(batch,store.connect,[body['product_gid']]))['rows'][0]
+            if state.get('preparation_hash')!=completed['preparation_hash']:
+                raise ValueError('Completed preparation changed; retained package needs review.')
+            completed.update(status=state['status'],uploaded=True,
+                             verification_pending=state['status']=='Uploading')
             return JSONResponse(dict(completed=completed),headers=api.HEADERS)
         ctx=await run_in_threadpool(product_context,body['product_gid'],body['lease_token'])
         auth=await run_in_threadpool(files._dropbox_context)
