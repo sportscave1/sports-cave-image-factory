@@ -262,6 +262,83 @@ def test_frame_membership_retains_paid_line_owner_and_certificate_fences(sql,dat
         assert ids(listing.select_page({'id':'synthetic'}))==['1']
 
 
+def test_populated_certificate_history_uses_bounded_identity_lookups(sql):
+    """Realistic duplicates must not rescan/serialize all certificates per unit."""
+    cur,_=sql;seed(cur,80)
+    cur.execute("""
+      ALTER TABLE certificates ADD COLUMN related_edition_order_id uuid,
+        ADD COLUMN edition_order_id text,ADD COLUMN shopify_file_url text,ADD COLUMN metadata jsonb;
+      CREATE INDEX certificate_identity_related ON certificates(related_edition_order_id);
+      CREATE INDEX certificate_identity_legacy ON certificates(edition_order_id);
+      INSERT INTO edition_orders SELECT id+1000,shopify_order_id,shopify_line_item_id,product_title,
+        variant_title,edition_number,edition_total,allocation_index,shopify_product_gid,status,
+        allocation_valid,identity_enforced,invalidated_at,cancelled_at,duplicate_allocation_warning
+        FROM edition_orders;
+      INSERT INTO certificates(id,edition_order_id,certificate_id,shopify_file_url,metadata)
+        SELECT i,(1000+i)::text,'preferred-'||i,'https://fixture.invalid/'||i||'.pdf',
+          jsonb_build_object('unrelated_history',repeat(md5(i::text),200)) FROM generate_series(1,80) i;
+      INSERT INTO certificates(id,edition_order_id,metadata)
+        SELECT i,'unrelated-'||i,jsonb_build_object('unrelated_history',repeat(md5(i::text),200))
+        FROM generate_series(81,1500) i;
+      ANALYZE;
+    """)
+    frame=dict(id=9876543210,shopify_order_id='gid://shopify/Order/000080',
+        shopify_line_item_id='gid://shopify/LineItem/80',shopify_variant_id='gid://shopify/ProductVariant/321',
+        request_reference='populated-frame',certificate_row_id=80,unit_ordinal=1,edition_number=27,edition_total=100)
+    cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+        ('certificate_frame_unit:'+str(frame['id']),json.dumps(frame)))
+    cur.execute("""INSERT INTO collector_frame_requests VALUES('populated-frame','ordered',%s,%s,80,
+        'gid://shopify/Order/20','gid://shopify/Customer/101','frame-certificate')""",
+        (frame['shopify_order_id'],frame['shopify_variant_id']))
+    cur.execute("""UPDATE certificates SET shopify_order_id='20',shopify_customer_id='101',certificate_id='frame-certificate',
+        edition_number=27,edition_limit=100,edition_total=100 WHERE id=80;
+      ANALYZE;""")
+    raw=dict(financial_status='paid',customer={'id':101},line_items=[dict(id=80,variant_id=321,quantity=1,
+        properties=[dict(name='_sports_cave_frame_request',value='populated-frame')])])
+    cur.execute('UPDATE shopify_orders SET raw_json=%s::jsonb WHERE order_number=%s',(json.dumps(raw),'80'))
+    actor={'id':'synthetic','admin':True}
+    first=listing.select_page(actor);second=listing.select_page(actor,cursor=first['page_info']['next_cursor'])
+    assert ids(first)+ids(second)==[str(frame['id'])]+[str(i+1000) for i in range(79,0,-1)]
+    assert listing.counts(actor)['counts']['all']==80
+    assert listing.review_keys(actor,'','1079')[0]['aid']=='1079'
+    cur.execute('EXPLAIN (ANALYZE, FORMAT JSON) '+listing.index_sql(cur)+
+        ' SELECT * FROM classified ORDER BY stamp DESC,order_id DESC,line_id DESC,unit_index DESC LIMIT 51',
+        listing.index_params('',True))
+    plan=cur.fetchone()['QUERY PLAN'][0]
+    def nodes(node):
+        yield node
+        for child in node.get('Plans',[]):yield from nodes(child)
+    certificate_work=sum((n.get('Actual Rows',0)+n.get('Rows Removed by Filter',0))*n.get('Actual Loops',0)
+        for n in nodes(plan['Plan']) if n.get('Relation Name')=='certificates')
+    # A history scan for every duplicate would visit > 200,000 rows here.
+    assert certificate_work<=10*(1500+160),certificate_work
+    print('QA_BENCH '+json.dumps(dict(certificate_history=1500,duplicate_allocations=160,
+        certificate_rows_visited=certificate_work,selector_ms=plan['Execution Time'])))
+
+
+def test_uuid_certificate_identity_and_legacy_fallback_keep_precedence(sql):
+    cur,_=sql;seed(cur,2)
+    cur.execute("""
+      ALTER TABLE edition_orders ALTER COLUMN id TYPE uuid USING lpad(id::text,32,'0')::uuid;
+      ALTER TABLE certificates ADD COLUMN related_edition_order_id uuid,ADD COLUMN edition_order_id text,
+        ADD COLUMN shopify_file_url text;
+      INSERT INTO edition_orders SELECT '00000000-0000-0000-0000-000000000099'::uuid,
+        shopify_order_id,shopify_line_item_id,product_title,variant_title,edition_number,edition_total,
+        allocation_index,shopify_product_gid,status,allocation_valid,identity_enforced,
+        invalidated_at,cancelled_at,duplicate_allocation_warning FROM edition_orders
+        WHERE id='00000000-0000-0000-0000-000000000001';
+      INSERT INTO certificates(id,related_edition_order_id,edition_order_id,certificate_id,shopify_file_url)
+        VALUES(1,'00000000-0000-0000-0000-000000000099',
+          '00000000-0000-0000-0000-000000000001','preferred','https://fixture.invalid/preferred.pdf');
+    """)
+    actor={'id':'synthetic'}
+    assert ids(listing.select_page(actor))==['00000000-0000-0000-0000-000000000002',
+        '00000000-0000-0000-0000-000000000099']
+    cur.execute("UPDATE certificates SET related_edition_order_id=NULL")
+    assert ids(listing.select_page(actor))==['00000000-0000-0000-0000-000000000002',
+        '00000000-0000-0000-0000-000000000001']
+
+
 def install_hydration_schema(cur,jobs,monkeypatch):
     import supabase_backend as db,order_allocator,orders_read_batch
     cur.execute("""
