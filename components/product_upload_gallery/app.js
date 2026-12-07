@@ -135,6 +135,15 @@
         status.textContent+=' · Orders: '+(!report.orders.paired ? 'pair this profile' :
           report.orders.last?.enabled ? 'connected' : 'waiting for first server check');
       }
+      const upload = report?.uploads?.diagnostic;
+      if(upload){
+        const labels={connected:'connected', 'pairing-required':'pair this profile again',
+          'server-retry':'server unavailable; retrying', 'transport-retry':'connection interrupted; retrying',
+          'checkpoint-retry':'saved checkpoint unavailable; retrying', 'response-retry':'server response incomplete; retrying'};
+        const stale = !upload.time || Date.now()-upload.time>95000;
+        status.textContent+=' · Uploads: '+(stale ? 'waiting for a fresh server check' : labels[upload.state] || 'retrying')+
+          (Number.isInteger(upload.status) ? ' (HTTP '+upload.status+')' : '');
+      }
       resize();
       setTimeout(()=>{if(!signal.aborted)void refresh();},5000);
     }

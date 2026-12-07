@@ -20,3 +20,31 @@ document.addEventListener('click',event=>{
 document.addEventListener('sc-design-edit-queued',()=>{
   wakeDesignQueue();
 });
+
+// Upload recovery must work from any OS page, even when the Upload queue tab
+// has never been opened. This is a wake hint, never a prompt or restart request.
+(() => {
+  let timer = null, stopped = false;
+  const wake = () => {
+    if (stopped || document.hidden) return;
+    try {
+      const runtime = globalThis.chrome?.runtime;
+      if (runtime?.id && typeof runtime.sendMessage === 'function')
+        void runtime.sendMessage({type:'os:wake-uploads'})?.catch(()=>{});
+    } catch { /* Reloaded content scripts reconnect on the next page load. */ }
+  };
+  const start = () => {
+    stopped = false;
+    wake();
+    if (timer === null) timer = setInterval(wake, 30000);
+  };
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('online', wake);
+  window.addEventListener('pageshow', start);
+  window.addEventListener('pagehide', () => {
+    stopped = true;
+    clearInterval(timer);
+    timer = null;
+  });
+  start();
+})();
