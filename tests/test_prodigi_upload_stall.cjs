@@ -6,7 +6,7 @@ function setup({busyUntil=0,ignoreClicks=0,hasImage=true}={}){
  const plan={filename:'SC-1-aaaaaaaaaaaaaaaa-bbbbbbbb.jpg',dimensions:[4200,5940]};
  const caption={textContent:plan.filename.replace('.jpg','')};
  const image={disabled:false,textContent:caption.textContent+' 4200x5940px jpg',querySelector:()=>caption,
-  querySelectorAll:s=>s==='span'?[{textContent:image.textContent.match(/\d+x\d+px/)?.[0]||''},{textContent:'jpg'}]:[],
+  querySelectorAll:s=>s==='span'?[{textContent:image.textContent.match(/\d+[x\u00d7]\d+px/)?.[0]||''},{textContent:'jpg'}]:[],
   click(){clicks++;if(clock>=busyUntil&&clicks>ignoreClicks)loaded=true;}};
  const busy={disabled:true,textContent:'Uploading...'};
  const picker={querySelectorAll:s=>s==='button'?(clock<busyUntil?[busy]:[]):hasImage?[image]:[]};
