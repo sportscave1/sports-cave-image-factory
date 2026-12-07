@@ -101,6 +101,28 @@ def test_quantity_units_are_not_lost_at_page_boundaries(sql):
     assert listing.counts(actor)['counts']['all']==63
 
 
+def test_numeric_and_gid_mirrors_count_and_page_as_one_unit(sql):
+    cur,_=sql;seed(cur,60)
+    cur.execute("""UPDATE shopify_orders SET created_at=created_at+order_number::integer*interval '1 second';
+      INSERT INTO shopify_orders
+      SELECT regexp_replace(shopify_order_id,'^.*/',''),order_name,order_number,customer_name,
+        customer_email,created_at,source_name,fulfillment_status,raw_json FROM shopify_orders;
+      INSERT INTO shopify_order_lines(shopify_order_id,shopify_line_item_id,shopify_product_id,
+        quantity,product_title,variant_title,sku,shopify_handle)
+      SELECT regexp_replace(shopify_order_id,'^.*/',''),regexp_replace(shopify_line_item_id,'^.*/',''),
+        shopify_product_id,quantity,product_title,variant_title,sku,shopify_handle FROM shopify_order_lines;
+      INSERT INTO app_settings(key,value) VALUES('prodigi_prepare:1','{"status":"Needs review"}');
+    """)
+    actor={'id':'synthetic','admin':True}
+    first=listing.select_page(actor);second=listing.select_page(actor,cursor=first['page_info']['next_cursor'])
+    assert len(first['keys'])==50 and len(second['keys'])==10
+    assert ids(first)+ids(second)==[str(i) for i in range(60,0,-1)]
+    assert ids(listing.select_page(actor,cursor=second['page_info']['previous_cursor']))==ids(first)
+    assert ids(listing.select_page(actor,kind='attention'))==['1']
+    counts=listing.counts(actor)
+    assert counts['orders']==60 and counts['counts']['all']==60 and counts['counts']['attention']==1
+
+
 def test_missing_mirror_quantity_uses_saved_line_quantity(sql):
     cur,_=sql;seed(cur,1)
     cur.execute('DELETE FROM edition_orders; UPDATE shopify_order_lines SET quantity=NULL')

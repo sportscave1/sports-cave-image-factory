@@ -236,7 +236,7 @@ WITH orders AS MATERIALIZED (
  LEFT JOIN LATERAL (SELECT a.detail FROM auto_edition_onboarding_audit a
    WHERE a.product_gid=u.allocation->>'shopify_product_gid' AND a.event='edition_repair_request'
    ORDER BY a.id DESC LIMIT 1) repair ON true
-), classified AS (
+), classified_representations AS (
  SELECT stamp,order_id,line_id,unit_index,aid,
  CASE WHEN customer_hold THEN 'attention'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
@@ -261,6 +261,16 @@ WITH orders AS MATERIALIZED (
    WHEN saved->>'status' IN ('Needs QA','Needs review','Submission uncertain','Status unavailable') THEN 'attention'
    ELSE 'progress' END AS category
  FROM status
+), classified AS (
+ -- The ledger can retain both numeric and Shopify-GID mirrors of one line.
+ -- Hydration uses canonical identities too: collapse aliases before filtering,
+ -- counts and LIMIT so every returned position is a distinct fulfilment unit.
+ SELECT DISTINCT ON (regexp_replace(order_id,'^.*/',''),regexp_replace(line_id,'^.*/',''),unit_index)
+   stamp,order_id,line_id,unit_index,aid,category
+ FROM classified_representations
+ ORDER BY regexp_replace(order_id,'^.*/',''),regexp_replace(line_id,'^.*/',''),unit_index,
+   (order_id LIKE 'gid://shopify/Order/%%') DESC,(line_id LIKE 'gid://shopify/LineItem/%%') DESC,
+   stamp DESC,order_id DESC,line_id DESC,aid DESC
 )
 """
 
@@ -367,7 +377,7 @@ def counts(actor, query=''):
           count(*) FILTER(WHERE category='progress') AS progress,
           count(*) FILTER(WHERE category='ready') AS ready,
           count(*) FILTER(WHERE category='complete') AS complete,
-          count(DISTINCT order_id) AS orders FROM classified''', index_params(query, context[2]))
+          count(DISTINCT regexp_replace(order_id,'^.*/','')) AS orders FROM classified''', index_params(query, context[2]))
         return cur.fetchone()
     result, diagnostic = db._run_read_operation('orders.page.counts', read)
     return dict(counts={k:int(result[k]) for k in KINDS}, orders=int(result['orders']),
