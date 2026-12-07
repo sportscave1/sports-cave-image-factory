@@ -33,7 +33,7 @@ jobs:
       - name: Native account types
         run: node shopify_customer_account/node_modules/typescript/bin/tsc --noEmit --allowJs --checkJs --jsx react-jsx --jsxImportSource preact --skipLibCheck --target ES2022 --module ESNext --moduleResolution Bundler shopify_customer_account/extensions/customer-certificate-vault/src/MySportsCaveCollection.jsx
       - name: Existing Orders and Inbox release gate
-        run: python scripts/check_orders_release.py --pglite "$RUNNER_TEMP/collection-db/node_modules/@electric-sql/pglite/dist/index.js" --evidence "$RUNNER_TEMP/collection-orders"
+        run: python scripts/check_orders_release.py --pglite "$RUNNER_TEMP/collection-db/node_modules/@electric-sql/pglite/dist/index.js" --evidence "$RUNNER_TEMP/collection-orders" --python-workers 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
