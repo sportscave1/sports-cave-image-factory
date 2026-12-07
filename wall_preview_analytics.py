@@ -12,9 +12,9 @@ EVENTS = tuple('WallPreview'+name for name in (
     'QuickPreviewUsed','Confirmed','Downloaded','Shared','AddedToCart','CheckoutStarted','Purchased','Closed'))
 CANONICAL_EVENTS = dict(zip((
     'wall_preview_cta_click','wall_preview_open','wall_preview_camera_open','wall_preview_photo_loaded',
-    'wall_preview_placement_confirmed','wall_preview_add_to_cart','wall_preview_close','wall_preview_active_time'),
+    'wall_preview_placement_confirmed','wall_preview_downloaded','wall_preview_add_to_cart','wall_preview_close','wall_preview_active_time'),
     ('WallPreviewCTAClick','WallPreviewStarted','WallPreviewCameraOpened','WallPreviewPhotoReady',
-     'WallPreviewConfirmed','WallPreviewAddedToCart','WallPreviewClosed','WallPreviewActiveTime')))
+     'WallPreviewConfirmed','WallPreviewDownloaded','WallPreviewAddedToCart','WallPreviewClosed','WallPreviewActiveTime')))
 EVENTS += ('WallPreviewCTAClick','WallPreviewActiveTime')
 TEXT_FIELDS = {'product_id':80,'variant_id':80,'product_handle':255,'product_title':500,
     'frame':120,'size':160,'unit':2,'device_type':16,'capture_source':16,

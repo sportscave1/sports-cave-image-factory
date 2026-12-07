@@ -33,7 +33,7 @@ def timestamp(value):
 
 def product_url(value, variant=''):
     parts = urlsplit(str(value or ''))
-    if parts.scheme != 'https' or parts.netloc not in {'sportscaveshop.com','www.sportscaveshop.com'} or not parts.path.startswith('/products/'):
+    if parts.scheme != 'https' or parts.netloc not in {'sportscaveshop.com','www.sportscaveshop.com'} or not re.fullmatch(r'/(?:[a-z]{2}(?:-[a-z]{2})?/)?products/[a-zA-Z0-9_-]+/?',parts.path):
         raise ValueError('A verified Sports Cave product URL is required.')
     variant = str(variant or '').rsplit('/',1)[-1]
     if variant and not variant.isdigit():
@@ -76,35 +76,34 @@ def attribution(params):
 def save(request,data,content_type,cors):
     try:
         params = request.query_params
+        if not archive.is_download(request):
+            return JSONResponse({'ok':True,'skipped':True},headers=cors)
         client, session = store.identifier(params.get('client_preview_id')), store.identifier(params.get('session_id'))
         unit = archive._query_text(request,'unit',2)
         if unit not in ('','cm','in'):
             raise ValueError('Choose cm or in.')
-        data,width,height = clean_image(data,content_type,params.get('finished_composite') == '1')
+        if params.get('finished_composite') != '1':
+            raise ValueError('A finished wall preview is required.')
         address = str(params.get('customer_email') or '').strip()
         ident = {'customer_email':'','customer_name':'','shopify_customer_id':'','identity_source':'anonymous','email_marketing_state':'UNKNOWN'}
         if address:
             source = 'logged_in' if params.get('identity_source') == 'logged_in' else 'guest'
             ident = identity.resolve(address,params.get('customer_name') or 'Collector',source)
-            if not ident['shopify_customer_id'] and not params.get('customer_name'):
-                ident['customer_name'] = ''
-            if source != 'logged_in' or not ident['shopify_customer_id']:
-                ident['identity_source'] = 'email_capture'
+            data,width,height = clean_image(data,content_type,True)
         payload = {'client_preview_id':client,'session_id':session,'preview_id':params.get('preview_id'),
                    'image_sha256':hashlib.sha256(data).hexdigest(),'width':width,'height':height,'bytes':len(data),
                    'identity':ident,'attribution':attribution(params),'measurement_unit':unit}
-        if params.get('capture_mode') == 'save_event':
-            # The client UUID is now an interaction id, not a product/session gate.
-            # Existing clients retain their legacy overwrite contract during rollout.
-            payload['attribution']['capture_mode'] = 'save_event'
-        if 'image_reuse_allowed' in params:
-            if params['image_reuse_allowed'] not in ('0','1') or params.get('reuse_consent_source') != 'wall_preview_download_checkbox':
-                raise ValueError('Explicit download image permission required.')
-            payload['image_reuse_allowed'] = params['image_reuse_allowed'] == '1'
+        payload['attribution']['capture_mode'] = 'download'
+        payload['signup_requested'] = params.get('signup_requested') == '1' or params.get('signup_submitted') == '1'
+        now = datetime.now(timezone.utc)
+        downloaded = timestamp(params.get('downloaded_at')) or now
+        payload['downloaded_at'] = max(now-timedelta(minutes=10), min(now,downloaded))
         payload['started_at']=timestamp(params.get('started_at'))
         timestamp(params.get('confirmed_at')) # server confirmation time remains authoritative
         for key,limit in (('product_id',80),('variant_id',80),('product_handle',255),('product_title',500)):
             payload[key] = archive._query_text(request,key,limit)
+        if not payload['product_id'].isdigit() or not payload['variant_id'].isdigit():
+            raise ValueError('A valid product and variant are required.')
         payload['frame_label'] = archive._query_text(request,'frame',120)
         payload['size_label'] = archive._query_text(request,'size',160)
         payload['product_url'] = product_url(params.get('product_url'),payload['variant_id'])
@@ -113,19 +112,9 @@ def save(request,data,content_type,cors):
         payload['archive_image'] = data
         def upload(previous,preview_id):
             root = '/Sportscave Team Folder'
-            if payload['attribution'].get('capture_mode') == 'save_event':
-                from wall_preview_identity import capture_folder
-                folder = capture_folder(dict(payload, **ident), root, archive.DROPBOX_RELATIVE_ROOT)
-                return {'folder':folder,'path':f'{folder}/{client}.jpg','file_id':'','pending_archive':True}
-            # Keep the last committed path until the worker safely relocates it.
-            folder = (previous or {}).get('customer_folder') or f'{root}/{archive.DROPBOX_RELATIVE_ROOT}/' + (
-                identity.customer_folder_name(ident['customer_email']) if ident['customer_email'] else 'Anonymous')
-            path = (previous or {}).get('dropbox_path') or f'{folder}/{client}.jpg'
-            if not archive.dropbox_integration.path_is_within_root(path,f'{root}/{archive.DROPBOX_RELATIVE_ROOT}'):
-                raise ValueError('Invalid archive destination.')
-            # Commit the cleaned composite and job together before acknowledging.
-            # Dropbox runs in the existing worker, never on the shopper request.
-            return {'folder':folder,'path':path,'file_id':'','pending_archive':True}
+            from wall_preview_identity import capture_folder
+            folder = capture_folder(dict(payload, **ident), root, archive.DROPBOX_RELATIVE_ROOT)
+            return {'folder':folder,'path':f'{folder}/{client}.jpg','file_id':'','pending_archive':True}
         row,duplicate = store.confirm(payload,upload)
         LOG.info('wall_preview_confirmed preview_id=%s version=%s duplicate=%s bytes=%s',row['id'],row['version'],duplicate,len(data))
         response = {'ok':True,'preview_id':str(row['id']),'client_preview_id':client,'preview_token':session,
