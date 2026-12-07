@@ -246,6 +246,12 @@ def render_outputs(app,result,row,user,name):
                              st.session_state.get('product-upload-job-applied-'+key),
                              result,key,name,choice['sport'],source['content_hash'])
         if state=='ready':preview_receipt=receipt
+    from product_upload_recovery import validate_materialized, validate_target
+    try:
+        validate_materialized(result)
+        validate_target(result,row,user['id'])
+    except ValueError as error:st.error(str(error));return
+    recovered=bool(result.get('recovery_provenance'))
     # Read existing Developer overrides, including legacy IDs, without migrating or
     # writing any shared prompt. Editing belongs exclusively in Developer Studio.
     specs=[dict(prompt_key=PROMPT_ID,default_text=INSTRUCTIONS)]
@@ -315,8 +321,9 @@ def render_outputs(app,result,row,user,name):
             st.warning(handoff['error'])
         elif automatic_handoff:
             render(key='product-upload-copy-actions-'+key,original=url,prompt=prompt,mode='handoff',handoff=handoff)
-    st.success('Mockups ready')
-    st.subheader('Generated Previews')
+    st.success('Recovered mockups ready' if recovered else 'Mockups ready')
+    st.subheader('Recovered Previews' if recovered else 'Generated Previews')
+    if recovered:st.caption('Original export: '+result['recovery_provenance']['export']+' - no regeneration')
     with st.container(key='product-upload-preview-row'):
         render(key='product-upload-previews-'+key,mode='gallery',items=core_preview_items(app,result,source))
     with st.container(key='product-upload-lifestyle-actions'):

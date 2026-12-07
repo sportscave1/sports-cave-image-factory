@@ -360,7 +360,7 @@
         controller.signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
       }
     }
-    else{const container=document.createElement('div');container.className=args.mode==='gallery'?'gallery':'single-preview';container.setAttribute('aria-label',args.mode==='gallery'?'Generated mockup previews':'Lifestyle mockup preview');
+    else{const container=document.createElement('div');container.className=args.mode==='gallery'?'gallery':'single-preview';container.setAttribute('aria-label',args.label||(args.mode==='gallery'?'Generated mockup previews':'Lifestyle mockup preview'));
       for(const item of args.items||[])container.append(image(item,args.mode==='gallery'));root.append(container);
     }
     resize();

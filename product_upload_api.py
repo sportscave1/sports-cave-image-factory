@@ -289,8 +289,15 @@ async def source_preview(request):
         expected = row['data']['source']
         if (row['data'].get('server_artwork') or {}).get('state') == 'Ready':
             from product_upload_artwork import ready
-            folder = await run_in_threadpool(ready,row,connect,provider)
-            return Response(await run_in_threadpool((folder/'preview.webp').read_bytes),media_type='image/webp',headers=HEADERS)
+            try:
+                folder = await run_in_threadpool(ready,row,connect,provider)
+                data = await run_in_threadpool((folder/'preview.webp').read_bytes)
+            except (ValueError, FileNotFoundError):
+                # The durable Ready receipt can outlive disposable server files.
+                # Recover only a thumbnail below, never rebuild or regenerate.
+                pass
+            else:
+                return Response(data,media_type='image/webp',headers=HEADERS)
         meta = await run_in_threadpool(provider.metadata_if_present, expected['id'])
         if not meta or any(meta.get(k) != expected.get(k) for k in ('id','rev','content_hash')):
             raise ValueError('The selected revision changed. Select its current PSD again.')
