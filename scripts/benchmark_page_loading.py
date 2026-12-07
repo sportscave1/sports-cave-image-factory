@@ -86,7 +86,9 @@ def run(args):
                                     record=dict(mode=mode,route=route,simulated_read_seconds=delay,
                                         ready_ms=round(elapsed,3),full_app_runs_for_navigation=runs-prior)
                                     if route=="Orders":
-                                        assert page.locator("#orders-ready").get_attribute("data-row-count")=="150"
+                                        expected_units=50 if mode=="after" else 150
+                                        assert int(page.locator("#orders-ready").get_attribute("data-row-count"))==expected_units
+                                        record["visible_units"]=expected_units
                                         prior_runs=page.locator("#fixture-runs").inner_text()
                                         page.get_by_label("Search orders").fill("alpha")
                                         start_measure(page,'#orders-ready[data-query="alpha"]')

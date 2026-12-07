@@ -95,11 +95,11 @@ elif route=="Orders":
     def ensure():
         for key,value in [(ns["ROWS_KEY"],[]),(ns["META_KEY"],{}),(ns["SNAPSHOT_LOADED_KEY"],False)]:
             st.session_state.setdefault(key,value)
-    def read(search="",limit=75):
+    def read(search="",limit=75,actor=None):
         stats["orders"]+=1
         time.sleep(delay)
         return dict(rows=[dict(order=f"SYNTHETIC-{i:03}",product=search or "Fixture artwork",
-                               unit=i%2+1) for i in range(150)],search=search)
+                               unit=i%2+1) for i in range(min(150,limit) if actor is not None else 150)],search=search)
     def apply(payload):st.session_state[ns["ROWS_KEY"]]=payload["rows"]
     def error(exc,query):
         st.session_state[ns["LOAD_ERROR_KEY"]]="Synthetic database unavailable"

@@ -180,3 +180,16 @@ def test_orders_workspace_never_acknowledges_a_stale_completion(change):
     ns["_render_orders_workspace"]()
     ns["_finish_navigation_transition"].assert_not_called()
     ns["top_bar"].render_navigation_complete.assert_not_called()
+
+
+def test_loading_browser_fixture_accepts_actor_and_keeps_before_after_cardinality():
+    """The old renderer remains 150 rows; the paged reader supplies only 50."""
+    from types import SimpleNamespace
+    source=(ROOT/'tests/fixtures/page_loading_measurement.py').read_text(encoding='utf-8')
+    reader=next(node for node in ast.walk(ast.parse(source))
+        if isinstance(node,ast.FunctionDef) and node.name=='read')
+    namespace=dict(stats={'orders':0},delay=0,time=SimpleNamespace(sleep=lambda _:None))
+    exec(compile(ast.Module(body=[reader],type_ignores=[]),'<synthetic loading reader>','exec'),namespace)
+    assert len(namespace['read']()['rows'])==150
+    current=namespace['read'](search='alpha',limit=50,actor={'id':'synthetic'})
+    assert len(current['rows'])==50 and all(r['product']=='alpha' for r in current['rows'])

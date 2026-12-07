@@ -7,6 +7,7 @@ import re
 import site
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,13 +25,18 @@ BASELINE_EXCLUSION='tests/test_orders_row_deduplication.py::OrdersCanonicalRowId
 
 def child_environment(root,pglite,runtime):
     runtime.mkdir(parents=True,exist_ok=True)
+    # Keep Windows' checksum-named cache files below MAX_PATH even when the
+    # task checkout and requested evidence path are long. This holds only
+    # disposable synthetic test files; account home remains isolated below.
+    scratch=Path(tempfile.gettempdir())/'sc-orders-qa'
+    scratch.mkdir(parents=True,exist_ok=True)
     keys=('PATH','SYSTEMROOT','WINDIR','SYSTEMDRIVE','COMSPEC','PATHEXT','NUMBER_OF_PROCESSORS')
     env={k:v for k,v in os.environ.items() if k.upper() in keys}
     # Retain installed dependency directories without retaining the user's home
     # or provider environment. Windows installs pytest in the user site here.
     dependencies=[p for p in [*site.getsitepackages(),site.getusersitepackages()]
         if Path(p).name.lower()=='site-packages' and Path(p).is_dir()]
-    env.update(HOME=str(runtime),USERPROFILE=str(runtime),TEMP=str(runtime),TMP=str(runtime),
+    env.update(HOME=str(runtime),USERPROFILE=str(runtime),TEMP=str(scratch),TMP=str(scratch),
         PYTHONPATH=os.pathsep.join((str(root),str(root/'tests'),*dependencies)),PYTHONUTF8='1',
         PYTHONDONTWRITEBYTECODE='1',AUTO_EDITIONS_TEST_PGLITE=str(pglite))
     return env
