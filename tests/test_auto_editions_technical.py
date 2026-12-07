@@ -4,6 +4,7 @@ import asyncio,json,time
 from pathlib import Path
 from unittest.mock import patch
 import pytest
+from psycopg.errors import InsufficientPrivilege
 import auto_editions as ae
 import auto_editions_technical as technical
 import auto_editions_status as statuses
@@ -210,8 +211,11 @@ def test_actual_package_endpoint_completes_without_artwork_approval(flow):
     assets.publish_preparation.return_value=r['receipts']
     with patch.object(setup.api,'failure',side_effect=lambda error: (_ for _ in ()).throw(error)),patch.object(setup,'grant_context',return_value=grant),patch.object(setup.runtime,'storage',return_value=assets),patch.object(setup.runtime,'stores',return_value=(Preparations(d.connect),None)),patch.object(onboarding,'queue',return_value=q),patch('auto_editions_review_thumbnails.schedule_prepared'):
         response=asyncio.run(setup.package(req))
+        deadline=time.monotonic()+10
+        while statuses.batch(d.connect,[PID])['rows'][0]['status']=='Uploading' and time.monotonic()<deadline:time.sleep(.02)
     assert response.status_code==200,response.body
-    assert json.loads(response.body)['status']=='Cloud Ready'
+    assert json.loads(response.body)['status'] in ('Uploading','Cloud Ready')
+    assert json.loads(response.body)['uploaded'] is True
     assert statuses.batch(d.connect,[PID])['rows'][0]['status']=='Cloud Ready'
     assert not any(x['event']=='visual_quality_approved' for x in rows(sql,'auto_edition_onboarding_audit'))
 
@@ -273,9 +277,9 @@ def test_technical_jobs_not_publicly_readable_or_writable(flow,role):
     d,sql,r,assets,root=flow
     try:
         sql.execute('SET ROLE '+role)
-        with pytest.raises(RuntimeError,match='permission denied'):
+        with pytest.raises((RuntimeError,InsufficientPrivilege),match='permission denied'):
             sql.execute('SELECT * FROM auto_edition_technical_checks')
-        with pytest.raises(RuntimeError,match='permission denied'):
+        with pytest.raises((RuntimeError,InsufficientPrivilege),match='permission denied'):
             sql.execute("INSERT INTO auto_edition_technical_checks(product_gid,preparation_hash) VALUES(%s,%s)",(PID,r['hash']))
     finally:sql.execute('RESET ROLE')
 

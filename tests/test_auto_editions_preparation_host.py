@@ -165,6 +165,34 @@ def test_lost_success_response_uses_receipt_without_second_upload(tmp_path):
     cleanup.assert_called_once_with(row)
 
 
+@pytest.mark.parametrize('outcome',['Cloud Ready','Failed','Uploading','outage','missing','changed_hash','changed_source'])
+def test_accepted_package_status_poll_never_reuploads_or_blocks_next_job(tmp_path,monkeypatch,outcome):
+    import requests
+    folder=tmp_path/('b'*48);folder.mkdir();archive=folder/'prepared.zip';archive.write_bytes(b'accepted')
+    ctx=dict(automatic=True,source={'file_id':'id:fixture','revision':'r1'},product_gid='gid://shopify/Product/1',lease_token='original')
+    row=dict(folder=folder,context=ctx,status='Working')
+    accepted=dict(preparation_hash='c'*64,status='Uploading',verification_pending=True)
+    with patch.object(local,'release_verified_temporary_files') as cleanup:
+        local.finish_upload(row,accepted,local.time.monotonic()-5)
+        original_duration=row['timings']['upload_validate_seconds']
+        row['retry_at']=0;local.journal(row)
+        result=dict(completed=dict(accepted,source=ctx['source'],status=outcome,verification_pending=outcome=='Uploading'))
+        if outcome=='missing':result={'grant':{}}
+        if outcome=='changed_hash':result['completed']['preparation_hash']='d'*64
+        if outcome=='changed_source':result['completed']['source']={'file_id':'id:other'}
+        with patch.object(local,'HOST_FILE',tmp_path/'host.dpapi'),patch.object(local,'JOBS',{}),\
+             patch.object(local,'cancellation_check',return_value=False),\
+             patch.object(local,'host_request',side_effect=requests.Timeout() if outcome=='outage' else None,return_value=result) as poll,\
+             patch.object(local,'start') as start,patch.object(local,'upload_prepared') as upload:
+            assert local.recover_retained({}) is False
+            start.assert_not_called();upload.assert_not_called();poll.assert_called_once()
+        saved=json.loads((folder/'job-state.json').read_text())
+        assert saved['timings']['upload_validate_seconds']==original_duration
+        assert saved['verification_pending']==(outcome in ('Uploading','outage'))
+        assert cleanup.call_count==(1 if outcome=='Cloud Ready' else 0)
+        assert archive.read_bytes()==b'accepted'
+
+
 def test_interrupted_photoshop_releases_only_its_lease_and_preserves_source(tmp_path):
     folder=tmp_path/'job';folder.mkdir()
     original=folder/'input.psd';original.write_bytes(b'synthetic working source')
