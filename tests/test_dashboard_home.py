@@ -2477,6 +2477,7 @@ class SportsCaveDashboardStateTests(unittest.TestCase):
             "New designs to complete",
             "New products to be uploaded (in designs offline not uploaded folder)",
             "Existing product updated — variants working",
+            "CRM follow-ups",
         )
         removed = {
             "Mockups for existing product",

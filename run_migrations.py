@@ -73,6 +73,7 @@ REVIEWED_MIGRATION_SHA256 = {
     '20261118070000_product_upload_manual_restart.sql': '2f61f018ea0f9c56f1295a726cca5bff145b9b610a2cb0ada07fe8bd940619a9',
     '20261117150000_morning_design_queue.sql': '2a2cb46778cc536f133f735279ebfde11ab6739d22f9726804d2eb6f84fb7d0c',
     '20261117110000_product_upload_staff_queue.sql': '7b4df2b1b79d05d16ef51308eeaa7391032efa6c2f69c044ae162e28d998fd0b',
+    '20261101213735_os_ai_automation.sql': 'aeb74ccce8f04c74b75293b3ca976f3f4a2a341b4a86a4eafbfcdd87208d6c49',
     '20261020001929_task_recorder_device_relay.sql': '9ab200bab139b07fe0b5f2b0d33fd3ee15baab4396bde10d3738d2e70f4f6b9b',
     '20261017001547_auto_editions_technical_completion.sql': '07cad75344b5df4d522a2b161e7093bf109d20eebf8961d477f347dd2cd4c7e3',
     '20261017010350_product_upload_intakes.sql': 'f64c1637c5d045eb0e8c40a0e36b9dd86cb6f86d4a9d28dd6f08cfde49fa0322',
@@ -150,6 +151,7 @@ DEPLOYMENT_MIGRATIONS = (
     "20261117110000_product_upload_staff_queue.sql",
     "20261117150000_morning_design_queue.sql",
     "20261118070000_product_upload_manual_restart.sql",
+    '20261101213735_os_ai_automation.sql',
 )
 MARKETPLACE_SCHEMA_MIGRATIONS = (SHOPIFY_MARKETPLACE_MIGRATION,)
 MARKETPLACE_SCHEMA_COLUMNS = {

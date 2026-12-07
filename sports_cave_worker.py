@@ -86,6 +86,11 @@ class Supervisor:
         self.children.clear()
 
     def run(self):
+        from os_ai.worker import worker_enabled, run as ai_run
+        ai_thread = None
+        if worker_enabled():
+            ai_thread = threading.Thread(target=ai_run, args=(self.stop,), name='os-ai-automation', daemon=True)
+            ai_thread.start()
         from product_quiz_worker import enabled as quiz_enabled, run as quiz_run
         quiz_thread = None
         if quiz_enabled():
@@ -104,6 +109,8 @@ class Supervisor:
                 self.stop.wait(0.5)
         finally:
             self.shutdown()
+            if ai_thread:
+                ai_thread.join(timeout=SHUTDOWN_SECONDS)
             if discovery_thread:
                 discovery_thread.join(timeout=SHUTDOWN_SECONDS)
             if quiz_thread:
