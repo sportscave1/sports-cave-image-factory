@@ -203,6 +203,11 @@ WITH orders AS MATERIALIZED (
  UNION ALL SELECT * FROM frame_units
 ), status AS (
  SELECT u.*,coalesce(CASE WHEN failure.value->>'active'='true' THEN failure.value ELSE p.value END,'{}'::jsonb) AS saved,
+   (u.raw#>>'{_orders_refund,closed}'='true'
+     OR (lower(coalesce(nullif(u.fields->>'financial_status',''),u.raw->>'financial_status'))='refunded'
+       AND u.raw->'_orders_refund' IS NULL)
+     OR coalesce(nullif(btrim(u.fields->>'cancelled_at'),''),nullif(btrim(u.raw->>'cancelled_at'),''),
+       nullif(btrim(u.raw#>>'{_orders_refund,cancelled_at}'),'')) IS NOT NULL) AS closed,
    coalesce(hold.value->>'blocking','false')='true' AND %s AS customer_hold,
    CASE WHEN u.allocation->>'_frame'='true' THEN false
      WHEN u.raw#>>'{_orders_refund,status}' IN ('Refunded','Refund Pending') THEN false
@@ -238,7 +243,8 @@ WITH orders AS MATERIALIZED (
    ORDER BY a.id DESC LIMIT 1) repair ON true
 ), classified_representations AS (
  SELECT stamp,order_id,line_id,unit_index,aid,
- CASE WHEN customer_hold THEN 'attention'
+ CASE WHEN closed THEN 'complete'
+   WHEN customer_hold THEN 'attention'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND repair->>'state' IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 'progress'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete

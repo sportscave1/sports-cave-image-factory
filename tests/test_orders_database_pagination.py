@@ -225,6 +225,22 @@ def test_database_categories_match_the_existing_presenter(sql,monkeypatch):
             assert actual==expected,(complete,value,expected,actual)
 
 
+def test_closed_history_stays_complete_despite_saved_review_or_customer_hold(sql):
+    cur,_=sql;seed(cur,1)
+    cur.execute("""INSERT INTO app_settings(key,value) VALUES
+      ('prodigi_prepare:1','{"status":"Needs QA"}'),
+      ('inbox_companion_order:000001','{"blocking":true}');""")
+    actor={'id':'synthetic','admin':True}
+    for raw in ({'financial_status':'refunded'}, {'cancelled_at':'2026-12-08T00:00:00Z'},
+                {'_orders_refund':{'closed':True}}):
+        cur.execute('UPDATE shopify_orders SET raw_json=%s::jsonb',(json.dumps(raw),))
+        assert ids(listing.select_page(actor,kind='complete'))==['1']
+        assert ids(listing.select_page(actor,kind='attention'))==[]
+    cur.execute('UPDATE shopify_orders SET raw_json=%s::jsonb',
+                (json.dumps({'financial_status':'refunded','_orders_refund':{'closed':False,'status':'Refund Pending'}}),))
+    assert ids(listing.select_page(actor,kind='attention'))==['1']
+
+
 def test_optional_feature_tables_can_be_absent(sql):
     cur,_=sql;seed(cur,2)
     cur.execute('DROP TABLE manual_order_line_editions; DROP TABLE collector_frame_requests; DROP TABLE auto_edition_onboarding; DROP TABLE auto_edition_onboarding_audit;')
