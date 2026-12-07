@@ -1,7 +1,8 @@
 """Restricted Prodigi v5 adapter for existing orders and audited cancellations.
 
 No create or resume operation. Submission has a separate owner-activated gate;
-duplicate cancellation requires the server consolidation workflow and readback.
+duplicate cancellation and numbered quantity/reference edits require durable
+server workflows and independent readback. Live artwork API edits stay blocked.
 """
 import os
 import re
@@ -17,6 +18,10 @@ from urllib.parse import urlencode
 
 class ProdigiError(ValueError):
     pass
+
+
+class ReadUnavailable(ProdigiError):
+    """A transient read failure carries no evidence of a supplier mutation."""
 
 
 def identifier(value):
@@ -84,14 +89,16 @@ class Client:
                     with _READ_SLOTS:response=send()
                 else:response=send()
             except requests.RequestException:
-                raise ProdigiError('Prodigi did not acknowledge the request. Reconcile the same item before retrying.') from None
+                kind=ReadUnavailable if method=='GET' else ProdigiError
+                raise kind('Prodigi did not acknowledge the request. Reconcile the same item before retrying.') from None
             if method!='GET' or response.status_code!=429 or attempt==attempts-1:break
             delay=read_retry_delay(response,attempt)
             if delay>15:break # Do not disregard a longer supplier cooldown or exceed the action deadline.
             time.sleep(delay)
         if response.status_code not in (200, 201):
             # Provider bodies can contain addresses, signed URLs and credentials.
-            error=ProdigiError(f'Prodigi returned HTTP {response.status_code}; no replacement order was created.')
+            kind=ReadUnavailable if method=='GET' and response.status_code in (429,500,502,503,504) else ProdigiError
+            error=kind(f'Prodigi returned HTTP {response.status_code}; no replacement order was created.')
             if method=='GET' and response.status_code==429:error.retry_after=read_retry_delay(response,attempt)
             raise error
         envelope = response.json()
@@ -142,6 +149,24 @@ class Client:
 
     def assets(self):
         return self.request('GET','/assets?limit=100',listing=True)
+
+    def separate_numbered_item(self,order_id,item_id,body):
+        """Only the durable numbered-unit workflow calls this exact draft edit.
+
+        Only the documented quantity field is sent for proved blank items.
+        A transport failure is reconciled through the committed intent, not retried.
+        """
+        from prodigi_consolidation import supported
+        import prodigi_preparation as prep
+        allowed=body=={'quantity':1} and type(body['quantity']) is int
+        if self.mode!='live' or not prep.enabled() or not supported() or not allowed:
+            raise ProdigiError('The exact numbered quantity edit is unavailable.')
+        try:
+            response=self.transport.request('PATCH','https://api.prodigi.com/v5/orders/'+identifier(order_id)+'/items/'+identifier(item_id),
+                headers={'X-API-Key':self.key,'Content-Type':'application/json'},json=body,timeout=(5,20),allow_redirects=False)
+        except requests.RequestException:
+            raise ProdigiError('Numbered item edit acknowledgement uncertain; read back without repeating the edit.') from None
+        if response.status_code!=200:raise ProdigiError('Numbered item edit was not acknowledged; read back the same draft.')
 
     def asset(self, asset_id):
         return self.request('GET','/assets/'+identifier(asset_id))

@@ -19,7 +19,14 @@ NODE=['test_email_phase4_operations.cjs','test_email_phase3_experience.cjs','tes
  'test_upload_companion_worker_lifetime.cjs','test_upload_companion_origin.cjs','test_orders_live_feed.cjs',
  'test_orders_row_patching.cjs','test_orders_grid_ui.cjs','test_prodigi_minimized_window.cjs']
 NODE += ['test_orders_execution.cjs','test_orders_progress_outbox.cjs','test_orders_pagination.cjs']
-PYTHON += ['test_orders_qa_delivery.py']
+PYTHON += ['test_orders_qa_delivery.py','test_orders_handoff_delivery.py','test_orders_product_delivery_recovery.py','test_orders_delivery_recovery.py','test_prodigi_units.py','test_prodigi_units_contract.py','test_prodigi_binding_source.py','test_prodigi_upload_siblings.py','test_prodigi_reset_refresh.py','test_prodigi_consolidation.py','test_auto_editions_curry_source_roles.py','test_auto_editions_ready_reprocess.py','test_auto_editions_reset.py']
+
+PYTHON += ['test_prodigi_expired_save_readback.py']
+PYTHON += ['test_prodigi_submission_recovery.py']
+PYTHON += ['test_prodigi_preparation.py','test_prodigi_full_qa.py','test_prodigi_documents.py','test_prodigi_document_browser.py']
+PYTHON += ['test_orders_database_pagination.py','test_orders_lightweight.py','test_orders_lightweight_frames.py',
+           'test_orders_performance_acceptance.py','test_orders_performance_report.py','test_orders_closed_companion.py']
+NODE += ['test_orders_lightweight.cjs','test_orders_navigation.cjs']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -39,7 +46,7 @@ def main():
     for name,command in commands.items():
         started=time.monotonic()
         try:
-            run=subprocess.run(command,cwd=root,env=env,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=300 if name=='email' else 1800 if name=='python' else 900)
+            run=subprocess.run(command,cwd=root,env=env,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=300 if name=='email' else 2400 if name=='python' else 900)
         except subprocess.TimeoutExpired as error:
             def decoded(value):return value.decode('utf-8','replace') if isinstance(value,bytes) else value or ''
             run=subprocess.CompletedProcess(command,124,stdout=decoded(error.stdout),

@@ -65,6 +65,51 @@ def test_waits_for_sibling_qa_and_does_not_create_submission_intent(pair):
     assert not p.submits and not prep.read(1).get('submission')
 
 
+def quality_blocked_group(pair):
+    a,b,p,auth=pair
+    a['dashboard_qa']['checked_at']='2020-01-01T00:00:00+00:00'
+    b.update(status='Needs QA')
+    b['qa']['checks']['image_quality']=False
+    with prep.connect() as c,c.cursor() as q:
+        prep.save(q,a);prep.save(q,b)
+    return a,b,p,auth
+
+
+def test_quality_blocked_group_keeps_saved_qa_when_a_ready_siblings_receipt_expires(pair):
+    quality_blocked_group(pair)
+    before={aid:prep.read(aid) for aid in (1,2)}
+    submit.tick();submit.tick()
+    assert {aid:prep.read(aid) for aid in (1,2)}==before
+    assert not pair[2].submits
+
+
+def test_quality_blocked_group_does_not_delay_an_independent_ready_order(pair,monkeypatch):
+    quality_blocked_group(pair)
+    v,s,p,_=ready()
+    s['allocation_id']=3
+    v.update(allocation_id=3,order_id='100',snapshot=s,fingerprint=prep.digest(s))
+    p.data['id']='100'
+    pinned=qa.pinned_order(p.data);pinned['shippingMethod']=p.data.get('shippingMethod')
+    v['dashboard_qa'].update(before=deepcopy(p.data),validated_order_hash=prep.digest(pinned))
+    p.order=lambda oid:deepcopy(p.data) if oid=='100' else pytest.fail('Blocked group consumed supplier reads')
+    monkeypatch.setattr(prep,'Client',lambda:p)
+    monkeypatch.setattr(prep,'resolve',lambda aid:deepcopy(s) if aid==3 else pytest.fail('Blocked group consumed source reads'))
+    with prep.connect() as c,c.cursor() as q:prep.save(q,v)
+    submit.tick()
+    assert p.submits==['100'] and prep.read(3)['submission']['confirmed'] is True
+    assert prep.read(1)['status']=='Ready for manual payment' and prep.read(2)['status']=='Needs QA'
+
+
+def test_previously_blocked_ready_group_still_requires_fresh_whole_order_qa(pair):
+    a,b,p,_=quality_blocked_group(pair)
+    b.update(status='Ready for manual payment')
+    b['qa']['checks']['image_quality']=True
+    with prep.connect() as c,c.cursor() as q:prep.save(q,b)
+    submit.tick()
+    assert prep.read(1)['status']==prep.read(2)['status']=='Checking QA'
+    assert not prep.read(1).get('submission') and not p.submits
+
+
 def test_group_submits_once_and_marks_both_countdowns_without_certificates(pair,monkeypatch):
     a,b,p,_=pair
     submit.tick()

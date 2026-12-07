@@ -526,6 +526,30 @@
           "method": "Exact original Photoshop RGB channels compared against the same alpha-composited print copy over owner-approved black, excluding the whole plaque. Native dimensions and ICC preserved; source PSD unchanged."
         }
       }
+    },
+    {
+      "source": {
+        "product_gid": "gid://shopify/Product/8891406713139",
+        "file_id": "id:u1tYiAa2O-AAAAAAAAAbPg",
+        "revision": "0165da2987fa5f7000000036d367e13",
+        "content_hash": "63d2db601564e97a8d5e7ba548f84d0b10ddeab2dc0f86a7ab42fcae41da494b"
+      },
+      "source_dimensions": [7016, 4961],
+      "exact_role_ids": true,
+      "number": {
+        "name": "No. 62/100",
+        "layer_id": 343,
+        "bounds_px": [5716, 4625, 6508, 4726],
+        "kind": "text"
+      },
+      "plaque": {
+        "name": "Generative Fill 7",
+        "layer_id": 348,
+        "bounds_px": [0, 4428, 7016, 4961],
+        "kind": "smart_object"
+      },
+      "source_sha256": "d8a9896c1ba3f47f5614d94a07098dd32bd25b73761fa31a8fb4069fc691af91",
+      "evidence": "6 December 2026: exact native source inspection and merged-composite review identify the sole editable lower-right edition text and its existing full-width collector footer. No PSD, font, colour, backing or artwork change. Full-range native fit and independent unchanged-artwork proofs remain mandatory."
     }
   ]
 }

@@ -20,6 +20,7 @@ from prodigi_client import Client
 LOCK = 19721124
 WAITING = 'Awaiting browser upload'
 READINESS_POLICY='fresh-owned-context-v1'
+EXPIRED_SAVE_MESSAGE='Execution lease expired after Save permission; verifying the saved artwork.'
 
 
 def context(key):
@@ -212,6 +213,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
+            from prodigi_units import pending_root,awaiting_units
+            if pending_root(cur,value) or awaiting_units(cur,value):continue
             if key.startswith('prodigi_sandbox_test:'):
                 import os
                 if os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()!='true':continue
@@ -240,6 +243,13 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                         if not replacement_allowed(value,order,item):continue
                     else:advance_authorisation(cur,value,order,item,provider,resolver)
                 replace=has_existing_artwork(item)
+                if (recovery and not sandbox and not replace
+                        and recovery.get('source_sha256')==snap['output']['sha256']
+                        and (item.get('assets') or [])==recovery.get('empty_slots')
+                        and business(order,item['id'])!=recovery.get('before')):
+                    from prodigi_upload_recovery import verified_baseline
+                    baseline,verification=verified_baseline(cur,value,order,item,provider,resolver,before=recovery['before'])
+                    recovery.update(before=baseline,verification=verification)
                 if recovery and (sandbox or replace or recovery.get('source_sha256')!=snap['output']['sha256']
                         or business(order,item['id'])!=recovery.get('before')
                         or (item.get('assets') or [])!=recovery.get('empty_slots')):
@@ -310,6 +320,8 @@ def permit(key,token,sha256):
     provider,resolver,_,sandbox = context(key)
     with stages.edit(LOCK) as cur:
         value=authorised(cur,key,token)
+        from prodigi_units import require_available
+        require_available(cur,value)
         browser=value['browser']
         from orders_execution import require as require_execution
         require_execution(cur,key,'artwork',token,value)
@@ -520,14 +532,18 @@ def recover_selected_empty_editors(user,*,page_supported=False,processing_suppor
 def saved_readback_candidate(value):
     """Backed-off read-only reconciliation; never grants another Save permit."""
     receipt=value.get('browser') or {}
+    expired_save=bool(value.get('message')==EXPIRED_SAVE_MESSAGE
+        and receipt.get('lease_required') is True and receipt.get('token_hash')
+        and not receipt.get('verified') and not value.get('last_failure'))
     if (value.get('status')!='Needs review' or receipt.get('started') is not True
-            or receipt.get('last_stage') not in ('save','readback')
+            or (receipt.get('last_stage') not in ('save','readback') and not expired_save)
             or value.get('submission') or value.get('hidden')):return False
     retry_at=value.get('saved_readback_retry_at')
     if retry_at:
         try:
             if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
         except (TypeError,ValueError):return False
+    if expired_save:return True
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
     import re
     paths=receipt.get('readback_changed_fields')
@@ -629,9 +645,9 @@ def recover_saved_uploads(user):
     with connection(prep.connect) as conn,conn.cursor() as cur:
         cur.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
           AND value->>'status'='Needs review' AND value->'browser'->>'started'='true'
-          AND value->'browser'->>'last_stage' IN ('save','readback')
+          AND (value->'browser'->>'last_stage' IN ('save','readback') OR value->>'message'=%s)
           AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
-          ORDER BY updated_at LIMIT 20""")
+          ORDER BY updated_at LIMIT 20""",(EXPIRED_SAVE_MESSAGE,))
         rows=cur.fetchall()
         keys=[row['key'] for row in rows if saved_readback_candidate(row['value'])][:2]
         missing=[row['key'] for row in rows if missing_save_candidate(row['value'])][:2]
@@ -670,8 +686,13 @@ def recover_saved_uploads(user):
 @stages.stale_result(False)
 def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=False):
     provider,resolver,_,sandbox=context(key)
+    resolver=stages.resolver_once(resolver)
     with stages.edit(LOCK) as q:
         value=read(q,key);receipt=value.get('browser') or {}
+        if page_supported and not sandbox:
+            from prodigi_upload_recovery import retire_expired_handoff
+            if retire_expired_handoff(q,value,provider,resolver):
+                save(q,key,value);return True
         if (value.get('signin_wait') or {}).get('state')=='waiting':return False
         if (value.get('last_failure') or {}).get('code')=='execution.artwork.RetryExhausted':return False
         stalled=False;unacknowledged=False

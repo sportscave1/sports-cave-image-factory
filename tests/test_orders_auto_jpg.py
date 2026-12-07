@@ -8,6 +8,7 @@ import auto_editions_runtime as runtime
 
 def tables(sql):
     sql.execute('CREATE TABLE app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz DEFAULT now())')
+    sql.execute('CREATE TABLE shopify_orders(shopify_order_id text,order_name text,financial_status text,cancelled_at text,raw_json jsonb)')
     sql.execute('CREATE TABLE edition_products(shopify_product_gid text,product_title text)')
     sql.execute('CREATE TABLE auto_edition_onboarding(product_gid text,status text)')
     sql.execute('CREATE TABLE edition_orders(id bigint,shopify_product_gid text,shopify_order_name text,status text,allocation_valid bool,identity_enforced bool,invalidated_at timestamptz,assigned_at timestamptz)')

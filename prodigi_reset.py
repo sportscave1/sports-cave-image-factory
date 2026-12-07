@@ -23,6 +23,11 @@ def reset_order(user,allocation_id):
     if not prep.enabled():raise ValueError('Orders preparation is paused.')
     aid=int(allocation_id)
     old=prep.read(aid)
+    if old and old.get('unit_split'):
+        from prodigi_consolidation import read_job
+        with prep.connect() as c,c.cursor() as q:split=read_job(q,old['unit_split'])
+        if split.get('phase')!='Complete':
+            raise ValueError('Numbered supplier items are being separated. Reconcile that operation before Reset.')
     if old and old.get('merge_pending'):
         raise ValueError('This order is being consolidated. Review its merge receipt before any Reset; the original supplier order has been preserved.')
     if not old:return prep.request(user,aid)
@@ -79,7 +84,7 @@ def reset_order(user,allocation_id):
                 from prodigi_status_sync import observe_external
                 observed=observe_external(q,current,order)
                 if observed:return observed
-            item=prep.validate_order(order,snap,oid,iid,allow_unselected=True)
+            item=prep.validate_order(order,snap,oid,iid,allow_unselected=True,binding=current.get('consolidation_binding'))
             if order.get('charges') or order.get('shipments') or any(h.get('status') in ('in_production','partially_shipped','shipped','completed') for h in order.get('statusHistory') or []):
                 raise ValueError('A charged or production order cannot be reset.')
             authorisation=dict(order_id=oid,item_id=iid,before=browser.business(order,iid),assets=deepcopy(item.get('assets') or []))
@@ -91,6 +96,8 @@ def reset_order(user,allocation_id):
             message='Reset queued. Starting product verification, artwork upload and all QA again.',
             reset_generation=generation,history=current.get('history',[])[-20:]+[dict(at=prep.now(),event='full_reset',actor=str(user['id']),generation=generation)])
         if authorisation:value['reset_authorisation']=dict(**authorisation,generation=generation)
+        for field in ('unit_split','consolidation_binding'):
+            if field in current:value[field]=deepcopy(current[field])
         # Retire a grouped QA token on siblings too. A late finish cannot restore
         # an old result over this reset, and all items must pass the next batch.
         if oid:
@@ -166,7 +173,10 @@ def advance_authorisation(cur,value,order,item,provider,resolver):
     if replacement_allowed(value,order,item):return
     if not authorisation_scope(value,order,item):return
     proof=value['reset_authorisation']
-    selected,products=selected_sibling_baseline(cur,value,order,item['id'],resolver)
+    from prodigi_units import verified_baseline
+    separated,splits=verified_baseline(cur,value,proof['before'],order,resolver)
+    selected,products=selected_sibling_baseline(cur,
+        {**value,'reset_authorisation':{**proof,'before':separated}},order,item['id'],resolver)
     baseline,verified=browser.verified_sibling_baseline(cur,
         {'allocation_id':value['allocation_id'],'browser':{'before':selected}},
         order,item['id'],provider,resolver)
@@ -174,7 +184,7 @@ def advance_authorisation(cur,value,order,item,provider,resolver):
     if not same_reset_business(baseline,current):return
     value['reset_authorisation_history']=(value.get('reset_authorisation_history',[])+[deepcopy(proof)])[-20:]
     proof.update(before=current,refreshed_at=prep.now(),refresh_policy='verified-sibling-reset-v2',
-        verified_siblings=verified,verified_selected_siblings=products)
+        verified_siblings=verified,verified_selected_siblings=products,verified_unit_splits=splits)
 
 
 def selected_sibling_baseline(cur,value,order,target,resolver):

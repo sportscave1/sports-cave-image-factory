@@ -48,7 +48,7 @@ def fixture(value=None, viewport=None, **settings):
                     'ok':True, 'action_required_count':state['count'], 'badge_label':str(state['count']) if state['count'] else ''})
             elif route.request.url.endswith('/notifications'):
                 state['notification_calls'] += 1
-                route.fulfill(json={'ok':True, 'notifications':[]})
+                route.fulfill(json={'ok':True, 'notifications':state.get('notifications', [])})
             elif route.request.url.endswith('/review-status'):
                 state['review_calls'] = state.get('review_calls', 0) + 1
                 if state.get('review_hold'):
