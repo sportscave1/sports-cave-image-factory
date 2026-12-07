@@ -6,6 +6,26 @@ allocation or saved failure evidence is rewritten.
 import json
 
 
+def completion_label(row):
+    """Shared closed-history label for saved order rows and their presenters."""
+    import order_refunds
+    row = {} if row is None else row
+    refund = order_refunds.state(row)
+    sources = [row] + [row[key] for key in ('order_raw_json', 'raw_json', 'raw_payload')
+                       if isinstance(row.get(key), dict)]
+    financial = next((str(source.get('financial_status') or '').strip().lower()
+                      for source in sources if source.get('financial_status')), '')
+    projected = any('_orders_refund' in source for source in sources)
+    if refund.get('closed') or (financial == 'refunded' and not projected):
+        return 'Refunded'
+    if refund.get('cancelled_at') or any(str(source.get('cancelled_at') or '').strip() for source in sources):
+        return 'Cancelled'
+    if projected:
+        return ''
+    displayed = str(row.get('prodigi') or '').strip()
+    return displayed if displayed in ('Refunded', 'Cancelled') else ''
+
+
 def completion_sql(alias):
     """Trusted internal SQL alias; preserve pending/partial refund work."""
     return f"""CASE

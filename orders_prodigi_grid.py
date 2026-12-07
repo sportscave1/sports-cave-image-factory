@@ -22,6 +22,9 @@ def supplier_link(order_id):
 
 
 def action_state(saved, fulfilment=""):
+    if str(fulfilment).strip() in ('Refunded','Cancelled'):
+        return dict(label=str(fulfilment).strip(),tone='complete',action='',url='',
+                    detail='This order is closed. Its history is retained.')
     inbox=(saved or {}).get('_inbox') or {}
     if inbox.get('blocking'):
         return dict(label='Paused customer request' if inbox.get('paused') else 'Customer request · review',tone='warning',action='',url=supplier_link((saved or {}).get('order_id')),detail=inbox.get('label','Review customer request in Inbox Companion.'))
@@ -180,6 +183,16 @@ def shipping_summary(saved):
 
 
 def review(saved,row,jpg,*,summary=False):
+    from order_completion import completion_label
+    closed=completion_label(row)
+    if closed:
+        return dict(status=closed,message='This order is closed. Its preparation history is retained.',
+            crossed_out=True,artwork={},progress={},execution={},diagnostic={},items=[],
+            customer_hold=False,has_error=False,can_restart=False,can_reset=False,can_merge_restart=False,
+            supplier_status='',allocation_id=str(row.get('edition_order_id') or ''),
+            updated_at=latest_update([str(v) for v in (row.get('updated_at'),
+                (saved or {}).get('updated_at')) if v]),order_url=supplier_link((saved or {}).get('order_id')),
+            preview='',proof_url='')
     from prodigi_dashboard_qa import CHECKS
     state=(saved or {}).get('status','Waiting')
     checks=(saved or {}).get('checks') or {}
@@ -242,6 +255,7 @@ def review(saved,row,jpg,*,summary=False):
 
 
 def payload_rows(rows,display_rows,statuses,*,allowed,summary=False,read_connection=None):
+    from order_completion import completion_label
     from inbox_companion import available,FLAG,prep,order_identity
     flags={}
     if allowed and available():
@@ -257,7 +271,9 @@ def payload_rows(rows,display_rows,statuses,*,allowed,summary=False,read_connect
         inbox=flags.get(FLAG+order_identity(r.get('shopify_order_id')))
         if inbox:saved['_inbox']=inbox
         state=action_state(saved or None,r.get("prodigi")) if allowed and (aid.isdigit() or inbox) else dict(label='—',action='',tone='muted',url='',detail='')
-        if str(r.get('prodigi','')) in ('Refunded','Refund Pending'):state=dict(label='Blocked',action='',tone='warning',url='',detail='Refunded order')
+        closed=completion_label(r)
+        if closed:state=action_state(None,closed)
+        elif str(r.get('prodigi',''))=='Refund Pending':state=dict(label='Blocked',action='',tone='warning',url='',detail='Refund pending')
         payload.append(dict(id=row_identity(r),cells={k:str(d.get(k) or '') for k in ('order','edition','customer','product','variant','shipping','date','prodigi')},
             psd=safe_link(d.get('file')),jpg=safe_link(d.get('print_jpg')),
             jpg_label=str(d.get('print_jpg') or '').rsplit('#',1)[-1] if '#' in str(d.get('print_jpg') or '') else ('Open JPG' if safe_link(d.get('print_jpg')) else str(d.get('print_jpg') or '')),
@@ -271,7 +287,7 @@ def payload_rows(rows,display_rows,statuses,*,allowed,summary=False,read_connect
             # supplier's preparation, payment and production checkpoints.
             payload[-1]['certificate_complete']=True
             payload[-1]['certificate']=ORIGIN+'/api/orders/certificate?allocation_id='+aid
-        if statuses.get(aid,{}).get('status')=='Complete' and statuses[aid].get('certificate_url'):
+        if not closed and statuses.get(aid,{}).get('status')=='Complete' and statuses[aid].get('certificate_url'):
             payload[-1]['cells']['prodigi']='Complete'
             payload[-1]['certificate']=ORIGIN+'/api/orders/certificate?allocation_id='+aid
         if (saved.get('external_certificate') or {}).get('state')=='Complete' and saved.get('certificate_url'):

@@ -2,6 +2,20 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const core=require('../components/orders_prodigi_grid/grid-core.js');
 const rows=Array.from({length:103},(_,i)=>({id:'allocation:'+i,cells:{prodigi:i%2?'Complete':'Needs certificate'},state:{tone:i===2?'success':''}}));
 
+test('closed history overrides stale failures and is omitted from preparation polling',()=>{
+ for(const label of ['Refunded','Cancelled']){
+  const closed={id:'closed',cells:{prodigi:label},state:{tone:'warning'},review:{status:'Needs review',allocation_id:'1',has_error:true,can_restart:true,customer_hold:true,artwork:{repairable:true}}};
+  const active={id:'active',cells:{prodigi:'Needs certificate'},review:{status:'Needs review',allocation_id:'2',can_restart:true}};
+  assert.equal(core.category(closed),'complete');assert.equal(core.fulfilmentLabel(closed),label);
+  assert.deepEqual(core.filtered([closed,active],'attention'),[active]);
+  assert.deepEqual(core.statusIds([closed,active],'closed','all',0),['2']);
+  const fresh={...closed,review:{status:label,updated_at:'2026-12-01T00:00:00Z',crossed_out:true}};
+  assert.equal(core.preserveReview({...closed,review:{...closed.review,updated_at:'2026-12-07T00:00:00Z'}},fresh),fresh);
+  const reopened={...active,review:{...active.review,updated_at:'2026-12-08T00:00:00Z'}};
+  assert.equal(core.preserveReview(fresh,reopened),reopened);
+ }
+});
+
 test('customer review holds stay actionable but are not labelled as failed orders',()=>{
  const held={review:{status:'Customer hold',customer_hold:true,has_error:false,can_restart:false},state:{tone:'warning'}};
  assert.equal(core.fulfilmentLabel(held),'Customer hold');

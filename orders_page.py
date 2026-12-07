@@ -17,6 +17,7 @@ import streamlit as st
 
 import fulfilment_handoff
 import order_refunds
+import order_completion
 import ui_loading
 from workspace_display_cache import user_scope
 
@@ -2347,11 +2348,11 @@ def _display_table_payload(rows, *, normalised=False, resources=None):
         return display_rows
     frame = pandas_module.DataFrame(display_rows, columns=VISIBLE_COLUMNS)
     def refund_row_style(row):
-        return ['color: #8b929a; text-decoration: line-through;' if row.get('prodigi') == 'Refunded' else '' for _ in row]
+        return ['color: #8b929a; text-decoration: line-through;' if row.get('prodigi') in ('Refunded', 'Cancelled') else '' for _ in row]
     styled = frame.style.apply(refund_row_style, axis=1).map(_fulfilment_cell_style, subset=["prodigi"])
     # Streamlit's canvas grid supports Styler colors but ignores CSS text-decoration.
     # Format display text only; underlying values, search, sort, IDs and links stay intact.
-    refunded_indices = frame.index[frame['prodigi'] == 'Refunded']
+    refunded_indices = frame.index[frame['prodigi'].isin(['Refunded', 'Cancelled'])]
     if len(refunded_indices):
         text_columns = [column for column in VISIBLE_COLUMNS if column not in {'file', 'print_jpg'}]
         styled = styled.format(
@@ -2896,7 +2897,7 @@ def _mobile_toggle(key, unit):
 def _render_mobile_orders(rows):
     mapping, cloud_links = _order_display_resources(rows)
     refunded_cards = [f'.st-key-orders-mobile-card-{_mobile_unit_id(row)} p'
-                      for row in rows if order_refunds.state(row).get('closed')]
+                      for row in rows if order_completion.completion_label(row)]
     if refunded_cards:
         st.markdown('<style>' + ','.join(refunded_cards) +
                     '{color:#8b929a;text-decoration:line-through;}</style>', unsafe_allow_html=True)

@@ -105,6 +105,8 @@ def recalled(actor,query,version):
 
 def category(row):
     q=row.get('review') or {};state=row.get('state') or {};art=q.get('artwork') or {}
+    if q.get('status') in ('Refunded','Cancelled') or str((row.get('cells') or {}).get('prodigi','')) in ('Refunded','Cancelled'):
+        return 'complete'
     if q.get('customer_hold'):return 'attention'
     if art.get('active'):return 'progress'
     if art.get('repairable'):return 'attention'
