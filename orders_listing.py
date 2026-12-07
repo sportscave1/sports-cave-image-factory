@@ -243,6 +243,7 @@ WITH orders AS MATERIALIZED (
      AND repair->>'state' IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 'progress'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND (preparation_status IN ('Blocked','Needs PSD Repair') OR (repair->>'state'='Needs help' AND repair->>'jpg_blocked'='true')) THEN 'attention'
+   WHEN saved#>>'{submission,supplier_status}' IN ('cancelled','failed') THEN 'attention'
    WHEN saved->>'status'='Submitted' THEN 'ready'
    WHEN saved->>'status'='Complete' OR complete THEN 'complete'
    WHEN saved->>'status' IN ('Certificate pending','Ready for manual payment')

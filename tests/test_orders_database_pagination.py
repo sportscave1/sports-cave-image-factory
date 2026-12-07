@@ -208,6 +208,8 @@ def test_database_categories_match_the_existing_presenter(sql,monkeypatch):
     states=['Queued','Submitted','Complete','Certificate pending','Ready for manual payment',
             'Needs QA','Needs review','Submission uncertain','Status unavailable','Awaiting dashboard QA']
     cases=[{}]+[{'status':s} for s in states]+[
+        {'status':s,'submission':{'supplier_status':supplier}}
+        for s in ('Submitted','Complete') for supplier in ('cancelled','failed')]+[
         {'status':s,'signin_wait':{'state':'waiting'}} for s in states]+[
         {'status':'Needs review','upload_retry_pending':True,
          'browser':{'started':False,'verified':False,'last_stage':'picker','client_error':sorted(ERRORS)[0]}}]
