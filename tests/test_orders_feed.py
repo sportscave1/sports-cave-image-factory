@@ -122,6 +122,18 @@ def test_old_search_response_cannot_replace_current_view(screen,monkeypatch):
     assert not calls and 'orders-grid-feed' not in session
 
 
+def test_session_rotation_invalidates_component_scope_and_rejects_old_acknowledgement(screen,monkeypatch):
+    session,calls,view,reply=screen
+    actor=dict(id='staff',session_version=1)
+    grid.render([dict(edition_order_id=1)],[{}],grid_key='selection',selected=[],actor=actor,statuses={})
+    old_scope=view['feed']['scope']
+    monkeypatch.setattr(feed,'recalled',lambda *_:pytest.fail('Old session must not recall customer rows'))
+    reply['event']=dict(event='old-session',type='feed',scope=old_scope,version='a'*64)
+    grid.render([dict(edition_order_id=1)],[{}],grid_key='selection',selected=[],actor={**actor,'session_version':2},statuses={})
+    assert view['feed']['scope']!=old_scope
+    assert not calls and 'orders-grid-feed' not in session
+
+
 def test_component_feed_disables_legacy_whole_page_live_reload(monkeypatch):
     import orders_page
     monkeypatch.setattr(orders_page,'st',SimpleNamespace(session_state={'orders-grid-feed-active':True},fragment=lambda **_:pytest.fail('No parallel whole-page marker loop')))

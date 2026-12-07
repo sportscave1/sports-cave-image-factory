@@ -53,15 +53,31 @@ class PostgresMappings:
         return supabase_backend.connect()
 
     @staticmethod
-    def _all(cur):
-        cur.execute('SELECT * FROM public.product_psd_mappings ORDER BY shopify_product_gid')
+    def _all(cur, product_ids=None):
+        if product_ids is None:
+            cur.execute('SELECT * FROM public.product_psd_mappings ORDER BY shopify_product_gid')
+        else:
+            cur.execute('SELECT * FROM public.product_psd_mappings WHERE shopify_product_gid=ANY(%s) ORDER BY shopify_product_gid',(product_ids,))
         rows=list(cur.fetchall())
         cur.execute("SELECT to_regprocedure('public.product_upload_mapping_complete(uuid,text,text)') AS name")
         if cur.fetchone()['name']:
-            cur.execute('SELECT product_gid FROM product_upload_mapping_holds WHERE NOT public.product_upload_mapping_complete(operation_id,product_gid,file_id)')
+            scope="" if product_ids is None else " AND product_gid=ANY(%s)"
+            cur.execute('SELECT product_gid FROM product_upload_mapping_holds WHERE NOT public.product_upload_mapping_complete(operation_id,product_gid,file_id)'+scope,() if product_ids is None else (product_ids,))
             pending={r['product_gid'] for r in cur.fetchall()}
             rows=[dict(r,_upload_pending=r['shopify_product_gid'] in pending) for r in rows]
         return {r['shopify_product_gid']: _record(r) for r in rows}
+
+    def read_products(self,product_ids):
+        ids=list(dict.fromkeys(str(v) for v in product_ids if v))
+        if len(ids)>150:
+            raise ValueError('Choose a bounded Orders product page.')
+        if not ids:
+            return {}
+        try:
+            with self.connect() as conn,conn.cursor() as cur:
+                return self._all(cur,ids)
+        except Exception as error:
+            raise MappingUnavailable('PSD directory is temporarily unavailable.') from error
 
     def read(self):
         """One indexed revision query per page; one batch read on revision changes."""

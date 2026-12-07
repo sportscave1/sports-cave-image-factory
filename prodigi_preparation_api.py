@@ -334,12 +334,13 @@ async def order_status(request):
 
 from orders_wake import listen as orders_notifications
 from orders_feed import feed as orders_row_feed
+from orders_feed import page_counts as orders_page_counts
 from orders_runtime import endpoint as orders_progress
 from orders_runtime import metrics_endpoint as orders_metrics
 from orders_execution import endpoint as orders_execution
 from prodigi_signin import endpoint as prodigi_signin
 
-ROUTES = (('/api/orders-companion/signin',prodigi_signin,('POST',)),('/api/orders/feed',orders_row_feed,('POST',)),('/api/orders-companion/notifications',orders_notifications,('GET',)),('/api/orders-companion/status',order_status,('GET',)),('/api/orders-companion/restart',restart_order,('POST',)),('/api/orders/certificate',open_certificate,('GET',)),('/api/orders-companion/qa/permit',dashboard_qa_action,('POST',)),
+ROUTES = (('/api/orders-companion/signin',prodigi_signin,('POST',)),('/api/orders/feed',orders_row_feed,('POST',)),('/api/orders/counts',orders_page_counts,('POST',)),('/api/orders-companion/notifications',orders_notifications,('GET',)),('/api/orders-companion/status',order_status,('GET',)),('/api/orders-companion/restart',restart_order,('POST',)),('/api/orders/certificate',open_certificate,('GET',)),('/api/orders-companion/qa/permit',dashboard_qa_action,('POST',)),
           ('/api/orders-companion/qa/finish',dashboard_qa_action,('POST',)),('/api/orders-companion/tick', tick, ('POST',)),
           ('/api/orders-companion/browser/permit',browser_action,('POST',)),
           ('/api/orders-companion/browser/finish',browser_action,('POST',)),

@@ -22541,7 +22541,7 @@ def _require_manual_certificate_qa(cur, assignment):
         raise ValueError("Complete Fulfilment QA before generating this manual certificate.")
 
 
-def list_hybrid_order_rows(limit=50, search=""):
+def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=None):
     """Load the latest canonical orders through bounded, measured read phases.
 
     The order window is selected before any line, fulfilment or certificate
@@ -22560,7 +22560,7 @@ def list_hybrid_order_rows(limit=50, search=""):
 
         def load_batch(cur):
             with _shared_database_read_cursor(cur):
-                rows = list_hybrid_order_rows(limit=limit, search=search)
+                rows = list_hybrid_order_rows(limit=limit, search=search, order_ids=order_ids, unit_keys=unit_keys)
                 phase_diagnostic.update(get_last_database_read_diagnostic())
                 return rows
 
@@ -22615,9 +22615,41 @@ def list_hybrid_order_rows(limit=50, search=""):
         """
         search_params = [search_value] * 10 + [f"%{raw_search.lstrip('#')}%"]
 
+    if order_ids is not None:
+        order_ids = list(dict.fromkeys(str(value) for value in order_ids))
+        if not order_ids:
+            return []
+        if len(order_ids) > 150:
+            raise ValueError("Choose a bounded Orders page.")
+        search_where = "WHERE o.shopify_order_id=ANY(%s)"
+        search_params = [order_ids]
+        limit_value = len(order_ids)
+
     operation_prefix = "orders.search" if raw_search else "orders.latest_50"
 
     manual_table_available = None
+    raw_projection, projection_params = "o.raw_json", ()
+    certificate_fields = """c.certificate_id, c.local_file_path,
+                    COALESCE(NULLIF(c.shopify_file_url, ''),
+                             NULLIF(c.certificate_file_url, '')) AS shopify_file_url,
+                    c.certificate_pdf_url, c.certificate_print_jpg_url,
+                    c.certificate_preview_image_url, c.shopify_pdf_file_id,
+                    c.shopify_print_jpg_file_id, c.shopify_preview_file_id,
+                    c.asset_sync_status, c.asset_sync_error, c.generated_at,
+                    c.certificate_r2_bucket, c.certificate_r2_key,
+                    c.certificate_preview_r2_bucket, c.certificate_preview_r2_key"""
+    line_filter, line_params = "", ()
+    if unit_keys is not None:
+        if len(unit_keys)>150 or order_ids is None:
+            raise ValueError("Choose a bounded Orders unit page.")
+        from orders_page_projection import order_json
+        certificate_fields = """c.certificate_id,c.local_file_path,
+            COALESCE(NULLIF(c.shopify_file_url,''),NULLIF(c.certificate_file_url,'')) AS shopify_file_url,
+            c.certificate_pdf_url,c.shopify_pdf_file_id,c.generated_at,c.certificate_preview_r2_key"""
+        line_ids = sorted({str(k['line_id']).rsplit('/',1)[-1] for k in unit_keys})
+        raw_projection, projection_params = order_json("o.raw_json",line_ids)
+        line_filter = "AND COALESCE(li.shopify_line_item_id,'')=ANY(%s)"
+        line_params = ([candidate for k in unit_keys for candidate in _shopify_id_candidates("LineItem",k['line_id'])] + ([""] if "" in line_ids else []),)
 
     def load_base_rows(cur):
         nonlocal manual_table_available
@@ -22626,7 +22658,7 @@ def list_hybrid_order_rows(limit=50, search=""):
             WITH selected_order_ids AS MATERIALIZED (
                 SELECT o.shopify_order_id FROM shopify_orders o
                 {search_where}
-                ORDER BY o.created_at DESC LIMIT %s
+                ORDER BY o.created_at DESC, o.shopify_order_id DESC LIMIT %s
             ), selected_orders AS MATERIALIZED (
                 SELECT o.*, to_jsonb(o) AS optional_columns
                 FROM shopify_orders o
@@ -22667,7 +22699,7 @@ def list_hybrid_order_rows(limit=50, search=""):
                 o.processed_at, o.cancelled_at, o.synced_at,
                 CASE WHEN ROW_NUMBER() OVER (
                     PARTITION BY o.shopify_order_id ORDER BY li.id ASC NULLS LAST
-                )=1 THEN o.raw_json END AS order_raw_json,
+                )=1 THEN {raw_projection} END AS order_raw_json,
                 li.id AS order_line_id, li.shopify_line_item_id, li.quantity,
                 li.assignment_status, li.last_error,
                 COALESCE(NULLIF(to_jsonb(li)->>'mapping_method', ''),
@@ -22690,12 +22722,13 @@ def list_hybrid_order_rows(limit=50, search=""):
             FROM selected_orders o
             LEFT JOIN shopify_order_lines li
               ON li.shopify_order_id=o.shopify_order_id
+              {line_filter}
             LEFT JOIN shopify_products sp
               ON sp.handle=li.shopify_handle
             ORDER BY o.created_at DESC,
                      li.id ASC NULLS LAST
             """,
-            (*search_params, limit_value),
+            (*search_params, limit_value, *projection_params, *line_params),
         )
         from copy import deepcopy
         rows = cur.fetchall()
@@ -22782,17 +22815,26 @@ def list_hybrid_order_rows(limit=50, search=""):
             params = [line_id_lookup_values, order_id_lookup_values]
             if order_name_lookup_values:
                 params.append(order_name_lookup_values)
+            selection = f"""
+                SELECT id FROM edition_orders WHERE shopify_line_item_id=ANY(%s)
+                UNION SELECT id FROM edition_orders WHERE shopify_order_id=ANY(%s)
+                {name_union}"""
+            if unit_keys is not None:
+                from certificate_frame_fulfilment import is_unit
+                ids = list(dict.fromkeys(str(k['aid']) for k in unit_keys if k['aid']
+                    and not str(k['aid']).startswith('manual-edition:') and not is_unit(k['aid'])))
+                if not ids:
+                    return False
+                selection = """SELECT e.id FROM edition_orders e JOIN (
+                    SELECT (jsonb_populate_record(NULL::edition_orders,
+                        jsonb_build_object('id',value))).id AS id
+                    FROM jsonb_array_elements_text(%s::jsonb) value
+                ) wanted ON wanted.id=e.id"""
+                params = [json.dumps(ids)]
             cur.execute(
                 f"""
                 WITH selected_edition_ids AS (
-                    SELECT id
-                    FROM edition_orders
-                    WHERE shopify_line_item_id=ANY(%s)
-                    UNION
-                    SELECT id
-                    FROM edition_orders
-                    WHERE shopify_order_id=ANY(%s)
-                    {name_union}
+                    {selection}
                 )
                 SELECT
                     eo.id AS edition_order_id, eo.shopify_order_id,
@@ -22805,15 +22847,7 @@ def list_hybrid_order_rows(limit=50, search=""):
                     eo.status AS edition_order_status,
                     eo.source AS assignment_source, eo.manual_override,
                     eo.allocation_valid,
-                    c.certificate_id, c.local_file_path,
-                    COALESCE(NULLIF(c.shopify_file_url, ''),
-                             NULLIF(c.certificate_file_url, '')) AS shopify_file_url,
-                    c.certificate_pdf_url, c.certificate_print_jpg_url,
-                    c.certificate_preview_image_url, c.shopify_pdf_file_id,
-                    c.shopify_print_jpg_file_id, c.shopify_preview_file_id,
-                    c.asset_sync_status, c.asset_sync_error, c.generated_at,
-                    c.certificate_r2_bucket, c.certificate_r2_key,
-                    c.certificate_preview_r2_bucket, c.certificate_preview_r2_key
+                    {certificate_fields}
                 FROM selected_edition_ids selected
                 JOIN edition_orders eo ON eo.id=selected.id
                 LEFT JOIN LATERAL (
@@ -22842,7 +22876,8 @@ def list_hybrid_order_rows(limit=50, search=""):
                 ) c ON TRUE
                 ORDER BY eo.shopify_line_item_id ASC,
                          eo.allocation_index ASC NULLS LAST,
-                         eo.edition_number ASC NULLS LAST
+                         eo.edition_number ASC NULLS LAST,
+                         eo.id ASC
                 """,
                 tuple(params),
             )
@@ -22859,7 +22894,7 @@ def list_hybrid_order_rows(limit=50, search=""):
             if manual_table_available is None and not table_exists(cur, MANUAL_ORDER_LINE_EDITION_TABLE):
                 return False
             cur.execute(
-                """
+                f"""
                 SELECT
                     manual.id AS manual_edition_id,
                     manual.source_channel,
@@ -22870,15 +22905,7 @@ def list_hybrid_order_rows(limit=50, search=""):
                     manual.created_at AS assigned_at,
                     COALESCE(NULLIF(c.certificate_status, ''),
                              NULLIF(c.status, ''), 'Certificate Missing') AS certificate_status,
-                    c.certificate_id, c.local_file_path,
-                    COALESCE(NULLIF(c.shopify_file_url, ''),
-                             NULLIF(c.certificate_file_url, '')) AS shopify_file_url,
-                    c.certificate_pdf_url, c.certificate_print_jpg_url,
-                    c.certificate_preview_image_url, c.shopify_pdf_file_id,
-                    c.shopify_print_jpg_file_id, c.shopify_preview_file_id,
-                    c.asset_sync_status, c.asset_sync_error, c.generated_at,
-                    c.certificate_r2_bucket, c.certificate_r2_key,
-                    c.certificate_preview_r2_bucket, c.certificate_preview_r2_key
+                    {certificate_fields}
                 FROM manual_order_line_editions manual
                 LEFT JOIN LATERAL (
                     SELECT certificate.*
@@ -22982,6 +23009,9 @@ def list_hybrid_order_rows(limit=50, search=""):
             "certificate_preview_r2_bucket": edition_row.get("certificate_preview_r2_bucket"),
             "certificate_preview_r2_key": edition_row.get("certificate_preview_r2_key"),
         }
+        if unit_keys is not None:
+            assignment["allocation_index"] = next((int(k['unit_index']) for k in unit_keys
+                if str(k['aid'])==str(edition_row.get('edition_order_id'))),assignment.get("allocation_index"))
         line_id = canonical_shopify_id(edition_row.get("shopify_line_item_id"))
         if line_id:
             assignments_by_line.setdefault(line_id, []).append(assignment)

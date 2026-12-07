@@ -18,8 +18,10 @@
   function visible(rows,filter,query=''){return orderGroups(filtered(rows,filter).filter(r=>Object.values(r.cells||{}).join(' ').toLowerCase().includes(query.toLowerCase())));}
   function preserveReview(old,fresh){
     const prior=old?.review,next=fresh.review;
-    if(!old?.detached&&prior?.updated_at&&(!next?.updated_at||Date.parse(prior.updated_at)>=Date.parse(next.updated_at))){
-      fresh={...fresh,review:prior};
+    const upgrading=fresh.details_loaded===true&&old?.details_loaded===false;
+    const priorNewer=prior?.updated_at&&(!next?.updated_at||Date.parse(prior.updated_at)>Date.parse(next.updated_at));
+    if(!old?.detached&&prior?.updated_at&&(priorNewer||!upgrading&&Date.parse(prior.updated_at)>=Date.parse(next?.updated_at))){
+      fresh={...fresh,review:prior,...(upgrading?{details_loaded:false}:{})};
       if(prior.status==='Complete')fresh={...fresh,cells:{...fresh.cells,prodigi:'Complete'},certificate:'/api/orders/certificate?allocation_id='+prior.allocation_id};
     }
     return fresh;

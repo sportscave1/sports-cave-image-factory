@@ -53,7 +53,7 @@ def action_state(saved, fulfilment=""):
     return dict(label='⚠ Review',tone='warning',action='review',url='',detail=saved.get('message','Review the saved QA checks.'))
 
 
-def batch_status(ids,*,summary=False):
+def batch_status(ids,*,summary=False,read_connection=None):
     import prodigi_preparation as queue
     keys=[queue.PREFIX+str(int(i)) for i in ids if str(i).isdigit()]
     if not keys:return {}
@@ -63,15 +63,39 @@ def batch_status(ids,*,summary=False):
         keys.append('orders_companion_runtime')
         keys += ['orders_runtime:'+str(int(i)) for i in ids if str(i).isdigit()]
         keys += ['orders_execution:'+str(int(i))+':'+kind for i in ids if str(i).isdigit() for kind in ('artwork','product','qa')]
-    with queue.connect() as c,c.cursor() as q:
+    connect=read_connection or queue.connect
+    with connect() as c,c.cursor() as q:
         projection="value"
         if summary:
-            projection="""(value-ARRAY['snapshot','browser','product_browser','dashboard_qa','history','browser_history',
-                'reset_authorisation','reset_authorisation_history','upload_recovery','qa_history','dashboard_qa_history','product_browser_history'])
-                || jsonb_build_object('snapshot',jsonb_build_object('identity',COALESCE(NULLIF(value#>'{snapshot,identity}','null'::jsonb),'{}'::jsonb)),
+            # Allowlist the small fields needed by labels and category rules.
+            # Large QA/history/supplier snapshots stay in the drawer read.
+            projection="""coalesce((SELECT jsonb_object_agg(k,v) FROM jsonb_each(value) e(k,v)
+                WHERE k=ANY(ARRAY['status','updated_at','order_id','enabled','active',
+                    'upload_retry_pending','hidden',
+                    'product_readback_retry_at','qa_retry_at','certificate_url'])), '{}'::jsonb)
+                || jsonb_build_object('message',left(value->>'message',512),
+                   'checks',coalesce((SELECT jsonb_object_agg(k,v) FROM jsonb_each(
+                     CASE WHEN jsonb_typeof(value->'checks')='object' THEN value->'checks' ELSE '{}'::jsonb END) e(k,v)
+                     WHERE k=ANY(ARRAY[__CHECK_KEYS__])),'{}'::jsonb),
+                   'signin_wait',jsonb_build_object('state',value#>'{signin_wait,state}'),
+                   'merge_pending',CASE WHEN coalesce(value->'merge_pending','null') NOT IN ('null','{}','false','[]','0','""') THEN true ELSE null END,
+                   'snapshot',jsonb_build_object('identity',jsonb_build_object('order_id',value#>'{snapshot,identity,order_id}')),
                    'browser',jsonb_build_object('started',value#>'{browser,started}','verified',value#>'{browser,verified}',
-                     'last_stage',value#>'{browser,last_stage}','client_error',value#>'{browser,client_error}'),
+                     'last_stage',value#>'{browser,last_stage}','client_error',left(value#>>'{browser,client_error}',512),
+                     'readback_changed_fields',CASE WHEN value#>'{browser,readback_changed_fields}'='[]' THEN '[]'::jsonb ELSE null END),
+                   'last_failure',CASE WHEN coalesce(value->'last_failure','null') NOT IN ('null','{}','false','[]','0','""')
+                     THEN jsonb_build_object('stage',value#>'{last_failure,stage}','error_type',value#>'{last_failure,error_type}',
+                       'message',left(value#>>'{last_failure,message}',512),'code',value#>'{last_failure,code}','at',value#>'{last_failure,at}')
+                     ELSE null END,
+                   'submission',CASE WHEN coalesce(value->'submission','null') NOT IN ('null','{}','false')
+                     THEN jsonb_build_object('_present',true,'supplier_status',value#>'{submission,supplier_status}',
+                       'checked_at',value#>'{submission,checked_at}') ELSE null END,
+                   'write_intent',CASE WHEN coalesce(value->'write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
+                   'document_write_intent',CASE WHEN coalesce(value->'document_write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
+                   'external_certificate',jsonb_build_object('state',value#>'{external_certificate,state}'),
                    'upload_recovery',jsonb_build_object('retry_at',value#>'{upload_recovery,retry_at}'))"""
+            from prodigi_dashboard_qa import CHECKS
+            projection=projection.replace('__CHECK_KEYS__',','.join("'"+k+"'" for k in CHECKS))
         q.execute('SELECT key,'+projection+' AS value FROM app_settings WHERE key=ANY(%s)',(keys,))
         rows=q.fetchall()
         group_execution_keys=list({'orders_execution:'+str((r['value'].get('dashboard_qa') or {}).get('execution_allocation_id'))+':qa'
@@ -105,7 +129,7 @@ def batch_status(ids,*,summary=False):
             if (result:=execution_public(value,executions.get('orders_execution:'+
                 str((value.get('dashboard_qa') or {}).get('execution_allocation_id',aid) if kind=='qa' else aid)+':'+kind,{})))),{})
     from orders_artwork_repair import batch as artwork_status
-    for aid,artwork in artwork_status(queue.connect,ids).items():
+    for aid,artwork in artwork_status(connect,ids).items():
         states.setdefault(aid,{})['_artwork']=artwork
     return states
 
@@ -153,7 +177,7 @@ def shipping_summary(saved):
     return f"{labels[selected]} · {currency}{cents//100}.{cents%100:02d}"
 
 
-def review(saved,row,jpg):
+def review(saved,row,jpg,*,summary=False):
     from prodigi_dashboard_qa import CHECKS
     state=(saved or {}).get('status','Waiting')
     checks=(saved or {}).get('checks') or {}
@@ -170,7 +194,7 @@ def review(saved,row,jpg):
     snap=(saved or {}).get('snapshot') or {}
     if re.fullmatch('[a-f0-9]{64}',str(snap.get('job_id') or '')) and snap.get('output',{}).get('sha256'):
         jpg=ORIGIN+'/api/auto-editions/file?allocation_id='+str(row['edition_order_id'])+'&job_id='+snap['job_id']+'&inline=1'
-    items=[dict(label=label,state='pass' if checks.get(key) is True else 'fail' if stopped and (checks.get(key) is False or key=='final_check') else 'pending') for key,label in CHECKS.items()]
+    items=[] if summary else [dict(label=label,state='pass' if checks.get(key) is True else 'fail' if stopped and (checks.get(key) is False or key=='final_check') else 'pending') for key,label in CHECKS.items()]
     artwork=(saved or {}).get('_artwork') or {}
     if state in ('Submitted','Complete','Certificate pending','Submission uncertain') or str(row.get('prodigi','')).lower()=='complete':
         artwork={**artwork,'active':False,'repairable':False} if artwork else {}
@@ -178,14 +202,22 @@ def review(saved,row,jpg):
     if repairing and not customer_hold:
         state='PSD repairing' if artwork.get('active') else 'PSD repair'
         stopped=False
-        items=[dict(label=label,state='pending') for label in CHECKS.values()]
+        items=[] if summary else [dict(label=label,state='pending') for label in CHECKS.values()]
     timestamps=[str(v) for v in (runtime.get('seen_at'),((saved or {}).get('_execution') or {}).get('seen_at'),(saved or {}).get('updated_at'),
         ((saved or {}).get('last_failure') or {}).get('at'),artwork.get('updated_at'),inbox.get('updated_at')) if v]
-    message=(artwork.get('message') if repairing else None) or runtime.get('label') or (saved or {}).get('message','Waiting for automatic artwork preparation.')
+    message=(artwork.get('message') if repairing else None) or runtime.get('label') or (saved or {}).get('message') or 'Waiting for automatic artwork preparation.'
     if customer_hold:
         reason='Address-change request needs review in Inbox Companion.' if inbox.get('kind')=='address' else 'Customer request needs review in Inbox Companion.'
         message=('Artwork QA passed. '+reason+' This is a submission hold; Reset is not needed.') if hold_only else reason+' '+message
     elif inbox.get('label'):message=inbox['label']+' · '+message
+    if summary:
+        return dict(status=state,message=str(message)[:512],customer_hold=customer_hold,has_error=stopped,
+            can_restart=stopped and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
+            updated_at=latest_update(timestamps),order_url=supplier_link((saved or {}).get('order_id')),
+            submission_enabled=(saved or {}).get('_submit_enabled'),
+            supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
+            artwork={k:(str(v)[:512] if isinstance(v,str) else v) for k,v in artwork.items()
+                if k in ('active','repairable','product_gid','allocation_id','state','message','cause','updated_at','request_id')})
     return dict(status=state,message=message,
         artwork=artwork,
         progress=runtime,execution=(saved or {}).get('_execution') or {},
@@ -207,13 +239,13 @@ def review(saved,row,jpg):
         preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '')
 
 
-def payload_rows(rows,display_rows,statuses,*,allowed):
+def payload_rows(rows,display_rows,statuses,*,allowed,summary=False,read_connection=None):
     from inbox_companion import available,FLAG,prep,order_identity
     flags={}
     if allowed and available():
         # Include requests received before an allocation/preparation exists, in one read.
         keys=list({FLAG+order_identity(r.get('shopify_order_id')) for r in rows if order_identity(r.get('shopify_order_id'))})
-        with prep.connect() as c,c.cursor() as q:
+        with (read_connection or prep.connect)() as c,c.cursor() as q:
             q.execute('SELECT key,value FROM app_settings WHERE key=ANY(%s)',(keys,))
             flags={r['key']:r['value'] for r in q.fetchall()}
     payload=[]
@@ -229,7 +261,9 @@ def payload_rows(rows,display_rows,statuses,*,allowed):
             jpg_label=str(d.get('print_jpg') or '').rsplit('#',1)[-1] if '#' in str(d.get('print_jpg') or '') else ('Open JPG' if safe_link(d.get('print_jpg')) else str(d.get('print_jpg') or '')),
             state=state,certificate=(ORIGIN+'/api/orders/certificate?allocation_id='+aid if aid.isdigit() and str(r.get('prodigi','')).lower()=='complete' else safe_link(r.get('certificate_pdf_url') or r.get('shopify_file_url'))),
             jpg_download=(safe_link(d.get('print_jpg')).replace('&inline=1','').split('#')[0] if '/api/auto-editions/file?' in str(d.get('print_jpg')) else '')))
-        payload[-1]['review']=review(saved,r,payload[-1]['jpg'])
+        payload[-1]['review']=review(saved,r,payload[-1]['jpg'],summary=summary)
+        if summary:
+            payload[-1]['details_loaded']=False
         if r.get('source_kind')=='framed_certificate':
             # This purchase frames an issued certificate, independently of the
             # supplier's preparation, payment and production checkpoints.
@@ -263,6 +297,17 @@ def _rerun_active_fragment(st):
         st.rerun(scope='fragment')
 
 
+def retain_selected_rows(page_rows,existing_rows,selected_ids):
+    """Keep explicit cross-page selections without retaining visited history."""
+    selected_ids=set(selected_ids)
+    current={row_identity(r):r for r in page_rows}
+    for row in existing_rows:
+        identity=row_identity(row)
+        if identity in selected_ids and identity not in current:
+            current[identity]=row
+    return list(current.values())
+
+
 def render(rows,display_rows,*,grid_key,selected,actor,statuses=None):
     import streamlit as st
     import streamlit.components.v1 as components
@@ -272,20 +317,18 @@ def render(rows,display_rows,*,grid_key,selected,actor,statuses=None):
     allowed=queue.enabled() and os_accounts.is_admin(actor) and os_accounts.can_access_page(actor,'Prodigi')
     import orders_feed
     query=str(st.session_state.get('orders_loaded_query') or '')
-    scope=orders_feed.signature([str(actor.get('id') or ''),bool(allowed),query,st.session_state.get('orders_load_generation')])
+    scope=orders_feed.signature([str(actor.get('id') or ''),actor.get('session_version'),bool(allowed),query,st.session_state.get('orders_load_generation')])
     live=st.session_state.get('orders-grid-feed') or {}
-    paged=len(rows)>50 or bool(live.get('scope')==scope and live.get('snapshot',{}).get('paged'))
+    initial=(st.session_state.get('orders_allocation_meta') or {}).get('paging')
+    paged=bool(initial) or len(rows)>50 or bool(live.get('scope')==scope and live.get('snapshot',{}).get('paged'))
     if live.get('scope')==scope:
-        if paged:
-            combined={row_identity(r):r for r in rows}
-            combined.update({row_identity(r):r for r in live['snapshot']['raw']})
-            rows=list(combined.values())
-        else:rows=live['snapshot']['raw']
+        rows=retain_selected_rows(live['snapshot']['raw'],rows,
+            st.session_state.get('orders-grid-selected-ids') or []) if paged else live['snapshot']['raw']
     by_id={row_identity(r):r for r in rows}
     if statuses is None:statuses=read_statuses(rows,actor)
-    payload=live['snapshot']['rows'] if live.get('scope')==scope else payload_rows(rows,display_rows,statuses,allowed=allowed)
-    page_info=live.get('snapshot',{}).get('page_info') if live.get('scope')==scope else None
-    version=live.get('snapshot',{}).get('version','') if live.get('scope')==scope else ''
+    payload=live['snapshot']['rows'] if live.get('scope')==scope else initial['rows'] if initial else payload_rows(rows,display_rows,statuses,allowed=allowed)
+    page_info=live.get('snapshot',{}).get('page_info') if live.get('scope')==scope else initial.get('page_info') if initial else None
+    version=live.get('snapshot',{}).get('version','') if live.get('scope')==scope else initial.get('version','') if initial else ''
     if paged and not page_info:
         orders_feed.seed(actor,query,rows,payload)
         first=orders_feed.page_window(actor,query,initial={r['id']:r for r in payload[:50]})
@@ -298,14 +341,17 @@ def render(rows,display_rows,*,grid_key,selected,actor,statuses=None):
                     key='orders-prodigi-grid',default=None)
     if not isinstance(event,dict) or not event.get('event') or event['event']==st.session_state.get('orders-grid-last-event'):return
     st.session_state['orders-grid-last-event']=event['event']
+    saved=None
     if event.get('type') in ('feed','select') and event.get('scope') and event['scope']!=scope:return
     if event.get('type') in ('feed','select') and event.get('scope')==scope:
         saved=orders_feed.recalled(actor,query,event.get('version'))
         if saved is not None:
             st.session_state['orders-grid-feed']=dict(scope=scope,snapshot=saved)
             if saved.get('paged'):
-                by_id.update({row_identity(r):r for r in saved['raw']})
-                rows=list(by_id.values());st.session_state['orders_allocation_rows']=rows
+                rows=retain_selected_rows(saved['raw'],st.session_state.get('orders_allocation_rows') or [],
+                    st.session_state.get('orders-grid-selected-ids') or [])
+                by_id={row_identity(r):r for r in rows}
+                st.session_state['orders_allocation_rows']=rows
             else:
                 st.session_state['orders_allocation_rows']=saved['raw']
                 rows=saved['raw'];by_id={row_identity(r):r for r in rows}
@@ -318,6 +364,10 @@ def render(rows,display_rows,*,grid_key,selected,actor,statuses=None):
         previous=set(st.session_state.get('orders-grid-selected-ids') or [])
         chosen=set(str(i) for i in event.get('ids',[]) if str(i) in by_id or str(i) in previous)
         st.session_state['orders-grid-selected-ids']=list(chosen)
+        if paged:
+            page_rows=(saved or live.get('snapshot') or {}).get('raw') or rows
+            rows=retain_selected_rows(page_rows,rows,chosen)
+            st.session_state['orders_allocation_rows']=rows
         st.session_state[grid_key]={'selection':{'rows':[i for i,r in enumerate(rows) if row_identity(r) in chosen]}}
         _rerun_active_fragment(st)
         return
