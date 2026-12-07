@@ -246,6 +246,7 @@ def review(saved,row,jpg,*,summary=False):
         insert_names=((saved or {}).get('qa') or {}).get('inserts',{}).get('names',[]),
         shipping_quote=shipping_summary(saved),
         supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
+        submission_recorded=bool((saved or {}).get('submission')),
         supplier_checked_at=((saved or {}).get('submission') or {}).get('checked_at'),
         supplier_delayed=((saved or {}).get('supplier_sync') or {}).get('delayed',False),
         can_merge_restart=stopped and not customer_hold and bool((saved or {}).get('merge_pending')),

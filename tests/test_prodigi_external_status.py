@@ -118,6 +118,44 @@ def test_changed_external_artwork_cannot_silently_pass_tracking(external):
     assert value['checks']=={} and not value.get('certificate_url')
 
 
+@pytest.mark.parametrize('state',['on_hold','paused','cancelled','failed'])
+def test_later_supplier_stop_is_observed_without_replaying_fulfilment(external,state):
+    _,_,provider=external;sync.reconcile_external();value=prep.read(1)
+    value.update(certificate_url='https://cdn.shopify.com/synthetic-cert.pdf',external_certificate={'state':'Complete'})
+    provider.data['status']=state
+    saved=[];sync.refresh(value,provider.data,lambda v:saved.append(deepcopy(v)))
+    assert saved[-1]['submission']['supplier_status']==state
+    assert value['supplier_sync']['status']==state and not value['supplier_sync'].get('delayed')
+    assert value['certificate_url'].endswith('synthetic-cert.pdf') and value['checks']=={}
+    assert not provider.writes and value['submission']['observed_external']
+    if state in {'cancelled','failed'}:
+        assert value['status']=='Needs review' and 'fulfilment will not repeat' in value['message']
+    else:
+        assert value['status']=='Submitted' and 'production confirmed' not in value['message'].lower()
+
+
+@pytest.mark.parametrize('state',['draft','unknown'])
+def test_external_regression_or_unknown_state_cannot_replace_last_confirmed_status(external,state):
+    _,_,provider=external;sync.reconcile_external();value=prep.read(1);before=deepcopy(value)
+    provider.data['status']=state
+    with pytest.raises(ValueError):sync.refresh(value,provider.data,lambda _:pytest.fail('Do not persist an unconfirmed state'))
+    assert value==before and not provider.writes
+
+
+def test_passive_tracking_stops_after_external_cancellation(external,monkeypatch):
+    _,_,provider=external;sync.reconcile_external();value=prep.read(1)
+    value['submission']['lease_until']='2000-01-01T00:00:00+00:00'
+    value['supplier_sync']['next_at']='2000-01-01T00:00:00+00:00'
+    with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+    provider.data['status']='cancelled';reads=[]
+    def read(oid):reads.append(oid);return provider.data
+    provider.order=read;monkeypatch.setattr(submission,'kick',lambda:None)
+    sync.tick();sync.tick()
+    value=prep.read(1)
+    assert reads==['99'] and value['status']=='Needs review'
+    assert value['submission']['supplier_status']=='cancelled' and not provider.writes
+
+
 def test_corrupted_saved_source_cannot_be_adopted(external):
     value,_,_=external;value['snapshot']['number']=99
     with prep.connect() as c,c.cursor() as q:prep.save(q,value)

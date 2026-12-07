@@ -16,6 +16,30 @@ test('closed history overrides stale failures and is omitted from preparation po
  }
 });
 
+test('recovered certificate agrees with the drawer while production and historical QA remain separate',()=>{
+ const row={certificate_complete:true,cells:{prodigi:'Pending'},review:{status:'Submitted',supplier_status:'in_production',items:[]}};
+ assert.equal(core.certificateComplete(row),true);
+ assert.equal(core.fulfilmentLabel(row),'In production');
+ assert.equal(core.category(row),'ready');
+ assert.equal(core.supplierAction(row).label,'View Prodigi order');
+ assert.deepEqual(row.review.items,[]);
+ const pending={...row,certificate_complete:false};
+ assert.equal(core.certificateComplete(pending),false);
+ assert.equal(core.fulfilmentLabel(pending),'In production');
+});
+
+test('a failed or uncertain existing submission remains a view action, never another approval',()=>{
+ for(const status of ['Submission uncertain','Needs review']){
+  const row={certificate_complete:true,cells:{prodigi:'Complete'},review:{status,submission_recorded:true,supplier_status:'failed',has_error:true,can_reset:false}};
+  assert.equal(core.submissionRecorded(row),true);
+  assert.equal(core.supplierAction(row).label,'View Prodigi order');
+  assert.equal(core.category(row),'attention');
+  assert.equal(core.fulfilmentLabel(row),'Failed');
+ }
+ assert.equal(core.supplierAction({review:{status:'Ready for manual payment'}}).label,'Approve edition');
+ assert.equal(core.supplierAction({review:{status:'Submitted',customer_hold:true}}).label,'View held order');
+});
+
 test('customer review holds stay actionable but are not labelled as failed orders',()=>{
  const held={review:{status:'Customer hold',customer_hold:true,has_error:false,can_restart:false},state:{tone:'warning'}};
  assert.equal(core.fulfilmentLabel(held),'Customer hold');
