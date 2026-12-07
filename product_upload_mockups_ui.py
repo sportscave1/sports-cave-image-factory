@@ -66,15 +66,12 @@ def render_page(app):
             review_launch = requested
         desktop_progress(staff_key, requested, user['id'])
     if requested and (st.session_state.get('_product_upload_resume_seen')!=requested or review_launch==requested):
-        st.session_state['_product_upload_resume_seen']=requested
         try:
             resume=Intakes(connect).read(str(uuid.UUID(requested)),user['id'])
             if not resume:raise ValueError('Saved upload unavailable to this account.')
         except ValueError as error:
             st.error(str(error))
-        # A Sync & Map URL retains only the operation ID across browser refresh.
-        # Other existing recovery links remain one-shot; new uploads clear both.
-        if st.query_params.get('sync_map')!='1':st.query_params.pop('upload',None)
+            return
     # Navigation unmounts the iframe. Rehydrate only this session's exact
     # account-owned selection; an unbound iframe otherwise reports id=None.
     # Never fall back to the most recent upload for the account.
@@ -85,6 +82,16 @@ def render_page(app):
     if resume and review_launch == requested == str(resume['id']):
         # Start the gallery's account-owned intake without waiting for the iframe's status fetch.
         event = dict(id=requested, mode=action_mode(resume), nonce=uuid.uuid4().hex)
+    if requested and st.session_state.get('_product_upload_resume_seen')!=requested:
+        # Loading an iframe is not acknowledgement. Keep the exact recovery
+        # request across reruns and ignore its unbound/stale startup event.
+        # Re-read through the account-scoped store before every retry.
+        if not resume or not event or event.get('id')!=str(resume['id']):
+            return
+        st.session_state['_product_upload_resume_seen']=requested
+        # Sync & Map retains its URL for later refresh; other links are one-shot
+        # only after the intended component has acknowledged its identity.
+        if st.query_params.get('sync_map')!='1':st.query_params.pop('upload',None)
     if event and event.get('nonce')!=st.session_state.get('_product_upload_event'):
         previous=st.session_state.get('_product_upload_active')
         st.session_state['_product_upload_event']=event['nonce']
@@ -350,6 +357,8 @@ def render_design(app,row,user):
             st.rerun(scope='fragment')
         poll_render(key,user['id'],spec.get('state'))
     elif ready and not running and not result:st.caption('Artwork ready. Generate mockups to continue.')
+    from product_upload_recovery import render_recovery
+    render_recovery(app,row,user,name,busy=running,has_result=bool(result))
     with st.container(key='product-upload-generation'):
         if pending or (result and st.session_state.get(acknowledgement)):
             poll_generation(app,key,user['id'],name,sport,row['data']['source']['content_hash'],

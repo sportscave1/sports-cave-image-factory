@@ -1,23 +1,99 @@
-// Navigation lifecycle tests: metadata reads, no automatic mapping mutations.
-const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const elements=new Map(),calls=[],links=[];
-const el=id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);};
-let respond=async()=>({mapping:{url:'/?page=edition_ops&edition_product=gid%3A%2F%2Fshopify%2FProduct%2F123',state:'Available in Edition Ops',reason:'Use Add / Attach PSD in Edition Ops.'}});
-const context={document:{getElementById:el,createElement(){const link={click(){links.push(this);}};return link;}},URL};
-context.window=context;context.location={origin:'http://fixture'};
-vm.runInNewContext(fs.readFileSync('components/product_uploads/mapping.js','utf8'),context);
-const panel=context.ProductUploadMapping({request:async(...args)=>{calls.push(args);return respond();},getRow:()=>({id:'one'})});
-(async()=>{
- panel.sync({id:'one'},true);assert.equal(calls.length,0);assert.equal(el('map').textContent,'Mapping');
- await el('map').onclick();assert.equal(calls.length,1);assert.equal(calls[0][0],'mapping-status?id=one');assert.equal(calls[0].length,1);
- assert.equal(links.length,1);assert.equal(links[0].target,'_top');assert(links[0].href.includes('page=edition_ops'));
- respond=async()=>({mapping:{url:'/?page=edition_ops&edition_search=Tempted',state:'Pending / not found in Edition Ops',reason:'No PSD was attached.'}});
- await el('mapping-refresh').onclick();assert.equal(el('mapping-status').textContent,'Pending / not found in Edition Ops');assert.equal(links.length,1);
- await el('map').onclick();assert.equal(links.length,2);assert(!el('mapping-status').textContent.includes('Success'));
- let resolve;respond=()=>new Promise(r=>{resolve=r;});
- const pending=el('map').onclick();panel.sync({id:'two'},true);resolve({mapping:{url:'/?page=edition_ops',state:'old'}});await pending;
- assert.equal(links.length,2,'stale result must not navigate another upload');
- respond=async()=>{throw Error('offline');};await el('map').onclick();assert.equal(el('mapping-status').textContent,'Status unavailable');
- panel.dispose();assert(el('map').disabled);console.log('Mapping navigation checks passed');
-})().catch(e=>{console.error(e);process.exitCode=1;});
+// Navigation lifecycle tests using a read-only status endpoint.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const elements = new Map();
+const calls = [];
+const popups = [];
+const el = id => {
+  if (!elements.has(id)) elements.set(id, {});
+  return elements.get(id);
+};
+const available = {
+  url: '/?page=edition_ops&edition_upload=1&edition_product=gid%3A%2F%2Fshopify%2FProduct%2F123',
+  state: 'Available in Edition Ops',
+  reason: 'Use Add / Attach PSD in Edition Ops.',
+};
+const pending = {
+  url: '/?page=edition_ops&edition_search=Tempted',
+  state: 'Pending / not found in Edition Ops',
+  reason: 'No PSD was attached.',
+};
+let respond = async () => ({mapping: available});
+let blocked = false;
+const context = {
+  URL,
+  document: {getElementById: el},
+  location: {origin: 'http://fixture'},
+  open(url, target, features) {
+    assert.equal(url, 'about:blank');
+    assert.equal(target, '_blank');
+    assert.match(features, /^popup,/);
+    if (blocked) return null;
+    const popup = {
+      document: {body: {}},
+      location: {replace(url) {popup.url = url;}},
+      close() {popup.closed = true;},
+    };
+    popups.push(popup);
+    return popup;
+  },
+};
+context.window = context;
+vm.runInNewContext(fs.readFileSync('components/product_uploads/mapping.js', 'utf8'), context);
+const panel = context.ProductUploadMapping({
+  request: (...args) => {
+    calls.push(args);
+    return respond();
+  },
+});
+
+(async () => {
+  panel.sync({id: 'one'}, true);
+  assert.equal(calls.length, 0);
+  assert.equal(el('map').textContent, 'Mapping');
+
+  let resolve;
+  respond = () => new Promise(callback => {resolve = callback;});
+  const lookup = el('map').onclick();
+  assert.equal(popups.length, 1, 'click must open the popup before the response');
+  assert.equal(popups[0].document.body.textContent, 'Checking Edition Ops…');
+  assert.deepEqual(calls, [['mapping-status?id=one']]);
+  resolve({mapping: available});
+  await lookup;
+  assert.equal(popups[0].url, 'http://fixture' + available.url);
+  assert.equal(el('mapping-status').textContent, available.state);
+
+  respond = async () => ({mapping: pending});
+  await el('mapping-refresh').onclick();
+  assert.equal(el('mapping-status').textContent, pending.state);
+  assert.equal(popups.length, 1, 'refresh checks status without opening a popup');
+  await el('map').onclick();
+  assert.equal(popups[1].url, 'http://fixture' + pending.url);
+
+  respond = () => new Promise(callback => {resolve = callback;});
+  const stale = el('map').onclick();
+  panel.sync({id: 'two'}, true);
+  resolve({mapping: available});
+  await stale;
+  assert.equal(popups[2].url, undefined);
+  assert.equal(popups[2].closed, true);
+
+  respond = async () => {throw Error('offline');};
+  await el('map').onclick();
+  assert.equal(el('mapping-status').textContent, 'Status unavailable');
+  assert.equal(popups[3].closed, true);
+
+  blocked = true;
+  respond = async () => ({mapping: available});
+  await el('map').onclick();
+  assert.equal(el('mapping-status').textContent, available.state);
+  assert.match(el('mapping-reason').textContent, /Allow popups/);
+  panel.dispose();
+  assert.equal(el('map').disabled, true);
+  console.log('Mapping popup checks passed');
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

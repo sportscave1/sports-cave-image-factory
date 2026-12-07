@@ -31,6 +31,9 @@ def stable_order_id(row):
 
 def order_is_relevant(row):
     row = {} if row is None else row
+    from order_completion import completion_label
+    if completion_label(row):
+        return False
     status = canonical_status(row.get("financial_status") or "paid")
     cancelled = str(row.get("cancelled_at") or "").strip()
     return status in PAID_ORDER_STATUSES and not cancelled and not order_refunds.state(row).get('cancelled_at') and not order_refunds.blocked(row)
@@ -128,6 +131,10 @@ def canonical_order_fulfilment_status(row):
 def final_fulfilment_status(row):
     """Return the exact final value displayed in the Orders Fulfilment column."""
     row = {} if row is None else row
+    from order_completion import completion_label
+    closed = completion_label(row)
+    if closed:
+        return closed
     refund = order_refunds.state(row)
     if refund.get('status') in {'Refunded', 'Refund Pending'}:
         return refund['status']
@@ -157,7 +164,8 @@ def final_fulfilment_status(row):
 
 def fulfilment_step_is_complete(row):
     row = {} if row is None else row
-    if order_refunds.state(row).get('closed'):
+    from order_completion import completion_label
+    if completion_label(row):
         return True
     dispatch_status = row.get("prodigi_status") or row.get("prodigi")
     if str(dispatch_status or "").strip():

@@ -7189,6 +7189,10 @@ def render_recent_runs_sidebar():
 
 SIDEBAR_OPEN_GROUP_KEY = "sidebar-open-group"
 SIDEBAR_ICON_BY_ROUTE = {
+    "AI Settings": ":material/settings_suggest:",
+    "AI Assistant": ":material/chat:",
+    "AI Daily Brief": ":material/summarize:",
+    "AI Automations": ":material/automation:",
     "Dashboard": ":material/home:",
     "Orders": ":material/shopping_cart:",
     "Prodigi": ":material/inventory_2:",
@@ -7264,7 +7268,7 @@ def _active_sidebar_group(route):
         return "website"
     if route in {"Worker Health", "Upload Companion"}:
         return "companion"
-    if route in {"Developer", "Developer Studio", "Task Recorder", "Image Protection", "Speed Optimisation"}:
+    if route in {"Developer", "Developer Studio", "Task Recorder", "Image Protection", "Speed Optimisation", "AI Settings"}:
         return "developer"
     if route == "Email" or route in crm_navigation.ROUTES:
         return "email"
@@ -7372,6 +7376,9 @@ def _render_sidebar_create_growth(current_page, allowed_routes, history_routes):
     for route in ("Product Uploads", "Design Studio", "Prompts", "Marketplace"):
         _sidebar_route_button(route, current_page, allowed_routes, root=st)
 
+    for route in ("AI Assistant", "AI Daily Brief", "AI Automations"):
+        _sidebar_route_button(route, current_page, allowed_routes, root=st)
+
     if ads_nav.ADS_CREATE_ROUTE in allowed_routes:
         if disclosure(
             "ads",
@@ -7432,6 +7439,8 @@ def _render_sidebar_create_growth(current_page, allowed_routes, history_routes):
     ):
         children=st.container(key="sidebar-developer-children")
         children.markdown('<span id="sidebar-developer-children"></span>',unsafe_allow_html=True)
+        if 'AI Settings' in allowed_routes:
+            child_button(children, 'AI Settings', 'AI', icon=SIDEBAR_ICON_BY_ROUTE['AI Settings'])
         if 'Task Recorder' in allowed_routes:
             child_button(children, 'Task Recorder', 'Task Recorder', icon=SIDEBAR_ICON_BY_ROUTE['Task Recorder'])
         if 'Speed Optimisation' in allowed_routes:
@@ -13732,7 +13741,10 @@ def render_selected_page(current_page):
         )
         return pages
 
-    if current_page == "Dashboard":
+    if current_page in {"AI Settings", "AI Assistant", "AI Daily Brief", "AI Automations"}:
+        from os_ai.page import render
+        render(st, current_os_user(), current_page)
+    elif current_page == "Dashboard":
         render_lightweight_dashboard_page()
     elif current_page == "Task Recorder":
         from task_recorder_page import render_page

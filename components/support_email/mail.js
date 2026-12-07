@@ -84,7 +84,7 @@
     // Match the controller's initial selection, even after viewing an older thread member.
     const active=messages[0];
     if(!active?.expanded)return null;
-    return {active_message:active.key,messages:messages.map(m=>m.key===active.key?{...m}:{...m,expanded:false,html:'',quote:'',reader_document:'',attachments:[],body_loading:false,body_error:''})};
+    return {active_message:active.key,messages:messages.map(m=>m.key===active.key?{...m}:{...m,expanded:false,html:'',quote:'',reader_document:'',attachments:[],body_loading:false,body_waiting:false,body_error:''})};
   }
   function recoveryFeedback(m,active=false){
     const recovery=m.recovery||{};
@@ -197,12 +197,18 @@
     const delay=Math.max(Number(recovery.delay_ms)||0,(Number(health.retry_after)||0)*1000);
     if(!m.configured)return {state:'offline',label:'Mailbox not connected',detail:'Connect this mailbox in Email settings.',retry_ms:0,attention:false};
     if(attention)return {state:'attention',label:'Mailbox connection needs attention',detail:'Your saved mail and drafts are kept. Check the mailbox connection in Email settings.',retry_ms:0,attention:true};
-    if(reconnecting)return {state:'reconnecting',label:'Reconnecting',detail:m.threads?.length?'Reconnecting · showing last synced mail. Your drafts are kept.':'We’ll reconnect automatically. Your drafts are kept.',retry_ms:Number.isFinite(delay)?Math.min(900000,Math.max(0,delay)):0,attention:false};
+    if(reconnecting)return {state:'reconnecting',label:'Sync delayed',detail:m.threads?.length?'Showing last synced mail. Downloaded messages and drafts are available. New mail will sync automatically.':'Waiting for the mail server. Mail will load automatically; your drafts are kept.',retry_ms:Number.isFinite(delay)?Math.min(900000,Math.max(0,delay)):0,attention:false};
     if(m.initial_load_pending||m.read_pending||m.sent_folder_load_pending||health.state==='SYNCING')return {state:'syncing',label:'Syncing',detail:m.threads?.length?'Updating your mailbox.':'Loading your mailbox…',retry_ms:0,attention:false};
     return {state:'connected',label:'Connected',detail:'',retry_ms:0,attention:false};
   }
   function loadingPlaceholder(){
     return '<div class="message-loading mail-loading" role="status"><span>Loading message…</span><div class="mail-skeleton" aria-hidden="true"><i></i><i></i><i></i></div></div>';
+  }
+  function messageLoadFeedback(message){
+    if(message.body_loading)return loadingPlaceholder();
+    if(message.body_waiting)return '<div class="message-loading muted" role="status">Waiting for mail sync. This message will open automatically.</div>';
+    if(message.body_error)return `<div class="message-error" role="status">${esc(message.body_error)} <button type="button" data-action="open_message" data-key="${esc(message.key)}">Retry</button></div>`;
+    return '';
   }
   function listNavigationIndex(key,index,count){
     if(!count)return -1;
@@ -246,7 +252,7 @@
       }
     };
   }
-  if (typeof module !== 'undefined') {module.exports={createSelectionSummary,operationsFeedback,connectionPresentation,loadingPlaceholder,listNavigationIndex,createSelectionTiming,companionBadge,conversationPreview,messageTime,componentHandshake,bindEmailFrame,readerStamp,patchReadFlags,searchKnownRows,safeReaderView,patchImagePermission,receivedBody,replyPromptControls,copyReplyPrompt,esc,size,safeLink,locked,mailboxCount,messageMenuItems,trashDeleteTarget,sendStatus,sendFeedback,sentReceipt,deliveryHistory,createViewCache,threadView,recoveryFeedback}; return;}
+  if (typeof module !== 'undefined') {module.exports={messageLoadFeedback,createSelectionSummary,operationsFeedback,connectionPresentation,loadingPlaceholder,listNavigationIndex,createSelectionTiming,companionBadge,conversationPreview,messageTime,componentHandshake,bindEmailFrame,readerStamp,patchReadFlags,searchKnownRows,safeReaderView,patchImagePermission,receivedBody,replyPromptControls,copyReplyPrompt,esc,size,safeLink,locked,mailboxCount,messageMenuItems,trashDeleteTarget,sendStatus,sendFeedback,sentReceipt,deliveryHistory,createViewCache,threadView,recoveryFeedback}; return;}
   const root=document.getElementById('mail');
   let keyboardReaderFocus=false,retryDisplayTimer=null,lastAnnouncement='';
   function captureUIFocus(){
@@ -417,13 +423,16 @@
   }
   window.addEventListener('pagehide',()=>clearTimeout(sendTimer));
   let reconnectTimer=null;
-  function scheduleReconnect(){
+  function scheduleReconnect(deadline){
     clearTimeout(reconnectTimer);
     if(model.recovery?.state!=='waiting')return;
+    // A menu/hidden tab can postpone work, but must not restart the original
+    // (possibly five-minute) backoff each time the deadline is reached.
+    const due=deadline??Date.now()+Math.max(1000,model.recovery.delay_ms||0);
     reconnectTimer=setTimeout(()=>{
-      if(busy||menu||model.delete_confirmation||document.hidden){scheduleReconnect();return;}
+      if(busy||menu||model.delete_confirmation||document.hidden){scheduleReconnect(due);return;}
       emit('reconnect');
-    },Math.max(1000,model.recovery.delay_ms||0));
+    },Math.max(1000,due-Date.now()));
   }
   window.addEventListener('pagehide',()=>clearTimeout(reconnectTimer));
   const post=(type,extra={})=>window.parent.postMessage({isStreamlitMessage:true,type,...extra},'*');
@@ -568,7 +577,7 @@
     const rows=model.messages||[], active=rows.find(m=>m.key===model.active_message)||rows[rows.length-1];
     const selectedThread=(model.threads||[]).find(t=>t.key===model.selected);
     if (!active) return `<div class="reading-toolbar">${button('Back to list','back','','','mobile-back')}</div><div class="reading-scroll empty">${'Select a conversation to read it.'}${model.draft?'<p class="attachments">'+button('Resume draft','resume_composer')+'</p>':''}</div>`;
-    return `<div class="reading-toolbar">${button('←','back','aria-label="Back to conversations"','','mobile-back')}${button('Reply','compose','data-mode="reply"')}${button('Reply all','compose','data-mode="reply_all"')}${button('Forward','compose','data-mode="forward"')}<span class="grow"></span>${button('Archive','archive','',!model.roles.archive)}${button('Trash','trash','',!model.roles.trash)}${button(active.unread?'Mark read':'Mark unread',active.unread?'mark_read':'mark_unread')}${button(active.starred?'★':'☆',active.starred?'unstar':'star','title="Flag / unflag" aria-label="Flag / unflag"')}${button('Junk','junk','',!model.roles.junk)}${button('⋯','message_menu','title="More message actions" aria-label="More message actions"')}</div><div class="reading-scroll"><div class="subject-header"><div class="row spread"><h2>${esc(active.subject)}</h2>${button('Customer / Order','context','','','plain')}</div><div class="customer">${esc(selectedThread?.customer||active.sender.name||active.sender.email)}</div><small>${esc(selectedThread?.email||active.sender.email)}</small><div class="meta">Actions apply to the selected message · ${esc(active.folder)} · ${esc(active.time)}</div>${active.draft?'<div class="attachments">'+button('Edit mailbox draft','edit_draft')+'</div>':''}${model.draft?'<div class="attachments">'+button('Resume draft','resume_composer')+'</div>':''}</div><div class="messages">${rows.map(m=>`<article data-message-key="${esc(m.key)}" class="message ${m.key===active.key?'active':''}"><button class="message-head" data-action="open_message" data-key="${esc(m.key)}" aria-expanded="${m.expanded}" aria-label="${m.expanded?'Select':'Expand'} message from ${esc(m.sender.name||m.sender.email)}"><div class="row spread"><span class="label">${m.own?'Sports Cave':'Customer'} ${m.expanded?'':'· expand'}</span>${messageTime(m)}</div><div class="person">${esc(m.sender.name||m.sender.email)}</div><div class="meta">${esc(m.sender.email)}${m.reply_to?.length&&names(m.reply_to)!==names([m.sender])?'<br>Reply-To: '+esc(names(m.reply_to)):''}${m.expanded?'<br>To: '+esc(names(m.to))+(m.cc.length?' · CC: '+esc(names(m.cc)):''):''}</div>${!m.expanded&&m.preview?'<div class="preview ellipsis">'+esc(m.preview)+'</div>':''}</button>${m.expanded?`${button('Collapse message','collapse_message',`data-key="${esc(m.key)}"`)}${receivedBody(m)}${m.quote&&!m.reader_document?`<div class="quote">${m.quote}</div>`:''}${(m.warnings||[]).map(w=>'<p class="muted">'+esc(w)+'</p>').join('')}<div class="attachments">${m.attachments.map(a=>button('⌁ '+esc(a.filename)+' · '+size(a.encoded_size)+' ↓','download',`data-key="${esc(m.key)}" data-section="${esc(a.section)}" title="${esc(a.content_type)} · Download directly from mailbox"`)).join('')}</div>`:m.body_loading?loadingPlaceholder():m.body_error?`<div class="message-error" role="status">${esc(m.body_error)} ${button('Retry','open_message',`data-key="${esc(m.key)}"`)}</div>`:'' }</article>`).join('')}</div></div>`;
+    return `<div class="reading-toolbar">${button('←','back','aria-label="Back to conversations"','','mobile-back')}${button('Reply','compose','data-mode="reply"')}${button('Reply all','compose','data-mode="reply_all"')}${button('Forward','compose','data-mode="forward"')}<span class="grow"></span>${button('Archive','archive','',!model.roles.archive)}${button('Trash','trash','',!model.roles.trash)}${button(active.unread?'Mark read':'Mark unread',active.unread?'mark_read':'mark_unread')}${button(active.starred?'★':'☆',active.starred?'unstar':'star','title="Flag / unflag" aria-label="Flag / unflag"')}${button('Junk','junk','',!model.roles.junk)}${button('⋯','message_menu','title="More message actions" aria-label="More message actions"')}</div><div class="reading-scroll"><div class="subject-header"><div class="row spread"><h2>${esc(active.subject)}</h2>${button('Customer / Order','context','','','plain')}</div><div class="customer">${esc(selectedThread?.customer||active.sender.name||active.sender.email)}</div><small>${esc(selectedThread?.email||active.sender.email)}</small><div class="meta">Actions apply to the selected message · ${esc(active.folder)} · ${esc(active.time)}</div>${active.draft?'<div class="attachments">'+button('Edit mailbox draft','edit_draft')+'</div>':''}${model.draft?'<div class="attachments">'+button('Resume draft','resume_composer')+'</div>':''}</div><div class="messages">${rows.map(m=>`<article data-message-key="${esc(m.key)}" class="message ${m.key===active.key?'active':''}"><button class="message-head" data-action="open_message" data-key="${esc(m.key)}" aria-expanded="${m.expanded}" aria-label="${m.expanded?'Select':'Expand'} message from ${esc(m.sender.name||m.sender.email)}"><div class="row spread"><span class="label">${m.own?'Sports Cave':'Customer'} ${m.expanded?'':'· expand'}</span>${messageTime(m)}</div><div class="person">${esc(m.sender.name||m.sender.email)}</div><div class="meta">${esc(m.sender.email)}${m.reply_to?.length&&names(m.reply_to)!==names([m.sender])?'<br>Reply-To: '+esc(names(m.reply_to)):''}${m.expanded?'<br>To: '+esc(names(m.to))+(m.cc.length?' · CC: '+esc(names(m.cc)):''):''}</div>${!m.expanded&&m.preview?'<div class="preview ellipsis">'+esc(m.preview)+'</div>':''}</button>${m.expanded?`${button('Collapse message','collapse_message',`data-key="${esc(m.key)}"`)}${receivedBody(m)}${m.quote&&!m.reader_document?`<div class="quote">${m.quote}</div>`:''}${(m.warnings||[]).map(w=>'<p class="muted">'+esc(w)+'</p>').join('')}<div class="attachments">${m.attachments.map(a=>button('⌁ '+esc(a.filename)+' · '+size(a.encoded_size)+' ↓','download',`data-key="${esc(m.key)}" data-section="${esc(a.section)}" title="${esc(a.content_type)} · Download directly from mailbox"`)).join('')}</div>`:messageLoadFeedback(m) }</article>`).join('')}</div></div>`;
   }
   function formatBar(target='editor') {
     return `<div class="format-bar" data-editor="${target}">${[['B','bold'],['I','italic'],['U','underline'],['↗ Link','createLink'],['• List','insertUnorderedList'],['1. List','insertOrderedList']].map(([label,cmd])=>`<button type="button" data-command="${cmd}" title="${cmd}" ${target==='editor'&&locked(model)?'disabled':''}>${label}</button>`).join('')}</div>`;

@@ -2456,6 +2456,30 @@ def _render_advanced_controls(backend, rows, *, inline=False):
                 st.rerun()
 
 
+def _load_missing_upload_product(backend):
+    params = getattr(st, 'query_params', {})
+    product_id = params.get('edition_product', '')
+    if not (backend and params.get('edition_upload') and product_id):
+        return
+
+    from product_upload_edition_navigation import selection
+    if selection(st.session_state[ROWS_KEY], product_id):
+        return
+
+    # Mapping status reads the live catalogue. The shared table snapshot can
+    # still predate the upload, so fetch just this product on a cache miss.
+    try:
+        records = backend.list_edition_products_read_only(product_ids=[product_id], limit=2)
+    except Exception:
+        return  # The existing picker reports that the product could not be found.
+    matches = selection(records, product_id)
+    if len(matches) != 1:
+        return
+    row = _row_from_supabase_product(matches[0])
+    for key in (ROWS_KEY, ORIGINAL_ROWS_KEY, EDITOR_ROWS_KEY):
+        st.session_state[key] = [*st.session_state[key], deepcopy(row)]
+
+
 def _render_table():
     """Existing native grid, with local interactions and bounded visible rows."""
     _ensure_state()
@@ -2463,6 +2487,7 @@ def _render_table():
     status_only=isinstance(live_event,dict) and live_event.get('nonce')!=st.session_state.get('edition-auto-status-event')
     if not status_only:_hydrate_from_snapshot_once()
     backend=_configured_supabase_backend()
+    if not status_only:_load_missing_upload_product(backend)
     rows=_mark_current_changes(st.session_state.get(ROWS_KEY,[]),st.session_state.get(ORIGINAL_ROWS_KEY,[]))
     st.session_state[ROWS_KEY]=rows
     auto_force=False

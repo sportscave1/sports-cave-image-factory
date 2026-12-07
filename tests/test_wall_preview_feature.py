@@ -113,7 +113,7 @@ class WallPreviewHttpTests(unittest.IsolatedAsyncioTestCase):
         self.identity_shop.start().return_value.customers.return_value = {'nodes':[], 'pageInfo':{'hasNextPage':False}}
         wall_preview_api._RATE_BUCKETS.clear()
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=Starlette(routes=[
-            Route(wall_preview_api.WALL_PREVIEW_PATH, wall_preview_api.wall_preview_ingest, methods=['POST','OPTIONS'])
+            Route(path,handler,methods=list(methods)) for path,handler,methods in wall_preview_api.WALL_PREVIEW_ROUTES
         ])), base_url='https://fixture')
         self.headers = {'Origin':'https://sportscaveshop.com', 'Content-Type':'image/jpeg'}
 
@@ -121,39 +121,39 @@ class WallPreviewHttpTests(unittest.IsolatedAsyncioTestCase):
         self.identity_shop.stop()
         await self.client.aclose()
 
-    async def test_valid_upload_and_duplicate_avoid_second_dropbox_upload(self):
-        blob = WallPreviewFeatureTests()._jpeg()
-        row = {'id':'preview', 'marketing_permission':False}
-        with patch('wall_preview_store.find_preview', side_effect=[None,row]), patch('wall_preview_api._dropbox_connection', return_value=('token','/Sportscave Team Folder')), patch('dropbox_integration.ensure_folder_path'), patch('dropbox_integration.upload_stream', return_value={'id':'file'}) as upload, patch('wall_preview_store.record_preview',return_value=row) as save:
-            response = await self.client.post('/api/wall-previews?customer_email=guest@example.com&customer_name=Guest&identity_source=guest&frame=Black&size=Large&unit=cm&marketing_permission=false', content=blob,headers=self.headers)
-            self.assertEqual(response.status_code,200)
-            self.assertEqual(save.call_args.args[0]['image_bytes'],len(blob))
-            self.assertFalse(save.call_args.args[0]['marketing_permission'])
-            duplicate = await self.client.post('/api/wall-previews?customer_email=guest@example.com&customer_name=Guest&identity_source=guest&marketing_permission=true',content=blob,headers=self.headers)
-            self.assertTrue(duplicate.json()['duplicate']);self.assertFalse(duplicate.json()['marketing_permission'])
-            upload.assert_called_once(); save.assert_called_once()
+    async def test_legacy_upload_is_ignored(self):
+        with patch('wall_preview_api._save_preview') as save:
+            response = await self.client.post('/api/wall-previews?customer_email=guest@example.com',
+                content=WallPreviewFeatureTests()._jpeg(),headers=self.headers)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json(),{'ok':True,'skipped':True})
+        save.assert_not_called()
 
     async def test_invalid_oversize_stream_and_cors(self):
         response = await self.client.options('/api/wall-previews',headers=self.headers)
         self.assertEqual(response.status_code,204);self.assertEqual(response.headers['access-control-allow-origin'],self.headers['Origin'])
         response = await self.client.options('/api/wall-previews',headers={'Origin':'https://evil.example'})
         self.assertEqual(response.status_code,403);self.assertNotIn('access-control-allow-origin',response.headers)
-        response = await self.client.post('/api/wall-previews',content=b'bad',headers=self.headers)
+        response = await self.client.post('/api/wall-previews/downloads?capture_mode=subscribed_download',content=b'bad',headers=self.headers)
         self.assertEqual(response.status_code,400)
         async def chunks():
             yield b'x'*7;yield b'x'*7
         with patch.object(wall_preview_api,'MAX_IMAGE_BYTES',10):
-            response = await self.client.post('/api/wall-previews',content=chunks(),headers=self.headers)
+            response = await self.client.post('/api/wall-previews/downloads?capture_mode=subscribed_download',content=chunks(),headers=self.headers)
             self.assertEqual(response.status_code,413)
 
     async def test_rate_limit_and_storage_failure_are_safe(self):
         with patch.object(wall_preview_api,'RATE_LIMIT',1):
-            await self.client.post('/api/wall-previews',content=b'bad',headers=self.headers)
-            response = await self.client.post('/api/wall-previews',content=b'bad',headers=self.headers)
+            await self.client.post('/api/wall-previews/downloads?capture_mode=subscribed_download',content=b'bad',headers=self.headers)
+            response = await self.client.post('/api/wall-previews/downloads?capture_mode=subscribed_download',content=b'bad',headers=self.headers)
             self.assertEqual(response.status_code,429)
         wall_preview_api._RATE_BUCKETS.clear()
-        with patch('wall_preview_store.find_preview',side_effect=RuntimeError('private secret')):
-            response = await self.client.post('/api/wall-previews?customer_email=guest@example.com&customer_name=Guest&identity_source=guest',content=WallPreviewFeatureTests()._jpeg(),headers=self.headers)
+        with patch('wall_preview_crm_store.confirm',side_effect=RuntimeError('private secret')), patch('wall_preview_identity.resolve',return_value={'customer_email':'guest@example.com','customer_name':'Guest','shopify_customer_id':'gid://shopify/Customer/42','email_marketing_state':'SUBSCRIBED'}):
+            from uuid import uuid4
+            params={'capture_mode':'subscribed_download','client_preview_id':str(uuid4()),'session_id':str(uuid4()),
+                    'finished_composite':'1','customer_email':'guest@example.com','customer_name':'Guest',
+                    'product_id':'123','variant_id':'456','product_url':'https://sportscaveshop.com/products/test'}
+            response = await self.client.post('/api/wall-previews/downloads',params=params,content=WallPreviewFeatureTests()._jpeg(),headers=self.headers)
             self.assertEqual(response.status_code,503);self.assertNotIn('private',response.text)
 
     async def test_storage_io_leaves_event_loop_responsive(self):
@@ -162,7 +162,7 @@ class WallPreviewHttpTests(unittest.IsolatedAsyncioTestCase):
             started.set(); release.wait(2)
             return wall_preview_api.JSONResponse({'ok':True})
         with patch('wall_preview_api._save_preview',side_effect=slow):
-            task = asyncio.create_task(self.client.post('/api/wall-previews',content=b'image',headers=self.headers))
+            task = asyncio.create_task(self.client.post('/api/wall-previews/downloads?capture_mode=subscribed_download',content=b'image',headers=self.headers))
             for _ in range(100):
                 if started.is_set():break
                 await asyncio.sleep(.01)

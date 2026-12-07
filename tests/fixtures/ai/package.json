@@ -1,0 +1,1 @@
+{"name":"sports-cave-ai-offline-sql-tests","private":true,"type":"module","dependencies":{"@electric-sql/pglite":"0.5.14"}}

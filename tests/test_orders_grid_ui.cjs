@@ -2,6 +2,44 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const core=require('../components/orders_prodigi_grid/grid-core.js');
 const rows=Array.from({length:103},(_,i)=>({id:'allocation:'+i,cells:{prodigi:i%2?'Complete':'Needs certificate'},state:{tone:i===2?'success':''}}));
 
+test('closed history overrides stale failures and is omitted from preparation polling',()=>{
+ for(const label of ['Refunded','Cancelled']){
+  const closed={id:'closed',cells:{prodigi:label},state:{tone:'warning'},review:{status:'Needs review',allocation_id:'1',has_error:true,can_restart:true,customer_hold:true,artwork:{repairable:true}}};
+  const active={id:'active',cells:{prodigi:'Needs certificate'},review:{status:'Needs review',allocation_id:'2',can_restart:true}};
+  assert.equal(core.category(closed),'complete');assert.equal(core.fulfilmentLabel(closed),label);
+  assert.deepEqual(core.filtered([closed,active],'attention'),[active]);
+  assert.deepEqual(core.statusIds([closed,active],'closed','all',0),['2']);
+  const fresh={...closed,review:{status:label,updated_at:'2026-12-01T00:00:00Z',crossed_out:true}};
+  assert.equal(core.preserveReview({...closed,review:{...closed.review,updated_at:'2026-12-07T00:00:00Z'}},fresh),fresh);
+  const reopened={...active,review:{...active.review,updated_at:'2026-12-08T00:00:00Z'}};
+  assert.equal(core.preserveReview(fresh,reopened),reopened);
+ }
+});
+
+test('recovered certificate agrees with the drawer while production and historical QA remain separate',()=>{
+ const row={certificate_complete:true,cells:{prodigi:'Pending'},review:{status:'Submitted',supplier_status:'in_production',items:[]}};
+ assert.equal(core.certificateComplete(row),true);
+ assert.equal(core.fulfilmentLabel(row),'In production');
+ assert.equal(core.category(row),'ready');
+ assert.equal(core.supplierAction(row).label,'View Prodigi order');
+ assert.deepEqual(row.review.items,[]);
+ const pending={...row,certificate_complete:false};
+ assert.equal(core.certificateComplete(pending),false);
+ assert.equal(core.fulfilmentLabel(pending),'In production');
+});
+
+test('a failed or uncertain existing submission remains a view action, never another approval',()=>{
+ for(const status of ['Submission uncertain','Needs review']){
+  const row={certificate_complete:true,cells:{prodigi:'Complete'},review:{status,submission_recorded:true,supplier_status:'failed',has_error:true,can_reset:false}};
+  assert.equal(core.submissionRecorded(row),true);
+  assert.equal(core.supplierAction(row).label,'View Prodigi order');
+  assert.equal(core.category(row),'attention');
+  assert.equal(core.fulfilmentLabel(row),'Failed');
+ }
+ assert.equal(core.supplierAction({review:{status:'Ready for manual payment'}}).label,'Approve edition');
+ assert.equal(core.supplierAction({review:{status:'Submitted',customer_hold:true}}).label,'View held order');
+});
+
 test('customer review holds stay actionable but are not labelled as failed orders',()=>{
  const held={review:{status:'Customer hold',customer_hold:true,has_error:false,can_restart:false},state:{tone:'warning'}};
  assert.equal(core.fulfilmentLabel(held),'Customer hold');

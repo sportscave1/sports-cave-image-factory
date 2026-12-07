@@ -203,6 +203,11 @@ WITH orders AS MATERIALIZED (
  UNION ALL SELECT * FROM frame_units
 ), status AS (
  SELECT u.*,coalesce(CASE WHEN failure.value->>'active'='true' THEN failure.value ELSE p.value END,'{}'::jsonb) AS saved,
+   (u.raw#>>'{_orders_refund,closed}'='true'
+     OR (lower(coalesce(nullif(u.fields->>'financial_status',''),u.raw->>'financial_status'))='refunded'
+       AND u.raw->'_orders_refund' IS NULL)
+     OR coalesce(nullif(btrim(u.fields->>'cancelled_at'),''),nullif(btrim(u.raw->>'cancelled_at'),''),
+       nullif(btrim(u.raw#>>'{_orders_refund,cancelled_at}'),'')) IS NOT NULL) AS closed,
    coalesce(hold.value->>'blocking','false')='true' AND %s AS customer_hold,
    CASE WHEN u.allocation->>'_frame'='true' THEN false
      WHEN u.raw#>>'{_orders_refund,status}' IN ('Refunded','Refund Pending') THEN false
@@ -238,13 +243,16 @@ WITH orders AS MATERIALIZED (
    ORDER BY a.id DESC LIMIT 1) repair ON true
 ), classified_representations AS (
  SELECT stamp,order_id,line_id,unit_index,aid,
- CASE WHEN customer_hold THEN 'attention'
+ CASE WHEN closed THEN 'complete'
+   WHEN customer_hold THEN 'attention'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND repair->>'state' IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 'progress'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND (preparation_status IN ('Blocked','Needs PSD Repair') OR (repair->>'state'='Needs help' AND repair->>'jpg_blocked'='true')) THEN 'attention'
+   WHEN saved#>>'{submission,supplier_status}' IN ('cancelled','failed') THEN 'attention'
    WHEN saved->>'status'='Submitted' THEN 'ready'
-   WHEN saved->>'status'='Complete' OR complete THEN 'complete'
+   WHEN saved->>'status'='Complete' OR (complete AND coalesce(saved->>'status','') NOT IN
+     ('Needs QA','Needs review','Submission uncertain','Status unavailable')) THEN 'complete'
    WHEN saved->>'status' IN ('Certificate pending','Ready for manual payment')
      AND coalesce(saved#>>'{signin_wait,state}','')<>'waiting' THEN 'ready'
    WHEN saved->>'upload_retry_pending'='true' AND saved->>'status'='Needs review'
@@ -257,8 +265,9 @@ WITH orders AS MATERIALIZED (
        OR (saved#>>'{browser,last_stage}'='readback' AND coalesce(saved#>>'{browser,client_error}','')=''
          AND saved#>'{browser,readback_changed_fields}'='[]'::jsonb
          AND saved#>>'{last_failure,stage}'='artwork.readback' AND saved#>>'{last_failure,error_type}'='ValueError'
-         AND saved#>>'{last_failure,message}'=%s)) THEN 'progress'
+         AND saved#>>'{last_failure,message}'=%s)) THEN CASE WHEN complete THEN 'complete' ELSE 'progress' END
    WHEN saved->>'status' IN ('Needs QA','Needs review','Submission uncertain','Status unavailable') THEN 'attention'
+   WHEN complete THEN 'complete'
    ELSE 'progress' END AS category
  FROM status
 ), classified AS (

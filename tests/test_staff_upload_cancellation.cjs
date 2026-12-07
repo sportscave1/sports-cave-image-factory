@@ -14,7 +14,7 @@ function fixture({finished=false,blocked=false,generating=false,state='submitted
       sendMessage:async(tab,message)=>{messages.push({tab,...message});return message.type==='project:cancel'?{stopped:true}:
         {finished,blocked,generating,reason:blocked?'ChatGPT error: Network error':'',activity:'stable',chat_url:chat};},
       remove:async tab=>removed.push(tab),reload:async()=>{}}};
-  const ctx=vm.createContext({chrome,URL,AbortSignal,Date,setTimeout,clearTimeout,fetch:async(_,options)=>{
+  const ctx=vm.createContext({chrome,URL,AbortSignal,Date,setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},fetch:async(_,options)=>{
     events=JSON.parse(options.body);return {ok:true,json:async()=>reply};}});
   ctx.importScripts=file=>vm.runInContext(fs.readFileSync('windows-upload-companion/'+file,'utf8'),ctx);
   ctx.importScripts('worker.js');

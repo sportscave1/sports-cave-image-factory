@@ -15,7 +15,8 @@ function fixture({work = true, asAttachment = false, attachmentReadyAfter = 0, i
   splitPreview = false, mismatchedPreview = false, sendTypeButton = false,
   afterThinkingDelay = 0, afterPermitDelay = 0, acknowledge = true, attachmentPreview = false,
   invalidateAfterReopen = false, headerAvailable = true, duplicateSend = false,
-  permitOK = true, cancelAfter = Infinity, afterPasteText = "", extraAfterPaste = false, renameReferenceAfterPaste = false} = {}) {
+  permitOK = true, cancelAfter = Infinity, afterPasteText = "", extraAfterPaste = false, renameReferenceAfterPaste = false,
+  richLinks = false, corruptLiteral = false} = {}) {
   const location = {href:ad ? 'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/project' : design ? 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/project' : project};
   const files = [...initialFiles];
   const sent = [];
@@ -85,7 +86,12 @@ function fixture({work = true, asAttachment = false, attachmentReadyAfter = 0, i
       editor = {...node, innerText:afterPasteText, closest:() => replacementForm};
       if(extraAfterPaste)files.push({getAttribute:()=>"Remove unrelated.webp"});
     }
-    else this.innerText = inserted;
+    else {
+      this.innerText = richLinks ? inserted.replace(/https:\/\/\S+/g, '\n$&\n') : inserted;
+      if (richLinks) this.childNodes = [{nodeName:'P',childNodes:inserted.split('\n').flatMap((line,index)=>[
+        ...(index ? [{nodeName:'BR'}] : []),
+        {nodeName:'SPAN',childNodes:[{nodeType:3,textContent:line+(corruptLiteral ? ' changed' : '')}]}])}];
+    }
   }};
   if (initialFiles.length) form.querySelectorAll = () => initialFiles;
   editor = node;
@@ -253,6 +259,30 @@ test('Design queue backs up restored drafts without sending their content', asyn
   assert.equal((await app.invoke({type:'project:send',id:'design-job',prompt:'Exact queued refresh'})).sent,true);
   assert.deepEqual(app.backups,['Unsent user draft']);
   assert.deepEqual(app.sent,['Exact queued refresh']);
+});
+
+test('Ads backs up restored user drafts and fails closed if durable backup fails', async () => {
+  for (const draftBackupOK of [true,false]) {
+    const app=fixture({ad:true,initialDraft:'Unsent NBA draft',draftBackupOK});
+    const result=await app.invoke({type:'project:send',id:'bouchard',prompt:'Exact Bouchard prompt'});
+    assert.equal(result.sent,draftBackupOK);
+    assert.deepEqual(app.sent,draftBackupOK ? ['Exact Bouchard prompt'] : []);
+    assert.equal(app.permitted(),draftBackupOK ? 1 : 0);
+    if(draftBackupOK)assert.deepEqual(app.backups,['Unsent NBA draft']);
+    else assert.equal(app.draft(),'Unsent NBA draft');
+  }
+});
+
+test('Work rich-link layout breaks preserve the full literal prompt, never changed content', async () => {
+  const prompt='Exact job\n\nReference: "https://example.org/original.webp?v=123"\nFinish the same pack.';
+  for (const corruptLiteral of [false,true]) {
+    const app=fixture({ad:true,richLinks:true,corruptLiteral});
+    const result=await app.invoke({type:'project:send',id:'rich-link',prompt});
+    assert.equal(result.sent,!corruptLiteral);
+    assert.equal(app.permitted(),corruptLiteral ? 0 : 1);
+    assert.deepEqual(app.sent,corruptLiteral ? [] : [prompt]);
+    if(corruptLiteral)assert.match(result.reason,/inline draft differs/);
+  }
 });
 
 test('Designs uses the same second-from-top thinking level for inline and attached prompts', async () => {

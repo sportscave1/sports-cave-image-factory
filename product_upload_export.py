@@ -58,6 +58,8 @@ def resolve_category(api, token, root, category_id):
 
 def transfer(provider, result, manifest, root, parent, folder, connect, actor, progress, *, conflict='numbered',
              category_id=None, core_only=False, extend_core=None, number_on_conflict=False):
+    from product_upload_recovery import validate_materialized
+    validate_materialized(result)
     from product_upload_mockups import save,bind_export
     import auto_editions as ae
     import mockup_storage

@@ -38,3 +38,5 @@ The full current editor draft is immediately assembled with the selected product
 There is no OpenAI request, API key requirement, generated answer, image download or test job. Custom URLs are included as supplied without fetching them or requiring catalogue membership. Attach the source artwork yourself when manually testing image-based workflows.
 
 Verification: python -m pytest tests/test_prompt_tests.py tests/test_prompts_page.py tests/test_prompt_bundle.py tests/test_prompt_library.py tests/test_sidebar_navigation_cleanup.py -q
+
+Ads trial selections show the same `shopify_products.image_url` reference used by New Ads beside the copyable prompt. Only the selected image loads in the browser. Copy image transfers a full-resolution PNG to the image clipboard; Open full-size image is the manual fallback. No image generation, Shopify changes or server-side image downloads occur. Missing catalogue images are shown explicitly rather than guessed.

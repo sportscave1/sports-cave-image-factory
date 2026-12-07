@@ -53,7 +53,7 @@ def _paths(row):
     from wall_preview_identity import capture_folder, customer_folder_name
     paths = [source]
     folder = row.get('customer_folder') or posixpath.dirname(source)
-    if (row.get('attribution') or {}).get('capture_mode') == 'save_event':
+    if (row.get('attribution') or {}).get('capture_mode') in {'save_event','download'}:
         folder = capture_folder(row, '/Sportscave Team Folder', '03_ASSETS/11 Wall Preview Inbox')
     elif row.get('customer_email'):
         folder = ROOT + '/' + customer_folder_name(row['customer_email'])

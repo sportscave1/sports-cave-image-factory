@@ -220,15 +220,18 @@ def test_actual_package_endpoint_completes_without_artwork_approval(flow):
     assert not any(x['event']=='visual_quality_approved' for x in rows(sql,'auto_edition_onboarding_audit'))
 
 
-def test_supplier_reconciliation_excludes_technical_readiness(flow,monkeypatch):
+def test_supplier_reconciliation_tracks_missing_evidence_without_certification(flow,monkeypatch):
     from auto_editions_quality_store import Quality
     d,sql,r,assets,root=flow
     assert technical.Technical(d.connect).run_one(assets)=='Cloud Ready'
     sql.execute(Path('supabase/migrations/20261015022631_auto_editions_v16_quality.sql').read_text(encoding='utf-8'))
     monkeypatch.setenv('AUTO_EDITIONS_V16_AUTO_APPROVAL_ENABLED','true')
     assets.integration.psd_open_metadata.reset_mock()
-    assert Quality(d.connect).run_one(assets,records=[]) is False
-    assert not rows(sql,'auto_edition_quality_checks')
+    assert Quality(d.connect).run_one(assets,records=[]) is True
+    check,=rows(sql,'auto_edition_quality_checks')
+    assert check['status']=='Needs Review'
+    assert check['assessment']['evidence']['print_ready'] is False
+    assert check['assessment']['evidence']['fulfilment_authorized'] is False
     assert assets.integration.psd_open_metadata.call_count==0
 
 

@@ -323,7 +323,7 @@ def run(stop):
                 from auto_editions_visual_store import Visual
                 from auto_editions_cloud import DropboxAssets
                 Visual(db.connect).run_one(DropboxAssets(context(),dropbox))
-            from auto_editions_quality import enabled as quality_enabled
+            from auto_editions_quality import tracking_enabled as quality_enabled
             if quality_enabled():
                 from auto_editions_quality_store import Quality
                 from auto_editions_cloud import DropboxAssets
