@@ -66,8 +66,6 @@ def render_page(app):
             review_launch = requested
         desktop_progress(staff_key, requested, user['id'])
     if requested and (st.session_state.get('_product_upload_resume_seen')!=requested or review_launch==requested):
-        st.session_state['_product_upload_resume_seen']=requested
-    if requested and st.session_state.get('_product_upload_resume_seen')!=requested:
         try:
             resume=Intakes(connect).read(str(uuid.UUID(requested)),user['id'])
             if not resume:raise ValueError('Saved upload unavailable to this account.')
