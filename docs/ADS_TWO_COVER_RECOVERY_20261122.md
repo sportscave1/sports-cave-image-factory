@@ -22,13 +22,13 @@ The exact reason the acknowledgement was lost was not established. The queue
 continued scheduling reconciliation without performing that reconciliation.
 
 Meta returned two Canvases with the same name. The current Canvas
-`1445359340540345` independently matched all three ordered element receipts:
-`2046106713240638`, `29442566372006266`, `2027986777886056`.
+`[original identifier retained privately]` independently matched all three ordered element receipts:
+`[original identifier retained privately]`, `[original identifier retained privately]`, `[original identifier retained privately]`.
 The older same-name Canvas had different elements and was excluded. Parent
 ownership, PAUSED parent state and the existing PAUSED ad were also checked.
 
-The existing campaign is `120251129759310554`, ad set `120251129759430554`,
-and the already-created ad is `120251129762380554`. The recovery retained these
+The existing campaign is `[original identifier retained privately]`, ad set `[original identifier retained privately]`,
+and the already-created ad is `[original identifier retained privately]`. The recovery retained these
 IDs and the original request fingerprint. It did not regenerate either image.
 
 Resuming exposed another independent read-back error: Meta omitted
@@ -81,8 +81,8 @@ task.
 
 The original Posting submission is `COMPLETE` with two independently confirmed
 PAUSED ads, and the original companion job and its recovery state are complete.
-The first ad ID remains `120251129762380554`; the second is
-`120251131118020554`. The recovered route reused Canvas `1445359340540345`.
+The first ad ID remains `[original identifier retained privately]`; the second is
+`[original identifier retained privately]`. The recovered route reused Canvas `[original identifier retained privately]`.
 The request fingerprint, campaign and ad set were retained.
 
 A subsequent independent Meta GET returned configured status PAUSED for both.
