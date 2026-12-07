@@ -73,6 +73,9 @@ def fixture(width):
 @pytest.mark.parametrize('width',[1500,390])
 def test_paged_navigation_prefetch_review_selection_retry_and_account_isolation(width):
     with fixture(width) as (page,frame,state,args,send,errors):
+        if width<720:
+            assert frame.evaluate("document.querySelector('table').scrollWidth>document.querySelector('.scroll').clientWidth")
+            assert frame.evaluate('document.documentElement.scrollWidth<=innerWidth')
         frame.wait_for_function("!!ordersCache().get(ordersCacheScope(),'all',1)")
         state['hold']=True
         measured=frame.evaluate("""async()=>{
