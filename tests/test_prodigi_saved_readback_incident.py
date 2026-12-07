@@ -1,0 +1,125 @@
+"""Synthetic reproduction of stranded HTTP/asset readback failures; no live I/O."""
+from types import SimpleNamespace
+from datetime import datetime, timezone, timedelta
+import pytest
+import prodigi_browser as browser
+import prodigi_preparation as prep
+import prodigi_client as client
+from test_prodigi_upload_recovery import waiting, write, KEY
+from test_prodigi_browser import handoff, offline, render_url
+from test_prodigi_preparation import store
+from test_auto_editions_jobs import database
+
+
+@pytest.mark.parametrize('failure',[
+    {'stage':'artwork.save','error_type':'ReadUnavailable','message':'Prodigi returned HTTP 500; no replacement order was created. Browser stage: save.'},
+    {'stage':'artwork.save','error_type':'ValueError','message':'The print image could not be bound to one original uploaded asset. Browser stage: save.'},
+])
+def test_saved_incident_is_reconciled_without_another_save(waiting,monkeypatch,failure):
+    db,p,plan,_=waiting
+    value=prep.read(1);value.update(status='Browser uploading');value['browser'].pop('client_error',None);write(db,value)
+    browser.permit(KEY,plan['token'],plan['sha256'])
+    p.artwork('99','88',render_url(),'a'*32)
+    value=prep.read(1);value.update(status='Needs review',last_failure=failure)
+    value['browser']['last_stage']='save';write(db,value)
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    monkeypatch.setattr('prodigi_full_qa.enabled',lambda:False)
+    assert browser.saved_readback_candidate(value)
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    saved=prep.read(1)
+    assert saved['browser']['verified'] and saved['browser']['started']
+    assert saved['browser']['token_hash']==value['browser']['token_hash']
+    assert saved['browser']['save_permitted_at']==value['browser']['save_permitted_at']
+    assert not saved.get('last_failure') and len(p.writes)==1
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'])
+
+
+def test_transient_readback_still_rejects_changed_customer_and_backs_off(waiting,monkeypatch):
+    db,p,plan,_=waiting
+    value=prep.read(1);value.update(status='Browser uploading');value['browser'].pop('client_error',None);write(db,value)
+    browser.permit(KEY,plan['token'],plan['sha256'])
+    value=prep.read(1);value.update(status='Needs review',last_failure=dict(stage='artwork.save',error_type='ReadUnavailable'))
+    value['browser']['last_stage']='save';write(db,value)
+    p.data['recipient']={'name':'Changed synthetic recipient'}
+    assert browser.recover_saved_uploads({'id':'owner'})==0
+    saved=prep.read(1)
+    assert saved['status']=='Needs review' and not saved['browser'].get('verified')
+    assert datetime.fromisoformat(saved['saved_readback_retry_at'])>datetime.now(timezone.utc)
+    assert not browser.saved_readback_candidate(saved) and not p.writes
+
+
+def test_assets_beyond_first_hundred_are_returned_once():
+    calls=[]
+    def request(method,url,**kwargs):
+        calls.append((method,url))
+        data=[{'id':str(n)} for n in range(1,101)] if 'offset=' not in url else [{'id':'later-original'}]
+        return SimpleNamespace(status_code=200,json=lambda:{'data':data})
+    result=client.Client('fixture',SimpleNamespace(request=request)).assets()
+    assert result[-1]['id']=='later-original' and len(result)==101
+    assert [u.rsplit('/v5',1)[1] for _,u in calls]==['/assets?limit=100','/assets?limit=100&offset=100']
+    assert all(m=='GET' for m,_ in calls)
+
+
+def test_overlapping_library_pages_are_not_accepted_as_complete():
+    page=[{'id':str(n)} for n in range(1,101)]
+    transport=SimpleNamespace(request=lambda *a,**kw:SimpleNamespace(status_code=200,json=lambda:{'data':page}))
+    with pytest.raises(client.ReadUnavailable,match='changed during pagination'):
+        client.Client('fixture',transport).assets()
+
+
+def test_busy_consolidation_yields_without_supplier_submission(monkeypatch):
+    import prodigi_submission as submit
+    from companion_poll_transaction import PollBusy
+    monkeypatch.setattr('prodigi_submission_recovery.recover_unspent',lambda:False)
+    def busy():raise PollBusy('synthetic capacity pressure')
+    monkeypatch.setattr('prodigi_consolidation.admit_pending',busy)
+    monkeypatch.setattr(submit,'setting',lambda:pytest.fail('Busy admission cannot grant submission'))
+    submit.tick()
+
+
+@pytest.mark.parametrize('timer',['saved_readback_retry_at','api_rate_retry_at'])
+def test_readback_obeys_both_local_backoff_and_supplier_cooldown(timer):
+    value=dict(status='Needs review',browser=dict(started=True,last_stage='save'),
+               last_failure=dict(stage='artwork.save',error_type='ReadUnavailable'))
+    value[timer]=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
+    assert not browser.saved_readback_candidate(value)
+
+
+def test_asset_pagination_has_a_finite_read_budget():
+    calls=[]
+    def request(method,url,**kw):
+        calls.append(url);start=len(calls)*100
+        return SimpleNamespace(status_code=200,json=lambda:{'data':[{'id':str(start+n)} for n in range(100)]})
+    with pytest.raises(client.ReadUnavailable,match='incomplete'):
+        client.Client('fixture',SimpleNamespace(request=request)).assets()
+    assert len(calls)==20 and calls[-1].endswith('offset=1900')
+
+
+def test_one_unavailable_readback_does_not_starve_the_next_saved_order(store,monkeypatch):
+    monkeypatch.setattr(prep,'require_user',lambda _:None)
+    with store() as c,c.cursor() as q:
+        for aid in (1,2):
+            prep.save(q,dict(allocation_id=aid,status='Needs review',
+                browser=dict(started=True,last_stage='save'),
+                last_failure=dict(stage='artwork.save',error_type='ReadUnavailable')))
+    calls=[]
+    def finish(key,*_):
+        calls.append(key)
+        if key.endswith(':1'):raise OSError('Synthetic first source unavailable')
+        return {'status':'Needs QA'}
+    monkeypatch.setattr(browser,'_finish',finish)
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    assert calls==['prodigi_prepare:1','prodigi_prepare:2']
+
+
+@pytest.mark.parametrize('changes',[
+    {'sizeBytes':999}, {'mimeType':'image/png'}, {'dimensions':{'widthPx':1,'heightPx':2}},
+])
+def test_readback_pagination_does_not_weaken_original_metadata(monkeypatch,changes):
+    asset=dict(id='fixture',name='pinned',sizeBytes=100,mimeType='image/jpeg',
+               dimensions=dict(widthPx=4200,heightPx=5940),url='https://synthetic.blob.core.windows.net/original')
+    asset.update(changes)
+    provider=SimpleNamespace(assets=lambda:[asset],asset=lambda _:dict(url='https://live-services.pwinty.com/original'))
+    monkeypatch.setattr(browser,'verify_file',lambda *_:pytest.fail('Invalid metadata cannot reach original-byte acceptance'))
+    with pytest.raises(ValueError):
+        browser.verify_original(provider,'https://live-services.pwinty.com/original','pinned.jpg',{'bytes':100},[4200,5940])

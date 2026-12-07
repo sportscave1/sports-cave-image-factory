@@ -535,16 +535,25 @@ def saved_readback_candidate(value):
     expired_save=bool(value.get('message')==EXPIRED_SAVE_MESSAGE
         and receipt.get('lease_required') is True and receipt.get('token_hash')
         and not receipt.get('verified') and not value.get('last_failure'))
-    if (value.get('status')!='Needs review' or receipt.get('started') is not True
+    if (value.get('status')!='Needs review' or receipt.get('started') is not True or receipt.get('verified')
             or (receipt.get('last_stage') not in ('save','readback') and not expired_save)
             or value.get('submission') or value.get('hidden')):return False
-    retry_at=value.get('saved_readback_retry_at')
-    if retry_at:
-        try:
-            if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
-        except (TypeError,ValueError):return False
+    for retry_at in (value.get('saved_readback_retry_at'),value.get('api_rate_retry_at')):
+        if retry_at:
+            try:
+                if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
+            except (TypeError,ValueError):return False
     if expired_save:return True
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
+    # A failed GET or not-yet-visible original does not prove Save failed.
+    # Re-enter verification only: _finish still checks the entire source,
+    # draft, placement, asset identity and bytes; no Save permit is issued.
+    failure=value.get('last_failure') or {}
+    if (not receipt.get('client_error') and failure.get('stage') in ('artwork.save','artwork.readback')
+            and (failure.get('error_type')=='ReadUnavailable' or failure.get('message') in (
+                'The print image could not be bound to one original uploaded asset. Browser stage: save.',
+                'The print image could not be bound to one original uploaded asset. Browser stage: readback.'))):
+        return True
     import re
     paths=receipt.get('readback_changed_fields')
     return bool(isinstance(paths,list) and paths and all(isinstance(path,str) and
@@ -661,8 +670,13 @@ def recover_saved_uploads(user):
             value['saved_readback_recoveries']=attempts
             value['saved_readback_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(attempts-1,5)))).isoformat()
             return value
-        result=_finish(key,receipt,'readback')
-        recovered+=result.get('status') not in ('Needs review','Handoff unavailable')
+        try:
+            result=_finish(key,receipt,'readback')
+            recovered+=result.get('status') not in ('Needs review','Handoff unavailable')
+        except Exception:
+            # One unavailable source must not starve the second due readback.
+            import logging
+            logging.getLogger(__name__).warning('ORDERS_SAVED_READBACK deferred key=%s',key)
     for key in missing:
         def receipt(q):
             value=read(q,key)

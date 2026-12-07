@@ -65,7 +65,7 @@ class Client:
     def request(self, method, path, body=None, *, listing=False):
         allowed = ((method == 'GET' and re.fullmatch(r'/orders/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'GET' and path.startswith('/orders?merchantReference=') and listing)
-                   or (method == 'GET' and path == '/assets?limit=100' and listing)
+                   or (method == 'GET' and re.fullmatch(r'/assets\?limit=100(?:&offset=[1-9][0-9]{0,3})?',path) and listing)
                    or (method == 'GET' and re.fullmatch(r'/assets/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'GET' and re.fullmatch(r'/catalogue/variants/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'POST' and re.fullmatch(r'/assets/[A-Za-z0-9-]{1,100}/validate', path)
@@ -148,7 +148,19 @@ class Client:
         if response.status_code not in (200,202):raise ProdigiError('Supplier cancellation was not acknowledged; read back the original order.')
 
     def assets(self):
-        return self.request('GET','/assets?limit=100',listing=True)
+        # Never report a missing/unique original from only the first page.
+        # Bound supplier reads; an incomplete or moving library stays retryable.
+        assets=[];seen=set()
+        for offset in range(0,2000,100):
+            page=self.request('GET','/assets?limit=100'+('&offset='+str(offset) if offset else ''),listing=True)
+            for asset in page:
+                asset_id=identifier(asset.get('id'))
+                if asset_id in seen:
+                    raise ReadUnavailable('The supplier image library changed during pagination; retry verification.')
+                seen.add(asset_id)
+            assets.extend(page)
+            if len(page)<100:return assets
+        raise ReadUnavailable('The supplier image library lookup is incomplete; review before verifying artwork.')
 
     def separate_numbered_item(self,order_id,item_id,body):
         """Only the durable numbered-unit workflow calls this exact draft edit.
