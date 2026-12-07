@@ -543,7 +543,7 @@ class OrderStatusUiContractTests(unittest.TestCase):
             "shopify_order_name": "#SC3001",
             "new_order_inserted": True,
         }
-        with mock.patch.object(supabase_backend, "is_configured", return_value=True), mock.patch.object(
+        with mock.patch.object(supabase_backend, "connect"), mock.patch.object(supabase_backend, "is_configured", return_value=True), mock.patch.object(
             supabase_backend,
             "get_order_action_summary",
             return_value={"action_required_count": 1, "badge_label": "1"},

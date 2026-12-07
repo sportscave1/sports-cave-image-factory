@@ -1310,6 +1310,7 @@
       const changed = elements.title.dataset.jobId && elements.title.dataset.jobId !== job?.id;
       elements.title.dataset.jobId = job?.id || '';
       elements.title.textContent = job?.title || 'No current job';
+      elements.title.style.textDecoration = job?.crossed_out ? 'line-through' : '';
       elements.stage.textContent = label;
       elements.panel.title = '';
       elements.panel.dataset.state = job?.state || 'idle';
@@ -1480,6 +1481,7 @@
           if(name==='ads')adRows.set(item.id,article);
           let designActions;
           title.textContent=item.title;
+          title.style.textDecoration=item.crossed_out ? 'line-through' : '';
           detail.textContent=item.label + (item.detail ? ' · '+item.detail : '');
           detail.title=detail.textContent;
           if(name==='design') {
@@ -3163,7 +3165,9 @@
         }
         else orderStatusUnavailable();
         showOrderToast(payload.notification);
-        if (state.activePanel === 'notifications') renderNotifications(state.notifications || []);
+        // Closure can resolve historical failure notices while this header stays mounted.
+        state.notifications = null;
+        if (state.activePanel === 'notifications') renderNotifications(await loadNotifications());
       } catch (_error) {
         // A temporary failure cannot keep an unverified count visible indefinitely.
         if (!state.destroyed) {

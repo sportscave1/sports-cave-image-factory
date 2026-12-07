@@ -851,6 +851,8 @@ def load_notification_sources(claims):
                                 FROM audit_logs WHERE event_type='new_email_received'
                                 ORDER BY created_at DESC LIMIT 10""")
                             activity_rows.extend(dict(row or {}) for row in cur.fetchall())
+                        from order_completion import suppress_closed_order_activity
+                        activity_rows = suppress_closed_order_activity(cur, activity_rows)
     except Exception:
         pass  # Preserve already-loaded activity if the optional Email tail query fails.
     return activity_rows, []
@@ -903,6 +905,11 @@ def load_order_status(claims):
     if supabase_configured:
         try:
             events = supabase_backend.consume_new_order_notifications(claims.get("sub") or "")
+            if events:
+                from companion_read_connection import read_connection
+                from order_completion import suppress_closed_order_events
+                with read_connection(supabase_backend.connect) as conn, conn.cursor() as cur:
+                    events = suppress_closed_order_events(cur, events)
             notification = order_action_state.new_order_notification(events)
         except Exception as error:
             print(
