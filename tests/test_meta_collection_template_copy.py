@@ -1,5 +1,6 @@
 import inspect
 import json
+from copy import deepcopy
 import os
 from pathlib import Path
 import unittest
@@ -280,6 +281,38 @@ class MetaCollectionTemplateCopyVerificationTests(unittest.TestCase):
         self.assertTrue(collection_features_match(actual))
         actual["product_browsing"]["enroll_status"] = "OPT_IN"
         self.assertFalse(collection_features_match(actual))
+
+    def test_ineligible_optional_cta_omission_does_not_block_otherwise_verified_paused_copy(self):
+        client = FakeTemplateCopyClient()
+        original_read = client.creative
+        def read(identity):
+            creative = original_read(identity)
+            if identity != "source-creative":
+                creative["degrees_of_freedom_spec"]["creative_features_spec"].pop("enhance_cta", None)
+            return creative
+        client.creative = read
+        result = MetaCollectionTemplateCopyService(client).create_one_paused_copy(
+            source_ad_id=SOURCE_AD_ID,target_adset_id=TARGET_ADSET_ID,
+            creative_parameters=target_creative())
+        self.assertEqual(result["status"],"PASS")
+        self.assertEqual(result["unavailable_requested_enhancements"],["enhance_cta"])
+        self.assertTrue(all(result["checks"].values()))
+        self.assertEqual(len(client.copy_calls),1)
+
+    def test_optional_cta_exception_never_accepts_conflicting_or_missing_protection_flags(self):
+        features = {name:{"enroll_status":status} for name,status in REQUIRED_COLLECTION_FEATURES.items()}
+        features.pop("enhance_cta")
+        self.assertTrue(collection_features_match(features))
+        for name in REQUIRED_COLLECTION_FEATURES:
+            if name == "enhance_cta":
+                continue
+            changed = deepcopy(features)
+            changed.pop(name)
+            self.assertFalse(collection_features_match(changed),name)
+        for wrong in ({},None,{"enroll_status":"OPT_OUT"}):
+            changed = deepcopy(features)
+            changed["enhance_cta"] = wrong
+            self.assertFalse(collection_features_match(changed))
 
     def test_one_copy_is_created_paused_and_all_peter_values_read_back(self):
         client = FakeTemplateCopyClient()

@@ -67,8 +67,7 @@ def test_partial_collection_freezes_only_original_successes_and_completes(batch,
     ads._step(ads.PREFIX+batch.job,value,{}, {},0)
     assert value['stage'] == 'complete' and posted == [ads._posting_id(batch.job)]
     assert value['artifacts'] == saved
-    kind = 'provider' if 'moderation' in reason else 'delivery'
-    assert ads.public(value)['label'] == f'Needs {kind} review · 2/3 covers saved'
+    assert ads.public(value)['label'] == '2 Meta ads created · paused for review'
     assert 'Two Meta ads created paused' in ads.public(value)['detail']
 
 
@@ -87,6 +86,17 @@ def test_review_label_for_historical_failures_does_not_reactivate_them():
     frozen = deepcopy(value)
     assert ads.public(value)['label'] == 'Needs provider review · 2/3 covers saved'
     assert value == frozen and not ads.public(value)['active']
+
+
+def test_meta_reconciliation_is_visible_instead_of_masked_by_missing_cover():
+    value = dict(stage='waiting',posting_id=str(uuid4()),partial_posting=True,
+        blocked_collection={'reason':'moderation_blocked: collector-hallway.jpg missing'},
+        artifacts={name:{} for name in list(ads.COVERS.values())[1:]},
+        auto_recovery={'code':'reconciliation','state':'scheduled'},detail='Checking existing Meta submission')
+    assert ads.public(value)['label'] == 'Meta Posting needs review · 2 covers saved'
+    assert ads.public(value)['detail'] == value['detail']
+    value.update(stage='posting',auto_recovery={})
+    assert ads.public(value)['label'] == 'Creating 2 Meta ads'
 
 
 def test_two_ad_retry_preserves_first_ad_and_campaign():

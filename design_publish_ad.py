@@ -94,7 +94,14 @@ def public(value):
         detail += ' Reserve rooms apply only to retryable technical failures; this provider rejection requires review.'
     if value['stage'] == 'complete' and value.get('partial_posting'):
         detail = 'Two Meta ads created paused using the saved covers and matching copy. ' + value['blocked_collection']['reason']
-    return dict(label=review_label or ('Continuing updated ad workflow' if value.get('superseded_by') else
+    posting_label = None
+    if value.get('partial_posting') and value['stage'] == 'complete':
+        posting_label = '2 Meta ads created · paused for review'
+    elif value.get('posting_id') and retry.get('code') == 'reconciliation' and value['stage'] in ('waiting','posting'):
+        posting_label = 'Meta Posting needs review · ' + str(saved_count(value)) + ' covers saved'
+    elif value.get('partial_posting') and value['stage'] == 'posting':
+        posting_label = 'Creating 2 Meta ads'
+    return dict(label=posting_label or review_label or ('Continuing updated ad workflow' if value.get('superseded_by') else
                        'Automatic recovery scheduled' if value['stage']=='waiting' and retry.get('state')=='scheduled' else
                        'Confirming the existing ChatGPT handoff' if value.get('handoff_pending') and value['stage']=='opening' else
                        'ChatGPT is thinking / generating' if generating else
