@@ -15,14 +15,14 @@ from supabase_backend import connect, get_app_setting
 SETTING_KEY = "home_sports_morning_brief"
 MAX_PAYLOAD = 96000
 LOG = logging.getLogger(__name__)
+_UNSUPPORTED_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
 
 
 def _text(value, limit, field):
     if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
         raise ValueError(f"{field} must contain 1 to {limit} characters.")
     value = value.strip()
-    if any((ord(char) < 32 and char not in "\n\r\t") or 0xD800 <= ord(char) <= 0xDFFF
-           for char in value):
+    if _UNSUPPORTED_TEXT.search(value):
         raise ValueError(f"{field} contains an unsupported character.")
     return value
 

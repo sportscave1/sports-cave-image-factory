@@ -39,5 +39,6 @@ class SpeedReleaseChecks(unittest.TestCase):
                               'tests/test_reporting_page.py',
                               'tests/test_prompt_catalog_speed.py',
                               'tests/test_prompt_library.py',
-                              'tests/test_prompts_page.py'])
+                              'tests/test_prompts_page.py',
+                              'tests/test_morning_brief_text_validation.py'])
         self.assertEqual(int(result), 0)
