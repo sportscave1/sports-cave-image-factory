@@ -504,8 +504,10 @@ async function run(browser,label,viewport){
  await context.close();
 }
 (async()=>{
- for(const channel of ['chrome','msedge']){
-  const browser=await chromium.launch({channel,headless:true});
+ const channels=(process.env.SC_WALL_TEST_CHANNELS||'chrome,msedge').split(',');
+ assert(channels.length&&channels.every(channel=>['chrome','msedge','chromium'].includes(channel)));
+ for(const channel of channels){
+  const browser=await chromium.launch({...(channel==='chromium'?{}:{channel}),headless:true});
   try{for(const viewport of [{width:1440,height:900},{width:390,height:844},{width:320,height:568},{width:568,height:320},{width:844,height:390},{width:320,height:256}])await run(browser,channel,viewport);}finally{await browser.close();}
  }
  if(fs.existsSync(webkit.executablePath())){const b=await webkit.launch({headless:true});try{await run(b,'WebKit',{width:390,height:844});}finally{await b.close();}}
