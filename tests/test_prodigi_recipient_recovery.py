@@ -16,8 +16,10 @@ def incident(store,monkeypatch):
     fresh['recipient']=prep.shopify_recipient({'shipping_address':dict(name='Synthetic Customer',address1='1 Fixture Road',
         address2='Unit 4',company='Fixture Company',city='Fixture',province='Texas',province_code='TX',zip='70000',country_code='US')},'123')
     provider.data['recipient']=deepcopy(fresh['recipient'])
+    value['browser']['started']=True
     old=deepcopy(fresh);old['recipient']=recovery.legacy_recipient(fresh)
     value.update(snapshot=old,fingerprint=prep.digest(old),status='Needs QA',
+        write_intent=True,
         dashboard_qa=dict(item_only=True,started=False,verified=False),checks=dict(customer_address=False,final_check=False))
     monkeypatch.setattr(browser,'context',lambda _:(provider,lambda _:deepcopy(fresh),None,False))
     monkeypatch.setattr(prep,'require_user',lambda _:None)
@@ -31,12 +33,13 @@ def test_full_apartment_and_company_recovery_requeues_qa_without_supplier_writes
     saved=prep.read(1)
     assert saved['snapshot']==fresh and saved['fingerprint']==prep.digest(fresh)
     assert saved['browser']==value['browser'] and saved['url_hash']==value['url_hash']
+    assert saved['write_intent'] is True # A consumed Save can never be repeated.
     assert saved['status']=='Awaiting dashboard QA' and not saved.get('dashboard_qa')
     assert saved['history'][-1]['previous_snapshot_hash']==value['fingerprint']
     assert recovery.recover({'id':'owner'})==0 and not provider.writes
 
 
-@pytest.mark.parametrize('change',['source','unit','name','fingerprint','supplier_address','supplier_artwork','submission','intent','binding','active_lease'])
+@pytest.mark.parametrize('change',['source','unit','name','fingerprint','supplier_address','supplier_artwork','submission','intent','uncertain_save','binding','active_lease'])
 def test_legacy_projection_repair_cannot_accept_other_changes(incident,store,change):
     value,fresh,provider=incident
     if change=='source':fresh['output']['sha256']='f'*64
@@ -47,6 +50,7 @@ def test_legacy_projection_repair_cannot_accept_other_changes(incident,store,cha
     if change=='supplier_artwork':provider.data['items'][0]['assets'][0]['url']='https://fixture/other'
     if change=='submission':value['submission']={'confirmed':True}
     if change=='intent':value['write_intent']={'started':True}
+    if change=='uncertain_save':value['browser']['verified']=False
     if change=='binding':value['consolidation_binding']={'snapshot_hash':value['fingerprint']}
     if change=='active_lease':
         from orders_execution import POLICY

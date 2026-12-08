@@ -43,10 +43,14 @@ def recover_one(key):
     provider,resolver,_,sandbox=browser.context(key)
     if sandbox:return False
     with stages.edit(browser.LOCK) as q:
-        value=browser.read(q,key);before=value.get('snapshot') or {}
+        value=browser.read(q,key);before=value.get('snapshot') or {};receipt=value.get('browser') or {}
+        # A verified Save keeps its permanent boolean write fence. Preserve it;
+        # it must not prevent this read-only correction of address evidence.
+        saved_fence=value.get('write_intent') is True and receipt.get('verified') is True
         from orders_execution import read,alive
         if (value.get('status') not in ('Needs QA','Needs review','Waiting for order','Awaiting browser upload')
-                or any(value.get(k) for k in ('submission','consolidation_binding','write_intent','document_write_intent','hidden'))
+                or any(value.get(k) for k in ('submission','consolidation_binding','document_write_intent','hidden'))
+                or value.get('write_intent') and not saved_fence
                 or (value.get('signin_wait') or {}).get('state')=='waiting'
                 or prep.digest(before)!=value.get('fingerprint')
                 or any(alive(value,read(q,value,kind),kind) for kind in ('artwork','product','qa'))):return False
@@ -67,7 +71,6 @@ def recover_one(key):
         if not address_matches(fresh['recipient'],order.get('recipient')):return defer()
         item=prep.validate_order(order,fresh,value['order_id'],value['item_id'])
         if order.get('charges'):return defer()
-        receipt=value.get('browser') or {}
         if receipt.get('verified') is True:
             if (receipt.get('full_image_fit_verified') is not True or len(item.get('assets') or [])!=1
                     or prep.digest(item['assets'][0].get('url'))!=value.get('url_hash')):return defer()
