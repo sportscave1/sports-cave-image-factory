@@ -3,7 +3,7 @@ import sys
 import ast
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import product_upload_mockups_ui as ui
@@ -60,3 +60,61 @@ def test_navigation_keeps_prepared_workflow_and_generated_result(navigation):
     result=namespace[navigation](*(['Product Uploads'] if navigation=='set_current_page' else []))
     assert result=='Product Uploads'
     assert all(state[key]==value for key,value in prepared.items())
+
+@pytest.mark.parametrize('initial_event', [None, {'id':None,'nonce':'startup'}, {'id':'other-upload','nonce':'stale'}])
+@pytest.mark.parametrize('persistent_url', [False, True])
+def test_recovery_waits_for_exact_component_acknowledgement(monkeypatch,tmp_path,initial_event,persistent_url):
+    key='a4564de4-8da7-49a8-abcf-f191bb82c748'
+    for name in ('mockups_page.css','product_upload_page.css'):
+        (tmp_path/name).write_text('')
+    state={'_product_upload_visit':'visit'}
+    query={'upload':key}
+    if persistent_url:query['sync_map']='1'
+    st=SimpleNamespace(session_state=state,query_params=query,html=Mock(),error=Mock())
+    monkeypatch.setattr(ui,'st',st)
+    row={'id':key,'mode':'DRAFT','data':{}}
+    read=Mock(return_value=row)
+    monkeypatch.setitem(sys.modules,'product_upload_api',SimpleNamespace(connect=object()))
+    monkeypatch.setitem(sys.modules,'product_upload_intake',SimpleNamespace(Intakes=lambda _:SimpleNamespace(read=read)))
+    cleanup=Mock()
+    monkeypatch.setitem(sys.modules,'product_upload_sport',SimpleNamespace(clear_selection=cleanup))
+    monkeypatch.setitem(sys.modules,'product_upload_gallery',SimpleNamespace(revoke=cleanup))
+    monkeypatch.setitem(sys.modules,'product_upload_jobs',SimpleNamespace(JOBS=SimpleNamespace(cancel=cleanup)))
+    monkeypatch.setitem(sys.modules,'product_upload_mockups',SimpleNamespace(release_transient=cleanup))
+    component=Mock(return_value=initial_event)
+    app=SimpleNamespace(BASE_DIR=tmp_path,current_os_user=lambda:{'id':'owner'},
+        get_components_module=lambda:SimpleNamespace(declare_component=lambda *a,**kw:component))
+    for _ in range(2):
+        ui.render_page(app)
+        assert query['upload']==key
+        assert '_product_upload_resume_seen' not in state
+        assert '_product_upload_active' not in state
+        assert component.call_args.kwargs['id']==key
+    cleanup.assert_not_called()
+    assert read.call_args_list==[call(key,'owner')]*2
+    component.return_value={'id':key,'nonce':'ack','mode':'DRAFT'}
+    ui.render_page(app)
+    assert state['_product_upload_active']==key
+    assert state['_product_upload_resume_seen']==key
+    assert ('upload' in query)==persistent_url
+
+
+@pytest.mark.parametrize('requested', ['not-a-uuid','a4564de4-8da7-49a8-abcf-f191bb82c748'])
+def test_unavailable_recovery_never_falls_back_to_another_preparation(monkeypatch,tmp_path,requested):
+    for name in ('mockups_page.css','product_upload_page.css'):
+        (tmp_path/name).write_text('')
+    state={'_product_upload_visit':'visit','_product_upload_active':'other-upload'}
+    st=SimpleNamespace(session_state=state,query_params={'upload':requested},html=Mock(),error=Mock())
+    monkeypatch.setattr(ui,'st',st)
+    read=Mock(return_value=None)
+    monkeypatch.setitem(sys.modules,'product_upload_api',SimpleNamespace(connect=object()))
+    monkeypatch.setitem(sys.modules,'product_upload_intake',SimpleNamespace(Intakes=lambda _:SimpleNamespace(read=read)))
+    component=Mock()
+    app=SimpleNamespace(BASE_DIR=tmp_path,current_os_user=lambda:{'id':'owner'},
+        get_components_module=lambda:SimpleNamespace(declare_component=lambda *a,**kw:component))
+    ui.render_page(app)
+    component.assert_not_called()
+    st.error.assert_called_once()
+    assert state['_product_upload_active']=='other-upload'
+    assert '_product_upload_resume_seen' not in state
+    assert all(c.args[0]!='other-upload' for c in read.call_args_list)

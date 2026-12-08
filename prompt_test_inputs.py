@@ -66,22 +66,24 @@ def design_choices(provider=None):
 
 
 def edition_choices(connect=None):
-    """Edition Ops product names and URLs only; no sync or edition mutation."""
+    """Edition Ops products with the same catalogue reference image as New Ads."""
     if connect is None:
         from supabase_backend import read_connection
         connect = read_connection
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT DISTINCT ON (btrim(shopify_handle))
-            btrim(shopify_handle) AS handle, product_title AS title
-            FROM edition_products
-            WHERE NULLIF(btrim(shopify_handle), '') IS NOT NULL
-              AND NULLIF(btrim(product_title), '') IS NOT NULL
-            ORDER BY btrim(shopify_handle), product_title LIMIT 10001""")
+        cur.execute("""SELECT DISTINCT ON (btrim(ep.shopify_handle))
+            btrim(ep.shopify_handle) AS handle, ep.product_title AS title, sp.image_url
+            FROM edition_products ep
+            LEFT JOIN shopify_products sp ON sp.handle = ep.shopify_handle
+            WHERE NULLIF(btrim(ep.shopify_handle), '') IS NOT NULL
+              AND NULLIF(btrim(ep.product_title), '') IS NOT NULL
+            ORDER BY btrim(ep.shopify_handle), ep.product_title LIMIT 10001""")
         rows = cur.fetchall()
     if len(rows) > 10000:
         raise ValueError('Edition Ops catalogue is too large for this picker.')
     return [dict(id=r['handle'], title=r['title'], source='Edition Ops',
-                 context={'product_url': 'https://www.sportscaveshop.com/products/' + r['handle']})
+                 context={'product_url': 'https://www.sportscaveshop.com/products/' + r['handle'],
+                          **({'image_url': r['image_url']} if r.get('image_url') else {})})
             for r in sorted(rows, key=lambda row: (row['title'].casefold(), row['handle']))]
 
 

@@ -23,6 +23,7 @@ COLLECTIONS_TASK_GROUP = "Collections to update"
 DESIGN_TASK_GROUP = "New designs to complete"
 UPLOAD_TASK_GROUP = "New products to be uploaded (in designs offline not uploaded folder)"
 VARIANTS_TASK_GROUP = "Existing product updated — variants working"
+CRM_FOLLOWUP_TASK_GROUP = "CRM follow-ups"
 LEGACY_UPLOAD_TASK_GROUPS = ("New product uploaded — set to Draft",)
 MOCKUP_SCOPE_WEBSITE = "website mockups"
 MOCKUP_SCOPE_ALL = "all mockups"
@@ -32,6 +33,7 @@ TASK_GROUPS = (
     DESIGN_TASK_GROUP,
     UPLOAD_TASK_GROUP,
     VARIANTS_TASK_GROUP,
+    CRM_FOLLOWUP_TASK_GROUP,
 )
 DESIGN_TASK_VISIBLE_LIMIT = 3
 DESIGN_TASK_PREVIEW_WORD_LIMIT = 5

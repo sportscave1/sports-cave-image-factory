@@ -67,6 +67,7 @@ class Controller:
         self.busy = False
         self.download_busy = False
         self.session = None
+        self.session_last_used = None
         self.active = None
         self.last = None
         self.tokens = 0.
@@ -294,6 +295,14 @@ def post_file(controller, url, path, headers, *, correlation=None, stopped=lambd
             trace.setdefault('_capacity_epoch',controller.epoch)
         # Only the single slot owner touches this Session, including when a
         # later job runs on another thread. Control requests use another client.
+        # Long Photoshop jobs leave pooled connections idle behind proxies.
+        # Keep reuse for adjacent chunks, but never start a new large body on
+        # a connection that has sat idle for a minute. Do not replay POST here:
+        # only the caller can reconcile an uncertain durable receipt.
+        if (controller.session is not None and controller.session_last_used is not None
+                and time.monotonic()-controller.session_last_used >= 60):
+            controller.session.close();controller.session=None
+            trace['connection_reset']='idle'
         if controller.session is None:controller.session=requests.Session()
         session=controller.session
         if type(session.get_adapter(url)) is not requests.adapters.HTTPAdapter:
@@ -326,12 +335,16 @@ def post_file(controller, url, path, headers, *, correlation=None, stopped=lambd
                 if isinstance(value,str) and __import__('re').fullmatch(r'[0-9]{1,6}(\.[0-9]{1,6})?',value):trace[field]=float(value)
             return response, trace
         except Exception as error:
+            if isinstance(error,requests.RequestException):
+                session.close();controller.session=None
+                trace['connection_reset']='request_failure'
             trace['request_seconds']=time.monotonic()-started
             trace['failure_class']='Response inactivity or server wait' if isinstance(error,requests.ReadTimeout) else 'Connection/send inactivity' if isinstance(error,(requests.ConnectionError,requests.ConnectTimeout)) else type(error).__name__
             trace['state']='Transfer failed'
             trace['capacity_eligible']=False
             raise
         finally:
+            controller.session_last_used=time.monotonic()
             trace['unattributed_transport_response_seconds']=max(0,trace.get('request_seconds',0)-trace.get('request_preparation_seconds',0)-trace['allowance_wait_seconds']-trace['disk_read_seconds'])
             if _parent is not None:_parent['allowance_wait_seconds']+=trace['allowance_wait_seconds']
             controller.observe_transfer(trace)

@@ -68,6 +68,8 @@ def save(connect, actor, result, manifest, provider, parent, folder_name, confli
     with store.locked(key,actor) as (row,cur):
         if result.get('_staff_full_restart') != row['data'].get('staff_full_restart'):
             raise ValueError('These mockups belong to an earlier reset. Regenerate the current attempt.')
+        from product_upload_recovery import validate_target
+        validate_target(result,row,actor)
         if row['data']['source']['content_hash'] != result['_product_upload_source_hash']:
             raise ValueError('Selected mockups belong to a previous PSD.')
         if result.get('_product_upload_source') and row['data']['source'] != result['_product_upload_source']:

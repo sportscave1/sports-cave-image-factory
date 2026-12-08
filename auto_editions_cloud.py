@@ -97,6 +97,29 @@ class DropboxAssets:
             raise PreparationBlocked('Invalid prepared Dropbox asset identity.')
         return f"{cls.ROOT}/{'Cache' if cache else 'Masters'}/{digest}/{name}"
 
+    def verification_metadata(self,record):
+        """Read one fresh scoped inventory; partial pages retain exact-file reads."""
+        manifest=record['manifest'];digest=record['hash']
+        names={a['name'] for a in [manifest['master'],*manifest['patches'].values()]}
+        listing=getattr(self.integration,'list_folder_page',None)
+        if not callable(listing):return {}
+        folder=self.path(digest,'master.png').rsplit('/',1)[0]
+        page=listing(self.token,folder,limit=min(2000,len(names)+1))
+        entries=page.get('entries')
+        if not isinstance(entries,list) or len(entries)>2000:raise PreparationBlocked('Cloud inventory exceeds bounds.')
+        found={}
+        for item in entries:
+            name=item.get('name')
+            if name not in names:continue
+            path=item.get('path_display') or item.get('path_lower','')
+            if name in found or path.lower()!=self.path(digest,name).lower():
+                raise PreparationBlocked('Cloud receipt changed; ambiguous inventory.')
+            found[name]={**item,'path_display':path}
+        if page.get('has_more') is False and names-set(found):
+            raise PreparationBlocked('Cloud receipt changed; required asset is missing.')
+        self.timings['verification_listing_requests']=self.timings.get('verification_listing_requests',0)+1
+        return found
+
     def fetch(self, preparation_hash, asset, destination):
         from auto_editions_asset_cache import prepared_assets
         source_path=self.path(preparation_hash,asset['name'])
@@ -244,6 +267,11 @@ class DropboxAssets:
                     or metadata.get('content_hash')!=ae.file_hash(path,dropbox=True)
                     or metadata.get('size')!=path.stat().st_size):
                 raise PreparationBlocked('Existing or uploaded asset differs; it was not overwritten.')
+            # Fresh immutable receipt checked above; cache bytes remain disposable
+            # and are checksum-verified again whenever they are copied for use.
+            from auto_editions_asset_cache import prepared_assets
+            try:prepared_assets.remember(asset['sha256'],path)
+            except OSError:pass
             return (dict(name=asset['name'],file_id=metadata['id'],revision=metadata['rev'],bytes=metadata['size']),
                     int(lookup),0 if existing else path.stat().st_size,bool(existing))
         # Bounded network concurrency only. Photoshop and pixel checks remain serial.

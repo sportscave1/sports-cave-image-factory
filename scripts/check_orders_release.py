@@ -29,6 +29,7 @@ PYTHON += ['test_orders_database_pagination.py','test_orders_lightweight.py','te
            'test_orders_performance_acceptance.py','test_orders_performance_report.py','test_orders_closed_companion.py']
 NODE += ['test_orders_lightweight.cjs','test_orders_navigation.cjs']
 PYTHON += ['test_orders_release_execution.py']
+PYTHON += ['test_prodigi_saved_readback_incident.py','test_prodigi_rate_reads.py']
 
 
 def python_groups(files,workers):

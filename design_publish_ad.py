@@ -94,7 +94,15 @@ def public(value):
         detail += ' Reserve rooms apply only to retryable technical failures; this provider rejection requires review.'
     if value['stage'] == 'complete' and value.get('partial_posting'):
         detail = 'Two Meta ads created paused using the saved covers and matching copy. ' + value['blocked_collection']['reason']
-    return dict(label=review_label or ('Continuing updated ad workflow' if value.get('superseded_by') else
+    posting_label = None
+    if value.get('partial_posting') and value['stage'] == 'complete':
+        posting_label = '2 Meta ads created · paused for review'
+    elif value.get('posting_id') and retry.get('code') == 'reconciliation' and value['stage'] in ('waiting','posting'):
+        posting_label = 'Meta Posting needs review · ' + str(saved_count(value)) + ' covers saved'
+    elif value.get('partial_posting') and value['stage'] == 'posting':
+        posting_label = 'Creating 2 Meta ads'
+    return dict(label=posting_label or review_label or ('Companion update needed for refresh' if value.get('waiting_for_refresh_companion') and value['stage']=='opening' else
+                       'Continuing updated ad workflow' if value.get('superseded_by') else
                        'Automatic recovery scheduled' if value['stage']=='waiting' and retry.get('state')=='scheduled' else
                        'Confirming the existing ChatGPT handoff' if value.get('handoff_pending') and value['stage']=='opening' else
                        'ChatGPT is thinking / generating' if generating else
@@ -132,9 +140,9 @@ def dashboard(job_id=None):
         cur.execute("""SELECT a.value - 'prompt' - 'result' AS value, a.updated_at,
             (SELECT value->>'action' FROM app_settings WHERE key='ads_job_control:' || (a.value->>'upload')) AS control,
             COALESCE(j.title, a.value->'result'->>'product_name') AS title,
-            CASE WHEN a.value->>'source'='new_ads' THEN 6 ELSE j.stage END AS upload_stage
+            CASE WHEN a.value->>'source' IN ('new_ads','creative_refresh') THEN 6 ELSE j.stage END AS upload_stage
             FROM app_settings a LEFT JOIN product_upload_staff_jobs j ON a.key=%s || j.id::text
-            WHERE (j.id IS NOT NULL OR (a.key LIKE %s AND a.value->>'source'='new_ads'))
+            WHERE (j.id IS NOT NULL OR (a.key LIKE %s AND a.value->>'source' IN ('new_ads','creative_refresh')))
               AND NOT EXISTS (SELECT 1 FROM app_settings c WHERE c.key='ads_job_control:' || (a.value->>'upload') AND c.value->>'action'='delete')
               AND (%s::text IS NULL OR a.key=%s)
             ORDER BY CASE a.value->>'stage'
@@ -153,6 +161,8 @@ def dashboard(job_id=None):
                          stage=value['stage'], control_action=row['control'] or '', chat_url=value.get('chat_url'), targeting=value.get('targeting'),
                          can_play=value['stage'] in ('waiting','failed','cancelled'), can_cancel=value['stage'] not in ('complete','cancelled'),
                          resumable=value['stage'] in ('failed','generating') and bool(value.get('chat_url') and value.get('folder')) and not value.get('posting_id'))
+            if value.get('source') == 'creative_refresh':
+                entry['title'] = 'Creative refresh · ' + str(row['title'] or '')
             if value['stage'] == 'waiting' and row['upload_stage'] == 6 and not value.get('auto_recovery'):
                 entry['label'] = 'Ready for the ad queue' if enabled else 'Ready · queue paused'
             elif value['stage'] == 'waiting' and row['upload_stage'] == 7:
@@ -194,11 +204,16 @@ def delivery_prompt(result, reference, folder, job):
     footer_review = REVIEW if active(result.get('master_prompt')) else 'Before the final response, inspect every actual cover against its assigned HEADLINE, SUPPORTING LINE and CTA: all three lines must be visible, with the top separator replaced in place by the specified metallic gold shimmer. Correct missing footer elements through the supplied final creative review, keeping the rest unchanged. Then verify all four downloadable attachments are present above.'
     outputs = '\n'.join(f'- {idea["scene_name"]}: {folder}/{COVERS[idea["id"]]}'
                         for idea in INSTANT_EXPERIENCE_CONCEPTS)
+    brief = 'New Ads Instant Experience'
+    if result.get('workflow_mode') == 'creative_refresh':
+        brief = 'existing Creative Refresh Instant Experience'
+        outputs = '\n'.join(f'- Refresh {index}: {folder}/{name}' for index, name in enumerate(COVERS.values(), 1))
+        footer_review = 'Apply the existing Creative Refresh brief’s own final image, copy and CSV review. Preserve its exact assigned footer wording and reference roles. Do not replace them with New Ads instructions.'
     return f"""Sports Cave automatic ad job {job}
 
 {reference}
 
-Apply the New Ads Instant Experience brief below. Generate the three full-resolution covers
+Apply the {brief} brief below. Generate the three full-resolution covers
 and actual UTF-8 ad_copy.csv. For a complete package, return all FOUR original downloadable
 files together. If an image remains blocked, still attach every completed image and the
 CSV; report the missing filenames honestly without claiming success or regenerating a
@@ -226,7 +241,7 @@ followed by the exact incomplete checkpoint. Once delivery is verified, report c
 
 
 def _prepare(value, job):
-    if value.get('source') == 'new_ads':
+    if value.get('source') in ('new_ads', 'creative_refresh'):
         from ads_companion_queue import prepare
         return prepare(value)
     import ads_page
@@ -453,10 +468,22 @@ def _step(key, value, job, event, age):
         if collected is not None:
             return collected
     if stage == 'opening':
+        if value.get('source') == 'creative_refresh' and event.get('creative_refresh_reference') is not True:
+            value['waiting_for_refresh_companion'] = True
+            value['detail'] = 'Waiting for the companion update that attaches the winning banner. No refresh prompt has been sent.'
+            write(key, value)
+            return {}
+        if value.pop('waiting_for_refresh_companion', False):
+            value['detail'] = 'Opening creative refresh with the winning banner attached.'
+            write(key, value)
         if time.time() - value.get('handoff_started_at', time.time() - age) > 3600:
             raise RetryAd('The desktop could not confirm the existing ChatGPT conversation. Rechecking its saved send receipt without resending the prompt.', code='handoff')
-        return dict(id=value['upload'], project=PROJECT, receipt=_source_token(value['upload']),
-                    prompt=value['prompt'], stage=stage)
+        opening = dict(id=value['upload'], project=PROJECT, receipt=_source_token(value['upload']),
+                       prompt=value['prompt'], stage=stage)
+        if value.get('source') == 'creative_refresh':
+            from ads_refresh_companion import opening_reference
+            opening.update(workflow_mode='creative_refresh', reference=opening_reference(value))
+        return opening
     if stage == 'generating':
         if (CHAT.fullmatch(str(event.get('chat_url') or '')) and event.get('chat_url') == value.get('chat_url')
                 and isinstance(event.get('generating'), bool)):
@@ -594,17 +621,17 @@ def tick(token, event):
             cur.execute("SELECT 1 FROM app_settings WHERE key=%s AND value->>'action' IN ('cancel','delete')",('ads_job_control:'+reported,))
             if cur.fetchone(): return {'stop': {'id':reported}}
         cur.execute("""SELECT a.key, a.value,
-            CASE WHEN a.value->>'source'='new_ads' THEN 6 ELSE j.stage END AS stage,
+            CASE WHEN a.value->>'source' IN ('new_ads','creative_refresh') THEN 6 ELSE j.stage END AS stage,
             j.intake_id, j.worker_actor, j.storefront,
             EXTRACT(EPOCH FROM now()-a.updated_at) AS age
             FROM app_settings a LEFT JOIN product_upload_staff_jobs j
                 ON a.key=%s || j.id::text
-            WHERE (j.id IS NOT NULL OR (a.key LIKE %s AND a.value->>'source'='new_ads'))
+            WHERE (j.id IS NOT NULL OR (a.key LIKE %s AND a.value->>'source' IN ('new_ads','creative_refresh')))
               AND NOT EXISTS (SELECT 1 FROM app_settings c WHERE c.key='ads_job_control:' || (a.value->>'upload')
                               AND c.value->>'action' IN ('cancel','delete'))
               AND (a.value->>'stage' IN ('preparing','opening','generating','posting')
                OR (a.value->>'stage'='waiting' AND
-                   ((j.stage=6 OR a.value->>'source'='new_ads') AND %s
+                   ((j.stage=6 OR a.value->>'source' IN ('new_ads','creative_refresh')) AND %s
                     AND (NOT (a.value ? 'auto_recovery') OR
                          COALESCE((a.value->'auto_recovery'->>'next_at')::double precision,0)<=EXTRACT(EPOCH FROM now()))))
                OR (a.value->>'stage'='failed' AND %s AND NOT (a.value ? 'recovery_checked_version')))
@@ -667,6 +694,8 @@ def tick(token, event):
         if not requester or not all(can_access_page(requester, page) for page in ('Ads', 'Posting', 'Files')):
             raise ValueError('The requesting account no longer has Ads, Posting and Files access.')
         delivered = event if event.get('id') == value['upload'] and not recovering else {}
+        if value.get('source') == 'creative_refresh':
+            delivered = {**delivered, 'creative_refresh_reference': event.get('creative_refresh_reference') is True}
         response = {'job': _step(key, value, job, delivered, age)}
         if value.pop('dependency_failed_at', None) is not None:
             write(key, value)

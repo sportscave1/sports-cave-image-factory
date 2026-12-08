@@ -2341,7 +2341,7 @@ class MetaPostingService:
         self._performance_last = now
 
     def _progress(self, message):
-        route = re.match(r'Creating Ad (\d+) of 3', str(message))
+        route = re.match(r'Creating Ad (\d+) of \d+', str(message))
         if route:
             self.store.route = int(route.group(1))
         callback = self._progress_callback
@@ -3580,7 +3580,7 @@ class MetaPostingService:
             for index, (creative, ad_result) in enumerate(
                 zip(clean["creatives"], ad_results), start=1
             ):
-                self._progress(f"Creating Ad {index} of 3…")
+                self._progress(f"Creating Ad {index} of {len(clean['creatives'])}…")
                 active_ad_index = index - 1
                 ad_label = str(ad_result.get("ad_name") or proposed_ad_names[index - 1])
                 persisted_route_ids = {

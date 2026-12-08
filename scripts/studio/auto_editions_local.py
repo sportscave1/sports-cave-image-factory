@@ -176,6 +176,9 @@ def journal(row):
         phase=row.get('phase','Preparing'),status=row['status'],error=row.get('error',''),
         cancellation_confirmed=bool(row.get('cancellation_confirmed')),
         repair=bool(row.get('repair')),checkpoint_pending=bool(row.get('checkpoint_pending')),
+        verification_pending=bool(row.get('verification_pending')),preparation_hash=row.get('preparation_hash'),
+        completion_state=row.get('completion_state'),timings=row.get('timings',{}),server_timings=row.get('server_timings',{}),
+        transfer_totals=row.get('transfer_totals',{}),transfer_attempts=row.get('transfer_attempts',[])[-3:],
         started_at=row.setdefault('started_at',time.time()),retry_at=row.get('retry_at',0),recovery_failures=row.get('recovery_failures',0),diagnostic=row.get('diagnostic')))
 
 
@@ -224,6 +227,7 @@ def recover_retained(config):
     cursor_start=RECOVERY_CURSOR%len(files) if files else 0
     window=(files[cursor_start:]+files[:cursor_start])[:20]
     RECOVERY_CURSOR=(cursor_start+len(window))%len(files) if files else 0
+    verification_polled=False
     for file in window:
         if file.is_symlink() or file.parent.is_symlink():continue
         try:
@@ -232,7 +236,9 @@ def recover_retained(config):
             if not isinstance(ctx,dict) or data.get('status') not in ('Working','Recovering','Prepared','Blocked','Cancelled'):continue
             if not ctx.get('automatic') or not all(k in ctx for k in ('source','product_gid','lease_token')):continue
         except (OSError,ValueError,KeyError,TypeError):continue
-        if data['status'] in ('Prepared','Blocked') and not data.get('checkpoint_pending'):continue
+        pending_verification=bool(data.get('verification_pending'))
+        if data['status'] in ('Prepared','Blocked') and not data.get('checkpoint_pending') and not pending_verification:continue
+        if pending_verification and (verification_polled or time.time()<data.get('retry_at',0)):continue
         if data['status']=='Cancelled' and data.get('cancellation_confirmed'):continue
         retained=dict(context=ctx,folder=file.parent,status=data['status'])
         if any(r.get('context',{}).get('lease_token')==ctx['lease_token'] and r.get('workers',0)>0 for r in list(JOBS.values())):continue
@@ -242,6 +248,7 @@ def recover_retained(config):
         if data['status']=='Cancelled':continue
         if time.time()<data.get('retry_at',0)<=time.time()+300:return True
         heartbeat={k:ctx[k] for k in ('product_gid','lease_token')}
+        if pending_verification:verification_polled=True
         try:
             try:result=host_request(config,'/api/auto-editions/onboarding/reconnect',heartbeat)
             except Exception as error:
@@ -253,17 +260,28 @@ def recover_retained(config):
             # Superseded/finished leases cannot be resurrected. Source/approval conflicts remain terminal.
             response=getattr(error,'response',None)
             if response is not None and response.status_code in (400,403,409):
-                data.update(status='Blocked',checkpoint_pending=False,error='Lease or source changed; package retained for review.')
+                data.update(status='Blocked',checkpoint_pending=False,verification_pending=False,error='Lease or source changed; package retained for review.')
                 atomic_json(file,data)
                 reconcile_retained_checkpoint(dict(data,folder=file.parent))
                 continue
+            if pending_verification:
+                data['retry_at']=time.time()+60
+                atomic_json(file,data);continue # A status outage must not starve the next job.
             raise
         if result.get('completed'):
+            if pending_verification and (result['completed'].get('source')!=ctx['source'] or result['completed'].get('preparation_hash')!=data.get('preparation_hash')):
+                data.update(status='Blocked',verification_pending=False,error='Uploaded receipt identity changed; package retained for review.')
+                atomic_json(file,data);continue
             if result['completed']['source']!=ctx['source']:raise ValueError('Completed source changed.')
             row=JOBS.get(file.parent.name)
-            if row is None:row=dict(context=ctx,folder=file.parent,status='Prepared',created=time.monotonic())
+            if row is None:row=dict(data,context=ctx,folder=file.parent,status='Prepared',created=time.monotonic())
             elif row['context']!=ctx or row['folder']!=file.parent:raise ValueError('Retained preparation identity changed.')
-            finish_upload(row,result['completed'],time.monotonic());journal(row);return True
+            finish_upload(row,result['completed'],time.monotonic());journal(row)
+            if pending_verification:continue # Receipt polling never holds up the next preparation.
+            return True
+        if pending_verification:
+            data.update(status='Blocked',verification_pending=False,error='Uploaded receipt is no longer current; package retained for review.')
+            atomic_json(file,data);continue # Never replay a durably accepted package.
         if data.get('checkpoint_pending'):
             row=dict(data,grant=result['grant'],folder=file.parent)
             report_failure(row);reconcile_retained_checkpoint(row);return True
@@ -683,15 +701,19 @@ def upload_prepared(key,archive):
 
 def finish_upload(row,result,started):
     global HOST_LAST_COMPLETED_AT
-    row.update(status='Prepared',error='',preparation_hash=result['preparation_hash'])
-    row.setdefault('timings',{})['upload_validate_seconds']=round(time.monotonic()-started,3)
+    polling=bool(row.get('verification_pending'))
+    failed=result.get('status')=='Failed'
+    row.update(status='Blocked' if failed else 'Prepared',error='Uploaded package failed technical verification; inspect Edition Ops.' if failed else '',preparation_hash=result['preparation_hash'])
+    if not polling:row.setdefault('timings',{})['upload_validate_seconds']=round(time.monotonic()-started,3)
     from auto_editions_performance import throughput,resources
     throughput(row['timings'],'package_bytes','upload_validate_seconds','upload_end_to_end')
     resources(row['timings'],row['folder'])
-    row['server_timings']=result.get('timings',{})
-    row['completion_state']='Cloud Ready' if result.get('status')=='Cloud Ready' else 'Uploaded, verifying'
+    row['server_timings']={**row.get('server_timings',{}),**result.get('timings',{})}
+    row['completion_state']='Failed' if failed else 'Cloud Ready' if result.get('status')=='Cloud Ready' else 'Uploaded, verifying'
+    row['verification_pending']=bool(result.get('verification_pending')) and not failed
+    row['retry_at']=time.time()+30 if row['verification_pending'] else 0
     from companion_job_summary import summary
-    try:atomic_json(row['folder']/'job-summary.json',summary(row,result))
+    try:atomic_json(row['folder']/'job-summary.json',summary(row))
     except OSError:pass
     row['checkpoint_pending']=False; journal(row)
     if row['context'].get('automatic') and result.get('status')=='Cloud Ready':

@@ -20,7 +20,10 @@ def light(sql,database,monkeypatch):
       CREATE TABLE product_psd_mappings(shopify_product_gid text PRIMARY KEY,dropbox_file_id text,file_path text);
       INSERT INTO product_psd_mappings VALUES('gid://shopify/Product/100','id:synthetic-original','/synthetic.psd');
     """)
-    cur.connection=jobs.connect()
+    # Native psycopg cursors already expose their read-only connection property;
+    # the PGlite transport needs the same connection supplied explicitly.
+    if not hasattr(cur,'connection'):
+        cur.connection=jobs.connect()
     monkeypatch.setattr(queue,'connect',lambda:pytest.fail('Listing must use its bounded read lease'))
     monkeypatch.setattr(inbox_companion,'available',lambda:False)
     monkeypatch.setattr(auto_editions_runtime,'enabled',lambda:False)
@@ -46,6 +49,28 @@ def test_initial_and_next_never_read_file_or_full_qa_records(light,monkeypatch):
     assert len(json.dumps(first))<90000
     assert not any(op in ('orders.page.files','orders.page.review','orders.page.frames') for op,_ in calls)
     assert len(feed.recalled(actor,'',first['version'])['raw'])==50
+
+
+def test_numeric_gid_mirror_aliases_assemble_distinct_full_pages(light):
+    cur,_,_=light;actor={'id':'synthetic','admin':True}
+    cur.execute("""UPDATE shopify_orders SET created_at=created_at+order_number::integer*interval '1 second';
+      INSERT INTO shopify_orders(shopify_order_id,order_name,order_number,customer_name,customer_email,
+        created_at,source_name,fulfillment_status,raw_json)
+      SELECT regexp_replace(shopify_order_id,'^.*/',''),order_name,order_number,customer_name,customer_email,
+        created_at,source_name,fulfillment_status,raw_json FROM shopify_orders;
+      INSERT INTO shopify_order_lines(shopify_order_id,shopify_line_item_id,shopify_product_id,quantity,
+        product_title,variant_title,sku,shopify_handle)
+      SELECT regexp_replace(shopify_order_id,'^.*/',''),regexp_replace(shopify_line_item_id,'^.*/',''),
+        shopify_product_id,quantity,product_title,variant_title,sku,shopify_handle FROM shopify_order_lines;
+    """)
+    first=feed.page_window(actor,'')
+    second=feed.page_window(actor,'',page=1,cursor=first['page_info']['next_cursor'],purpose='next')
+    assert len(first['rows'])==len(second['rows'])==50
+    assert len(set(first['order']+second['order']))==100
+    assert len(feed.recalled(actor,'',first['version'])['raw'])==50
+    previous=feed.page_window(actor,'',page=0,cursor=second['page_info']['previous_cursor'],purpose='previous')
+    assert previous['order']==first['order']
+    assert listing.counts(actor)['counts']['all']==120
 
 
 def test_only_the_open_drawer_loads_files_and_full_qa(light,monkeypatch):

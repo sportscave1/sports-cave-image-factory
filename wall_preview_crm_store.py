@@ -16,7 +16,7 @@ LOG = logging.getLogger(__name__)
 
 def archive_needs_customer_folder(row):
     from wall_preview_identity import customer_folder_name
-    if (row.get('attribution') or {}).get('capture_mode') == 'save_event':
+    if (row.get('attribution') or {}).get('capture_mode') in {'save_event','download'}:
         from wall_preview_identity import capture_folder
         from wall_preview_api import DROPBOX_RELATIVE_ROOT
         return row.get('customer_folder') != capture_folder(row, '/Sportscave Team Folder', DROPBOX_RELATIVE_ROOT)
@@ -50,7 +50,8 @@ def _ensure_archive(cur, row, payload, force=False):
 
 PUBLIC_EVENTS = frozenset({'WallPreviewStarted', 'WallPreviewConfirmed', 'WallPreviewDownloaded',
                           'WallPreviewShared', 'WallPreviewEmailCaptured', 'WallPreviewAddedToCart'})
-FLOW_NAME = 'See It On Your Wall Follow Up'
+FLOW_NAME = 'Wall Preview'
+DOWNLOAD_EMAIL_STEPS = (('24h',24),('48h',48),('7d',168))
 
 
 def identifier(value):
@@ -107,7 +108,7 @@ def confirm(payload, upload):
         fields = ('product_id','variant_id','product_handle','product_title','product_url','frame_label','size_label','measurement_unit')
         unchanged = previous and previous['archive_sha256'] == payload['image_sha256'] and all(
             str(previous.get(k) or '') == str(payload.get(k) or '') for k in fields)
-        if previous and (previous.get('attribution') or {}).get('capture_mode') == 'save_event' and not unchanged:
+        if previous and (previous.get('attribution') or {}).get('capture_mode') in {'save_event','download'} and not unchanged:
             # A retry identifier may never replace a different deliberate capture.
             raise ValueError('Save identifier reused with different image or product.')
         if unchanged:
@@ -119,6 +120,8 @@ def confirm(payload, upload):
         identity = payload['identity']
         if previous.get('customer_email'):
             identity = {k: previous.get(k) for k in identity}
+        if payload.get('downloaded_at'):
+            payload['attribution']['downloaded_at'] = payload['downloaded_at'].isoformat()
         token = previous.get('share_token') or secrets.token_urlsafe(32)
         columns = ['id','client_preview_id','session_id','image_sha256',*fields,
                    'customer_email','customer_name','shopify_customer_id','identity_source','email_marketing_state',
@@ -144,13 +147,40 @@ def confirm(payload, upload):
             cur.execute("UPDATE public.wall_preview_archive_jobs SET state='done',image=NULL,finished_at=now() WHERE preview_id=%s",(preview_id,))
         # A save capture is not a new visualizer open. Storefront funnel events
         # continue to describe the real session independently of capture count.
-        if not previous and payload.get('attribution', {}).get('capture_mode') != 'save_event':
+        mode = payload.get('attribution', {}).get('capture_mode')
+        if mode == 'download':
+            event(cur,row,'WallPreviewDownloaded','downloaded',{'downloaded_at':payload['downloaded_at'].isoformat()})
+            if row['email_marketing_state'] == 'SUBSCRIBED' or payload.get('signup_requested'):
+                enroll_download(cur,row,payload['downloaded_at'])
+        elif not previous and mode != 'save_event':
             event(cur,row,'WallPreviewStarted','started')
         if not previous:
             from wall_preview_notifications import record
             record(cur, row['id'])
         event(cur,row,'WallPreviewConfirmed','confirmed:'+str(version),{'version':version})
         return row, False
+
+
+def enroll_download(cur,row,downloaded_at):
+    from wall_preview_email import automation_enabled
+    if not automation_enabled() or not row.get('customer_email'):
+        return
+    # Multiple downloads can be archived, but they must not start overlapping
+    # reminder sequences for the same subscriber and product.
+    address, product = row['customer_email'], row['product_id']
+    cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',
+                ('wall-preview-flow:'+address+':'+product,))
+    cur.execute('''SELECT 1 AS present FROM public.wall_preview_email_jobs j
+        JOIN public.wall_previews p ON p.id=j.preview_id
+        WHERE p.customer_email=%s AND p.product_id=%s AND j.kind='7d'
+        AND p.attribution->>'capture_mode'='download'
+        AND j.due_at >= %s::timestamptz LIMIT 1''',(address,product,downloaded_at))
+    if cur.fetchone():
+        return
+    for kind,hours in DOWNLOAD_EMAIL_STEPS:
+        cur.execute('''INSERT INTO public.wall_preview_email_jobs(preview_id,kind,due_at)
+            VALUES (%s,%s,%s::timestamptz+%s*interval '1 hour') ON CONFLICT(preview_id,kind) DO NOTHING''',
+            (str(row['id']),kind,downloaded_at,hours))
 
 
 def _download_permission(cur,row,payload):
@@ -202,6 +232,8 @@ def request_email(preview_id, token, address, options=None):
     options = options or {}
     with transaction() as cur:
         row = authorize(cur,preview_id,token)
+        if (row.get('attribution') or {}).get('capture_mode') == 'download':
+            raise ValueError('This preview already has a download follow-up.')
         if not row.get('confirmed_at') or row.get('share_revoked_at') or not row.get('share_token'):
             raise ValueError('A confirmed available preview is required.')
         # One recipient and one immediate request per preview, including network retries.
@@ -249,7 +281,7 @@ def request_email(preview_id, token, address, options=None):
                'market_country_name':row.get('market_country_name')})
         cur.execute('''INSERT INTO public.wall_preview_customer_jobs(preview_id) VALUES (%s)
             ON CONFLICT(preview_id) DO NOTHING''',(preview_id,))
-        for kind, hours in (('requested',0),('4h',4),('24h',24)):
+        for kind, hours in (('requested',0),):
             cur.execute('''INSERT INTO public.wall_preview_email_jobs(preview_id,kind,due_at)
                 VALUES (%s,%s,now()+%s*interval '1 hour') ON CONFLICT(preview_id,kind) DO NOTHING''',
                 (preview_id,kind,hours))
@@ -285,11 +317,33 @@ def correlate_order(payload):
     order_id = str(payload.get('id') or '')[:100]
     if not order_id:
         return 0
+    from crm_logic import email
+    from crm_shopify import gid
+    customer = payload.get('customer') or {}
+    address = email(payload.get('email') or payload.get('contact_email') or customer.get('email'))
+    customer_id = gid(customer.get('id')) or ''
+    order_number = str(payload.get('name') or payload.get('order_number') or '')[:100]
     matched = 0
     with transaction() as cur:
         for line in payload.get('line_items') or []:
             props = {str(p.get('name') or ''):str(p.get('value') or '') for p in line.get('properties') or [] if isinstance(p,dict)}
             value = props.get('_wall_preview_id') or props.get('_wall_preview_client_id')
+            # A purchase from a standard product page or another device may not
+            # carry preview properties. Match the verified buyer and product too.
+            product_id = str(line.get('product_id') or '')
+            if product_id.isdigit() and (address or customer_id):
+                cur.execute('''UPDATE public.wall_previews SET purchased_at=now(),
+                    order_id=%s,order_number=%s,updated_at=now()
+                    WHERE purchased_at IS NULL AND product_id=%s
+                    AND attribution->>'capture_mode'='download'
+                    AND NOT (attribution ? 'inbox_deleted_at' OR attribution ? 'inbox_deletion')
+                    AND ((%s<>'' AND shopify_customer_id=%s) OR (%s<>'' AND customer_email=%s))
+                    AND (attribution->>'downloaded_at')::timestamptz<=COALESCE(%s::timestamptz,now())
+                    RETURNING *''',
+                    (order_id,order_number,product_id,customer_id,customer_id,address,address,payload.get('created_at')))
+                for purchased in cur.fetchall():
+                    _suppress_purchase(cur,purchased,order_id)
+                    matched += 1
             if not value:
                 continue
             try:
@@ -311,8 +365,13 @@ def correlate_order(payload):
             cur.execute('''UPDATE public.wall_previews SET purchased_at=COALESCE(purchased_at,now()),
                 order_id=COALESCE(order_id,%s),order_number=COALESCE(order_number,%s),updated_at=now() WHERE id=%s''',
                 (order_id,str(payload.get('name') or payload.get('order_number') or '')[:100],str(row['id'])))
-            event(cur,row,'WallPreviewPurchased','order:'+order_id,{'order_id':order_id})
+            _suppress_purchase(cur,row,order_id)
             purchase(cur,payload,line,row)
-            cur.execute("UPDATE public.wall_preview_email_jobs SET state='suppressed',reason='purchased',finished_at=now() WHERE preview_id=%s AND kind<>'requested' AND state='queued'",(str(row['id']),))
-            matched += 1
+            if not row.get('purchased_at') or (row.get('attribution') or {}).get('capture_mode') != 'download':
+                matched += 1
     return matched
+
+
+def _suppress_purchase(cur,row,order_id):
+    event(cur,row,'WallPreviewPurchased','order:'+order_id,{'order_id':order_id})
+    cur.execute("UPDATE public.wall_preview_email_jobs SET state='suppressed',reason='purchased',finished_at=now() WHERE preview_id=%s AND kind<>'requested' AND state='queued'",(str(row['id']),))

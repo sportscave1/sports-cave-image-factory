@@ -27,6 +27,13 @@ LOGGER = logging.getLogger(__name__)
 FOLDER_TTL = 300
 LIVE_INTERVAL = 55  # The existing 30-second shell heartbeat yields one check/minute.
 TERMINAL_CONNECTION_ERRORS = {"configuration", "authentication", "tls", "select"}
+TRANSIENT_READ_ERRORS = {"pending", "deferred", "busy", "limit", "timeout", "connection",
+                         "reset", "network", "bye", "temporary", "dns", "refused"}
+
+
+def retryable_read(error):
+    return (error.code not in TERMINAL_CONNECTION_ERRORS
+            and (error.retryable or error.code in TRANSIENT_READ_ERRORS))
 
 
 def reference_key(header):
@@ -138,16 +145,28 @@ class Workspace:
         if s.get("snapshot") and same_view:
             s.update(error="", live_error=s["connection_message"] + " Showing last successful mailbox view.")
         else:
-            s["error"] = message
+            s["error"] = message if stopped else "Mail sync is delayed. Retrying automatically."
 
     def _body_failed(self, key, error):
         """Retry only a selected read, through the existing reconnect scheduler."""
         s = self.state
-        s.setdefault('body_errors', {})[key] = str(error)
+        waiting = retryable_read(error)
+        errors = s.setdefault('body_errors', {})
+        if waiting:
+            errors.pop(key, None)
+            s['body_retry'] = key
+            if s.get('notice') == str(error):s['notice'] = ''
+        else:
+            errors[key] = str(error)
+            if s.get('body_retry') == key:
+                s.pop('body_retry', None)
+                if error.code not in TERMINAL_CONNECTION_ERRORS:
+                    self._recovered()
+                    s['notice'] = str(error)
         s.pop('body_pending', None)
         s.pop('body_completion', None)
         s['body_loading'] = False
-        if error.retryable or error.code in TERMINAL_CONNECTION_ERRORS | {'deferred', 'busy', 'limit', 'timeout', 'connection', 'reset', 'network', 'bye'}:
+        if waiting or error.code in TERMINAL_CONNECTION_ERRORS:
             if key:
                 s['expanded'].add(key)
             if not s.get('recovery_state') or s.get('connection_code') != error.code:
@@ -169,6 +188,23 @@ class Workspace:
             return
         s["recovery_attempts"] = s.get("recovery_attempts", 0) + 1
         LOGGER.info("email_workspace_reconnect_started attempt=%d", s["recovery_attempts"])
+        # The selected body is the work the user is waiting for. Do not make its
+        # retry depend on optional folder/history reads or an index lease. The
+        # provider still owns admission/backoff and the worker coalesces reads.
+        key = s.get('body_retry')
+        message = next((m for m in s.get('conversation', []) if reference_key(m) == key), None)
+        if (message and key == s.get('active_message') and key in s['expanded']
+                and s['view'] == 'mail' and not s.get('error')):
+            try:
+                if self._body(message, defer=True) is not None:
+                    self._recovered()
+                elif s.get('body_pending') == key:
+                    # The readiness ticket now owns this attempt. A failed future
+                    # schedules the next bounded retry; no parallel retry timer.
+                    s.update(recovery_state='', load_retry_at=0)
+            except MailboxError as error:
+                self._body_failed(key, error)
+            return
         # Preserve folder mapping, cached bodies, compose state and selected UID.
         # Refresh only header membership and a failed discovery result.
         for key in list(self.cache):
@@ -294,6 +330,7 @@ class Workspace:
             previous_conversation = self.state.get('conversation', [])
             active, expanded = self.state.get('active_message'), set(self.state['expanded'])
             pending = self.state.get('body_pending')
+            retry = self.state.get('body_retry')
             read_mark = self.state.get('read_mark_pending')
             errors = self.state.get('body_errors', {})
             self._select_thread(self._thread())
@@ -308,6 +345,7 @@ class Workspace:
             self.state.update(view=view, context=context, expanded=expanded & valid,
                               body_errors={key: error for key, error in errors.items() if key in valid})
             if active in valid:self.state['active_message'] = active
+            if retry in valid:self.state['body_retry'] = retry
             if pending == self.state['active_message'] and pending in self.state['expanded']:
                 # Reuse the worker job; the old readiness ticket was revoked by selection.
                 self.state.update(body_pending=pending, body_loading=True, body_mark_read=pending)
@@ -336,10 +374,11 @@ class Workspace:
                     else:
                         self._body(message, defer=True)
             except MailboxError as error:
-                connection_failure = error.retryable or error.code in TERMINAL_CONNECTION_ERRORS | {"deferred", "busy", "limit"}
+                connection_failure = retryable_read(error) or error.code in TERMINAL_CONNECTION_ERRORS
                 if not connection_failure:
                     self._recovered()  # Headers recovered; a missing/malformed body is a separate error.
-                self.state["notice"] = str(error)
+                self._body_failed(reference_key(message), error)
+                self.state["notice"] = '' if retryable_read(error) else str(error)
                 if connection_failure:
                     self.state["connection_notice"] = str(error)
                 self.state["loaded"] = True
@@ -407,6 +446,12 @@ class Workspace:
         if existing is not None:
             self.state.setdefault('body_errors', {}).pop(reference_key(message), None)
             return existing["body"]
+        remaining = self.state.get('load_retry_at', 0) - time.monotonic()
+        if defer and remaining > 0 and self.state.get('recovery_state') == 'waiting':
+            # Clicking another uncached message must not enqueue a failing job
+            # or restart the shared countdown. Downloaded mail remains readable.
+            raise MailboxError(self.state.get('connection_message') or 'Mail sync is delayed.',
+                               code=self.state.get('connection_code') or 'deferred', retry_after=remaining)
         try:
             started = time.monotonic()
             loader = self.imap.read_body_for_action if not defer and hasattr(self.imap,'reads') else self.imap.read_message
@@ -426,8 +471,7 @@ class Workspace:
                             token=top_bar_security.create_top_bar_token(self.user, allowed_routes=['Email'], seconds=60),
                             identity=self._reader_identity(message))
                 return None
-            if isinstance(error, MailboxError) and (error.retryable or error.code in
-                    TERMINAL_CONNECTION_ERRORS | {"deferred", "busy", "limit"}):
+            if isinstance(error, MailboxError) and (retryable_read(error) or error.code in TERMINAL_CONNECTION_ERRORS):
                 self._unavailable(str(error), code=error.code, retry_after=error.retry_after)
                 raise
             raise MailboxError("Could not open this message. Refresh and try again.")
@@ -445,12 +489,17 @@ class Workspace:
         self.state.setdefault('body_errors', {}).pop(reference_key(message), None)
         self.state['body_loading'] = False
         self.state.pop('body_completion', None)
+        message_key = reference_key(message)
+        self.state.setdefault('body_errors', {}).pop(message_key, None)
+        if self.state.get('body_retry') == message_key:
+            self.state.pop('body_retry', None)
+            self._recovered()
         return body
 
     def _cancel_body_load(self):
         from support_email_completion import revoke
         revoke(self.state['reader_session'])
-        for key in ('body_completion', 'body_pending', 'body_mark_read'):
+        for key in ('body_completion', 'body_pending', 'body_mark_read', 'body_retry'):
             self.state.pop(key, None)
         self.state['body_loading'] = False
 
@@ -805,6 +854,7 @@ class Workspace:
                 self.state.pop('read_mark_pending', None)
                 self.state.pop('body_pending', None)
                 self.state.pop('body_mark_read', None)
+                self.state.pop('body_retry', None)
                 self.state['body_loading'] = False
                 self.state['image_grants'] = set()
             if action in {'open_thread', 'open_message', 'folder', 'search', 'compose', 'edit_draft', 'open_local_draft'}:
@@ -1744,7 +1794,10 @@ class Workspace:
                     "companion": companion(m.get('message_id')),
                     "time": formatted_date(m["date"] or m["received_at"], user), "folder": m["folder"],
                     "own": m["sender"]["email"].casefold() == self.config.address.casefold(), "unread": m["unread"],
-                    "starred": "\\Flagged" in m["flags"], "expanded": bool(body), "body_loading": key == s.get("body_pending"), "preview": str(m.get("snippet") or "")[:180], "body_error": s.get('body_errors', {}).get(key, ''), "attachments": [], "draft": m["folder"] == self.roles.get("drafts")}
+                    "starred": "\\Flagged" in m["flags"], "expanded": bool(body), "body_loading": key == s.get("body_pending"),
+                    "body_waiting": not body and key == s.get('body_retry'), "preview": str(m.get("snippet") or "")[:180],
+                    "body_error": '' if body or key == s.get('body_retry') else s.get('body_errors', {}).get(key, ''),
+                    "attachments": [], "draft": m["folder"] == self.roles.get("drafts")}
                 if body:
                     row.update(html=content["html"], reader_document=content.get("reader_document", ""), quote=content["quote"], warnings=body.get("warnings", []),
                         attachments=[{k: a[k] for k in ("section", "filename", "content_type", "encoded_size")} for a in body["attachments"]])

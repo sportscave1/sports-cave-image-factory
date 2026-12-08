@@ -153,6 +153,20 @@ def test_progress_uses_verified_units_and_eta_uses_successful_durations():
     args[3].clear();value=health.project(*args,now=NOW);assert value['eta_seconds'] is None and value['eta_label']=='Calculating'
 
 
+def test_verification_progress_timestamp_does_not_report_false_stall(monkeypatch):
+    monkeypatch.setenv('AUTO_EDITIONS_TECHNICAL_FLOW_ENABLED','true')
+    args=sample('Uploading');row=args[0][0]
+    row.update(status='Blocked',updated_at=NOW-timedelta(minutes=36),claimed_at=NOW-timedelta(minutes=36))
+    state=args[1][row['product_gid']]
+    state.update(substage='Verifying',checkpoint_at=(NOW-timedelta(seconds=10)).isoformat(),reason='Verifying assets 10/101')
+    value=health.project(*args,now=NOW,expected_revision='abcdef12')
+    assert value['jobs'][0]['last_activity_iso']==state['checkpoint_at']
+    assert not any('15 minutes' in warning for warning in value['warnings'])
+    state['checkpoint_at']=(NOW-timedelta(minutes=20)).isoformat()
+    value=health.project(*args,now=NOW,expected_revision='abcdef12')
+    assert any('no measured progress' in warning for warning in value['warnings'])
+
+
 @pytest.mark.parametrize('stage',['Discovering','Queued'])
 def test_paused_replacement_waiting_is_not_an_active_photoshop_operation(monkeypatch,stage):
     monkeypatch.setenv('AUTO_EDITIONS_TECHNICAL_FLOW_ENABLED','true')

@@ -64,11 +64,13 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   if(matches.length>1)throw Error('The exact uploaded library image is ambiguous.');
   if(!matches.length)return null;
   const tile=matches[0];
-  const dimensions=Array.from(text(tile).replace(/\s/g,'').matchAll(/(\d+)[x\u00d7](\d+)px/g));
-  // The caption can render before the supplier's dimension metadata. Missing
-  // metadata is still loading; a present mismatch remains fatal before selection.
+  // Prodigi joins the caption and metadata in textContent. A filename ending
+  // in digits must never become part of the width. Read whole metadata labels
+  // independently; an absent label is still loading, a real mismatch is fatal.
+  const dimensions=Array.from(tile.querySelectorAll('span')).map(e=>
+    text(e).trim().match(/^(\d+)\s*[x\u00d7]\s*(\d+)\s*px$/)).filter(Boolean);
   if(!dimensions.length)return null;
-  if(!Array.isArray(plan.dimensions)||dimensions.length!==1||
+  if(!Array.isArray(plan.dimensions)||plan.dimensions.length!==2||dimensions.length!==1||
       Number(dimensions[0][1])!==plan.dimensions[0]||Number(dimensions[0][2])!==plan.dimensions[1])
     throw Error('The uploaded library image dimensions differ.');
   if(plan.library_asset_id){

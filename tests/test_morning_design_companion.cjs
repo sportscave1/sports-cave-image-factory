@@ -37,7 +37,7 @@ function fixture(records = new Map()) {
       },
     },
   };
-  const context=vm.createContext({chrome,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,
+  const context=vm.createContext({chrome,URL,AbortSignal,crypto:require('node:crypto').webcrypto,atob,setTimeout,clearTimeout,setInterval,clearInterval,
     fetch:async (_url,options)=>{events=JSON.parse(options.body);return {ok:true,json:async()=>result};}});
   context.importScripts=file=>vm.runInContext(fs.readFileSync(path.join(__dirname,'../windows-upload-companion',file),'utf8'),context);
   context.importScripts('worker.js');
@@ -152,6 +152,7 @@ test('the ad queue opens a background project once and reports a matching receip
   await f.run('queue');
   assert.equal(f.opened[0].active,false);
   assert.equal(f.sent[0].prompt,ad.prompt);
+  assert.equal(f.sent[0].reference,undefined);
   await f.run('adQueueTick()');
   await f.run('queue');
   assert.equal(f.events().id,id);
@@ -160,6 +161,37 @@ test('the ad queue opens a background project once and reports a matching receip
   f.respond({});
   await f.run('adQueueTick()');
   assert.equal(f.records.has('publishAdJob'),false);
+});
+
+test('creative refresh pastes its verified winner through the same background send exactly once', async () => {
+  const f=fixture(), id=job(1).id, bytes=Buffer.from('synthetic winning banner');
+  const reference={name:'winner-fixture.webp',type:'image/webp',size:bytes.length,data:bytes.toString('base64'),
+    sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')};
+  const ad={id,stage:'opening',receipt:'b'.repeat(64),workflow_mode:'creative_refresh',reference,
+    project:'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/project',
+    prompt:'Sports Cave automatic ad job '+id+'\nExisting refresh brief.'};
+  f.respond({job:ad});
+  await f.run('adQueueTick()');await f.run('queue');
+  assert.equal(f.opened.length,1);assert.equal(f.opened[0].active,false);
+  assert.equal(f.sent[0].prompt,ad.prompt);
+  assert.equal(f.sent[0].reference.data,reference.data);
+  assert.equal(f.sent[0].reference.sha256,reference.sha256);
+  await f.run('adQueueTick()');await f.run('queue');
+  assert.equal(f.sent.length,1);
+  const restarted=fixture(f.records);restarted.respond({job:ad});
+  await restarted.run('adQueueTick()');await restarted.run('queue');
+  assert.equal(restarted.sent.length,0);
+});
+
+test('creative refresh cannot send without the matching verified winner attachment', async () => {
+  for(const reference of [undefined,{name:'winner.webp',type:'image/webp',size:4,data:'YmFk',sha256:'c'.repeat(64)}]) {
+    const f=fixture(),id=job(1).id;
+    f.respond({job:{id,stage:'opening',receipt:'b'.repeat(64),workflow_mode:'creative_refresh',reference,
+      project:'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/project',
+      prompt:'Sports Cave automatic ad job '+id+'\nExisting refresh brief.'}});
+    await f.run('adQueueTick()');await f.run('queue');
+    assert.equal(f.sent.length,0);assert.equal(f.opened.length,0);
+  }
 });
 
 test('an explicitly requeued design uses a fresh receipt and submits exactly once',async()=>{

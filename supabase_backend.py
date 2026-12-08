@@ -4089,57 +4089,17 @@ def import_dashboard_tasks_batch(candidates, *, actor="sports_cave_os"):
     return result
 
 
-def create_dashboard_task(
-    title,
-    section,
-    *,
-    metadata=None,
-    design_style="",
-    actor="sports_cave_os",
-):
-    clean_title = str(title or "").strip()
-    clean_section = str(section or "").strip()
-    if not clean_title:
-        raise ValueError("Task title is required.")
-    if not clean_section:
-        raise ValueError("Task section is required.")
+def create_dashboard_task(title, section, *, metadata=None, design_style="", actor="sports_cave_os"):
+    from dashboard_task_write import create_in_transaction
+    if not str(title or '').strip():
+        raise ValueError('Task title is required.')
+    if not str(section or '').strip():
+        raise ValueError('Task section is required.')
     ensure_dashboard_schema()
     with connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO dashboard_tasks(title, section, design_style, metadata)
-                VALUES (%s, %s, NULLIF(%s, ''), %s::jsonb)
-                RETURNING *
-                """,
-                (
-                    clean_title,
-                    clean_section,
-                    str(design_style or "").strip(),
-                    json_dumps(metadata or {}),
-                ),
-            )
-            row = cur.fetchone() or {}
-            task = _dashboard_task_from_row(row)
-            _insert_audit_log(
-                cur,
-                event_type="task_added",
-                entity_type="dashboard_task",
-                entity_id=task.get("id") or "",
-                new_value={
-                    "message": f"Task added: {clean_title}",
-                    "page": "Dashboard",
-                    "action_type": "task_added",
-                    "title": clean_title,
-                    "section": clean_section,
-                    "metadata": metadata or {},
-                },
-                reason=f"Task added: {clean_title}",
-                actor=str(actor or "").strip() or "sports_cave_os",
-                source="Dashboard",
-            )
-        conn.commit()
-    return task
+        row = create_in_transaction(conn, title, section, metadata=metadata, design_style=design_style,
+                                    actor=actor, audit_writer=_insert_audit_log)
+    return _dashboard_task_from_row(row)
 
 
 def update_dashboard_task_design_style(

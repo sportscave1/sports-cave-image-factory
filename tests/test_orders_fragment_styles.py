@@ -15,6 +15,7 @@ import builtins
 from pathlib import Path
 from types import SimpleNamespace
 import streamlit as st
+import order_completion
 
 root = Path(ROOT_PATH)
 tree = ast.parse((root / "orders_page.py").read_text(encoding="utf-8"))
@@ -26,6 +27,7 @@ def isolated_import(name, *args, **kwargs):
         return SimpleNamespace(enabled=lambda: False)
     return real_import(name, *args, **kwargs)
 ns = dict(st=st, Path=Path, __file__=str(root / "orders_page.py"),
+    order_completion=order_completion,
     __builtins__={**vars(builtins), "__import__": isolated_import},
     _order_display_resources=lambda rows: ({}, {}),
     _mobile_unit_id=lambda row: "synthetic",
