@@ -122,6 +122,17 @@ with (patch.object(page, 'load_configuration', return_value=CONFIG),
         self.assertEqual(model["draft"]["id"], draft["id"])
         self.assertEqual(model["draft"]["html"], "<p>Preserve this support request.</p>")
 
+    def test_performance_fixture_renders_the_actual_orders_heading(self):
+        from pathlib import Path
+        from streamlit.testing.v1 import AppTest
+
+        fixture = Path(__file__).parent / "fixtures" / "page_loading_measurement.py"
+        app = AppTest.from_file(str(fixture)).run(timeout=15)
+        app.radio[0].set_value("Orders").run(timeout=15)
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Request support" in entry.value for entry in app.markdown))
+        self.assertEqual(len(app.dataframe[0].value), 50)
+
 
 if __name__ == "__main__":
     unittest.main()
