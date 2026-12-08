@@ -8,13 +8,19 @@ connector. Target: all editions verified on Home by 06:15, recovery until
 OpenAI API credits.
 
 The cloud scheduler permits runs no more frequently than hourly. The single
-cloud recovery task therefore runs at 05:30 and 06:30 Sydney. The existing
+cloud recovery task runs at 05:30, 06:30, 07:30 and 09:30 Sydney from
+10 December 2026. The first two checks retain overnight recovery; the later
+checks audit all seven scheduled tasks after the daily listings run and the
+Monday weekly-priorities run. Producer schedules are unchanged. The existing
 server worker independently reconciles queue state and Home every ten minutes
 from 05:30 through the 06:30 slot, recording
 `hosted_daily_brief_health:YYYY-MM-DD`. A completed job whose Home record is
 missing is restored from its accepted payload within the retry budget. Missing
 research is recovered by the cloud task; the worker does not invent reports.
-Only unresolved failures at the final cloud check should notify the owner.
+The 06:30 check alerts for unresolved overnight briefs; later checks continue
+recovery and report material changes or remaining failures. A weekly task
+that is not due is not a daily failure. Check actual app readback as well as
+run records: a completed model turn alone does not prove delivery.
 
 ## Hosted handoff rollout
 
@@ -63,6 +69,11 @@ six-month/lifetime-zero-sales screen. The queue shortens an over-limit
 suggestion at a word boundary; it never changes product IDs, dates, counts or
 evidence. Other invalid fields return actionable errors for the producer to
 correct. Research stays independent of Sports if that edition is delayed.
+Accepted refresh candidates also join the saved Designs to Refresh list in
+the publication transaction. The popup includes the last accepted shortlist
+for earlier publications, retaining active-catalogue checks, manual selections
+and queue stages. Publication never starts artwork jobs; the owner still
+explicitly chooses Add to queue.
 
 ## Daily ChatGPT prompt
 

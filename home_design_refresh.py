@@ -199,6 +199,9 @@ def publish(raw, user):
             recent[key] = edition["date"]
         cursor.execute("UPDATE app_settings SET value=%s::jsonb,updated_at=now() WHERE key=%s",
                        (json.dumps({**edition, "recent": recent}), KEY))
+        from home_refresh_queue import recommendation_ids, remember_recommendations
+        # Persist accepted picks with the report, without creating artwork jobs.
+        remember_recommendations(cursor, recommendation_ids(previous) | recommendation_ids(edition))
     return edition
 
 
