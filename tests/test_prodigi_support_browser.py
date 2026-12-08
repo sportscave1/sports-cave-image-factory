@@ -65,9 +65,13 @@ def fixture(width, route_name):
             elif parse_qs(parsed.query).get("page") == ["orders"]:
                 style = (ROOT / "orders_page.css").read_text(encoding="utf-8")
                 route.fulfill(content_type="text/html", body=(
-                    '<style>body{margin:0;font:14px Arial}*{box-sizing:border-box}</style>' + style
+                    '<style>body{margin:0;font:14px Arial}*{box-sizing:border-box}'
+                    '[data-testid="stVerticalBlock"]{display:flex;flex-direction:column;gap:16px}</style>' + style
                     + '<div data-testid="stMainBlockContainer"><div data-testid="stVerticalBlock">'
-                    + heading + '<input class="st-key-orders_search_text" aria-label="Search orders"></div></div>'
+                    '<div data-testid="stFragment"><div data-testid="stVerticalBlock">'
+                    '<div data-testid="stElementContainer"><div data-testid="stMarkdownContainer">'
+                    + heading + '</div></div><div data-testid="stElementContainer">'
+                    '<input class="st-key-orders_search_text" aria-label="Search orders"></div></div></div></div></div>'
                 ))
             else:
                 compose = parse_qs(parsed.query).get("email_compose") == ["prodigi"]
@@ -99,6 +103,7 @@ def test_support_opens_new_os_tab_without_growing_layout(width, route_name):
         if route_name == "orders":
             link = page.get_by_role("link", name="Request support", exact=True)
             host, selector = page, ".orders-heading"
+            assert link.evaluate("n=>getComputedStyle(n.closest('[data-testid=stVerticalBlock]')).gap") == "8px"
         else:
             host = page.frame_locator("iframe")
             link = host.get_by_role("link", name="Support", exact=True)
