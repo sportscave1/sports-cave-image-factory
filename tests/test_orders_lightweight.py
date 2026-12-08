@@ -20,7 +20,10 @@ def light(sql,database,monkeypatch):
       CREATE TABLE product_psd_mappings(shopify_product_gid text PRIMARY KEY,dropbox_file_id text,file_path text);
       INSERT INTO product_psd_mappings VALUES('gid://shopify/Product/100','id:synthetic-original','/synthetic.psd');
     """)
-    cur.connection=jobs.connect()
+    # Native psycopg cursors already expose their read-only connection property;
+    # the PGlite transport needs the same connection supplied explicitly.
+    if not hasattr(cur,'connection'):
+        cur.connection=jobs.connect()
     monkeypatch.setattr(queue,'connect',lambda:pytest.fail('Listing must use its bounded read lease'))
     monkeypatch.setattr(inbox_companion,'available',lambda:False)
     monkeypatch.setattr(auto_editions_runtime,'enabled',lambda:False)

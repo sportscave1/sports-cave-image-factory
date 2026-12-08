@@ -54,6 +54,14 @@ def render(st, prompt, text, user, valid=True):
             compiled = build_prompt(text, workflow, choice)
             st.subheader('Full prompt with product applied')
             st.caption('Copies the complete current draft with your selected product applied.')
-            render_copy(st, compiled, preview_label='Show product-applied prompt')
+            if workflow == 'Ads' and choice['source'] == 'Edition Ops':
+                from prompt_reference_image import render_reference
+                prompt_column, image_column = st.columns([1.4, 1])
+                with prompt_column:
+                    render_copy(st, compiled, preview_label='Show product-applied prompt')
+                with image_column:
+                    render_reference(st, choice)
+            else:
+                render_copy(st, compiled, preview_label='Show product-applied prompt')
         elif not valid:
             st.info('Fix the editor validation errors to prepare this prompt.')

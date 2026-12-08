@@ -17,11 +17,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
 import dropbox_integration
-import wall_preview_store
 import wall_preview_identity
 
 
 WALL_PREVIEW_PATH = "/api/wall-previews"
+WALL_PREVIEW_DOWNLOAD_PATH = WALL_PREVIEW_PATH + "/downloads"
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 RATE_WINDOW_SECONDS = 10 * 60
@@ -36,7 +36,6 @@ LOGGER = logging.getLogger(__name__)
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS = {}
 _INGEST_SLOTS = threading.BoundedSemaphore(4)
-_ARCHIVE_LOCKS = tuple(threading.Lock() for _ in range(32))
 _DROPBOX_LOCK = threading.Lock()
 _DROPBOX_CACHE = {"token": "", "root": "", "expires_at": 0.0}
 
@@ -155,6 +154,12 @@ def _dropbox_destination(root_path, handle, digest, content_type, customer_email
     return folder, dropbox_integration.normalize_dropbox_path(f"{folder}/{filename}")
 
 
+def is_download(request):
+    params = request.query_params
+    mode = params.get('capture_mode')
+    return mode == 'subscribed_download' or (mode == 'save_event' and bool(params.get('downloaded_at')))
+
+
 async def wall_preview_ingest(request):
     if request.method == 'OPTIONS' or _origin(request) not in _allowed_origins():
         return await _ingest(request)
@@ -176,6 +181,10 @@ async def _ingest(request):
         return Response(status_code=status, headers=cors)
     if origin not in _allowed_origins():
         return JSONResponse({"ok": False, "error": "origin_not_allowed"}, status_code=403, headers=cors)
+    # Legacy clients used this same endpoint for placement/resize autosaves.
+    # Ignore those requests before reading the body or touching either archive.
+    if not is_download(request):
+        return JSONResponse({'ok':True,'skipped':True},headers=cors)
     if not _rate_allowed(_client_key(request)):
         LOGGER.warning('wall_preview_save_deferred error_type=RateLimit retry_after=%s', RATE_WINDOW_SECONDS)
         return JSONResponse({"ok": False, "error": "rate_limited"}, status_code=429,
@@ -212,124 +221,11 @@ async def _ingest(request):
 
 
 def _save_preview(request, data, content_type, cors):
-    if request.query_params.get('client_preview_id') or not request.query_params.get('customer_email'):
-        from wall_preview_crm_api import save
-        return save(request, data, content_type, cors)
-    # Bounded stripes serialize same-owner retries in the single web process.
-    # No growing lock registry and no duplicate physical upload on double-click.
-    address = str(request.query_params.get('customer_email') or '').strip().lower()
-    key = hashlib.sha256(address.encode() + b'\0' + data).digest()
-    with _ARCHIVE_LOCKS[key[0] % len(_ARCHIVE_LOCKS)]:
-        return _save_preview_locked(request, data, content_type, cors)
-
-
-def _save_preview_locked(request, data, content_type, cors):
-    try:
-        if _query_text(request, "unit", 2) not in {'', 'cm', 'in'}:
-            raise ValueError("Choose cm or in for the measurement unit.")
-        width, height = _inspect_image(data, content_type)
-        # Legacy canvas uploads normally have no metadata. Strip metadata when
-        # present while retaining their accepted format and clean-byte retries.
-        with Image.open(io.BytesIO(data)) as original:
-            if original.info.get('exif') or original.info.get('icc_profile') or original.info.get('comment'):
-                from PIL import ImageOps
-                clean=ImageOps.exif_transpose(original).convert('RGB')
-                buffer=io.BytesIO();clean.save(buffer,'PNG' if content_type=='image/png' else 'JPEG')
-                data=buffer.getvalue();width,height=clean.size
-        identity = wall_preview_identity.resolve(
-            request.query_params.get('customer_email'),
-            request.query_params.get('customer_name'),
-            request.query_params.get('identity_source'),
-        )
-        digest = hashlib.sha256(data).hexdigest()
-        existing = wall_preview_store.find_preview(digest, customer_email=identity['customer_email'])
-        if existing:
-            from wall_preview_deletion import blocked
-            if blocked(existing):
-                raise ValueError('This preview was removed.')
-            return JSONResponse({"ok": True, "preview_id": str(existing['id']),
-                                 "duplicate": True,
-                                 "marketing_permission": bool(existing['marketing_permission'])},
-                                headers=cors)
-        product_handle = _query_text(request, "product_handle", 255)
-        token, root_path = _dropbox_connection()
-        if root_path.rstrip('/') != "/Sportscave Team Folder":
-            raise ValueError("The configured Wall Preview folder is unavailable.")
-        folder, destination = _dropbox_destination(
-            root_path,
-            product_handle,
-            digest,
-            content_type,
-            identity['customer_email'],
-        )
-        dropbox_integration.ensure_folder_path(token, folder, root_path=root_path)
-        metadata = dropbox_integration.upload_stream(
-            token,
-            destination,
-            io.BytesIO(data),
-            size=len(data),
-            conflict="replace",
-        )
-        file_id = str(
-            (metadata or {}).get("id")
-            or (metadata or {}).get("file_id")
-            or ""
-        )
-        saved = wall_preview_store.record_preview(
-            {
-                "image_sha256": digest,
-                **identity,
-                "customer_folder": folder,
-                "product_id": _query_text(request, "product_id", 80),
-                "variant_id": _query_text(request, "variant_id", 80),
-                "product_handle": product_handle,
-                "product_title": _query_text(request, "product_title", 500),
-                "product_url": _query_text(request, "product_url", 1200),
-                "frame_label": _query_text(request, "frame", 120),
-                "size_label": _query_text(request, "size", 160),
-                "measurement_unit": _query_text(request, "unit", 2),
-                "marketing_permission": _truthy(request.query_params.get("marketing_permission")),
-                "dropbox_file_id": file_id,
-                "dropbox_path": destination,
-                "content_type": content_type,
-                "image_width": width,
-                "image_height": height,
-                "image_bytes": len(data),
-            }
-        )
-        LOGGER.info(
-            "wall_preview_saved id=%s product=%s permission=%s bytes=%s duplicate=%s",
-            str(saved.get("id") or ""),
-            product_handle,
-            bool(saved.get("marketing_permission")),
-            len(data),
-            bool(saved.get("duplicate")),
-        )
-        return JSONResponse(
-            {
-                "ok": True,
-                "preview_id": str(saved.get("id") or ""),
-                "duplicate": bool(saved.get("duplicate")),
-                "marketing_permission": bool(saved.get("marketing_permission")),
-            },
-            status_code=200,
-            headers=cors,
-        )
-    except ValueError as error:
-        return JSONResponse(
-            {"ok": False, "error": "invalid_preview", "message": str(error)[:180]},
-            status_code=400,
-            headers=cors,
-        )
-    except Exception as error:
-        LOGGER.warning("wall_preview_ingest_failed error_type=%s", type(error).__name__)
-        return JSONResponse(
-            {"ok": False, "error": "storage_unavailable"},
-            status_code=503,
-            headers=cors,
-        )
+    from wall_preview_crm_api import save
+    return save(request, data, content_type, cors)
 
 
 WALL_PREVIEW_ROUTES = (
     (WALL_PREVIEW_PATH, wall_preview_ingest, ("POST", "OPTIONS")),
+    (WALL_PREVIEW_DOWNLOAD_PATH, wall_preview_ingest, ("POST", "OPTIONS")),
 )

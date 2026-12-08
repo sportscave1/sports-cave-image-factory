@@ -324,7 +324,14 @@ def workspace(shop,base,actions,navigate=lambda _:None):
         else:
             st.session_state.pop('_automation_preview_open',None)
             flow_route.empty()
-            with overview_route.container(key='automation-overview-route'):home(store,actions.user,shop=shop,styles=False)
+            with overview_route.container(key='automation-overview-route'):
+                home(store,actions.user,shop=shop,styles=False)
+                from wall_preview_email import automation_enabled
+                from wall_preview_crm_store import FLOW_NAME
+                with st.expander(FLOW_NAME+' · '+('Enabled' if automation_enabled() else 'Paused')):
+                    st.write('Starts when a Shopify email subscriber downloads their wall preview.')
+                    st.write('24 hours: Ready to make it yours? · 48 hours: Another look · 7 days: One more look')
+                    st.caption('Each email includes the preview and links to the edition. Buying the previewed product ends the flow.')
     except (StoreUnavailable,ValueError,PermissionError) as exc:st.warning(str(exc))
 
 

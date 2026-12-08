@@ -104,12 +104,13 @@ def preview_item(path, original, label):
     return item
 
 
-def render(*, key, items=(), original='', prompt=None, mode='image', handoff=None, persistent=False):
+def render(*, key, items=(), original='', prompt=None, mode='image', handoff=None, persistent=False, label=None):
     import streamlit.components.v1 as components
     # Keyed render handshake instead of unkeyed script-generated srcdoc cards.
     # Arguments contain preview bytes and original URLs, never original bytes.
     component=components.declare_component('product_upload_gallery',path=str(Path(__file__).parent/'components/product_upload_gallery'))
     optional = {}
+    if label: optional['label'] = label
     if handoff: optional['handoff'] = handoff
     if persistent: optional['persistent'] = True
     return component(mode=mode,items=list(items),original=original,prompt=prompt,key=key,default=None,**optional)

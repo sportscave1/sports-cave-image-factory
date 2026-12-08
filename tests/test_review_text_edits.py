@@ -29,6 +29,8 @@ r=dict(id="00000000-0000-0000-0000-000000000001",created_at="2026-01-01",updated
 store=st.session_state.setdefault('fixture_store',Mock());store.connect=None
 if not isinstance(store.get_review.return_value,dict):store.get_review.return_value=r
 summary=dict(average=4,total=1,recent=0,five_rate=0,attention=1)
+store.summary.return_value=summary
+store.rows.return_value=[r]
 with patch('reviews_page.read',side_effect=lambda state,key,*args:(summary if key[0]=='summary' else [r],'READY')),patch('reviews_page.acknowledge_visible'):
  render_page(ADMIN,store=store)
 '''

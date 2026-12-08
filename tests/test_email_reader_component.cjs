@@ -9,7 +9,7 @@ const source=fs.readFileSync('components/support_email/mail.js','utf8');
 assert.ok(source.includes("emit('load_visible_body',{message_key})"));
 assert.ok(source.includes("emit('load_initial_mailbox')"));
 assert.ok(source.includes("(current.initial_load_pending||current.read_pending)?'Loading conversations…'"));
-assert.ok(source.includes('Reconnecting · showing last synced mail'));
+assert.ok(source.includes('Showing last synced mail.'));
 assert.ok(source.includes('frame._emailObserver?.disconnect()'));
 assert.ok(source.includes('new ResizeObserver(resize)'));
 console.log('Received reader sandbox, escaping, fallback, deferred body and resize checks passed.');

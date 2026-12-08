@@ -1,0 +1,33 @@
+{%- liquid
+  assign signup_tags = base_tags
+  assign country_code = localization.country.iso_code | upcase
+  if country_code != blank
+    assign signup_tags = signup_tags | append: ',SC_COUNTRY_' | append: country_code
+  endif
+
+  assign sport_tags = ''
+  for tag in signup_product.tags
+    assign prefix = tag | slice: 0, 9
+    if prefix == 'SC_SPORT_'
+      assign sport_tags = sport_tags | append: ',' | append: tag
+    endif
+  endfor
+
+  if sport_tags == blank
+    assign sport_map = 'afl-wall-art:AFL,baseball-wall-art:BASEBALL,combat-art:COMBAT,cricket:CRICKET,soccer:FOOTBALL,formula-one-wall-art:FORMULA_ONE,horse-racing-wall-art:HORSE_RACING,ice-hockey-wall-art:ICE_HOCKEY,motogp-wall-art:MOTOGP,motor-racing-wall-art:MOTORSPORT,nascar-wall-art:NASCAR,nba:BASKETBALL,nfl-wall-art:NFL,olympics-wall-art:OLYMPICS,rugby-league-collection:RUGBY_LEAGUE,tennis-wall-art:TENNIS,v8-supercars-wall-art:V8_SUPERCARS,wwe-wall-art:WWE' | split: ','
+    if signup_product != blank
+      assign collections_for_signup = signup_product.collections | map: 'handle'
+    elsif signup_collection != blank
+      assign collections_for_signup = signup_collection.handle | split: ','
+    endif
+
+    for mapping in sport_map
+      assign pair = mapping | split: ':'
+      if collections_for_signup contains pair.first
+        assign sport_tags = sport_tags | append: ',SC_SPORT_' | append: pair.last
+      endif
+    endfor
+  endif
+
+  echo signup_tags | append: sport_tags
+-%}

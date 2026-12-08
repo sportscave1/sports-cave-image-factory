@@ -84,7 +84,8 @@ class PureTests(unittest.TestCase):
             resolve.assert_not_called()
     def test_followups_use_fresh_existing_consent_and_suppress_unknown(self):
         from datetime import datetime,timezone
-        row={'customer_email':'collector@example.com','confirmed_at':datetime.now(timezone.utc)}
+        row={'customer_email':'collector@example.com','confirmed_at':datetime.now(timezone.utc),
+             'shopify_customer_id':'gid://shopify/Customer/42'}
         customer={'id':'gid://shopify/Customer/42','email':'collector@example.com',
                   'emailMarketingConsent':{'marketingState':'UNSUBSCRIBED'}}
         with patch('wall_preview_identity.resolve',return_value={'shopify_customer_id':customer['id']}),patch('crm_shopify.Shopify') as shop,patch('crm_store.Store') as records,patch.object(delivery,'Resend') as resend:
@@ -106,26 +107,29 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         api._RATE_BUCKETS.clear()
         self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=Starlette(routes=[
-            Route(api.WALL_PREVIEW_PATH,api.wall_preview_ingest,methods=['POST','OPTIONS']),
+            *[Route(path,fn,methods=list(methods)) for path,fn,methods in api.WALL_PREVIEW_ROUTES],
             *[Route(path,fn,methods=list(methods)) for path,fn,methods in web.ROUTES]])),base_url='https://fixture')
         self.headers={'Origin':'https://sportscaveshop.com','Content-Type':'image/jpeg'}
         self.pid=str(uuid.uuid4());self.sid=str(uuid.uuid4())
     async def asyncTearDown(self):await self.client.aclose()
-    async def test_anonymous_blank_identity_confirm_uses_stable_private_root(self):
-        def confirm(data,upload):
-            storage=upload({},self.pid)
-            self.assertTrue(storage['pending_archive'])
-            self.assertIn('/03_ASSETS/11 Wall Preview Inbox/Anonymous/',storage['path'])
-            self.assertEqual(data['identity']['identity_source'],'anonymous')
-            self.assertEqual(data['identity']['customer_email'],'')
-            return {'id':self.pid,'version':1,'share_token':'a'*43},False
-        with patch.object(store,'confirm',side_effect=confirm),patch.object(api,'_dropbox_connection',return_value=('token','/Sportscave Team Folder')),patch('dropbox_integration.ensure_folder_path'),patch('dropbox_integration.upload_stream',return_value={'id':'id:file'}) as upload,patch('wall_preview_identity.crm_shopify.Shopify') as shop:
-            response=await self.client.post(api.WALL_PREVIEW_PATH,params={'client_preview_id':str(uuid.uuid4()),'session_id':self.sid,'customer_email':'','customer_name':'','product_url':'https://sportscaveshop.com/products/edition'},content=jpeg(),headers=self.headers)
-            self.assertEqual(response.status_code,200,response.text)
+    async def test_placement_is_ignored_but_unsubscribed_download_is_archived(self):
+        with patch.object(store,'confirm',return_value=({'id':self.pid,'version':1},False)) as confirm,patch.object(web.identity,'resolve') as resolve:
+            params={'client_preview_id':str(uuid.uuid4()),'session_id':self.sid,
+                    'capture_mode':'save_event','finished_composite':'1','customer_email':'collector@example.test',
+                    'product_id':'123','variant_id':'456','product_url':'https://sportscaveshop.com/products/test'}
+            response=await self.client.post(api.WALL_PREVIEW_PATH,params=params,content=jpeg(),headers=self.headers)
+            self.assertTrue(response.json()['skipped'])
+            resolve.assert_not_called()
+            confirm.assert_not_called()
+            params['downloaded_at']='2026-11-10T00:00:00Z'
+            resolve.return_value={'shopify_customer_id':'','email_marketing_state':'NOT_SUBSCRIBED'}
+            response=await self.client.post(api.WALL_PREVIEW_PATH,params=params,content=jpeg(),headers=self.headers)
             self.assertEqual(response.json()['preview_id'],self.pid)
-            self.assertEqual(response.json()['preview_token'],self.sid)
-            upload.assert_not_called();shop.assert_not_called()
-            self.assertNotIn('dropbox',response.text);self.assertNotIn('customer_email',response.text)
+            payload=confirm.call_args.args[0]
+            self.assertEqual(payload['attribution']['capture_mode'],'download')
+            self.assertFalse(payload['signup_requested'])
+            self.assertEqual(payload['archive_image'],jpeg())
+
     async def test_events_whitelist_arbitrary_metadata_and_purchase_spoof_rejected(self):
         headers={**self.headers,'X-Wall-Preview-Token':self.sid}
         with patch.object(store,'add_event',side_effect=ValueError('No')):
@@ -226,7 +230,7 @@ class DatabaseTests(unittest.TestCase):
             cur.execute('SELECT * FROM public.wall_previews WHERE id=%s',(pid,));updated=cur.fetchone()
             self.assertEqual(updated['id'],row['id']);self.assertEqual(updated['identity_source'],'email_capture')
             self.assertEqual(updated['email_marketing_state'],'UNKNOWN');self.assertFalse(updated['marketing_permission'])
-            cur.execute('SELECT count(*) AS n FROM public.wall_preview_email_jobs');self.assertEqual(cur.fetchone()['n'],3)
+            cur.execute('SELECT count(*) AS n FROM public.wall_preview_email_jobs');self.assertEqual(cur.fetchone()['n'],1)
         with self.assertRaises(ValueError):store.request_email(pid,sid,'other@example.com')
     def test_event_dedup_and_only_authoritative_purchase(self):
         row=self.create();pid=str(row['id']);sid=str(row['session_id']);eid=str(uuid.uuid4())
@@ -240,7 +244,7 @@ class DatabaseTests(unittest.TestCase):
         for _ in range(2):self.assertEqual(store.correlate_order(order),1)
         with self.Adapter() as cur:
             cur.execute('SELECT kind,state FROM public.wall_preview_email_jobs ORDER BY kind');jobs=cur.fetchall()
-            self.assertEqual({j['kind']:j['state'] for j in jobs},{'requested':'queued','4h':'suppressed','24h':'suppressed'})
+            self.assertEqual({j['kind']:j['state'] for j in jobs},{'requested':'queued'})
         self.assertEqual([e['event_name'] for e in store.timeline(pid)].count('WallPreviewPurchased'),1)
     def test_client_id_fallback_and_wrong_variant_not_attributed(self):
         row=self.create()

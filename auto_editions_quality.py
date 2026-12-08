@@ -28,6 +28,33 @@ def enabled():
     return os.getenv('AUTO_EDITIONS_V16_AUTO_APPROVAL_ENABLED', '').lower() == 'true'
 
 
+def tracking_enabled():
+    from auto_editions_technical import enabled as technical_enabled
+    return enabled() or technical_enabled()
+
+
+def pending(manifest, records, *, queued=False):
+    """Evidence requests only; this never supplies approval or a certificate."""
+    requirements=[]
+    if not enabled():requirements.append('Production certification policy is disabled; owner-authorized activation is required after evidence review.')
+    if not standard_for(manifest, records):
+        requirements += [
+            'Record the exact supplier SKU and Shopify variant scope, with supplier evidence.',
+            'Verify full printable dimensions, output pixels, bleed and safe margins; approve the safe area.',
+            'Verify native artwork PPI against the supplier requirement (current production policy requires at least 300 PPI). Enlargement and a DPI tag do not add native detail.',
+            'Verify the supplier accepts the embedded ICC profile, RGB mode and the required JPEG output: 300 DPI, quality 100, 4:4:4.',
+            'Have the owner review this exact preparation: composition, plaque, numbering range, fonts, faces, signatures, logos, borders and enlarged detail.',
+            'Record a dated owner approval and verified supplier standard bound to this source revision and preparation hash; then rerun production verification.'
+        ]
+    dimensions=manifest.get('source_dimensions') or []
+    native_mm=[round(px*25.4/300,2) for px in dimensions] if len(dimensions)==2 else None
+    return result('Needs Review','Production verification queued.' if queued else
+                  'Production evidence or approval is required; TEST readiness is unchanged.',manifest,
+                  readiness_requirements=requirements,native_canvas_mm_at_300ppi=native_mm,
+                  source_dimensions=dimensions,output_dimensions=manifest.get('dimensions'),
+                  print_ready=False,fulfilment_authorized=False,queued=queued)
+
+
 def standards():
     stat=STANDARDS.stat()
     return _standards(str(STANDARDS),stat.st_mtime_ns,stat.st_size)
@@ -125,6 +152,7 @@ def assess(record, mapping, checkpoint, metadata, read_metadata, fetch, records,
         # never obtain Production Ready or a supplier certificate through it.
         standard = visual if visual is not None else standard_for(m, records)
         if not standard:
+            if visual is None:return pending(m, records)
             return result('Needs Review', 'No exact owner-approved artwork and supplier standard.', m)
         spec = standard['output']
         plaque = ae.bounds(m.get('plaque_bounds'), m['dimensions'])

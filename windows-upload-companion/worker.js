@@ -115,22 +115,27 @@ async function verifiedReference(reference){
     return bytes.length===reference.size && hash===reference.sha256;
   }catch{return false;}
 }
-async function health(receipt) {
+async function uploadReceipt(receipt) {
   const exact = suppliedReceipt.test(receipt || '');
   const key = exact ? keyFor(receipt) : latest;
   const record = (await chrome.storage.local.get(key))[key] || {state:'ready'};
   const active = exact ? pending.has(receipt) : pending.size > 0;
   const version = chrome.runtime.getManifest().version;
-  const ordersState = await chrome.storage.local.get([staffDeviceKey, 'ordersCompanionLast','ordersQueueDiagnostic','ordersProgressOutbox']);
-  const orders = {paired: Boolean(ordersState[staffDeviceKey]), last: ordersState.ordersCompanionLast || null,
-    diagnostic:ordersState.ordersQueueDiagnostic||null,pending_progress:Array.isArray(ordersState.ordersProgressOutbox)?ordersState.ordersProgressOutbox.length:0};
   if (record.state === 'sending' && !active) return {
     state:'uncertain', reason:'Check the last ChatGPT tab for the sent prompt.', time:record.time, version,
   };
   if (record.state === 'opening' && !active) return {
     state:'failed', reason:'Edge closed before the prompt was sent. Retry from Product Uploads.', time:record.time, version,
   };
-  return {...record, version, orders};
+  return {...record, version};
+}
+async function health(receipt) {
+  const record = await uploadReceipt(receipt);
+  const ordersState = await chrome.storage.local.get([staffDeviceKey, 'ordersCompanionLast','ordersQueueDiagnostic','ordersProgressOutbox']);
+  const orders = {paired: Boolean(ordersState[staffDeviceKey]), last: ordersState.ordersCompanionLast || null,
+    diagnostic:ordersState.ordersQueueDiagnostic||null,pending_progress:Array.isArray(ordersState.ordersProgressOutbox)?ordersState.ordersProgressOutbox.length:0};
+  const uploadState = await chrome.storage.local.get('staffQueueDiagnostic');
+  return {...record, orders, uploads:{diagnostic:uploadState.staffQueueDiagnostic || null}};
 }
 async function permit(message, sender) {
   const job = pending.get(message.id);
@@ -162,6 +167,10 @@ function isOsComponent(address) {
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   let action;
+  if(message?.type==='os:wake-uploads' && sender.frameId===0 &&
+      sender.url && new URL(sender.url).origin===osOrigin) {
+    action=wakeStaffQueue().then(()=>({accepted:true}));
+  } else
   if(message?.type==='os:wake-designs' && sender.frameId===0 &&
       sender.url && new URL(sender.url).origin===osOrigin) {
     action=designQueueTick().then(()=>({accepted:true}));
