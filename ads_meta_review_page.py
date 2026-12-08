@@ -341,12 +341,27 @@ def simple_winner(ads,history,context,selected=None):
             package=handoff.build_package(selected,complete,{**context,'product_mapping':mapping,
                 'market':b.get('country','UNKNOWN'),'format':b.get('format','UNKNOWN'),
                 'recommendation_context':b,'last_sale':selected.get('recency',{})},'complete_ad')
-            if not st.session_state.get('va-handoff-link-'+reference_key):
+            if handoff.resolve_campaign_type(package)['campaign_type'] == 'Instant Experience':
+                from ads_refresh_companion import enqueue_from_review
+                user = st.session_state.get('sports_cave_current_user') or {}
+                with st.spinner('Adding winning ad to the creative refresh queue…'):
+                    receipt = enqueue_from_review(user, package)
+                st.session_state['va-refresh-queued-'+reference_key] = receipt
+            elif not st.session_state.get('va-handoff-link-'+reference_key):
                 with st.spinner('Saving winning image and reference…'):
                     st.session_state['va-handoff-link-'+reference_key]=handoff.queue_link(package,actor)
                     st.session_state['meta-review-handoff-count-'+creative.fingerprint([selected['ad_id'], resolved])] = len(package.get('carousel_cards') or [])
         except Exception as error: st.error(sync_service.safe_error(error))
     url=st.session_state.get('va-handoff-link-'+reference_key)
+    receipt = st.session_state.get('va-refresh-queued-'+reference_key)
+    if receipt:
+        if receipt['active']:
+            st.success('Creative refresh added to the Ads queue. The companion uses this winning banner and creates paused Meta ads for review.')
+        elif receipt.get('detail'):
+            st.warning(receipt['detail'])
+        else:
+            st.info(receipt['label'])
+        actions[1].link_button('VIEW QUEUED REFRESH', '/?page=ads&ads_queue_job='+receipt['id'])
     if url:
         actions[1].link_button('OPEN CREATIVE REFRESH',url)
     if selected:
