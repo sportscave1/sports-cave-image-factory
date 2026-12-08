@@ -414,25 +414,48 @@ def verify_file(url,output):
 
 
 def verify_original(provider,source,filename,output,dimensions):
-    # The list returns original bytes; GET asset returns its print transform.
-    # Bind both through the immutable asset ID, never through a filename alone.
+    # v5 list responses may omit URLs. GET returns a fresh original-file link,
+    # which need not have the dashboard source's hostname/path. Never equate a
+    # filename or metadata match with proof of that source's identity.
     wanted=urlsplit(source)
-    candidates=[]
+    candidates=[];named=[]
     for asset in provider.assets():
         if asset.get('name') not in (filename,filename.removesuffix('.jpg')):
             continue
         detail=provider.asset(asset['id']);actual=urlsplit(detail.get('url',''))
+        if str(detail.get('id',asset['id']))!=str(asset['id']):
+            raise ValueError('Supplier original-file identity changed during verification.')
+        named.append((asset,detail))
         if (actual.scheme,actual.hostname,actual.path)==(wanted.scheme,wanted.hostname,wanted.path):
-            candidates.append(asset)
+            candidates.append((asset,detail))
+    byte_binding=False
+    if not candidates and len(named)==1:
+        # URL aliases can only bind through two independent exact-byte reads.
+        # A 404/metadata-only result never authorises this fallback.
+        asset,detail=named[0]
+        candidates=[(asset,detail)];byte_binding=True
     if len(candidates)!=1:
+        import logging
+        logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING named=%d matched=%d',len(named),len(candidates))
         raise ValueError('The print image could not be bound to one original uploaded asset.')
-    asset=candidates[0]
+    asset,detail=candidates[0]
     if asset.get('sizeBytes')!=output['bytes'] or asset.get('mimeType')!='image/jpeg':
         raise ValueError('Supplier original-file metadata differs from the archived JPG.')
     dims=asset.get('dimensions') or {}
     if [dims.get('widthPx'),dims.get('heightPx')]!=dimensions:
         raise ValueError('Supplier uploaded-image dimensions differ from the archived JPG.')
-    return str(asset['id']),bool(verify_file(asset['url'],output))
+    original_url=detail.get('url') or asset.get('url')
+    if not original_url:
+        raise ValueError('The supplier original artwork is not available for verification.')
+    if byte_binding and verify_file(source,output) is not True:
+        import logging
+        logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING source_unavailable embedded_asset_id=%s',
+            str(asset['id']) in wanted.path.split('/'))
+        raise ValueError('The print image could not be bound to one original uploaded asset.')
+    raw_verified=bool(verify_file(original_url,output))
+    if byte_binding and not raw_verified:
+        raise ValueError('The print image could not be bound to one original uploaded asset.')
+    return str(asset['id']),raw_verified
 
 
 def finish(key,token,stage='readback',error=''):

@@ -62,7 +62,7 @@ def test_claim_save_permit_and_independent_source_verification(handoff,monkeypat
     verified=[]
     monkeypatch.setattr(browser,'verify_file',lambda url,output:verified.append((url,output)))
     assert browser.finish(KEY,plan['token'])['status']=='Needs QA'
-    assert len(verified)==1 and verified[0][0]=='https://synthetic.blob.core.windows.net/original'
+    assert len(verified)==1 and verified[0][0]=='https://live-services.pwinty.com/synthetic-original'
     assert browser.finish(KEY,plan['token'])['status']=='Needs QA'
     assert len(verified)==1  # Replayed completion never repeats work.
     saved=sandbox.list_tests()[0]
