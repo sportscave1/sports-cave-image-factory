@@ -13,10 +13,13 @@ def enqueue(user, result, selection, *, request_key=None):
     import ads_page
 
     companion.check_request(user, result.get('category'), result.get('country'))
+    refresh = result.get('workflow_mode') == ads_page.ADS_WORKFLOW_MODE_CREATIVE_REFRESH
     if (result.get('campaign_type') != 'Instant Experience'
-            or result.get('workflow_mode') == ads_page.ADS_WORKFLOW_MODE_CREATIVE_REFRESH
             or result.get('platform', 'meta').lower() != 'meta'):
-        raise ValueError('The companion queue supports New Ads Meta Instant Experience campaigns.')
+        raise ValueError('The companion queue supports Meta Instant Experience campaigns.')
+    if refresh:
+        from ads_refresh_companion import validate
+        validate(result, selection)
     issue = ads_page.validate_ads_inputs(result.get('product_name'), result.get('category'),
         result.get('country'), result.get('campaign_type'), product_url=result.get('product_url'))
     issue = issue or ads_page.validate_campaign_moment(result.get('campaign_moment'), selected_country=result.get('country'))
@@ -29,9 +32,12 @@ def enqueue(user, result, selection, *, request_key=None):
             or not handle or urlsplit(result['product_url']).path.rstrip('/') != '/products/' + handle
             or not result.get('master_prompt')):
         raise ValueError('Select a catalog product and its matching product page before adding it to the queue.')
-    payload = dict(source='new_ads', requester=str(user['id']), sport=result['category'],
+    payload = dict(source='creative_refresh' if refresh else 'new_ads', requester=str(user['id']), sport=result['category'],
         country=result['country'], stage='waiting', result=result,
         product_gid='gid://shopify/Product/' + pid.rsplit('/', 1)[-1], handle=handle)
+    if refresh:
+        from ads_refresh_companion import identity
+        payload['refresh_identity'] = identity(result)
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     key = str(uuid5(NAMESPACE_URL, 'sports-cave-new-ads:' + (
         str(user['id'])+':request:'+request_key if request_key else fingerprint)))
@@ -41,7 +47,7 @@ def enqueue(user, result, selection, *, request_key=None):
             ON CONFLICT DO NOTHING''', (companion.PREFIX + key, json.dumps(payload)))
         cur.execute('SELECT value FROM app_settings WHERE key=%s', (companion.PREFIX + key,))
         saved = cur.fetchone()['value']
-        if request_key and any(saved.get(field)!=payload.get(field) for field in ('product_gid','country','sport')):
+        if request_key and any(saved.get(field)!=payload.get(field) for field in ('product_gid','country','sport','source','refresh_identity')):
             raise ValueError('This request already queued different selections. Choose the product again for a new request.')
     from product_upload_staff_queue import _HEADER_DISPLAYS
     from companion_display import invalidate
@@ -68,6 +74,9 @@ def prepare(value):
             or not product.get('online_store_url')
             or urlsplit(product['online_store_url']).path.rstrip('/') != '/products/' + value['handle']):
         raise ValueError('The selected product no longer matches an active Shopify listing.')
+    if result.get('workflow_mode') == 'creative_refresh':
+        from ads_refresh_companion import prepare as prepare_refresh
+        return prepare_refresh(value)
     black = verify_live_black_frame_variant(pid, value['handle'])
     image = black.get('original_black_image_url')
     if not image:
