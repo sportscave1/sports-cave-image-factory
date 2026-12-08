@@ -2,6 +2,7 @@
 import html
 import logging
 import time
+import uuid
 from pathlib import Path
 from threading import Lock
 
@@ -13,6 +14,7 @@ import os_accounts
 from support_email_provider import load_configuration
 from support_email_smtp import load_smtp_configuration
 from support_email_workspace import Workspace
+from support_email_links import PRODIGI_SUPPORT_EMAIL
 
 LOGGER = logging.getLogger(__name__)
 _COMPONENT = None
@@ -108,6 +110,19 @@ def _handle_reader_event(workspace, epoch):
         LOGGER.warning("Email reader callback unavailable (%s)", type(error).__name__)
 
 
+def _apply_compose_request(workspace, epoch):
+    """Consume the explicit support link once, without replacing later edits."""
+    if st.query_params.get("email_compose") != "prodigi":
+        return
+    if not workspace.state.get("prodigi_compose_opened"):
+        workspace.handle({"id": str(uuid.uuid4()), "action": "compose", "mode": "new", "support": "prodigi"})
+        if (workspace.state.get("view") != "compose"
+                or (workspace.state.get("draft") or {}).get("to") != PRODIGI_SUPPORT_EMAIL):
+            return
+        workspace.state.update(prodigi_compose_opened=True, navigation_epoch=epoch)
+    st.query_params.pop("email_compose", None)
+
+
 @st.fragment
 def _render_workspace(user):
     started = time.monotonic()
@@ -132,6 +147,7 @@ def _render_workspace(user):
                 workspace.load(defer_body=True, essential_only=True)
                 state['discovery_pending'] = True
             state["navigation_epoch"] = epoch
+        _apply_compose_request(workspace, epoch)
         target = {key: str(st.query_params.get("email_" + key, ""))[:998]
                   for key in ("uid", "uidvalidity", "message_id")}
         identity = tuple(target.values())

@@ -177,7 +177,7 @@ class FreshResultsTests(unittest.TestCase):
                 self.state.update({orders.LOAD_FUTURE_KEY: future,
                                    orders.LOAD_STARTED_KEY: time.monotonic()})
                 stack.enter_context(patch.object(orders, 'st', SimpleNamespace(session_state=self.state, title=Mock())))
-                for name in ('_ensure_state', '_render_orders_styles', '_perf_log', '_render_orders_supabase_live_refresh'):
+                for name in ('_ensure_state', '_render_orders_styles', '_render_orders_heading', '_perf_log', '_render_orders_supabase_live_refresh'):
                     stack.enter_context(patch.object(orders, name))
                 stack.enter_context(patch.object(orders, '_render_orders_search_form', return_value=('', False)))
                 stack.enter_context(patch.object(orders, '_async_orders_load_supported', return_value=True))

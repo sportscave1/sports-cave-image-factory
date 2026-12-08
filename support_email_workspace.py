@@ -22,6 +22,7 @@ from support_email_signatures import logo_data_uri
 from support_email_smtp import SMTPProvider, SEND_REGISTRY, reconcile_sent, report_progress
 import support_email_store as store
 from support_email_cache import DisplayLRU, BODY_LIMIT, BODY_BYTES, THREAD_LIMIT, THREAD_BYTES, ordered_folders
+from support_email_links import PRODIGI_SUPPORT_EMAIL, PRODIGI_SUPPORT_URL
 
 LOGGER = logging.getLogger(__name__)
 FOLDER_TTL = 300
@@ -1001,6 +1002,8 @@ class Workspace:
                     self._read_visible(message)
                 self.state["draft"] = new_draft(self.config.address, mode=mode, header=message, text=text,
                     signature=selected_signature(self.state["settings"], self.user, self.state.get("preference")))
+                if mode == "new" and event.get("support") == "prodigi":
+                    self.state["draft"]["to"] = PRODIGI_SUPPORT_EMAIL
                 if mode != "new":
                     thread = self._thread()
                     if thread:
@@ -1850,6 +1853,7 @@ class Workspace:
             s["signature_source"] = signature_source
         signatures = s["signature_model"]
         return {"mailbox": self.config.address, "configured": self.config.configured,
+            "prodigi_support_url": PRODIGI_SUPPORT_URL,
             'draft_scope':hashlib.sha256(repr((self.config.scope, str(user['id']))).encode()).hexdigest(),
             'reader_scope':s['reader_scope']+s['reader_session'],
             'recoverable_drafts':s.get('local_drafts', []),

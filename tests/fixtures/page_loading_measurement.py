@@ -20,6 +20,7 @@ sys.path.insert(0,str(ROOT))
 from display_snapshot import Snapshots
 from orders_read_executor import OrdersReadExecutor
 from workspace_display_cache import user_scope
+from support_email_links import PRODIGI_SUPPORT_URL
 
 st.set_page_config(layout="wide")
 mode=st.query_params.get("mode","after")
@@ -80,6 +81,7 @@ if route=="Home":
 elif route=="Orders":
     source=source_file("orders_page.py")
     ns=dict(st=st,time=time,Path=Path,__file__=str(ROOT/"orders_page.py"),
+        PRODIGI_SUPPORT_URL=PRODIGI_SUPPORT_URL,
         FutureTimeoutError=FutureTimeoutError,user_scope=user_scope,
         _ORDERS_LOAD_EXECUTOR=executor,_perf_log=lambda *a,**k:None)
     tree=ast.parse(source)
@@ -90,7 +92,8 @@ elif route=="Orders":
             for name in node.targets:
                 if isinstance(name,ast.Name):ns[name.id]=value
     names={"_start_snapshot_load","_consume_snapshot_load","_render_orders_loading_fragment",
-           "_wait_for_snapshot_load","render_page","_render_orders_search_form","_render_orders_styles"}
+           "_wait_for_snapshot_load","render_page","_render_orders_search_form","_render_orders_styles",
+           "_render_orders_heading"}
     nodes=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names]
     def ensure():
         for key,value in [(ns["ROWS_KEY"],[]),(ns["META_KEY"],{}),(ns["SNAPSHOT_LOADED_KEY"],False)]:
