@@ -392,12 +392,17 @@ def listing(connect,ids,user,cursor=0):
 _verified_files=OrderedDict()
 _verified_lock=threading.Lock()
 
-def validate_files(record,assets,*,expected_icc=None):
+def validate_files(record,assets,*,expected_icc=None,progress=None):
     m=evidence(record);r=m['number_region'];profile=None
+    receipts={receipt['name']:receipt for receipt in record['receipts']['assets']}
+    inventory=assets.verification_metadata(record) if callable(getattr(type(assets),'verification_metadata',None)) else {}
     with tempfile.TemporaryDirectory(prefix='sc-bulk-validate-') as folder:
-        for a in [m['master'],*m['patches'].values()]:
-            fresh=assets.integration.psd_open_metadata(assets.token,next(v['file_id'] for v in record['receipts']['assets'] if v['name']==a['name']),include_preview=False)
-            receipt=next(v for v in record['receipts']['assets'] if v['name']==a['name'])
+        for index,a in enumerate([m['master'],*m['patches'].values()]):
+            if progress:progress(index,len(m['patches'])+1)
+            receipt=receipts[a['name']]
+            fresh=inventory.get(a['name'])
+            if fresh is None:
+                fresh=assets.integration.psd_open_metadata(assets.token,receipt['file_id'],include_preview=False)
             from auto_editions_cloud import DropboxAssets
             if (fresh.get('rev')!=receipt['revision'] or fresh.get('id')!=receipt['file_id']
                     or fresh.get('size')!=receipt['bytes']

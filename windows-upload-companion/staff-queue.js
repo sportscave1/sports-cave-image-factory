@@ -18,6 +18,26 @@ const blockedReasons = {
 const staffRead = async key => (await chrome.storage.local.get(key))[key];
 const staffWrite = (key, value) => chrome.storage.local.set({[key]:value});
 let staffTickRunning = false;
+let staffWakeRunning = false;
+let staffWakeAt = 0;
+
+// Every trusted OS page can repair a missing alarm. Never reset a job, receipt,
+// or send permit to recover connectivity. Coalesce hints from multiple tabs.
+async function wakeStaffQueue() {
+  if (staffWakeRunning || (staffWakeAt && Date.now() - staffWakeAt < 15000)) return;
+  staffWakeRunning = true;
+  try {
+    if (!await staffRead(staffDeviceKey)) return;
+    await ensureStaffAlarm();
+    staffWakeAt = Date.now();
+    void staffQueueTick();
+  } finally { staffWakeRunning = false; }
+}
+
+async function staffDiagnostic(state, extra = {}) {
+  // Store categories only: never credentials, prompts, provider URLs or errors.
+  await staffWrite('staffQueueDiagnostic', {state, time:Date.now(), ...extra});
+}
 
 async function pairStaffQueue(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return {paired:false};
@@ -95,11 +115,13 @@ async function stopStaffJob(local) {
 async function staffQueueTick() {
   if (staffTickRunning) return;
   staffTickRunning = true;
+  let phase = 'checkpoint';
   try {
     const token = await staffRead(staffDeviceKey);
     if (!token) return;
     const local = await staffRead(staffJobKey);
-    const report = local?.receipt ? await health(local.receipt) : {};
+    // Upload polling must not depend on health checks for the Orders queue.
+    const report = local?.receipt ? await uploadReceipt(local.receipt) : {};
     let progress;
     const observing = ['submitted', 'uncertain'].includes(report.state);
     if (local?.chatTab && observing) {
@@ -124,12 +146,18 @@ async function staffQueueTick() {
     const event = failure && !progress?.generating && observing
       ? {id:local.id, state:'blocked', reason:failure}
       : {id:local?.id, state:report.state, reason:report.reason};
+    phase = 'transport';
     const response = await fetch(osOrigin + '/api/staff-product-uploads/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
       body:JSON.stringify(event), credentials:'omit', signal:AbortSignal.timeout(20000),
     });
-    if (!response.ok) return;
+    if (!response.ok) {
+      await staffDiagnostic(response.status === 401 || response.status === 403 ? 'pairing-required' : 'server-retry', {status:response.status});
+      return;
+    }
+    phase = 'response';
     const {job, stop} = await response.json();
+    await staffDiagnostic('connected');
     if (stop?.id && stop.id === local?.id && !await stopStaffJob(local)) return;
     if (!job || !queueId.test(job.id) || job.stage >= 5) return;
     const url = new URL('/', osOrigin);
@@ -145,6 +173,7 @@ async function staffQueueTick() {
     await staffWrite(staffJobKey, {id:job.id, tab:tab.id});
   } catch {
     // Browser startup and connectivity failures are retried by the next alarm.
+    await staffDiagnostic(phase + '-retry').catch(() => {});
   } finally {
     staffTickRunning = false;
   }
@@ -153,3 +182,6 @@ async function staffQueueTick() {
 chrome.alarms.onAlarm.addListener(alarm => {if (alarm.name === staffAlarm) void staffQueueTick();});
 chrome.runtime.onStartup.addListener(() => {void ensureStaffAlarm().then(staffQueueTick);});
 chrome.runtime.onInstalled.addListener(() => {void ensureStaffAlarm().then(staffQueueTick);});
+// MV3 restarts and unpacked reloads need not emit startup/install events.
+// Recreate the timer without starting or resetting any upload here.
+void ensureStaffAlarm().catch(() => {});

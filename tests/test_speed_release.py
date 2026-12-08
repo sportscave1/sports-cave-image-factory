@@ -40,5 +40,7 @@ class SpeedReleaseChecks(unittest.TestCase):
                               'tests/test_prompt_catalog_speed.py',
                               'tests/test_prompt_library.py',
                               'tests/test_prompts_page.py',
-                              'tests/test_morning_brief_text_validation.py'])
+                              'tests/test_morning_brief_text_validation.py',
+                              'tests/test_companion_verification_inventory.py',
+                              'tests/test_edition_asset_publisher.py'])
         self.assertEqual(int(result), 0)

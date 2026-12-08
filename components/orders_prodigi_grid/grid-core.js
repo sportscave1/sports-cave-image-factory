@@ -1,8 +1,17 @@
 (function(root){
   'use strict';
   const PAGE_SIZE=50;
-  function category(row){if(row.review?.customer_hold)return 'attention';if(row.review?.artwork?.active)return 'progress';if(row.review?.artwork?.repairable)return 'attention';if(row.review?.status==='Submitted')return 'ready';if(row.review?.status==='Complete'||row.state?.tone==='complete')return 'complete';if(String(row.cells?.prodigi||'').toLowerCase()==='complete')return 'complete';if(row.state?.tone==='success')return 'ready';if(row.review&&!row.review.can_restart)return 'progress';return 'attention';}
+  function closedLabel(row){return [row.cells?.prodigi,row.review?.status].find(value=>['Refunded','Cancelled'].includes(value))||'';}
+  function certificateComplete(row){return row.certificate_complete===true||row.review?.status==='Complete'||row.cells?.prodigi==='Complete';}
+  function submissionRecorded(row){return row.review?.submission_recorded===true||['Submitted','Certificate pending','Complete','Submission uncertain'].includes(row.review?.status);}
+  function supplierAction(row){
+    if(row.review?.customer_hold)return {label:'View held order',title:'Review the customer request before releasing this held supplier order.'};
+    if(submissionRecorded(row))return {label:'View Prodigi order',title:'View this existing order’s latest production and shipping status.'};
+    return {label:'Approve edition',title:'Open this Prodigi order to view its countdown or payment status'};
+  }
+  function category(row){if(closedLabel(row))return 'complete';if(row.review?.customer_hold)return 'attention';if(row.review?.artwork?.active)return 'progress';if(row.review?.artwork?.repairable)return 'attention';if(row.review?.has_error||['cancelled','failed'].includes(row.review?.supplier_status))return 'attention';if(row.review?.status==='Submitted')return 'ready';if(row.review?.status==='Complete'||row.state?.tone==='complete')return 'complete';if(String(row.cells?.prodigi||'').toLowerCase()==='complete')return 'complete';if(row.state?.tone==='success')return 'ready';if(row.review&&!row.review.can_restart)return 'progress';return 'attention';}
   function fulfilmentLabel(row){
+    if(closedLabel(row))return closedLabel(row);
     const q=row.review||{},s=row.state||{};
     if(q.status==='Customer hold')return 'Customer hold';
     const supplier={in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed',cancelled:'Cancelled',failed:'Failed',on_hold:'On hold'};
@@ -18,6 +27,7 @@
   function visible(rows,filter,query=''){return orderGroups(filtered(rows,filter).filter(r=>Object.values(r.cells||{}).join(' ').toLowerCase().includes(query.toLowerCase())));}
   function preserveReview(old,fresh){
     const prior=old?.review,next=fresh.review;
+    if(closedLabel(fresh)||closedLabel(old||{}))return fresh;
     const upgrading=fresh.details_loaded===true&&old?.details_loaded===false;
     const priorNewer=prior?.updated_at&&(!next?.updated_at||Date.parse(prior.updated_at)>Date.parse(next.updated_at));
     if(!old?.detached&&prior?.updated_at&&(priorNewer||!upgrading&&Date.parse(prior.updated_at)>=Date.parse(next?.updated_at))){
@@ -52,10 +62,10 @@
   }
   function anchoredPage(rows,page,anchor){const index=anchor?rows.findIndex(r=>r.id===anchor):-1;return Math.min(index>=0?Math.floor(index/PAGE_SIZE):page,Math.max(0,Math.ceil(rows.length/PAGE_SIZE)-1));}
   function statusIds(rows,opened,filter,page,query=''){
-    rows=rows.filter(r=>!r.detached);
+    rows=rows.filter(r=>!r.detached&&!closedLabel(r));
     const active=rows.find(r=>r.id===opened),priority=[...(active?[active,...siblings(rows,active)]:[]),...pageRows(visible(rows,filter,query),page),...rows];
     return [...new Set(priority.map(r=>r.review?.allocation_id).filter(v=>/^[1-9][0-9]*$/.test(v||'')))].slice(0,200);
   }
-  const api={PAGE_SIZE,category,fulfilmentLabel,filtered,pageRows,togglePage,orderGroups,siblings,visible,preserveReview,mergeDelta,anchoredPage,statusIds};
+  const api={PAGE_SIZE,closedLabel,certificateComplete,submissionRecorded,supplierAction,category,fulfilmentLabel,filtered,pageRows,togglePage,orderGroups,siblings,visible,preserveReview,mergeDelta,anchoredPage,statusIds};
   if(typeof module!=='undefined')module.exports=api;else root.OrdersGridCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

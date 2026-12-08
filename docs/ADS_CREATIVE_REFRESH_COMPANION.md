@@ -27,7 +27,7 @@ checks and durable posting identity. Repeated Apply clicks, new browser sessions
 and changing report metrics return the same refresh job for the same selected
 winner/copy/product/market. The queue title identifies Creative Refresh.
 
-Companion 1.7.70 advertises support for the winner attachment. An older desktop
+Companion 1.7.71 advertises support for the winner attachment. An older desktop
 waits with an explicit update-needed status instead of submitting a prompt without
 the banner. The desktop patch only attaches a reference for creative-refresh jobs;
 normal ad sends retain their previous behavior.

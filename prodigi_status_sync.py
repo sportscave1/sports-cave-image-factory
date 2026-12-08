@@ -110,14 +110,19 @@ def refresh(value, order, persist, *, poll_interval=60):
     if (value.get('submission') or {}).get('observed_external'):
         item=external_item(value,order)
         receipt=value['submission'];state=order.get('status')
-        if (state not in submission.FINALISED or str(order.get('merchantReference'))!=receipt['merchant_reference']
+        if (state not in submission.ACCEPTED|{'cancelled','failed'} or str(order.get('merchantReference'))!=receipt['merchant_reference']
                 or prep.digest(item['assets'])!=receipt['assets_hash']):
             raise ValueError('Externally fulfilled supplier identity/artwork changed.')
         receipt.update(supplier_status=state,checked_at=prep.now())
         value['supplier_sync']=dict(checked_at=prep.now(),status=state,next_at=after(86400 if state in TERMINAL else max(300,poll_interval)))
-        value['message']='Already '+LABELS[state].lower()+' in Prodigi. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.'
+        # A later hold/cancellation is a supplier fact, not a failed GET. Keep
+        # the submission fence and any issued certificate; never restart it.
+        if state in {'cancelled','failed'}:
+            value.update(status='Needs review',message='Prodigi reports '+state+'. Review this existing order; fulfilment will not repeat.')
+            persist(value);return
+        value['message']='Prodigi reports '+LABELS[state].lower()+'. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.'
         if (value.get('external_certificate') or {}).get('state')=='Complete' and value.get('certificate_url'):
-            value['message']='Supplier production confirmed and customer certificate uploaded. Historical automatic print QA remains unconfirmed.'
+            value['message']='Prodigi reports '+LABELS[state].lower()+'. Customer certificate uploaded. Historical automatic print QA remains unconfirmed.'
         persist(value);return
     before=(value.get('dashboard_qa') or {}).get('before') or {}
     if (str(order.get('id')) != str(value.get('order_id')) or

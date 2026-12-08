@@ -9,6 +9,24 @@ import orders_prodigi_grid as grid
 from test_orders_prodigi_grid import screen
 
 
+@pytest.mark.parametrize('supplier',['cancelled','failed'])
+def test_supplier_failure_stays_in_attention_even_with_a_completed_certificate(supplier):
+    row=dict(certificate_complete=True,cells={'prodigi':'Complete'},state={'tone':'success'},
+        review=dict(status='Needs review',supplier_status=supplier,submission_recorded=True,can_reset=False))
+    assert feed.category(row)=='attention'
+
+
+def test_certificate_recovery_does_not_move_active_production_to_complete():
+    row=dict(certificate_complete=True,cells={'prodigi':'Pending'},state={'tone':'success'},
+        review=dict(status='Submitted',supplier_status='in_production',can_restart=False))
+    assert feed.category(row)=='ready'
+
+
+def test_saved_execution_error_is_not_hidden_by_stale_success():
+    row=dict(cells={'prodigi':'Complete'},state={'tone':'success'},review={'has_error':True})
+    assert feed.category(row)=='attention'
+
+
 def saved(ids):
     raw=[dict(edition_order_id=i,shopify_order_id=str(i),shopify_line_item_id=str(i),order='#'+str(i)) for i in ids]
     rows=grid.payload_rows(raw,raw,{},allowed=False)

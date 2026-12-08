@@ -8,6 +8,22 @@
   // Block wrappers created by Edge can add a visual blank line to innerText.
   const normalize = text => text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
     .replace(/\n{3,}/g, '\n\n').trimEnd();
+  // Work decorates pasted URLs with inline rich-link spans. innerText inserts
+  // layout newlines around those spans even though the draft text is intact.
+  // Read actual text nodes and explicit breaks; never accept a substring,
+  // whitespace-stripped match, link label alone, or an abbreviated preview.
+  function literalText(node) {
+    if (!node?.childNodes) return node?.innerText || '';
+    const read = part => {
+      if (part.nodeType === 3) return part.textContent;
+      if (part.nodeName === 'BR') return '\n';
+      const text = Array.from(part.childNodes || [], read).join('');
+      return /^(P|DIV)$/.test(part.nodeName) ? text + '\n\n' : text;
+    };
+    return Array.from(node.childNodes, read).join('');
+  }
+  const exactText = (node, text) => normalize(node?.innerText || '') === normalize(text) ||
+    normalize(literalText(node)) === normalize(text);
   let busy = false;
   let cancelled = false;
   const inProject = () => location.href === project;
@@ -143,7 +159,7 @@
     const bodies = [...workTurns.map(turn => turn.nextElementSibling),
       ...Array.from(document.querySelectorAll('[data-message-author-role="user"]'),
         turn => turn.querySelector('.whitespace-pre-wrap') || turn)];
-    return bodies.some(body => body && (normalize(body.innerText) === normalize(prompt) ||
+    return bodies.some(body => body && (exactText(body, prompt) ||
       (reference && normalize(body.innerText).includes(normalize(prompt)))) && sentReference(body,reference));
   }
   function referenceControl(form,reference){
@@ -182,7 +198,7 @@
   }
   async function preserveRestoredDraft(id, node, form, freshUpload) {
     if (!node.innerText.trim()) return true;
-    if ((!design && !freshUpload) || existingTurn() || attachments(form).length) return false;
+    if ((!design && !ad && !freshUpload) || existingTurn() || attachments(form).length) return false;
     const text=node.innerText;
     const saved=await chrome.runtime.sendMessage({type:'project:backup-draft',id,text});
     if (!saved?.ok || !inProject() || input()!==node || node.innerText!==text ||
@@ -250,7 +266,8 @@
         const original=referenceControl(composer,reference);
         if(reference && !original)return waiting('verified reference image attachment');
         const files=allFiles.filter(file=>file!==original);
-        if (!files.length && normalize(editor.innerText) === promptText) return {button, asAttachment:false};
+        if (!files.length && exactText(editor, promptText)) return {button, asAttachment:false};
+        if (!files.length && editor.innerText.trim()) return waiting('exact queued prompt text (inline draft differs)');
         if (!isWork || editor.innerText.trim() || files.length !== 1 ||
           files[0].getAttribute('aria-label') !== pastedText) return waiting('one pasted prompt attachment and empty text editor');
         // This invocation started with an empty composer and pasted the exact

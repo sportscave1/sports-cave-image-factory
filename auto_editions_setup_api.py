@@ -174,6 +174,7 @@ async def package(request):
 async def import_archive(archive,setup,revalidate,started,timings,expected=None):
     import time
     intake_ready=False
+    verification_job=None
     assets_root=archive.parent/'assets';assets_root.mkdir()
     size=archive.stat().st_size
     if not timings.get('resumable_protocol'):timings['receive_seconds']=round(time.monotonic()-started,3)
@@ -211,10 +212,11 @@ async def import_archive(archive,setup,revalidate,started,timings,expected=None)
     if ctx.get('automatic'):
         from auto_editions_onboarding_api import queue,host_account
         imported_state=await run_in_threadpool(queue().imported_state,ctx['product_gid'],digest,ctx['source'])
-        await run_in_threadpool(queue().checkpoint,ctx['product_gid'],ctx['lease_token'],setup['actor_id'],
+        verification_job=await run_in_threadpool(queue().checkpoint,ctx['product_gid'],ctx['lease_token'],setup['actor_id'],
             imported_state,'Existing exact preparation approval retained.' if imported_state=='Cloud Ready' else
             'Technical verification pending.' if __import__('auto_editions_technical').enabled() else
-            'Prepared and pixel-verified; visual quality review required before Cloud Ready.',digest=digest,metrics=timings)
+            'Prepared and pixel-verified; visual quality review required before Cloud Ready.',digest=digest,metrics=timings,
+            reserve_technical=__import__('auto_editions_technical').enabled())
     setup['imported']=digest
     from product_upload_services import enabled as intake_enabled
     if ctx.get('automatic') and intake_enabled():
@@ -234,11 +236,20 @@ async def import_archive(archive,setup,revalidate,started,timings,expected=None)
     from auto_editions_visual import enabled as visual_enabled
     if ctx.get('automatic') and __import__('auto_editions_technical').enabled():
         from auto_editions_technical import Technical
-        # The checkpoint is already durable. A crash here is recovered
-        # by the existing preparation worker, using the same job key.
-        verification_started=time.monotonic()
-        await run_in_threadpool(Technical(registry.connect).run_one,assets,pid=ctx['product_gid'],local_root=assets_root)
-        timings['technical_verification_seconds']=round(time.monotonic()-verification_started,6)
+        # Return the durable receipt without holding HTTP through verification.
+        # The private snapshot survives scratch cleanup; the SQL reservation
+        # prevents a competing cloud verifier. Process loss uses normal recovery.
+        if verification_job:
+            from auto_editions_verification_handoff import schedule
+            service=Technical(registry.connect)
+            try:
+                scheduled=await run_in_threadpool(schedule,service,assets,verification_job,manifest,assets_root)
+            except Exception:
+                scheduled=False
+                __import__('logging').getLogger(__name__).exception('technical_handoff_deferred preparation=%s',digest)
+            if not scheduled:
+                await run_in_threadpool(service.fail,verification_job,'Local verification busy; retained cloud assets queued.',True)
+            timings['technical_verification_handoff']='local' if scheduled else 'durable_recovery'
     elif ctx.get('automatic') and visual_enabled():
         visual_started=time.monotonic()
         try:
@@ -261,7 +272,8 @@ async def import_archive(archive,setup,revalidate,started,timings,expected=None)
         except Exception:pass
     timings['final_status_seconds']=round(time.monotonic()-final_status_started,6)
     timings['handler_total_seconds']=round(time.monotonic()-started,6)
-    return dict(preparation_hash=digest,status=response_status,print_ready=False,timings=timings)
+    return dict(preparation_hash=digest,status=response_status,uploaded=True,
+                verification_pending=response_status=='Uploading',print_ready=False,timings=timings)
 
 
 async def approve(request):

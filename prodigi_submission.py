@@ -197,7 +197,14 @@ def tick():
     except Exception:
         __import__('logging').getLogger(__name__).warning('Submission preflight scan deferred')
     from prodigi_consolidation import admit_pending
-    if admit_pending() is False:return # another admission/readback owns this decision
+    from companion_poll_transaction import PollBusy
+    try:
+        if admit_pending() is False:return # another admission/readback owns this decision
+    except PollBusy:
+        # Preserve the consolidation decision barrier. Capacity pressure is a
+        # deferred tick, not a crashed worker and never permission to bypass QA.
+        __import__('logging').getLogger(__name__).info('Orders submission deferred reason=consolidation_busy')
+        return
     authorisation=setting()
     # Reconciliation and certificate retries continue if new submissions pause.
     with prep.connect() as c,c.cursor() as q:

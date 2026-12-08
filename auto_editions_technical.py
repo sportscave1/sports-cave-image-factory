@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 import uuid
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -15,6 +16,12 @@ import auto_editions as ae
 
 METHOD='auto-editions-technical-v1'
 ACTOR='automatic:'+METHOD
+LEASE_SECONDS=90
+MAX_RUN_SECONDS=900
+
+
+class VerificationOwnershipLost(RuntimeError):
+    pass
 _colour_snapshot=ContextVar('technical-colour-read-snapshot',default=None)
 
 
@@ -189,7 +196,9 @@ def project(row,valid,uploaded,*,writable=False,now=None):
             until=row.get('technical_lease_until')
             if isinstance(until,str):until=datetime.fromisoformat(until.replace('Z','+00:00'))
             if job=='Processing' and (not until or until<=now):why='Technical verification lease expired. Recovery is pending.'
-            else:state='Uploading';why='Verifying retained preparation and cloud receipts.';stage='Verifying' if job=='Processing' else 'Queued technical verification'
+            else:
+                state='Uploading';why=(reason(row.get('technical_reason')) or 'Verifying retained preparation and cloud receipts.') if job=='Processing' else 'Queued technical verification'
+                stage='Verifying' if job=='Processing' else 'Queued technical verification'
         else:why='Technical completion checkpoint differs from the current preparation.'
     elif status in ('Blocked','Needs PSD Repair'):actions=['retry']
     if state=='Failed':
@@ -248,6 +257,31 @@ def backlog(connect):
 
 class Technical:
     def __init__(self,connect):self.connect=connect
+
+    @staticmethod
+    def reserve_import(cur,pid,digest):
+        """Reserve the exact checkpoint in its import transaction, before seed
+        can expose it to a worker without the freshly validated local files.
+        No new schema: an interrupted importer uses normal lease recovery.
+        """
+        if not enabled():return None
+        token=str(uuid.uuid4())
+        from worker_health import control
+        if control(cur)['paused']:return None
+        cur.execute("""INSERT INTO auto_edition_technical_checks
+            (product_gid,preparation_hash,checkpoint_at,state,attempts,lease_token,lease_until,reason)
+            SELECT q.product_gid,q.preparation_hash,q.updated_at,'Processing',1,%s,
+                now()+%s*interval '1 second','Verifying imported assets'
+            FROM auto_edition_onboarding q
+            JOIN product_psd_mappings m ON m.shopify_product_gid=q.product_gid
+            JOIN auto_edition_preparations p ON p.hash=q.preparation_hash
+            WHERE q.product_gid=%s AND q.preparation_hash=%s AND """+ELIGIBLE+"""
+            ON CONFLICT DO NOTHING RETURNING *""",(token,LEASE_SECONDS,pid,digest))
+        row=cur.fetchone()
+        if row:
+            from auto_editions_onboarding_store import Queue
+            Queue.audit(cur,pid,ACTOR,'technical_claimed',dict(hash=digest,attempt=1,lease=token,local_import=True))
+        return dict(row) if row else None
 
     def repair_exports(self,pid,actor,request_id):
         """Explicit failed-only repair; reuse the preserved replacement pipeline.
@@ -332,22 +366,32 @@ class Technical:
         try:yield
         finally:stopped.set();worker.join(timeout=1)
 
-    def run_one(self,assets,*,pid=None,local_root=None):
+    def run_one(self,assets,*,pid=None,local_root=None,job=None):
         # The authorised technical rollout reuses the existing approved registry
         # even if this worker has no separate colour-registry environment flag.
         with colour_snapshot(self.connect):
-            return self._run_one(assets,pid=pid,local_root=local_root)
+            return self._run_one(assets,pid=pid,local_root=local_root,job=job)
 
-    def _run_one(self,assets,*,pid=None,local_root=None):
-        self.seed();job=self.claim(pid)
+    def _run_one(self,assets,*,pid=None,local_root=None,job=None):
+        if job is None:
+            self.seed();job=self.claim(pid)
         if not job:return None
         with self.heartbeat(job):return self.verify(job,assets,local_root=local_root)
 
     def verify(self,job,assets,*,local_root=None):
         pid=job['product_gid'];digest=job['preparation_hash']
         from auto_editions_store import Preparations
-        record=Preparations(self.connect).read(digest)
+        started=time.monotonic();last_progress=-float('inf')
+        def progress(done=0,total=0,*,force=False):
+            nonlocal last_progress
+            now=time.monotonic()
+            if now-started>MAX_RUN_SECONDS:raise TimeoutError('Technical verification exceeded its bounded run time.')
+            if force or now-last_progress>=15:
+                if not self.renew(job):raise VerificationOwnershipLost('Verification ownership expired or changed.')
+                last_progress=now
         try:
+            progress(force=True)
+            record=Preparations(self.connect).read(digest)
             if not record:raise ValueError('Retained preparation is missing. Restore its package before retrying.')
             from auto_editions_bulk import evidence,validate_files,inspect_asset
             from auto_editions_cloud import DropboxAssets
@@ -362,6 +406,7 @@ class Technical:
                 # be repaired by metadata lookup. Other checks still fail below.
                 receipts=[]
                 for asset in [m['master'],*m['patches'].values()]:
+                    progress(len(receipts),len(m['patches'])+1)
                     # The source metadata helper accepts immutable IDs only.
                     # Missing receipts require a bounded canonical package path
                     # lookup, followed by the normal byte/profile validation.
@@ -375,7 +420,7 @@ class Technical:
                 evidence(record)
             value=certificate(record)
             expected=((m.get('colour_evidence') or {}).get('icc_sha256') or (value.get('colour_policy') or {}).get('icc_sha256'))
-            if local_root is None:validate_files(record,assets,expected_icc=expected)
+            if local_root is None:validate_files(record,assets,expected_icc=expected,progress=progress)
             else:
                 # Import already published and checked these exact local bytes.
                 # Reuse them; never re-download freshly imported full-size PNGs.
@@ -385,11 +430,13 @@ class Technical:
                 import tempfile
                 with tempfile.TemporaryDirectory(prefix='sc-technical-') as folder:
                     r=m['number_region'];profile=None
-                    for asset in [m['master'],*m['patches'].values()]:
+                    for index,asset in enumerate([m['master'],*m['patches'].values()]):
+                        progress(index,len(m['patches'])+1)
                         icc=inspect_asset(Path(folder),asset,m['dimensions'] if asset==m['master'] else [r[2]-r[0],r[3]-r[1]],fetch,digest,record['receipts'],expected)
                         if profile is not None and profile!=icc:raise ValueError('ICC profiles differ.')
                         profile=icc;(Path(folder)/asset['name']).unlink()
             # Fetch current source immediately before the short fenced commit.
+            progress(force=True)
             meta=assets.integration.psd_open_metadata(assets.token,m['source']['file_id'],include_preview=False)
             import psd_directory
             from product_upload_mapping import approved_upload_source
@@ -397,7 +444,10 @@ class Technical:
                     or ae.source_identity(pid,meta)!=m['source']):
                 raise ValueError('Source changed. Prepare the current mapped PSD before retrying.')
             value=certificate(record)
+            progress(force=True)
             return self.commit(job,record,original,value)
+        except VerificationOwnershipLost:
+            return 'Superseded'
         except Exception as error:
             logging.getLogger(__name__).exception('technical_completion_failed product=%s hash=%s',pid,digest)
             # Only connection/rate-limit failures retry; validation never becomes success.

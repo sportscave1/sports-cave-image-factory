@@ -66,58 +66,126 @@
     return pendingRoots.get(root);
   }
 
-  function loadingDialog(trigger, root) {
+  function openPhotoChooser(trigger, root) {
     const dialog = document.createElement('dialog');
-    dialog.setAttribute('aria-label', 'Your wall preview');
-    dialog.setAttribute('data-sc-wall-loading-dialog', '');
-    dialog.style.cssText = 'position:fixed;inset:0;margin:auto;width:min(420px,calc(100vw - 32px));box-sizing:border-box;padding:28px;background:#121212;color:#f7f5ef;border:1px solid #D4A54C;border-radius:12px;font:inherit;z-index:2147483647';
-    const title = document.createElement('strong');
-    title.textContent = 'SPORTS CAVE';
-    title.style.cssText = 'color:#D4A54C;letter-spacing:.12em;font-size:12px';
-    const status = document.createElement('p');
-    status.setAttribute('role', 'status');
-    status.setAttribute('aria-live', 'polite');
-    const retry = document.createElement('button');
-    retry.type = 'button'; retry.textContent = 'Try again'; retry.hidden = true;
-    const close = document.createElement('button');
-    close.type = 'button'; close.textContent = 'Close';
-    for (const button of [retry, close]) button.style.cssText = 'padding:10px 18px;margin:6px 8px 0 0;background:#121212;color:#f7f5ef;border:1px solid #D4A54C;border-radius:5px;font:inherit;cursor:pointer';
-    dialog.append(title, status, retry, close);
-    document.body.append(dialog);
-    const session = { dialog: dialog, trigger: trigger, cancelled: false };
+    dialog.setAttribute('aria-label', 'Take a photo of your wall');
+    dialog.setAttribute('data-sc-wall-chooser', '');
+    dialog.innerHTML = `
+      <style>
+        [data-sc-wall-chooser] {
+          position: fixed; inset: 0; margin: auto; box-sizing: border-box;
+          width: clamp(480px,50vw,900px); max-width: calc(100vw - 32px);
+          padding: 42px 12px 14px; overflow: clip; text-align: center;
+          background: #0b0b0d; color: #f5f2ea; border: 1px solid #d4a54c66;
+          border-radius: 12px; box-shadow: 0 14px 48px #0004; font: inherit;
+        }
+        [data-sc-wall-chooser]::backdrop { background: #0004; }
+        [data-sc-wall-chooser] [hidden] { display: none !important; }
+        [data-sc-wall-chooser] h2 { font: inherit; font-size: clamp(18px,2vw,24px); margin: 0 0 10px; color: inherit; }
+        [data-sc-wall-chooser] p { margin: 8px 0 0; font-size: 13px; }
+        [data-sc-wall-chooser] button {
+          min-height: 44px; padding: 11px 18px; border: 1px solid #d4a54c66; border-radius: 5px;
+          background: #161619; color: inherit; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer;
+        }
+        [data-sc-wall-chooser] [data-chooser-camera] { background: #d4a54c; border-color: #d4a54c; color: #0b0b0d; }
+        [data-sc-wall-chooser] [data-chooser-close] {
+          position: absolute; top: 8px; right: 10px; display: grid; place-items: center;
+          width: 34px; height: 34px; min-height: 34px; padding: 0; background: transparent; border-color: #ffffff14;
+        }
+        [data-sc-wall-chooser] button:focus-visible { outline: 2px solid #d4a54c; outline-offset: 3px; }
+        [data-sc-wall-chooser] button:disabled { opacity: .6; }
+        [data-sc-wall-chooser] .sc-wall-chooser-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+        @media (max-width: 600px) {
+          [data-sc-wall-chooser] { width: 100%; max-width: calc(100vw - 20px); }
+        }
+      </style>
+      <button type="button" data-chooser-close aria-label="Close preview">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+      <h2>Take a photo of your wall</h2>
+      <div class="sc-wall-chooser-actions">
+        <button type="button" data-chooser-camera>Take photo</button>
+        <button type="button" data-chooser-upload>Upload</button>
+      </div>
+      <input type="file" accept="image/*" hidden>
+      <p role="status" hidden></p>
+      <button type="button" data-chooser-retry hidden>Try again</button>`;
+    const close = dialog.querySelector('[data-chooser-close]');
+    const camera = dialog.querySelector('[data-chooser-camera]');
+    const upload = dialog.querySelector('[data-chooser-upload]');
+    const input = dialog.querySelector('input');
+    const status = dialog.querySelector('[role="status"]');
+    const retry = dialog.querySelector('[data-chooser-retry]');
+    const session = { dialog: dialog };
+    const htmlOverflow = document.documentElement.style.overflow;
+    const bodyOverflow = document.body.style.overflow;
+    let selection = null;
+    let choosingFile = false;
     active = session;
+    document.body.append(dialog);
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    trigger.setAttribute('aria-expanded', 'true');
+
     function dismiss() {
-      session.cancelled = true;
-      if (dialog.open) dialog.close();
+      if (active !== session) return;
+      active = null;
+      dialog.close();
       dialog.remove();
-      if (active === session) active = null;
-      if (trigger.isConnected) trigger.focus({ preventScroll: true });
+      document.documentElement.style.overflow = htmlOverflow;
+      document.body.style.overflow = bodyOverflow;
+      if (trigger.isConnected) {
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.focus({ preventScroll: true });
+      }
     }
-    close.addEventListener('click', dismiss);
-    dialog.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); }
-    });
-    dialog.addEventListener('cancel', function (event) { event.preventDefault(); dismiss(); });
-    dialog.addEventListener('click', function (event) { if (event.target === dialog) { const rect = dialog.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dismiss(); } });
+    function openSelection() {
+      if (active !== session || choosingFile || !root.isConnected || !root.scWallOpen) return;
+      dismiss();
+      root.scWallOpen(selection);
+    }
     async function attempt() {
       retry.hidden = true;
-      close.focus();
-      status.textContent = root.dataset.scWallLoading || 'Preparing your wall preview…';
-      status.setAttribute('aria-busy', 'true');
+      status.hidden = true;
       try {
         await prepare(root);
-        if (session.cancelled || !root.isConnected) return;
-        dismiss();
-        root.scWallOpen();
+        openSelection();
       } catch (error) {
-        if (session.cancelled) return;
+        if (active !== session) return;
         status.textContent = root.dataset.scWallError || 'Your wall preview could not load. Please try again.';
+        status.hidden = false;
         retry.hidden = false;
         trigger.dispatchEvent(new CustomEvent('sc:wall-preview-error', { bubbles: true }));
-      } finally { status.removeAttribute('aria-busy'); }
+      }
     }
+    function select(value) {
+      selection = value;
+      camera.disabled = true;
+      upload.disabled = true;
+      if (root.scWallOpen) openSelection();
+    }
+    close.addEventListener('click', dismiss);
+    dialog.addEventListener('cancel', function (event) { event.preventDefault(); dismiss(); });
+    dialog.addEventListener('click', function (event) {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dismiss();
+    });
+    camera.addEventListener('click', function () { select({ camera: true }); });
+    upload.addEventListener('click', function () {
+      choosingFile = true;
+      input.value = '';
+      input.click();
+    });
+    input.addEventListener('change', function () {
+      choosingFile = false;
+      if (input.files[0]) select({ file: input.files[0] });
+      else openSelection();
+    });
+    input.addEventListener('cancel', function () { choosingFile = false; openSelection(); });
     retry.addEventListener('click', attempt);
     dialog.showModal();
+    close.focus({ preventScroll: true });
     attempt();
   }
 
@@ -131,7 +199,7 @@
     if (active) { active.dialog.querySelector('button:not([hidden])')?.focus(); return true; }
     trigger.focus({ preventScroll: true });
     if (root.scWallOpen) root.scWallOpen();
-    else loadingDialog(trigger, root);
+    else openPhotoChooser(trigger, root);
     return true;
   }
 

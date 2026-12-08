@@ -4,7 +4,9 @@ const {prodigiLibraryImage,prodigiUploadedEditor}=require('../windows-upload-com
 const plan={filename:'SC-1-aaaaaaaaaaaaaaaa-bbbbbbbb.jpg',dimensions:[4200,5940],library_asset_id:'asset-id'};
 const text=e=>e?.textContent||'',visible=()=>true;
 function tile(changes={}){return{disabled:false,textContent:plan.filename.replace('.jpg','')+' 4200x5940px jpg',
- querySelector:()=>({textContent:plan.filename.replace('.jpg','')}),querySelectorAll:()=>[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/asset-id/thumbnail/small?opaque=value'}],...changes};}
+ querySelector:()=>({textContent:plan.filename.replace('.jpg','')}),
+ querySelectorAll(s){return s==='span'?[{textContent:this.textContent.match(/\d+x\d+px/)?.[0]||''},{textContent:'jpg'}]:
+   [{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/asset-id/thumbnail/small?opaque=value'}];},...changes};}
 test('completed upload in picker is selected once, without sending another file',async()=>{
  let step=0,clicks=0,pins=0;const image=tile({click(){clicks++;}}),picker={querySelectorAll:()=>step>=2?[image]:[]};
  const editor={textContent:'Uploaded image: 4200x5940px'};
@@ -19,7 +21,7 @@ test('normal automatic selection continues without touching the library',async()
 });
 for(const change of ['duplicate','dimensions','asset','disabled','unrelated'])test('picker rejects unsafe candidate: '+change,()=>{
  let image=tile();if(change==='dimensions')image.textContent='4200x5941px';
- if(change==='asset')image.querySelectorAll=()=>[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/other/thumbnail/small'}];
+ if(change==='asset')image.querySelectorAll=s=>s==='span'?[{textContent:'4200x5940px'}]:[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/other/thumbnail/small'}];
  if(change==='disabled')image.disabled=true;
  if(change==='unrelated')image.querySelector=()=>({textContent:'some-other.jpg'});
  const scope={querySelectorAll:()=>change==='duplicate'?[image,image]:[image]};
@@ -61,7 +63,7 @@ for(const ignoredClicks of [0,1])test('full recovered page flow Saves once with 
   fit=button('fit',()=>{}),save=button('Save',()=>{saves++;editorOpen=false;});
  const caption=node(plan.filename.replace('.jpg',''));
  const image={...tile(),...node(caption.textContent+' 4200x5940px jpg'),querySelector:()=>caption,
-  querySelectorAll:()=>[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/asset-id/thumbnail/small'}],
+  querySelectorAll:s=>s==='span'?[node('4200x5940px'),node('jpg')]:[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/asset-id/thumbnail/small'}],
   click(){selects++;if(selects<=ignoredClicks)return;loaded=true;pickerOpen=false;}};
  const editor={...node('GLOBAL-CFP-A2'),get textContent(){return 'GLOBAL-CFP-A2 '+(loaded?'Uploaded image: 4200x5940px':'');},
   querySelectorAll:s=>s==='h1,h2'?[node('Image Editor')]:s==='button'?[add,fit,save]:[]};

@@ -28,6 +28,17 @@ def disposable_database():
                 migration = Path(__file__).resolve().parents[1] / 'migrations/20261014004209_auto_editions_v6.sql'
                 raw.execute(migration.read_text(encoding='utf-8'))
                 with raw.cursor() as cursor:
-                    yield Jobs(connect), cursor
+                    class BorrowedConnection:
+                        def __enter__(self):return self
+                        def __exit__(self,*args):return False
+                        def __getattr__(self,name):return getattr(raw,name)
+                    class ObservedCursor:
+                        # Match the assignable PGlite test transport while the
+                        # fixture retains ownership of the native connection.
+                        connection=BorrowedConnection()
+                        def __enter__(self):return self
+                        def __exit__(self,*args):return False
+                        def __getattr__(self,name):return getattr(cursor,name)
+                    yield Jobs(connect), ObservedCursor()
         finally:
             admin.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(name)))

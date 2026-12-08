@@ -127,8 +127,7 @@ WITH orders AS MATERIALIZED (
  -- precedence. Unique units never query certificate content in this index.
  LEFT JOIN LATERAL (
    SELECT to_jsonb(c) AS data FROM certificates c WHERE a.representations>1 AND
-     ((to_jsonb(c)->>'related_edition_order_id')=a.aid OR
-       (coalesce(to_jsonb(c)->>'related_edition_order_id','')='' AND to_jsonb(c)->>'edition_order_id'=a.aid))
+     __certificate_identity_match__
    ORDER BY CASE WHEN coalesce(nullif(to_jsonb(c)->>'shopify_file_url',''),nullif(to_jsonb(c)->>'certificate_file_url',''),
        nullif(to_jsonb(c)->>'certificate_pdf_url',''),nullif(to_jsonb(c)->>'local_file_path','')) IS NOT NULL THEN 0 ELSE 1 END,
      nullif(to_jsonb(c)->>'updated_at','')::timestamptz DESC NULLS LAST,
@@ -149,16 +148,31 @@ WITH orders AS MATERIALIZED (
  SELECT l.*,''::text AS aid,n AS unit_index,'{}'::jsonb AS allocation
  FROM lines l CROSS JOIN LATERAL generate_series(1,l.quantity) n
  WHERE NOT EXISTS(SELECT 1 FROM ordinary a WHERE a.order_id=l.order_id AND a.line_id=l.line_id)
-), frame_units AS (
- SELECT l.*,s.value->>'id' AS aid,(s.value->>'unit_ordinal')::integer AS unit_index,'{"_frame":true}'::jsonb AS allocation
- FROM lines l JOIN app_settings s ON s.key LIKE 'certificate_frame_unit:%%'
-   AND regexp_replace(s.value->>'shopify_order_id','^.*/','')=regexp_replace(l.order_id,'^.*/','')
-   AND regexp_replace(s.value->>'shopify_line_item_id','^.*/','')=regexp_replace(l.line_id,'^.*/','')
+), frame_sources AS MATERIALIZED (
+ -- Resolve the small set of saved frame requests before joining order history.
+ -- Otherwise a planner can compare every paid line with every certificate.
+ SELECT s.value,f.shopify_customer_id AS request_customer,c.shopify_customer_id AS certificate_customer
+ FROM app_settings s
  JOIN collector_frame_requests f ON f.request_reference::text=s.value->>'request_reference'
    AND f.status='ordered' AND f.framed_shopify_order_id=s.value->>'shopify_order_id'
    AND f.frame_variant_id=s.value->>'shopify_variant_id'
    AND f.certificate_row_id::text=s.value->>'certificate_row_id'
  JOIN certificates c ON c.id::text=f.certificate_row_id::text
+ WHERE s.key LIKE 'certificate_frame_unit:%%'
+   AND (SELECT count(*) FROM shopify_orders mirror
+     WHERE mirror.shopify_order_id=ANY(ARRAY[s.value->>'shopify_order_id',
+       regexp_replace(s.value->>'shopify_order_id','^gid://shopify/Order/',''),
+       'gid://shopify/Order/'||regexp_replace(s.value->>'shopify_order_id','^gid://shopify/Order/','')]))=1
+   AND regexp_replace(c.shopify_order_id,'^.*/','')=regexp_replace(f.original_shopify_order_id,'^.*/','')
+   AND coalesce(c.certificate_id::text,'')=coalesce(f.certificate_id::text,'')
+   AND c.edition_number=(s.value->>'edition_number')::integer
+   AND coalesce(nullif(nullif(to_jsonb(c)->>'edition_limit','')::integer,0),
+     nullif(to_jsonb(c)->>'edition_total','')::integer,0)=(s.value->>'edition_total')::integer
+), frame_units AS (
+ SELECT l.*,s.value->>'id' AS aid,(s.value->>'unit_ordinal')::integer AS unit_index,'{"_frame":true}'::jsonb AS allocation
+ FROM lines l JOIN frame_sources s ON
+   regexp_replace(s.value->>'shopify_order_id','^.*/','')=regexp_replace(l.order_id,'^.*/','')
+   AND regexp_replace(s.value->>'shopify_line_item_id','^.*/','')=regexp_replace(l.line_id,'^.*/','')
  CROSS JOIN LATERAL (
    SELECT count(*) AS n,jsonb_agg(item)->0 AS item FROM jsonb_array_elements(coalesce(l.raw->'line_items','[]')) item
    WHERE regexp_replace(coalesce(item->>'id',item->>'shopify_line_item_id',''),'^.*/','')=regexp_replace(l.line_id,'^.*/','')
@@ -173,10 +187,6 @@ WITH orders AS MATERIALIZED (
    AND coalesce(nullif(l.raw->'refunds','null'::jsonb),'[]'::jsonb)='[]'::jsonb
    AND NOT coalesce((l.raw->>'refund_pending')::boolean,false)
    AND NOT coalesce((l.raw#>>'{_orders_refund,blocked}')::boolean,false)
-   AND (SELECT count(*) FROM shopify_orders mirror
-     WHERE mirror.shopify_order_id=ANY(ARRAY[s.value->>'shopify_order_id',
-       regexp_replace(s.value->>'shopify_order_id','^gid://shopify/Order/',''),
-       'gid://shopify/Order/'||regexp_replace(s.value->>'shopify_order_id','^gid://shopify/Order/','')]))=1
    AND paid_line.n=1 AND (paid_line.item->>'quantity')::integer >= (s.value->>'unit_ordinal')::integer
    AND regexp_replace(identity.variant,'^.*/','')=regexp_replace(s.value->>'shopify_variant_id','^.*/','')
    AND (CASE WHEN jsonb_typeof(identity.properties)='object'
@@ -184,20 +194,20 @@ WITH orders AS MATERIALIZED (
      ELSE (SELECT coalesce(prop->>'value','') FROM jsonb_array_elements(identity.properties) WITH ORDINALITY p(prop,n)
        WHERE trim(coalesce(prop->>'name',prop->>'key',''))='_sports_cave_frame_request' ORDER BY n DESC LIMIT 1)
      END)=s.value->>'request_reference'
-   AND regexp_replace(c.shopify_order_id,'^.*/','')=regexp_replace(f.original_shopify_order_id,'^.*/','')
-   AND regexp_replace(f.shopify_customer_id,'^gid://shopify/Customer/','')=regexp_replace(identity.customer,'^gid://shopify/Customer/','')
-   AND (coalesce(c.shopify_customer_id,'')='' OR
-     regexp_replace(c.shopify_customer_id,'^gid://shopify/Customer/','')=regexp_replace(identity.customer,'^gid://shopify/Customer/',''))
-   AND coalesce(c.certificate_id::text,'')=coalesce(f.certificate_id::text,'')
-   AND c.edition_number=(s.value->>'edition_number')::integer
-   AND coalesce(nullif(nullif(to_jsonb(c)->>'edition_limit','')::integer,0),
-     nullif(to_jsonb(c)->>'edition_total','')::integer,0)=(s.value->>'edition_total')::integer
+   AND regexp_replace(s.request_customer,'^gid://shopify/Customer/','')=regexp_replace(identity.customer,'^gid://shopify/Customer/','')
+   AND (coalesce(s.certificate_customer,'')='' OR
+     regexp_replace(s.certificate_customer,'^gid://shopify/Customer/','')=regexp_replace(identity.customer,'^gid://shopify/Customer/',''))
 ), membership AS (
  SELECT u.* FROM (SELECT * FROM units UNION ALL SELECT * FROM unassigned) u
  WHERE NOT EXISTS(SELECT 1 FROM frame_units f WHERE f.order_id=u.order_id AND f.line_id=u.line_id)
  UNION ALL SELECT * FROM frame_units
 ), status AS (
  SELECT u.*,coalesce(CASE WHEN failure.value->>'active'='true' THEN failure.value ELSE p.value END,'{}'::jsonb) AS saved,
+   (u.raw#>>'{_orders_refund,closed}'='true'
+     OR (lower(coalesce(nullif(u.fields->>'financial_status',''),u.raw->>'financial_status'))='refunded'
+       AND u.raw->'_orders_refund' IS NULL)
+     OR coalesce(nullif(btrim(u.fields->>'cancelled_at'),''),nullif(btrim(u.raw->>'cancelled_at'),''),
+       nullif(btrim(u.raw#>>'{_orders_refund,cancelled_at}'),'')) IS NOT NULL) AS closed,
    coalesce(hold.value->>'blocking','false')='true' AND %s AS customer_hold,
    CASE WHEN u.allocation->>'_frame'='true' THEN false
      WHEN u.raw#>>'{_orders_refund,status}' IN ('Refunded','Refund Pending') THEN false
@@ -231,15 +241,18 @@ WITH orders AS MATERIALIZED (
  LEFT JOIN LATERAL (SELECT a.detail FROM auto_edition_onboarding_audit a
    WHERE a.product_gid=u.allocation->>'shopify_product_gid' AND a.event='edition_repair_request'
    ORDER BY a.id DESC LIMIT 1) repair ON true
-), classified AS (
+), classified_representations AS (
  SELECT stamp,order_id,line_id,unit_index,aid,
- CASE WHEN customer_hold THEN 'attention'
+ CASE WHEN closed THEN 'complete'
+   WHEN customer_hold THEN 'attention'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND repair->>'state' IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 'progress'
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND (preparation_status IN ('Blocked','Needs PSD Repair') OR (repair->>'state'='Needs help' AND repair->>'jpg_blocked'='true')) THEN 'attention'
+   WHEN saved#>>'{submission,supplier_status}' IN ('cancelled','failed') THEN 'attention'
    WHEN saved->>'status'='Submitted' THEN 'ready'
-   WHEN saved->>'status'='Complete' OR complete THEN 'complete'
+   WHEN saved->>'status'='Complete' OR (complete AND coalesce(saved->>'status','') NOT IN
+     ('Needs QA','Needs review','Submission uncertain','Status unavailable')) THEN 'complete'
    WHEN saved->>'status' IN ('Certificate pending','Ready for manual payment')
      AND coalesce(saved#>>'{signin_wait,state}','')<>'waiting' THEN 'ready'
    WHEN saved->>'upload_retry_pending'='true' AND saved->>'status'='Needs review'
@@ -252,10 +265,21 @@ WITH orders AS MATERIALIZED (
        OR (saved#>>'{browser,last_stage}'='readback' AND coalesce(saved#>>'{browser,client_error}','')=''
          AND saved#>'{browser,readback_changed_fields}'='[]'::jsonb
          AND saved#>>'{last_failure,stage}'='artwork.readback' AND saved#>>'{last_failure,error_type}'='ValueError'
-         AND saved#>>'{last_failure,message}'=%s)) THEN 'progress'
+         AND saved#>>'{last_failure,message}'=%s)) THEN CASE WHEN complete THEN 'complete' ELSE 'progress' END
    WHEN saved->>'status' IN ('Needs QA','Needs review','Submission uncertain','Status unavailable') THEN 'attention'
+   WHEN complete THEN 'complete'
    ELSE 'progress' END AS category
  FROM status
+), classified AS (
+ -- The ledger can retain both numeric and Shopify-GID mirrors of one line.
+ -- Hydration uses canonical identities too: collapse aliases before filtering,
+ -- counts and LIMIT so every returned position is a distinct fulfilment unit.
+ SELECT DISTINCT ON (regexp_replace(order_id,'^.*/',''),regexp_replace(line_id,'^.*/',''),unit_index)
+   stamp,order_id,line_id,unit_index,aid,category
+ FROM classified_representations
+ ORDER BY regexp_replace(order_id,'^.*/',''),regexp_replace(line_id,'^.*/',''),unit_index,
+   (order_id LIKE 'gid://shopify/Order/%%') DESC,(line_id LIKE 'gid://shopify/LineItem/%%') DESC,
+   stamp DESC,order_id DESC,line_id DESC,aid DESC
 )
 """
 
@@ -276,9 +300,28 @@ def index_sql(cur):
     cur.execute("""SELECT to_regclass('public.manual_order_line_editions') IS NOT NULL AS manual,
       to_regclass('public.collector_frame_requests') IS NOT NULL AS frames,
       to_regclass('public.auto_edition_onboarding') IS NOT NULL AS onboarding,
-      to_regclass('public.auto_edition_onboarding_audit') IS NOT NULL AS repair""")
+      to_regclass('public.auto_edition_onboarding_audit') IS NOT NULL AS repair,
+      (SELECT atttypid::regtype::text FROM pg_attribute WHERE attrelid='certificates'::regclass
+        AND attname='related_edition_order_id' AND NOT attisdropped) AS certificate_related_type,
+      (SELECT atttypid::regtype::text FROM pg_attribute WHERE attrelid='certificates'::regclass
+        AND attname='edition_order_id' AND NOT attisdropped) AS certificate_edition_type""")
     capabilities = cur.fetchone()
-    sql = INDEX_SQL
+    # Compare indexed columns directly. Converting every certificate row to JSON
+    # in this predicate forces repeated full scans for duplicate allocations.
+    def identity(column, data_type):
+        if not data_type:
+            return 'NULL::text', 'NULL::text'
+        if data_type == 'uuid':
+            value = "CASE WHEN a.aid ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN a.aid::uuid END"
+        elif data_type in ('text', 'character varying'):
+            value = 'a.aid'
+        else:
+            return f'c.{column}::text', 'a.aid'
+        return f'c.{column}', value
+    related, related_value = identity('related_edition_order_id', capabilities['certificate_related_type'])
+    edition, edition_value = identity('edition_order_id', capabilities['certificate_edition_type'])
+    match = f"({related}={related_value} OR (coalesce({related}::text,'')='' AND {edition}={edition_value}))"
+    sql = INDEX_SQL.replace('__certificate_identity_match__', match)
     empty = {
         'manual': ('manual_order_line_editions', """(SELECT NULL::text AS external_order_id,
           NULL::text AS external_line_item_id,NULL::text AS canonical_product_gid,
@@ -343,7 +386,7 @@ def counts(actor, query=''):
           count(*) FILTER(WHERE category='progress') AS progress,
           count(*) FILTER(WHERE category='ready') AS ready,
           count(*) FILTER(WHERE category='complete') AS complete,
-          count(DISTINCT order_id) AS orders FROM classified''', index_params(query, context[2]))
+          count(DISTINCT regexp_replace(order_id,'^.*/','')) AS orders FROM classified''', index_params(query, context[2]))
         return cur.fetchone()
     result, diagnostic = db._run_read_operation('orders.page.counts', read)
     return dict(counts={k:int(result[k]) for k in KINDS}, orders=int(result['orders']),

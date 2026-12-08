@@ -363,6 +363,16 @@ async def recheck_action(request):
     except Exception as error:return api.failure(error)
 
 
+async def production_readiness(request):
+    try:
+        import supabase_backend as db
+        from auto_editions_quality_store import Quality
+        await actor(request)
+        result=await run_in_threadpool(Quality(db.connect).readiness,identity(request.query_params.get('product_gid')))
+        return JSONResponse(result,headers=api.HEADERS)
+    except Exception as error:return api.failure(error)
+
+
 async def reset_action(request):
     try:
         import files_upload_api as files
@@ -428,5 +438,6 @@ ROUTES=(('/api/auto-editions/status',statuses,('POST',)),
         ('/api/auto-editions/status/colour-resume',colour_review,('POST',)),
         ('/api/auto-editions/status/connect',connect_action,('POST',)),
         ('/api/auto-editions/status/recheck',recheck_action,('POST',)),
+        ('/api/auto-editions/status/production-readiness',production_readiness,('GET',)),
         ('/api/auto-editions/status/reset',reset_action,('POST',)),
         ('/auto-editions/status',detail_page,('GET',)))
