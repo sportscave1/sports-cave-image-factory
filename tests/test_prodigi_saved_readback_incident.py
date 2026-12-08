@@ -161,3 +161,74 @@ def test_duplicate_named_aliases_cannot_be_guessed(monkeypatch):
     monkeypatch.setattr(browser,'verify_file',lambda *_:pytest.fail('Ambiguous assets cannot reach byte verification'))
     with pytest.raises(ValueError,match='bound to one original'):
         browser.verify_original(provider,'https://live-services.pwinty.com/source','pinned.jpg',{'bytes':100},[4200,5940])
+
+
+TRANSFORM='https://live-services.pwinty.com/image-library/transform/transform-fixture/image?access_token=synthetic&preview=false'
+ORIGINAL='https://live-services.pwinty.com/image-library/image/asset-id/original?access_token=synthetic'
+
+
+@pytest.mark.parametrize('defect',[None,'owner','id','url','pending','preview','duplicate','checksum','missing_original'])
+def test_real_dashboard_transform_recovers_only_with_owned_ready_transform_and_exact_original(waiting,monkeypatch,defect):
+    db,p,plan,_=waiting
+    value=prep.read(1);value.update(status='Browser uploading');value['browser'].pop('client_error',None);write(db,value)
+    browser.permit(KEY,plan['token'],plan['sha256'])
+    p.artwork('99','88',render_url(image=TRANSFORM),'a'*32)
+    p.asset=lambda _:dict(id='asset-id',url=ORIGINAL)
+    row=dict(id='transform-fixture',assetId='asset-id',url=TRANSFORM,status='ready') # observed legacy rows omit purpose/format
+    if defect=='owner':row['assetId']='other'
+    if defect=='id':row['id']='other'
+    if defect=='url':row['url']=TRANSFORM.replace('transform-fixture','other')
+    if defect=='pending':row['status']='pending'
+    if defect=='preview':row['purpose']='preview'
+    p.asset_transformations=lambda _:[row,row] if defect=='duplicate' else [row]
+    reads=[]
+    def verify(url,output):
+        reads.append(url)
+        assert url==ORIGINAL,'Never hash a transformed render as the original JPG'
+        if defect=='checksum':raise ValueError('Supplier artwork does not match the exact archived numbered JPG.')
+        return defect!='missing_original'
+    monkeypatch.setattr(browser,'verify_file',verify)
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    monkeypatch.setattr('prodigi_full_qa.enabled',lambda:False)
+    value=prep.read(1);value.update(status='Needs review',last_failure=dict(stage='artwork.readback',error_type='ValueError',
+        message='Supplier artwork does not match the exact archived numbered JPG. Browser stage: readback.'))
+    value['browser']['last_stage']='readback';write(db,value)
+    assert browser.saved_readback_candidate(value)
+    assert browser.recover_saved_uploads({'id':'owner'})==int(defect is None)
+    saved=prep.read(1)
+    assert bool(saved['browser'].get('verified'))==(defect is None)
+    assert saved['browser']['original_binding_policy']==browser.ORIGINAL_BINDING_POLICY
+    assert len(p.writes)==1 and saved['browser']['save_permitted_at']==value['browser']['save_permitted_at']
+    if defect is None:
+        assert reads==[ORIGINAL] and saved['browser']['supplier_original_bytes_verified'] is True
+    if defect=='checksum':
+        saved.pop('saved_readback_retry_at',None)
+        assert not browser.saved_readback_candidate(saved),'A new-policy checksum mismatch remains a hard stop'
+
+
+@pytest.mark.parametrize('source',[
+    TRANSFORM.replace('preview=false','preview=true'),TRANSFORM+'&crop=1',TRANSFORM+'&preview=false',
+    TRANSFORM.replace('https:','http:'),TRANSFORM.replace('live-services.pwinty.com','attacker.invalid'),
+])
+def test_unknown_transform_query_or_origin_cannot_bind(source):
+    p=SimpleNamespace(asset_transformations=lambda _:pytest.fail('Reject source before supplier lookup'))
+    with pytest.raises(ValueError):browser.verified_print_transform(p,'asset-id',source)
+
+
+def test_official_transform_lookup_is_read_only_and_paginated():
+    calls=[]
+    def request(method,url,**kwargs):
+        calls.append((method,url))
+        rows=[{'id':str(n)} for n in range(100)] if 'offset=' not in url else [{'id':'later-transform'}]
+        return SimpleNamespace(status_code=200,json=lambda:{'data':rows})
+    result=client.Client('fixture',SimpleNamespace(request=request)).asset_transformations('asset-id')
+    assert result[-1]['id']=='later-transform' and len(result)==101
+    assert all(m=='GET' for m,_ in calls)
+    assert calls[-1][1].endswith('/assets/asset-id/transformations?limit=100&offset=100')
+
+
+def test_transform_lookup_rejects_moving_pages():
+    rows=[{'id':str(n)} for n in range(100)]
+    transport=SimpleNamespace(request=lambda *a,**kw:SimpleNamespace(status_code=200,json=lambda:{'data':rows}))
+    with pytest.raises(client.ReadUnavailable,match='changed during pagination'):
+        client.Client('fixture',transport).asset_transformations('asset-id')

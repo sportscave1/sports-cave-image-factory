@@ -66,6 +66,7 @@ class Client:
         allowed = ((method == 'GET' and re.fullmatch(r'/orders/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'GET' and path.startswith('/orders?merchantReference=') and listing)
                    or (method == 'GET' and re.fullmatch(r'/assets\?limit=100(?:&offset=[1-9][0-9]{0,3})?',path) and listing)
+                   or (method == 'GET' and re.fullmatch(r'/assets/[A-Za-z0-9-]{1,100}/transformations\?limit=100(?:&offset=[1-9][0-9]{0,3})?',path) and listing)
                    or (method == 'GET' and re.fullmatch(r'/assets/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'GET' and re.fullmatch(r'/catalogue/variants/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'POST' and re.fullmatch(r'/assets/[A-Za-z0-9-]{1,100}/validate', path)
@@ -182,6 +183,22 @@ class Client:
 
     def asset(self, asset_id):
         return self.request('GET','/assets/'+identifier(asset_id))
+
+    def asset_transformations(self,asset_id):
+        """Read the supplier's immutable transform -> original relationship."""
+        rows=[];seen=set();path='/assets/'+identifier(asset_id)+'/transformations?limit=100'
+        for offset in range(0,1000,100):
+            page=self.request('GET',path+('&offset='+str(offset) if offset else ''),listing=True)
+            for row in page:
+                key=row.get('id')
+                if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9~_-]{1,100}',key):
+                    raise ProdigiError('The supplier transformation identity is invalid.')
+                if key in seen:
+                    raise ReadUnavailable('The supplier transformations changed during pagination; retry verification.')
+                seen.add(key)
+            rows.extend(page)
+            if len(page)<100:return rows
+        raise ReadUnavailable('The supplier transformation lookup is incomplete; retry verification.')
 
     def catalogue(self,sku):
         return self.request('GET','/catalogue/variants/'+identifier(sku))
