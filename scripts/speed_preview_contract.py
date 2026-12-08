@@ -28,6 +28,9 @@ with connect() as conn:
     conn.execute("INSERT INTO app_settings(key,value) VALUES ('studio_speed_guard','{\"keep\":true}') ON CONFLICT DO NOTHING")
 service = speed.Reports(connect)
 import os_accounts
+os_accounts.DEFAULT_STORE.ensure_schema()
+os_accounts.bootstrap_first_admin('preview@example.invalid', 'StudioOnly-2026',
+                                  display_name='Synthetic Preview Admin')
 with connect() as conn:
     synthetic_user = conn.execute("SELECT id FROM os_users WHERE email=%s", ('preview@example.invalid',)).fetchone()
 if synthetic_user:

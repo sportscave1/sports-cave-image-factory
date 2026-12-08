@@ -19,7 +19,7 @@ DEVELOPMENT_ADDITIONS = STUDIO_UI | {"developer_studio_page.py", "components/dev
                          "components/developer_studio/panel.css", "components/developer_studio/panel.js",
                          "signin_presentation.py", "components/sign_in/presentation.html", "components/sign_in/presentation.css"}
 SOURCE_DIRS = {"components", "ui_components"}
-SOURCE_PACKAGES = {'services'}
+SOURCE_PACKAGES = {'services', 'os_ai'}
 DENIED_MODULES = {"run_migrations.py", "sports_cave_server.py"}
 SYNTHETIC_PASSWORD = "StudioOnly-2026"
 
