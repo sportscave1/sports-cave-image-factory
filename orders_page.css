@@ -1,4 +1,6 @@
 <style>
+.orders-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.orders-heading a { font-size: 12px; line-height: 20px; white-space: nowrap; color: #6b6250; }
 /* Keep focus/scrollIntoView inside the actual main/table scroll containers.
    Unlike hidden, clip cannot silently scroll the outer application viewport. */
 [data-testid="stAppViewContainer"]:has(.st-key-orders_search_text) { overflow:clip !important; }
