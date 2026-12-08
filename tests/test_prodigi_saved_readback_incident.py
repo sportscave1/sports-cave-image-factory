@@ -123,3 +123,41 @@ def test_readback_pagination_does_not_weaken_original_metadata(monkeypatch,chang
     monkeypatch.setattr(browser,'verify_file',lambda *_:pytest.fail('Invalid metadata cannot reach original-byte acceptance'))
     with pytest.raises(ValueError):
         browser.verify_original(provider,'https://live-services.pwinty.com/original','pinned.jpg',{'bytes':100},[4200,5940])
+
+
+@pytest.mark.parametrize('source_ok,original_ok',[(True,True),(False,True),(True,False)])
+def test_fresh_v5_download_alias_requires_both_exact_original_hashes(monkeypatch,source_ok,original_ok):
+    source='https://live-services.pwinty.com/dashboard-original'
+    fresh='https://synthetic.blob.core.windows.net/original?synthetic=fresh'
+    asset=dict(id='fixture',name='pinned',sizeBytes=100,mimeType='image/jpeg',
+               dimensions=dict(widthPx=4200,heightPx=5940)) # v5 lists omit URL
+    provider=SimpleNamespace(assets=lambda:[asset],asset=lambda _:dict(id='fixture',url=fresh))
+    reads=[]
+    def verify(url,output):
+        reads.append(url);return source_ok if url==source else original_ok
+    monkeypatch.setattr(browser,'verify_file',verify)
+    if source_ok and original_ok:
+        assert browser.verify_original(provider,source,'pinned.jpg',{'bytes':100},[4200,5940])==('fixture',True)
+        assert reads==[source,fresh]
+    else:
+        with pytest.raises(ValueError,match='bound to one original'):
+            browser.verify_original(provider,source,'pinned.jpg',{'bytes':100},[4200,5940])
+
+
+def test_alias_hash_mismatch_cannot_verify_artwork(monkeypatch):
+    asset=dict(id='fixture',name='pinned',sizeBytes=100,mimeType='image/jpeg',
+               dimensions=dict(widthPx=4200,heightPx=5940))
+    provider=SimpleNamespace(assets=lambda:[asset],asset=lambda _:dict(id='fixture',url='https://synthetic.blob.core.windows.net/original'))
+    def mismatch(*_):raise ValueError('Synthetic checksum mismatch')
+    monkeypatch.setattr(browser,'verify_file',mismatch)
+    with pytest.raises(ValueError,match='checksum mismatch'):
+        browser.verify_original(provider,'https://live-services.pwinty.com/source','pinned.jpg',{'bytes':100},[4200,5940])
+
+
+def test_duplicate_named_aliases_cannot_be_guessed(monkeypatch):
+    asset=dict(name='pinned',sizeBytes=100,mimeType='image/jpeg',dimensions=dict(widthPx=4200,heightPx=5940))
+    provider=SimpleNamespace(assets=lambda:[dict(asset,id='one'),dict(asset,id='two')],
+        asset=lambda key:dict(id=key,url='https://synthetic.blob.core.windows.net/'+key))
+    monkeypatch.setattr(browser,'verify_file',lambda *_:pytest.fail('Ambiguous assets cannot reach byte verification'))
+    with pytest.raises(ValueError,match='bound to one original'):
+        browser.verify_original(provider,'https://live-services.pwinty.com/source','pinned.jpg',{'bytes':100},[4200,5940])
