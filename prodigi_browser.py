@@ -201,7 +201,7 @@ def has_existing_artwork(item):
 
 
 @stages.stale_result(None)
-def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preferred_order='',lease_supported=False):
+def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False):
     import os
     from prodigi_reset import RETRY_MESSAGES
     with stages.edit(LOCK) as cur:
@@ -211,7 +211,9 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             AND (value->>'status'=%s OR (value->>'status'='Needs review'
                 AND value->>'message'=ANY(%s) AND value ? 'reset_authorisation'))
             AND NOT COALESCE((value->>'hidden')::boolean,false)
-            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
+            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,
+              CASE WHEN value->'product_browser'->>'verified'='true' THEN 0 ELSE 1 END,
+              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             from prodigi_units import pending_root,awaiting_units
@@ -229,6 +231,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
+            if recovery and recovery.get('preserve_existing_editor') and not preserve_editor_supported:continue
             try:
                 snap, order, item = checked(value, provider, resolver, sandbox)
                 from prodigi_initial_artwork import require_current
@@ -298,6 +301,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     filename=filename,exact_item=exact_item_supported,
                     **({'lease_required':True} if lease_supported else {}),
                     **({'fresh_empty_item':True} if recovery else {}),
+                    **({'preserve_existing_editor':True} if recovery and recovery.get('preserve_existing_editor') else {}),
                     **({'library_asset_id':reused_asset} if reused_asset else {}),
                     **({'selected_empty_product':True} if not sandbox and exact_item_supported and not replace
                        and (value.get('product_browser',{}).get('verified') is True or reset_empty) else {}),

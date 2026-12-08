@@ -8,7 +8,8 @@ def test_downloaded_release_contains_every_declared_runtime_script(monkeypatch):
     from upload_companion_page import extension_package
     with ZipFile(BytesIO(extension_package())) as package:
         manifest=json.loads(package.read('manifest.json'))
-        assert manifest['version']=='1.7.72'
+        assert manifest['version']=='1.7.73'
+        assert "'X-Sports-Cave-Orders-Preserve-Editor':'1'" in package.read('orders-queue.js').decode()
         names=set(package.namelist())
         for content in manifest['content_scripts']:
             assert set(content['js'])<=names

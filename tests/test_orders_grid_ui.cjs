@@ -1,5 +1,13 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const core=require('../components/orders_prodigi_grid/grid-core.js');
+test('only the failed product needs attention in a waiting multi-item order',()=>{
+ const good={id:'good',review:{status:'Waiting for order',has_error:false,can_restart:false}};
+ const bad={id:'bad',review:{status:'Needs QA',has_error:true,can_restart:true}};
+ assert.equal(core.fulfilmentLabel(good),'Waiting for other items');
+ assert.equal(core.category(good),'progress');
+ assert.equal(core.fulfilmentLabel(bad),'× Needs attention');
+ assert.deepEqual(core.filtered([good,bad],'attention'),[bad]);
+});
 const rows=Array.from({length:103},(_,i)=>({id:'allocation:'+i,cells:{prodigi:i%2?'Complete':'Needs certificate'},state:{tone:i===2?'success':''}}));
 
 test('closed history overrides stale failures and is omitted from preparation polling',()=>{
@@ -55,7 +63,7 @@ test('existing supplier production and queue labels remain independent of custom
  assert.equal(core.fulfilmentLabel({review:{status:'Ready for manual payment',submission_enabled:true}}),'Submitting');
 });
 test('pending automatic preparation steps are queued while active work and errors remain explicit',()=>{
- for(const status of ['Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Waiting for order','Checking QA']){
+ for(const status of ['Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Checking QA']){
   assert.equal(core.fulfilmentLabel({review:{status,has_error:false,can_restart:false}}),'Queued');
   assert.equal(core.category({review:{status,has_error:false,can_restart:false}}),'progress');
  }

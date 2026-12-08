@@ -21,10 +21,11 @@ def test_execution_capability_is_negotiated_for_each_supported_browser_stage(mon
     for name in ('prodigi_browser.claim','prodigi_dashboard_qa.claim','prodigi_product_browser.claim'):
         monkeypatch.setattr(name,lambda **kw:seen.append(kw))
     request=SimpleNamespace(headers={'x-sports-cave-orders-lease':'1','x-sports-cave-orders-browser':'1',
-        'x-sports-cave-orders-qa':'1','x-sports-cave-orders-products':'1'})
+        'x-sports-cave-orders-qa':'1','x-sports-cave-orders-products':'1','x-sports-cave-orders-preserve-editor':'1'})
     monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
     assert asyncio.run(api.ready_handoff(request,False)) is None
     assert len(seen)==3 and all(v['lease_supported'] is True for v in seen)
+    assert sum(v.get('preserve_editor_supported') is True for v in seen)==1
 
 
 def test_continuous_ready_handoffs_admit_older_orders_only_after_response(monkeypatch):
@@ -89,10 +90,11 @@ def test_current_idle_poll_never_issues_a_late_handoff_after_slow_preparation(mo
     monkeypatch.setattr(api,'ready_handoff',ready)
     def kickoff(actor,capabilities,idle):
         calls.append('recover')
+        assert capabilities.get('x-sports-cave-orders-preserve-editor')=='1'
         if idle:calls.append('prepare')
     monkeypatch.setattr(api,'_kick_recovery',kickoff)
     client=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])]))
-    headers={'Authorization':'Bearer '+'x'*43,'X-Sports-Cave-Orders-Version':'1.7.67'}
+    headers={'Authorization':'Bearer '+'x'*43,'X-Sports-Cave-Orders-Version':'1.7.67','X-Sports-Cave-Orders-Preserve-Editor':'1'}
     first=client.post('/tick',content='{}',headers=headers)
     assert first.status_code==200 and first.json()['browser'] is None
     assert calls==['claim','recover','prepare']

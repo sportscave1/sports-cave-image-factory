@@ -145,6 +145,28 @@ def legacy_readback(store):
     return value
 
 
+@pytest.mark.parametrize('change',['none','recipient','artwork','source','save','intent','submission'])
+def test_ordinary_editor_collision_requires_preserving_client_and_fresh_empty_proof(waiting,change):
+    store,provider,old,_=waiting;value=prep.read(1)
+    value['browser'].update(last_stage='page',client_error=recovery.PAGE_EDITOR_ERROR)
+    if change=='recipient':provider.data['recipient']={'name':'Other fixture'}
+    if change=='artwork':provider.data['items'][0]['assets']=[{'url':'https://fixture/other'}]
+    if change=='source':value['snapshot']['output']['sha256']='f'*64
+    if change=='save':value['browser']['started']=True
+    if change=='intent':value['write_intent']=True
+    if change=='submission':value['submission']={'confirmed':True}
+    write(store,value)
+    assert recovery.recover({'id':'owner'})==0
+    assert recovery.recover({'id':'owner'},preserve_editor_supported=True)==int(change=='none')
+    assert not provider.writes
+    if change!='none':return
+    assert browser.claim(exact_item_supported=True,upload_recovery_supported=True) is None
+    plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True,preserve_editor_supported=True)
+    assert plan['preserve_existing_editor'] and plan['fresh_empty_item'] and plan['item_id']==old['item_id']
+    assert browser.finish(KEY,old['token'])['status']=='Handoff unavailable'
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+
+
 def test_legacy_restart_readback_recovers_only_after_fresh_unchanged_empty_proof(waiting):
     store,provider,old,_=waiting
     legacy_readback(store)

@@ -463,11 +463,12 @@ def finish(key,token,evidence,error=''):
                 snap,order,item=current(value,provider,resolver)
                 if pinned_order(receipt['before'])!=pinned_order(order):raise ValueError('The saved supplier order changed during item QA.')
                 checks=item_checks(value,snap,order,item,evidence,identity_verified=identity_proof(snap))
+                blockers=[CHECKS[k] for k,v in checks.items() if not v]
                 passed=all(checks.values());checks['final_check']=False
                 stamp=prep.now()
                 value.update(checks=checks,qa=dict(policy=POLICY,scope='item',checks=checks,checked_at=stamp),
                     status='Waiting for order' if passed else 'Needs QA',
-                    message='This edition passed item QA. Shared shipping, tax and inserts will be checked after all items are ready.' if passed else 'This edition failed item QA; review its artwork, variant, quality or shipping details.')
+                    message='Item QA passed. Waiting for other items before final order QA and one submission.' if passed else 'Item QA failed: '+', '.join(blockers)+'.')
                 receipt.update(verified=passed,evidence=evidence,checked_at=stamp,scope='item')
                 browser.save(q,key,value)
                 return {'status':value['status']}
@@ -512,6 +513,10 @@ def finish(key,token,evidence,error=''):
                 pinned=pinned_order(order);pinned['shippingMethod']=order.get('shippingMethod')
                 other.update(tax_collected=tax_seen,verified=True,evidence=proof,checked_at=stamp,validated_order_hash=prep.digest(pinned))
                 updates.append(unit)
+            if len(updates)>1 and any(u['status'] in ('Needs QA','Needs review') for u in updates):
+                for unit in updates:
+                    if unit['status']=='Ready for manual payment':
+                        unit.update(status='Waiting for order',message='This item passed QA. Waiting for the failed items to be corrected before final order QA and one submission.')
             values=updates
         except Exception as exc:
             for unit in values:

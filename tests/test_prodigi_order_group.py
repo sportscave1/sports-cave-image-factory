@@ -38,6 +38,22 @@ def test_group_waits_for_all_uploaded_numbered_items(pair):
     assert not p.submits
 
 
+def test_selected_product_upload_precedes_an_older_sibling_in_the_same_order(pair,monkeypatch):
+    import prodigi_browser as browser
+    a,b,p,_=pair
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','true')
+    monkeypatch.setattr(browser,'context',lambda _:(p,prep.resolve,lambda _:('https://fixture/art',None),False))
+    with prep.connect() as c,c.cursor() as q:
+        for unit,item in zip((a,b),p.data['items']):
+            item['assets']=[]
+            unit.pop('browser');unit.pop('dashboard_qa');unit.update(status=browser.WAITING,browser_requested=True)
+            if unit['allocation_id']==2:unit['product_browser']={'verified':True}
+            prep.save(q,unit)
+    plan=browser.claim(exact_item_supported=True,preferred_order='99')
+    assert plan['key']=='prodigi_prepare:2' and plan['selected_empty_product'] is True
+    assert not p.writes and not p.submits
+
+
 def test_immediate_upload_to_qa_still_waits_for_and_revalidates_siblings(pair):
     a,b,p,_=pair;b['browser']['verified']=False
     with prep.connect() as c,c.cursor() as q:prep.save(q,b)
@@ -249,6 +265,10 @@ def test_batch_cannot_hide_a_missing_wrong_or_failed_item(pair,monkeypatch,failu
     if failure=='quality':evidence['items'][1]['quality']='Poor'
     if failure=='changed_order':p.data['recipient']['address']['line1']='Other destination'
     qa.finish(plan['key'],plan['token'],evidence)
+    if failure=='quality':
+        assert prep.read(1)['status']=='Waiting for order'
+        assert all(prep.read(1)['checks'].values())
+        assert prep.read(2)['status']=='Needs QA' and not prep.read(2)['checks']['image_quality']
     submit.tick();assert not p.submits
     assert not prep.read(1).get('submission') and not prep.read(2).get('submission')
 

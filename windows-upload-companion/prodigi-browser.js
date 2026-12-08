@@ -165,6 +165,13 @@ async function prodigiWaitForPage(tab,refresh=false,attempts=60,orderUrl) {
   return false;
 }
 async function prodigiReadyOwnedPage(plan,tab,refresh,attempts){
+  if(plan.preserve_existing_editor===true&&tab.ordersReused){
+    // Preserve the previous editor and its unsaved work. The server verified
+    // the saved target is empty; a replacement gets its own owned browser tab.
+    const fresh=await prodigiWorkerTab(plan,true,tab.id,true);
+    if(prodigiBrowserTransfer)prodigiBrowserTransfer.tab=fresh.id;
+    return await prodigiWaitForPage(fresh,false,attempts,plan.order_url)?fresh:null;
+  }
   let preserveNavigated=false,ownershipError;
   try{if(await prodigiWaitForPage(tab,refresh,attempts,plan.order_url))return tab;}
   catch(error){
@@ -196,6 +203,7 @@ function prodigiPlanValid(plan) {
     !/^[A-Za-z0-9-]{1,100}$/.test(plan.item_id)))return false;
   if(plan?.library_asset_id!==undefined&&(plan.fresh_empty_item!==true||
     !/^[A-Za-z0-9-]{1,100}$/.test(plan.library_asset_id)))return false;
+  if(plan?.preserve_existing_editor!==undefined&&(plan.preserve_existing_editor!==true||plan.fresh_empty_item!==true))return false;
   if(plan?.fresh_saved_order!==undefined && (plan.fresh_saved_order!==true || host!=='dashboard.prodigi.com' || plan.kind!=='qa'))return false;
   if(plan?.item_only!==undefined && (plan.item_only!==true || plan.kind!=='qa' || plan.exact_item!==true || plan.items!==undefined ||
     !/^[A-Za-z0-9-]{1,100}$/.test(plan.item_id)))return false;
