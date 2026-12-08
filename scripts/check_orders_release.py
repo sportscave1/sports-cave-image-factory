@@ -22,7 +22,7 @@ NODE=['test_email_phase4_operations.cjs','test_email_phase3_experience.cjs','tes
 NODE += ['test_orders_execution.cjs','test_orders_progress_outbox.cjs','test_orders_pagination.cjs']
 PYTHON += ['test_orders_qa_delivery.py','test_orders_handoff_delivery.py','test_orders_product_delivery_recovery.py','test_orders_delivery_recovery.py','test_prodigi_units.py','test_prodigi_units_contract.py','test_prodigi_binding_source.py','test_prodigi_upload_siblings.py','test_prodigi_reset_refresh.py','test_prodigi_consolidation.py','test_auto_editions_curry_source_roles.py','test_auto_editions_ready_reprocess.py','test_auto_editions_reset.py']
 
-PYTHON += ['test_prodigi_expired_save_readback.py']
+PYTHON += ['test_prodigi_execution_ack_incident.py','test_prodigi_expired_save_readback.py']
 PYTHON += ['test_prodigi_submission_recovery.py']
 PYTHON += ['test_prodigi_preparation.py','test_prodigi_full_qa.py','test_prodigi_documents.py','test_prodigi_document_browser.py']
 PYTHON += ['test_orders_database_pagination.py','test_orders_lightweight.py','test_orders_lightweight_frames.py',

@@ -11,7 +11,7 @@ def test_gate_includes_every_new_recovery_and_transport_suite():
     path=Path(__file__).resolve().parents[1]/'scripts/check_orders_release.py'
     spec=importlib.util.spec_from_file_location('fixture_gate_coverage',path)
     gate=importlib.util.module_from_spec(spec);spec.loader.exec_module(gate)
-    assert {'test_prodigi_reset_missing_save.py','test_orders_execution.py','test_orders_reconciliation.py',
+    assert {'test_prodigi_reset_missing_save.py','test_orders_execution.py','test_prodigi_execution_ack_incident.py','test_orders_reconciliation.py',
             'test_orders_backlog.py','test_orders_pagination.py','test_auto_editions_asset_cache.py',
             'test_prodigi_external_status.py','test_prodigi_status_sync.py'}<=set(gate.PYTHON)
     assert {'test_orders_execution.cjs','test_orders_progress_outbox.cjs','test_orders_pagination.cjs'}<=set(gate.NODE)

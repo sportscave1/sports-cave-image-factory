@@ -17,6 +17,10 @@ POLICY = 'acknowledged-execution-v1'
 QA_RETRY_POLICY = 'acknowledged-qa-retries-v2'
 SECONDS = 90
 SLOTS = BoundedSemaphore(1)
+# A busy reconciliation scan or concurrent authentication must not occupy the
+# browser's acknowledgement/renewal slot. Each path remains independently bounded.
+AUTH_SLOTS = BoundedSemaphore(1)
+RECOVERY_SLOTS = BoundedSemaphore(1)
 FIELDS = {'artwork': ('browser', 'Browser uploading'),
           'product': ('product_browser', 'Selecting product'),
           'qa': ('dashboard_qa', 'Checking dashboard QA')}
@@ -125,7 +129,7 @@ def public(value, lease):
 
 def recover(user, limit=2):
     prep.require_user(user)
-    with connection(prep.connect, slots=SLOTS) as conn, conn.cursor() as q:
+    with connection(prep.connect, slots=RECOVERY_SLOTS) as conn, conn.cursor() as q:
         q.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
             AND ((value->>'status'='Browser uploading' AND value->'browser'->>'lease_required'='true'
                     AND value->'browser'->>'started'='true')
@@ -252,6 +256,7 @@ async def endpoint(request):
     from product_upload_api import HEADERS, failure
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import JSONResponse
+    operation = 'authenticate'
     try:
         auth = request.headers.get('authorization', '')
         if not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}', auth):
@@ -260,7 +265,17 @@ async def endpoint(request):
         async for block in request.stream():
             raw.extend(block)
             if len(raw) > 1024:raise ValueError('Execution acknowledgement is too large.')
-        await run_in_threadpool(desktop, auth[7:], slots=SLOTS)
+        await run_in_threadpool(desktop, auth[7:], slots=AUTH_SLOTS)
+        operation = 'acknowledge'
         return JSONResponse(await run_in_threadpool(acknowledge, json.loads(raw)), headers=HEADERS)
     except Exception as error:
-        return failure(error)
+        response = failure(error)
+        if response.status_code == 503:
+            import logging
+            from orders_execution_errors import ACK_UNAVAILABLE
+            # Record the cause, never pairing credentials, worker tokens or PII.
+            logging.getLogger(__name__).warning('Orders execution deferred operation=%s kind=%s',
+                                               operation, type(error).__name__)
+            return JSONResponse(dict(error=ACK_UNAVAILABLE, code='EXECUTION_UNAVAILABLE', retryable=True),
+                                status_code=503, headers={**HEADERS, 'Retry-After': '1'})
+        return response

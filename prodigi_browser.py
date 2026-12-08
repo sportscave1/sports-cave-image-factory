@@ -490,8 +490,13 @@ def verify_original(provider,source,filename,output,dimensions):
     return str(asset['id']),raw_verified
 
 
-def finish(key,token,stage='readback',error=''):
-    return _finish(key,lambda cur:authorised(cur,key,token),stage,error)
+def finish(key,token,stage='readback',error='',error_code=''):
+    import re
+    from orders_execution_errors import ACK_UNAVAILABLE_CODE
+    if error_code and (error_code!=ACK_UNAVAILABLE_CODE or stage!='download'
+            or not re.fullmatch(r'prodigi_prepare:[1-9][0-9]*',key)):
+        raise ValueError('Unknown execution failure receipt.')
+    return _finish(key,lambda cur:authorised(cur,key,token),stage,error,error_code)
 
 
 def recheck(user,key):
@@ -848,7 +853,7 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
 
 
 @stages.stale_result({'status':'Handoff unavailable'})
-def _finish(key,read_receipt,stage,client_error=''):
+def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
     provider,resolver,_,sandbox=context(key)
     with stages.edit(LOCK) as cur:
         try:
@@ -859,6 +864,7 @@ def _finish(key,read_receipt,stage,client_error=''):
             return {'status':'Handoff unavailable'}
         value['browser']['last_stage']=stage
         if client_error:value['browser']['client_error']=str(client_error)[:240]
+        if client_error_code:value['browser']['client_error_code']=client_error_code
         if value['browser'].get('verified'):
             return {'status':value['status']}
         value.pop('upload_retry_pending',None)
@@ -876,6 +882,8 @@ def _finish(key,read_receipt,stage,client_error=''):
                 from prodigi_product_browser import changed_fields
                 value['browser']['readback_changed_fields']=changed_fields(expected_business,current_business)
                 value['browser']['readback_price_differences']=price_differences(before,order)
+                from orders_execution_errors import transient_artwork_ack, AcknowledgementUnavailable
+                ack_wait=transient_artwork_ack(value['browser'])
                 page_wait=(stage in ('open','readiness') and client_error in (
                     'The woken order page did not expose its identity.',
                     'The exact Prodigi order page did not become ready; check its loading or sign-in state.',
@@ -890,11 +898,14 @@ def _finish(key,read_receipt,stage,client_error=''):
                     'Prodigi image processing stopped responding before Save.',
                     'The supplier browser response was interrupted. Verify the saved order before continuing.',
                     'The supplier order tab closed. Verify its saved state before continuing.'))
-                if (value['browser']['started'] is False and (page_wait or upload_wait)
+                if (value['browser']['started'] is False and (page_wait or upload_wait or ack_wait)
                         and business(order,item['id'])==before
                         and not has_existing_artwork(item)
                         and (item.get('assets') or [])==value['browser'].get('empty_slots',[])):
                     value['upload_retry_pending']=True
+                    if ack_wait:
+                        raise AcknowledgementUnavailable('Companion execution acknowledgement is temporarily unavailable. '
+                            'The saved draft is unchanged; safe recovery is pending.')
                     reason='page stopped responding' if page_wait else 'upload or image selection did not complete'
                     raise ValueError('The supplier '+reason+' before artwork Save. The saved draft is unchanged; safe recovery is pending.')
                 raise ValueError('Supplier order changed or Save was not permitted. Review this exact draft.')
@@ -943,6 +954,8 @@ def _finish(key,read_receipt,stage,client_error=''):
                 value['api_rate_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=max(5,retry_after))).isoformat()
             value['message']+=' Browser stage: '+stage+'.'
             if client_error:value['message']+=' '+str(client_error)[:240]
-            prep.record_failure(value,'artwork.'+stage,value['message'],type(error).__name__)
+            from orders_execution_errors import AcknowledgementUnavailable
+            prep.record_failure(value,'execution.artwork' if isinstance(error,AcknowledgementUnavailable)
+                else 'artwork.'+stage,value['message'],type(error).__name__)
         save(cur,key,value)
     return {'status':value['status']}

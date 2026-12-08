@@ -241,13 +241,18 @@ async def browser_action(request):
             if len(raw)>512: raise ValueError('Orders receipt is too large.')
         body=json.loads(raw)
         is_permit=request.url.path.endswith('/permit')
-        if (not isinstance(body,dict) or (set(body)!={'key','token','sha256'} if is_permit else set(body) not in ({'key','token'},{'key','token','stage'},{'key','token','stage','error'})) or
+        if (not isinstance(body,dict) or (set(body)!={'key','token','sha256'} if is_permit else set(body) not in ({'key','token'},{'key','token','stage'},{'key','token','stage','error'},{'key','token','stage','error','error_code'})) or
             not all(isinstance(v,str) for v in body.values()) or
             len(body.get('error',''))>240 or
             not re.fullmatch(r'[A-Za-z0-9_-]{43}',body['token'])):
             raise ValueError('Only an exact Orders handoff receipt is accepted.')
         if not is_permit and body.get('stage','readback') not in ('readback','download','open','signin','readiness','page','row','editor','reset-image','picker','transfer','uploaded','orientation','permit','save','product','product-search','product-select','product-readback','merge-hold','merge-hold-confirmed'):
             raise ValueError('Unknown browser stage.')
+        if 'error_code' in body:
+            from orders_execution_errors import ACK_UNAVAILABLE_CODE
+            if (body['error_code']!=ACK_UNAVAILABLE_CODE or body.get('stage')!='download'
+                    or not re.fullmatch(r'prodigi_prepare:[1-9][0-9]*',body['key'])):
+                raise ValueError('Unknown execution failure receipt.')
         import os
         if (re.fullmatch(r'(?:document:)?prodigi_sandbox_test:[a-f0-9-]{36}',body['key']) and
             os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()!='true'):
@@ -264,6 +269,7 @@ async def browser_action(request):
               'merge' if body['key'].startswith(('merge:','mergehold:')) else 'artwork')
         stage=kind+('.permit' if is_permit else '.finish')
         extra={'error':body.get('error','')} if not body['key'].startswith('document:') else {}
+        if 'error_code' in body:extra['error_code']=body['error_code']
         result=await run_in_threadpool(permit,body['key'],body['token'],body['sha256']) if is_permit else await run_in_threadpool(finish,body['key'],body['token'],body.get('stage','readback'),**extra)
         return JSONResponse(result,headers=HEADERS)
     except Exception as error:
