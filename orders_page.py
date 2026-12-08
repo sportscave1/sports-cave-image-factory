@@ -19,6 +19,7 @@ import fulfilment_handoff
 import order_refunds
 import order_completion
 import ui_loading
+from support_email_links import PRODIGI_SUPPORT_URL
 from workspace_display_cache import user_scope
 
 
@@ -3084,12 +3085,21 @@ def _render_orders_styles():
                     unsafe_allow_html=True)
 
 
+def _render_orders_heading():
+    st.markdown(
+        '<div class="orders-heading"><h1>Orders</h1>'
+        f'<a href="{PRODIGI_SUPPORT_URL}" target="_blank" rel="noopener noreferrer" '
+        'title="Open a new OS email to Prodigi">Request support</a></div>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_page(selection_guard=None, *, progressive=False):
     page_started = time.perf_counter()
     _ensure_state()
     print("PERF Orders page entry", flush=True)
     _render_orders_styles()
-    st.title("Orders")
+    _render_orders_heading()
     search_text, search_submitted = _render_orders_search_form()
     # Reserve a stable slot on every progressive render so a pending update
     # cannot replace the previous table's position in the page.
