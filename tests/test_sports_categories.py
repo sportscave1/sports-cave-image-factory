@@ -225,7 +225,10 @@ for label, options in providers.items():
         for widget in app.selectbox:
             self.assertEqual(widget.value, 'Rugby League')
             self.assertTrue(set(sports.CANONICAL_SPORT_CATEGORIES) <= set(widget.options))
-        app.selectbox[0].select('Darts').run()
+        # Exercise restoration by key, independent of AppTest's frontend event
+        # serialization (which differs between supported Streamlit versions).
+        app.session_state['New Ads'] = 'Darts'
+        app.run()
         app.run()
         self.assertEqual(app.selectbox[0].value, 'Darts')
         self.assertEqual(app.selectbox[1].value, 'Rugby League')

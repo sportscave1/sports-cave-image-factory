@@ -128,6 +128,10 @@ def sport_collection_handles(value):
     return (*handles, *SPORT_COLLECTION_HANDLES['Motorsport']) if sport in MOTORSPORT_DISCIPLINES else handles
 
 
+# The versioned taxonomy is fixed at import; keep longest-label tie order stable.
+_TEXT_ALIASES = tuple(sorted(SPORT_CATEGORY_ALIASES.items(), key=lambda item: -len(item[0])))
+
+
 def detect_sport_in_text(value, default=''):
     """Suggestion only; longest whole-label matches avoid Football within NFL.
 
@@ -136,7 +140,7 @@ def detect_sport_in_text(value, default=''):
     """
     text = ' ' + _key(value) + ' '
     matches = []
-    for alias, sport in sorted(SPORT_CATEGORY_ALIASES.items(), key=lambda item: -len(item[0])):
+    for alias, sport in _TEXT_ALIASES:
         token = ' ' + alias + ' '
         if sport != 'Other' and alias != 'rugby' and token in text:
             matches.append(sport)

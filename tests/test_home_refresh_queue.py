@@ -1,5 +1,8 @@
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+from datetime import date
+import json
+import os
 
 import pytest
 from playwright.sync_api import sync_playwright, expect
@@ -64,12 +67,73 @@ def test_api_owner_origin_and_validation(monkeypatch):
     assert client.get('/queue').json()['total'] == 0
 
 
+def test_accepted_daily_shortlist_is_visible_outside_original_seed(store):
+    assert refresh.listing()['total'] == 111
+    store.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+                  (refresh.RECOMMENDATIONS_KEY, json.dumps(dict(
+                      date='2026-12-09', candidates=[dict(product_id='1'), dict(product_id='212'),
+                                                   dict(product_id='323'), dict(product_id='999')]))))
+    refresh.change('2', 'add')
+    result = refresh.listing()
+    assert result['total'] == 113
+    assert refresh.listing('Design 001')['rows'][0]['product_id'] == '1'
+    rows = result['rows'] + refresh.listing(offset=40)['rows'] + refresh.listing(offset=80)['rows']
+    assert len({row['product_id'] for row in rows}) == 113
+    assert '323' not in {row['product_id'] for row in rows}  # Archived.
+    assert '999' not in {row['product_id'] for row in rows}  # Not in catalogue.
+    store.execute('SELECT count(*) AS n FROM morning_design_jobs')
+    assert store.fetchone()['n'] == 0
+
+
+def test_daily_publication_preserves_saved_recommendations_without_queueing(store, monkeypatch):
+    import home_design_refresh as publication
+    monkeypatch.setattr(publication, 'connect', refresh.connect)
+    days = [date(2026, 12, 9)]
+    monkeypatch.setattr(publication, 'sydney_date', lambda: days[0])
+    assert refresh.listing()['total'] == 111
+    refresh.change('2', 'add')
+    # A prior accepted edition predates the durable saved-list handoff.
+    store.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+                  (publication.KEY, json.dumps(dict(date='2026-12-08', candidates=[dict(product_id='3')]))))
+    def edition(pid):
+        return json.dumps(dict(date=days[0].isoformat(), candidates=[dict(
+            product_id=str(pid), handle=f'design-{pid}', title=f'Design {pid:03}',
+            reason='low_conversion', evidence='Separate verified product signals.',
+            sessions=40, orders=0, suggestion='Research a stronger authentic competition image.')]))
+    publication.publish(edition(1), {'id':'synthetic'})
+    publication.publish(edition(1), {'id':'synthetic'})
+    days[0] = date(2026, 12, 10)
+    publication.publish(edition(4), {'id':'synthetic'})
+    store.execute('SELECT value FROM app_settings WHERE key=%s', (refresh.KEY,))
+    assert set(store.fetchone()['value']) == {'1', '2', '3', '4'}
+    assert refresh.listing('Design 001')['rows'][0]['product_id'] == '1'
+    store.execute('SELECT count(*) AS n FROM morning_design_jobs')
+    assert store.fetchone()['n'] == 0
+    store.execute('SELECT value FROM app_settings WHERE key=%s', (refresh.KEY,))
+    before = store.fetchone()['value']
+    with pytest.raises(ValueError):
+        publication.publish(edition(5).replace('"orders": 0', '"orders": 1'), {'id':'synthetic'})
+    store.execute('SELECT value FROM app_settings WHERE key=%s', (refresh.KEY,))
+    assert store.fetchone()['value'] == before
+    remember = refresh.remember_recommendations
+    def interrupted(cur, ids):
+        remember(cur, ids)
+        raise RuntimeError('Synthetic interrupted publication')
+    monkeypatch.setattr(refresh, 'remember_recommendations', interrupted)
+    with pytest.raises(RuntimeError, match='interrupted'):
+        publication.publish(edition(5), {'id':'synthetic'})
+    store.execute('SELECT value FROM app_settings WHERE key=%s', (refresh.KEY,))
+    assert store.fetchone()['value'] == before
+    store.execute('SELECT value FROM app_settings WHERE key=%s', (publication.KEY,))
+    assert store.fetchone()['value']['candidates'][0]['product_id'] == '4'
+
+
 def test_popup_lazy_bounded_search_and_queue(tmp_path):
     from home_design_refresh import render_html
     html = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+render_html(None)
     calls=[]
     with sync_playwright() as p:
-        browser=p.chromium.launch(channel='msedge', headless=True)
+        browser=p.chromium.launch(channel=os.environ.get('HOME_REFRESH_BROWSER_CHANNEL', 'msedge'), headless=True)
         page=browser.new_page(viewport={'width':390,'height':800})
         def route(r):
             if r.request.url=='http://fixture.test/':
@@ -130,7 +194,7 @@ def test_popup_recovers_cold_cache_and_retains_rows_on_failure():
     html = '<!doctype html><meta charset="utf-8">'+render_html(None)
     state = {'calls':0,'fail':False}
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=True)
+        browser = p.chromium.launch(channel=os.environ.get('HOME_REFRESH_BROWSER_CHANNEL', 'msedge'), headless=True)
         page = browser.new_page()
         def route(r):
             if r.request.url == 'http://fixture.test/':
@@ -270,7 +334,7 @@ def test_popup_reenables_only_the_deleted_finished_design(tmp_path):
     html = '<!doctype html><meta charset="utf-8">' + render_html(None)
     posts = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=True)
+        browser = p.chromium.launch(channel=os.environ.get('HOME_REFRESH_BROWSER_CHANNEL', 'msedge'), headless=True)
         page = browser.new_page()
         def route(r):
             if r.request.url == 'http://fixture.test/':
@@ -328,7 +392,7 @@ def test_popup_wakes_after_commit_reports_paused_queue_and_updates_running_stage
     state = dict(stage=None, enabled=False, fail=False)
     key = refresh.job_id('212')
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel='msedge', headless=True)
+        browser = p.chromium.launch(channel=os.environ.get('HOME_REFRESH_BROWSER_CHANNEL', 'msedge'), headless=True)
         page = browser.new_page()
         def route(r):
             if r.request.url == 'http://fixture.test/':

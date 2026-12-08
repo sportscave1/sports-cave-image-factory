@@ -20,6 +20,12 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(export.allowed(name),name)
         self.assertTrue(export.allowed("app.py"))
         self.assertTrue(export.allowed("components/sports_cave_top_bar/index.html"))
+    def test_current_navigation_package_does_not_export_workers_or_data(self):
+        self.assertTrue(export.allowed('os_ai/security.py'))
+        self.assertTrue(export.allowed('os_ai/service.py'))
+        for name in ('os_ai/worker.py', 'os_ai/.env', 'os_ai/state.json',
+                     'os_ai/customer.csv', 'os_ai/__pycache__/service.pyc'):
+            self.assertFalse(export.allowed(name), name)
     def test_authentication_default_replaced_without_source_write(self):
         path=self.root/"sc_auth.py"
         original='DEFAULT_APP_PASSWORD = "FixtureOnlyOriginal"\n'
