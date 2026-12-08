@@ -8,6 +8,7 @@ from supabase_backend import connect
 
 KEY = 'home_refresh_manual_products'
 SEED_KEY = 'home_refresh_initial_products'
+RECOMMENDATIONS_KEY = 'home_design_refresh'
 PAGE_SIZE = 40
 
 
@@ -20,6 +21,32 @@ def product_id(value):
 
 def job_id(pid):
     return str(uuid5(NAMESPACE_URL, 'sports-cave-refresh:' + product_id(pid)))
+
+
+def recommendation_ids(edition):
+    """Read only exact IDs; catalogue availability remains authoritative."""
+    ids = set()
+    for row in (edition or {}).get('candidates', []):
+        if not isinstance(row, dict):
+            continue
+        try:
+            ids.add(product_id(row.get('product_id', '')))
+        except ValueError:
+            continue
+    return ids
+
+
+def remember_recommendations(cur, ids):
+    """Join the saved list in the publisher's transaction without queueing jobs."""
+    if not ids:
+        return
+    cur.execute("INSERT INTO app_settings(key,value,updated_at) VALUES (%s,'[]'::jsonb,now()) ON CONFLICT DO NOTHING", (KEY,))
+    cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (KEY,))
+    saved = set(cur.fetchone()['value'])
+    combined = saved | set(ids)
+    if combined != saved:
+        cur.execute('UPDATE app_settings SET value=%s::jsonb,updated_at=now() WHERE key=%s',
+                    (json.dumps(sorted(combined)), KEY))
 
 
 def catalog(cur, pid=None):
@@ -48,6 +75,8 @@ def listing(query='', offset=0, all_designs=False, verify=False):
         rows = catalog(cur)
         cur.execute('SELECT value FROM app_settings WHERE key=%s', (SEED_KEY,))
         initial = cur.fetchone()
+        cur.execute('SELECT value FROM app_settings WHERE key=%s', (RECOMMENDATIONS_KEY,))
+        published = cur.fetchone()
     if not all_designs and initial is None:
         # Populate once from verified evidence; never seed from an unavailable snapshot.
         verified, freshness = companion()
@@ -58,6 +87,9 @@ def listing(query='', offset=0, all_designs=False, verify=False):
             cur.execute('SELECT value FROM app_settings WHERE key=%s', (SEED_KEY,))
             initial = cur.fetchone()
     selected = set(initial['value'] if initial else [])
+    # Include editions accepted before the saved-list publication handoff,
+    # even when their products were outside the original companion seed.
+    selected.update(recommendation_ids(published['value'] if published else {}))
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT value FROM app_settings WHERE key=%s', (KEY,))
         saved = cur.fetchone()
