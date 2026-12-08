@@ -20,6 +20,7 @@ from prodigi_client import Client
 LOCK = 19721124
 WAITING = 'Awaiting browser upload'
 READINESS_POLICY='fresh-owned-context-v1'
+ORIGINAL_BINDING_POLICY='supplier-transform-provenance-v1'
 EXPIRED_SAVE_MESSAGE='Execution lease expired after Save permission; verifying the saved artwork.'
 
 
@@ -413,6 +414,36 @@ def verify_file(url,output):
     return True
 
 
+def verified_print_transform(provider,asset_id,source):
+    """A dashboard transform is not the uploaded JPEG's original bytes.
+
+    Bind the exact saved source through the official read-only transformation
+    list. Legacy dashboard rows omit purpose/format; their immutable ID,
+    owning asset, ready status and exact production URL still identify them.
+    """
+    import re
+    wanted=urlsplit(source)
+    match=re.fullmatch(r'/image-library/transform/([A-Za-z0-9~_-]{1,100})/image',wanted.path)
+    if not match:return False
+    query=parse_qs(wanted.query,keep_blank_values=True)
+    if (wanted.scheme!='https' or wanted.hostname!='live-services.pwinty.com'
+            or wanted.username or wanted.password or wanted.port not in (None,443)
+            or set(query)!={'access_token','preview'} or query['preview']!=['false']
+            or len(query['access_token'])!=1 or not query['access_token'][0]):
+        raise ValueError('The supplier production transformation is not recognised.')
+    matches=[]
+    for row in provider.asset_transformations(asset_id):
+        actual=urlsplit(row.get('url',''))
+        if (row.get('id')==match[1] and str(row.get('assetId'))==asset_id
+                and row.get('status')=='ready' and row.get('purpose') in (None,'print')
+                and not actual.username and not actual.password and actual.port in (None,443)
+                and (actual.scheme,actual.hostname,actual.path)==(wanted.scheme,wanted.hostname,wanted.path)):
+            matches.append(row)
+    if len(matches)!=1:
+        raise ValueError('The print image could not be bound to one original uploaded asset.')
+    return True
+
+
 def verify_original(provider,source,filename,output,dimensions):
     # v5 list responses may omit URLs. GET returns a fresh original-file link,
     # which need not have the dashboard source's hostname/path. Never equate a
@@ -447,7 +478,8 @@ def verify_original(provider,source,filename,output,dimensions):
     original_url=detail.get('url') or asset.get('url')
     if not original_url:
         raise ValueError('The supplier original artwork is not available for verification.')
-    if byte_binding and verify_file(source,output) is not True:
+    transformed=byte_binding and verified_print_transform(provider,str(asset['id']),source)
+    if byte_binding and not transformed and verify_file(source,output) is not True:
         import logging
         logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING source_unavailable embedded_asset_id=%s',
             str(asset['id']) in wanted.path.split('/'))
@@ -572,6 +604,13 @@ def saved_readback_candidate(value):
     # Re-enter verification only: _finish still checks the entire source,
     # draft, placement, asset identity and bytes; no Save permit is issued.
     failure=value.get('last_failure') or {}
+    # One read-only migration check for a legacy verifier that hashed a supplier
+    # transform as though it were the original. A new-policy checksum failure
+    # remains a hard stop; it never authorises another Save.
+    if (not receipt.get('client_error') and receipt.get('original_binding_policy')!=ORIGINAL_BINDING_POLICY
+            and failure.get('stage')=='artwork.readback' and failure.get('error_type')=='ValueError'
+            and failure.get('message')=='Supplier artwork does not match the exact archived numbered JPG. Browser stage: readback.'):
+        return True
     if (not receipt.get('client_error') and failure.get('stage') in ('artwork.save','artwork.readback')
             and (failure.get('error_type')=='ReadUnavailable' or failure.get('message') in (
                 'The print image could not be bound to one original uploaded asset. Browser stage: save.',
@@ -864,6 +903,7 @@ def _finish(key,read_receipt,stage,client_error=''):
             assets=item.get('assets') or []
             if len(assets)!=1 or assets[0].get('printArea')!='default' or not has_existing_artwork(item):
                 raise ValueError('Browser upload is not confirmed. No automatic retry will occur.')
+            value['browser']['original_binding_policy']=ORIGINAL_BINDING_POLICY
             asset_id,raw_verified=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
                 value['browser']['filename'],snap['output'],snap['dimensions'])
             # A second read catches concurrent edits during the byte download.
