@@ -20,8 +20,10 @@ def test_safe_get_retries_429_and_honours_supplier_delay(monkeypatch):
     assert calls==['GET']*3 and waits==[2,2]
 
 
-@pytest.mark.parametrize('retry_after',['120',format_datetime(datetime.now(timezone.utc)+timedelta(minutes=2))])
-def test_long_supplier_cooldown_is_not_retried_early(monkeypatch,retry_after):
+@pytest.mark.parametrize('kind',['seconds','http-date'])
+def test_long_supplier_cooldown_is_not_retried_early(monkeypatch,kind):
+    # Construct at execution time: collection may precede this test by minutes.
+    retry_after='120' if kind=='seconds' else format_datetime(datetime.now(timezone.utc)+timedelta(minutes=2))
     t,calls=transport([429,200],{'Retry-After':retry_after});waits=[]
     monkeypatch.setattr(provider.time,'sleep',waits.append)
     with pytest.raises(provider.ProdigiError,match='HTTP 429'):provider.Client('fixture',t).order('99')

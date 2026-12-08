@@ -20,6 +20,7 @@ from prodigi_client import Client
 LOCK = 19721124
 WAITING = 'Awaiting browser upload'
 READINESS_POLICY='fresh-owned-context-v1'
+ORIGINAL_BINDING_POLICY='supplier-transform-provenance-v1'
 EXPIRED_SAVE_MESSAGE='Execution lease expired after Save permission; verifying the saved artwork.'
 
 
@@ -413,30 +414,89 @@ def verify_file(url,output):
     return True
 
 
-def verify_original(provider,source,filename,output,dimensions):
-    # The list returns original bytes; GET asset returns its print transform.
-    # Bind both through the immutable asset ID, never through a filename alone.
+def verified_print_transform(provider,asset_id,source):
+    """A dashboard transform is not the uploaded JPEG's original bytes.
+
+    Bind the exact saved source through the official read-only transformation
+    list. Legacy dashboard rows omit purpose/format; their immutable ID,
+    owning asset, ready status and exact production URL still identify them.
+    """
+    import re
     wanted=urlsplit(source)
-    candidates=[]
+    match=re.fullmatch(r'/image-library/transform/([A-Za-z0-9~_-]{1,100})/image',wanted.path)
+    if not match:return False
+    query=parse_qs(wanted.query,keep_blank_values=True)
+    if (wanted.scheme!='https' or wanted.hostname!='live-services.pwinty.com'
+            or wanted.username or wanted.password or wanted.port not in (None,443)
+            or set(query)!={'access_token','preview'} or query['preview']!=['false']
+            or len(query['access_token'])!=1 or not query['access_token'][0]):
+        raise ValueError('The supplier production transformation is not recognised.')
+    matches=[]
+    for row in provider.asset_transformations(asset_id):
+        actual=urlsplit(row.get('url',''))
+        if (row.get('id')==match[1] and str(row.get('assetId'))==asset_id
+                and row.get('status')=='ready' and row.get('purpose') in (None,'print')
+                and not actual.username and not actual.password and actual.port in (None,443)
+                and (actual.scheme,actual.hostname,actual.path)==(wanted.scheme,wanted.hostname,wanted.path)):
+            matches.append(row)
+    if len(matches)!=1:
+        raise ValueError('The print image could not be bound to one original uploaded asset.')
+    return True
+
+
+def verify_original(provider,source,filename,output,dimensions):
+    # v5 list responses may omit URLs. GET returns a fresh original-file link,
+    # which need not have the dashboard source's hostname/path. Never equate a
+    # filename or metadata match with proof of that source's identity.
+    wanted=urlsplit(source)
+    candidates=[];named=[]
     for asset in provider.assets():
         if asset.get('name') not in (filename,filename.removesuffix('.jpg')):
             continue
         detail=provider.asset(asset['id']);actual=urlsplit(detail.get('url',''))
+        if str(detail.get('id',asset['id']))!=str(asset['id']):
+            raise ValueError('Supplier original-file identity changed during verification.')
+        named.append((asset,detail))
         if (actual.scheme,actual.hostname,actual.path)==(wanted.scheme,wanted.hostname,wanted.path):
-            candidates.append(asset)
+            candidates.append((asset,detail))
+    byte_binding=False
+    if not candidates and len(named)==1:
+        # URL aliases can only bind through two independent exact-byte reads.
+        # A 404/metadata-only result never authorises this fallback.
+        asset,detail=named[0]
+        candidates=[(asset,detail)];byte_binding=True
     if len(candidates)!=1:
+        import logging
+        logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING named=%d matched=%d',len(named),len(candidates))
         raise ValueError('The print image could not be bound to one original uploaded asset.')
-    asset=candidates[0]
+    asset,detail=candidates[0]
     if asset.get('sizeBytes')!=output['bytes'] or asset.get('mimeType')!='image/jpeg':
         raise ValueError('Supplier original-file metadata differs from the archived JPG.')
     dims=asset.get('dimensions') or {}
     if [dims.get('widthPx'),dims.get('heightPx')]!=dimensions:
         raise ValueError('Supplier uploaded-image dimensions differ from the archived JPG.')
-    return str(asset['id']),bool(verify_file(asset['url'],output))
+    original_url=detail.get('url') or asset.get('url')
+    if not original_url:
+        raise ValueError('The supplier original artwork is not available for verification.')
+    transformed=byte_binding and verified_print_transform(provider,str(asset['id']),source)
+    if byte_binding and not transformed and verify_file(source,output) is not True:
+        import logging
+        logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING source_unavailable embedded_asset_id=%s',
+            str(asset['id']) in wanted.path.split('/'))
+        raise ValueError('The print image could not be bound to one original uploaded asset.')
+    raw_verified=bool(verify_file(original_url,output))
+    if byte_binding and not raw_verified:
+        raise ValueError('The print image could not be bound to one original uploaded asset.')
+    return str(asset['id']),raw_verified
 
 
-def finish(key,token,stage='readback',error=''):
-    return _finish(key,lambda cur:authorised(cur,key,token),stage,error)
+def finish(key,token,stage='readback',error='',error_code=''):
+    import re
+    from orders_execution_errors import ACK_UNAVAILABLE_CODE
+    if error_code and (error_code!=ACK_UNAVAILABLE_CODE or stage!='download'
+            or not re.fullmatch(r'prodigi_prepare:[1-9][0-9]*',key)):
+        raise ValueError('Unknown execution failure receipt.')
+    return _finish(key,lambda cur:authorised(cur,key,token),stage,error,error_code)
 
 
 def recheck(user,key):
@@ -535,16 +595,32 @@ def saved_readback_candidate(value):
     expired_save=bool(value.get('message')==EXPIRED_SAVE_MESSAGE
         and receipt.get('lease_required') is True and receipt.get('token_hash')
         and not receipt.get('verified') and not value.get('last_failure'))
-    if (value.get('status')!='Needs review' or receipt.get('started') is not True
+    if (value.get('status')!='Needs review' or receipt.get('started') is not True or receipt.get('verified')
             or (receipt.get('last_stage') not in ('save','readback') and not expired_save)
             or value.get('submission') or value.get('hidden')):return False
-    retry_at=value.get('saved_readback_retry_at')
-    if retry_at:
-        try:
-            if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
-        except (TypeError,ValueError):return False
+    for retry_at in (value.get('saved_readback_retry_at'),value.get('api_rate_retry_at')):
+        if retry_at:
+            try:
+                if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
+            except (TypeError,ValueError):return False
     if expired_save:return True
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
+    # A failed GET or not-yet-visible original does not prove Save failed.
+    # Re-enter verification only: _finish still checks the entire source,
+    # draft, placement, asset identity and bytes; no Save permit is issued.
+    failure=value.get('last_failure') or {}
+    # One read-only migration check for a legacy verifier that hashed a supplier
+    # transform as though it were the original. A new-policy checksum failure
+    # remains a hard stop; it never authorises another Save.
+    if (not receipt.get('client_error') and receipt.get('original_binding_policy')!=ORIGINAL_BINDING_POLICY
+            and failure.get('stage')=='artwork.readback' and failure.get('error_type')=='ValueError'
+            and failure.get('message')=='Supplier artwork does not match the exact archived numbered JPG. Browser stage: readback.'):
+        return True
+    if (not receipt.get('client_error') and failure.get('stage') in ('artwork.save','artwork.readback')
+            and (failure.get('error_type')=='ReadUnavailable' or failure.get('message') in (
+                'The print image could not be bound to one original uploaded asset. Browser stage: save.',
+                'The print image could not be bound to one original uploaded asset. Browser stage: readback.'))):
+        return True
     import re
     paths=receipt.get('readback_changed_fields')
     return bool(isinstance(paths,list) and paths and all(isinstance(path,str) and
@@ -661,8 +737,13 @@ def recover_saved_uploads(user):
             value['saved_readback_recoveries']=attempts
             value['saved_readback_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(attempts-1,5)))).isoformat()
             return value
-        result=_finish(key,receipt,'readback')
-        recovered+=result.get('status') not in ('Needs review','Handoff unavailable')
+        try:
+            result=_finish(key,receipt,'readback')
+            recovered+=result.get('status') not in ('Needs review','Handoff unavailable')
+        except Exception:
+            # One unavailable source must not starve the second due readback.
+            import logging
+            logging.getLogger(__name__).warning('ORDERS_SAVED_READBACK deferred key=%s',key)
     for key in missing:
         def receipt(q):
             value=read(q,key)
@@ -772,7 +853,7 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
 
 
 @stages.stale_result({'status':'Handoff unavailable'})
-def _finish(key,read_receipt,stage,client_error=''):
+def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
     provider,resolver,_,sandbox=context(key)
     with stages.edit(LOCK) as cur:
         try:
@@ -783,6 +864,7 @@ def _finish(key,read_receipt,stage,client_error=''):
             return {'status':'Handoff unavailable'}
         value['browser']['last_stage']=stage
         if client_error:value['browser']['client_error']=str(client_error)[:240]
+        if client_error_code:value['browser']['client_error_code']=client_error_code
         if value['browser'].get('verified'):
             return {'status':value['status']}
         value.pop('upload_retry_pending',None)
@@ -800,6 +882,8 @@ def _finish(key,read_receipt,stage,client_error=''):
                 from prodigi_product_browser import changed_fields
                 value['browser']['readback_changed_fields']=changed_fields(expected_business,current_business)
                 value['browser']['readback_price_differences']=price_differences(before,order)
+                from orders_execution_errors import transient_artwork_ack, AcknowledgementUnavailable
+                ack_wait=transient_artwork_ack(value['browser'])
                 page_wait=(stage in ('open','readiness') and client_error in (
                     'The woken order page did not expose its identity.',
                     'The exact Prodigi order page did not become ready; check its loading or sign-in state.',
@@ -814,11 +898,14 @@ def _finish(key,read_receipt,stage,client_error=''):
                     'Prodigi image processing stopped responding before Save.',
                     'The supplier browser response was interrupted. Verify the saved order before continuing.',
                     'The supplier order tab closed. Verify its saved state before continuing.'))
-                if (value['browser']['started'] is False and (page_wait or upload_wait)
+                if (value['browser']['started'] is False and (page_wait or upload_wait or ack_wait)
                         and business(order,item['id'])==before
                         and not has_existing_artwork(item)
                         and (item.get('assets') or [])==value['browser'].get('empty_slots',[])):
                     value['upload_retry_pending']=True
+                    if ack_wait:
+                        raise AcknowledgementUnavailable('Companion execution acknowledgement is temporarily unavailable. '
+                            'The saved draft is unchanged; safe recovery is pending.')
                     reason='page stopped responding' if page_wait else 'upload or image selection did not complete'
                     raise ValueError('The supplier '+reason+' before artwork Save. The saved draft is unchanged; safe recovery is pending.')
                 raise ValueError('Supplier order changed or Save was not permitted. Review this exact draft.')
@@ -827,6 +914,7 @@ def _finish(key,read_receipt,stage,client_error=''):
             assets=item.get('assets') or []
             if len(assets)!=1 or assets[0].get('printArea')!='default' or not has_existing_artwork(item):
                 raise ValueError('Browser upload is not confirmed. No automatic retry will occur.')
+            value['browser']['original_binding_policy']=ORIGINAL_BINDING_POLICY
             asset_id,raw_verified=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
                 value['browser']['filename'],snap['output'],snap['dimensions'])
             # A second read catches concurrent edits during the byte download.
@@ -866,6 +954,8 @@ def _finish(key,read_receipt,stage,client_error=''):
                 value['api_rate_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=max(5,retry_after))).isoformat()
             value['message']+=' Browser stage: '+stage+'.'
             if client_error:value['message']+=' '+str(client_error)[:240]
-            prep.record_failure(value,'artwork.'+stage,value['message'],type(error).__name__)
+            from orders_execution_errors import AcknowledgementUnavailable
+            prep.record_failure(value,'execution.artwork' if isinstance(error,AcknowledgementUnavailable)
+                else 'artwork.'+stage,value['message'],type(error).__name__)
         save(cur,key,value)
     return {'status':value['status']}

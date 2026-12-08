@@ -98,6 +98,58 @@ function setup(bytes='exact',saved=true) {
   return{context,calls,tabs,storage,listeners};
 }
 
+test('SC3690 admission failure makes no supplier tab or artwork transfer and retains the precise completion on receipt outage',async()=>{
+ const {context,tabs,calls,storage}=setup();
+ context.plan={...plan,environment:'live',order_url:'https://dashboard.prodigi.com/orders/99/detail',
+  key:'prodigi_prepare:1',token:'a'.repeat(43),lease_required:true};
+ context.ordersExecutionBegin=async()=>{throw Object.assign(Error('Execution acknowledgement temporarily unavailable. The saved handoff will be retried.'),{code:'EXECUTION_UNAVAILABLE'});};
+ context.fetch=async(url,options)=>{
+  calls.push({url,options});assert(url.endsWith('/browser/finish'));
+  return{ok:false,status:503};
+ };
+ context.prodigiReadFetch=context.fetch; // Exercise outbox retention, not the independent readback retry budget.
+ await assert.rejects(vm.runInContext('prodigiBrowserRun(plan)',context));
+ assert.equal(tabs.length,0);assert.equal(calls.length,1);
+ const completion=storage.ordersBrowserPending.ordersCompletion;
+ assert.equal(completion.stage,'download');assert.match(completion.error,/acknowledgement temporarily unavailable/);
+ assert.equal(completion.error_code,'EXECUTION_UNAVAILABLE');
+ assert.equal(JSON.parse(calls[0].options.body).error_code,'EXECUTION_UNAVAILABLE');
+ context.fetch=async(url,options)=>{
+  calls.push({url,options});assert(url.endsWith('/browser/finish'));
+  return{ok:true,json:async()=>({status:'Needs review'})};
+ };
+ context.prodigiReadFetch=context.fetch;context.pending=storage.ordersBrowserPending;
+ await vm.runInContext('prodigiResumeCompletion(pending)',context);
+ assert.deepEqual(JSON.parse(calls[1].options.body),JSON.parse(calls[0].options.body));
+ assert.equal(tabs.length,0);assert(!storage.ordersBrowserPending);
+});
+
+test('busy execution admission eventually permits one artwork transfer on one owned tab',async()=>{
+ const {context,tabs,calls,storage}=setup();let accepts=0,downloads=0,uploads=0,delays=[],admissionDelays=[];
+ context.plan={...plan,environment:'live',order_url:'https://dashboard.prodigi.com/orders/99/detail',
+  key:'prodigi_prepare:1',token:'a'.repeat(43),lease_required:true};
+ context.ordersRuntimeVersion=()=> '1.7.71';context.setInterval=()=> 1;context.clearInterval=()=>{};
+ context.chrome.tabs.get=async id=>({id,url:context.plan.order_url});
+ context.setTimeout=(fn,ms)=>{if(ms===1500||ms===30000)return setTimeout(fn,ms);delays.push(ms);queueMicrotask(fn);};
+ vm.runInContext(fs.readFileSync(require.resolve('../windows-upload-companion/orders-execution.js'),'utf8'),context);
+ context.fetch=async(url,options)=>{
+  calls.push({url,options});
+  if(url.endsWith('/execution'))return ++accepts<3?{ok:false,status:503}:
+    {ok:true,json:async()=>({status:'accepted'})};
+  if(url===plan.artwork_url){downloads++;admissionDelays=delays.slice();return{ok:true,headers:{get:()=>null},arrayBuffer:async()=>new TextEncoder().encode('exact').buffer};}
+  assert(url.endsWith('/browser/finish'));return{ok:true,json:async()=>({status:'Needs QA'})};
+ };
+ context.chrome.tabs.sendMessage=async(id,message)=>{
+  if(message.type==='prodigi:ready')return{ready:true};
+  assert.equal(message.type,'prodigi:upload');uploads++;return{saved:true};
+ };
+ await vm.runInContext('prodigiBrowserRun(plan)',context);
+ assert.deepEqual(admissionDelays,[1000,2000]);assert.equal(accepts,3);assert.equal(downloads,1);
+ assert.equal(uploads,1,JSON.stringify(calls.filter(c=>c.url.endsWith('/browser/finish')).map(c=>JSON.parse(c.options.body))));
+ assert.equal(tabs.length,1);assert(!storage.ordersBrowserPending);
+ assert.equal(vm.runInContext('ordersExecutionState',context),null);
+});
+
 test('a restarted artwork plan without completion records interruption through readback, without another supplier action',async()=>{
  const {context,calls,storage}=setup();context.plan=plan;storage.ordersBrowserPending=plan;
  context.chrome.tabs.sendMessage=()=>assert.fail('Restart must only read the existing supplier item');

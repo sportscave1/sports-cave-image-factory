@@ -228,14 +228,14 @@ async function prodigiQAReceipt(plan,action,evidence=null,error='') {
   const response=await requestFetch(osOrigin+'/api/orders-companion/qa/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({key:plan.key,token:plan.token,evidence,...(error?{error}: {})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
   if(!response.ok)throw Error('The pinned QA receipt could not be verified.');return response.json();
 }
-async function prodigiReceipt(plan,action,stage='readback',error='') {
+async function prodigiReceipt(plan,action,stage='readback',error='',errorCode='') {
   if(plan.kind==='qa')return prodigiQAReceipt(plan,action,null,error?('QA '+stage+': '+String(error)).slice(0,240):'Interrupted QA; recheck the saved order without repeating an upload.');
   const token=(await chrome.storage.local.get('staffQueueCredential')).staffQueueCredential;
   if(!token) throw Error('Desktop pairing is unavailable.');
   const requestFetch=action==='finish'&&!['merge-add','merge-hold'].includes(plan.kind)?prodigiReadFetch:fetch;
   const response=await requestFetch(osOrigin+'/api/orders-companion/browser/'+action,{
     method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-    body:JSON.stringify({key:plan.key,token:plan.token,...(action==='permit'?{sha256:plan.sha256}:{stage,...(error?{error:String(error).slice(0,240)}:{})})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
+    body:JSON.stringify({key:plan.key,token:plan.token,...(action==='permit'?{sha256:plan.sha256}:{stage,...(error?{error:String(error).slice(0,240)}:{}),...(errorCode?{error_code:errorCode}:{})})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
   if(!response.ok) throw Error('The exact draft could not be verified.');
   return response.json();
 }
@@ -245,7 +245,7 @@ async function prodigiResumeCompletion(plan) {
   const result=plan.kind==='qa'&&done?
     await prodigiQAReceipt(plan,'finish',done.evidence??null,done.error||''):
     await prodigiReceipt(plan,'finish',done?.stage||(interrupted?'open':'readback'),done?.error||
-      (interrupted?'The supplier browser response was interrupted. Verify the saved order before continuing.':''));
+      (interrupted?'The supplier browser response was interrupted. Verify the saved order before continuing.':''),done?.error_code||'');
   await chrome.storage.local.remove('ordersBrowserPending');
   return result;
 }
@@ -256,9 +256,9 @@ async function prodigiBrowserRun(plan) {
   const progressTimer=typeof ordersProgressSend==='function'?setInterval(()=>void ordersProgressSend(),10000):null;
   let stage='download';if(typeof ordersProgressStage==='function')ordersProgressStage(plan.kind==='qa'?'open':plan.kind==='product'?'product':'download');
   let finishing=false;
-  async function complete(stage,error='',evidence=null){
+  async function complete(stage,error='',evidence=null,errorCode=''){
     finishing=true;
-    const pending={...plan,ordersCompletion:{stage,error,evidence}};
+    const pending={...plan,ordersCompletion:{stage,error,evidence,...(errorCode?{error_code:errorCode}:{})}};
     await chrome.storage.local.set({ordersBrowserPending:pending});
     return prodigiResumeCompletion(pending);
   }
@@ -317,7 +317,8 @@ async function prodigiBrowserRun(plan) {
       return await prodigiPauseForSignin(plan);
     stage=error.prodigiStage||prodigiBrowserTransfer?.stage||stage;
     // Read back this same item; never repeat an uncertain Save or upload.
-    return await complete(stage,plan.kind==='qa'?('QA '+stage+': '+String(error.message||'Browser handoff interrupted')).slice(0,240):String(error.message||'Browser handoff interrupted'));
+    return await complete(stage,plan.kind==='qa'?('QA '+stage+': '+String(error.message||'Browser handoff interrupted')).slice(0,240):String(error.message||'Browser handoff interrupted'),null,
+      plan.kind===undefined&&stage==='download'&&error.code==='EXECUTION_UNAVAILABLE'?'EXECUTION_UNAVAILABLE':'');
   } finally {
     prodigiBrowserTransfer=null;
     if(typeof ordersExecutionEnd==='function')ordersExecutionEnd();

@@ -11,6 +11,7 @@ import re
 import prodigi_browser as browser
 import prodigi_preparation as prep
 import prodigi_stage as stages
+from orders_execution_errors import ACK_UNAVAILABLE_CODE, TRANSIENT_ACK_ERRORS, transient_artwork_ack
 
 ERRORS = {
     'The expected Prodigi control did not finish loading.',
@@ -56,6 +57,7 @@ def clear_deferred_retry(value):
 
 def recoverable_receipt(value):
     receipt=value.get('browser') or {}
+    if transient_artwork_ack(receipt):return True
     if receipt.get('last_stage') in STAGES and receipt.get('client_error') in ERRORS:return True
     # Older workers resumed a persisted plan without completion evidence as a
     # bare readback. Recognise only that exact unchanged, unconsumed receipt;
@@ -114,6 +116,7 @@ def reusable_upload(provider, value, receipt, previous, snap):
 def recover(user):
     prep.require_user(user)
     from companion_poll_transaction import connection
+    from orders_execution import POLICY
     with connection(prep.connect) as conn, conn.cursor() as cur:
         cur.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
             AND value->>'status'='Needs review'
@@ -121,6 +124,12 @@ def recover(user):
             AND COALESCE(value->'signin_wait'->>'state','')<>'waiting'
             AND ((value->'browser'->>'last_stage'=ANY(%s)
                 AND value->'browser'->>'client_error'=ANY(%s))
+              OR (value->'browser'->>'last_stage'='download'
+                AND value->'browser'->>'lease_required'='true'
+                AND (value->'browser'->>'client_error_code'=%s
+                     OR (COALESCE(value->'browser'->>'client_error_code','')=''
+                         AND value->'browser'->>'client_error'=ANY(%s)))
+                AND value->'browser'->'readback_changed_fields'='[]'::jsonb)
               OR (value->'browser'->>'last_stage'='readback'
                 AND COALESCE(value->'browser'->>'client_error','')=''
                 AND value->'browser'->'readback_changed_fields'='[]'::jsonb
@@ -128,9 +137,14 @@ def recover(user):
                 AND value->'last_failure'->>'error_type'='ValueError'
                 AND value->'last_failure'->>'message'=%s))
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
+            AND NOT EXISTS (SELECT 1 FROM app_settings lease
+                WHERE lease.key='orders_execution:'||(app_settings.value->>'allocation_id')||':artwork'
+                  AND lease.value->>'policy'=%s
+                  AND lease.value->>'claim'=app_settings.value->'browser'->>'token_hash'
+                  AND (lease.value->>'lease_until')::timestamptz>now())
             AND COALESCE((value->>'upload_retry_at')::timestamptz,
                 (value->'upload_recovery'->>'retry_at')::timestamptz,'epoch')<now()
-            ORDER BY updated_at LIMIT 2""", (list(STAGES), list(ERRORS), LEGACY_READBACK_MESSAGE))
+            ORDER BY updated_at LIMIT 2""", (list(STAGES), list(ERRORS), ACK_UNAVAILABLE_CODE, list(TRANSIENT_ACK_ERRORS), LEGACY_READBACK_MESSAGE, POLICY))
         keys = [row['key'] for row in cur.fetchall()]
     recovered = 0
     for key in keys:
@@ -179,6 +193,8 @@ def recover_one(key):
         retry_at=value.get('upload_retry_at') or previous.get('retry_at')
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             return False
+        from orders_execution import read, alive
+        if alive(value, read(cur,value,'artwork'), 'artwork'):return False
         snap, order, item = browser.checked(value, provider, resolver, False)
         if browser.has_existing_artwork(item) or (item.get('assets') or []) != receipt.get('empty_slots', []):
             return False
