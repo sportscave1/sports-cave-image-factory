@@ -5,6 +5,10 @@ from threading import BoundedSemaphore
 _slots = BoundedSemaphore(2)
 
 
+class PollBusy(RuntimeError):
+    """Retryable admission pressure; no database work or supplier effect began."""
+
+
 @contextmanager
 def connection(factory, *, slots=None):
     # Transaction-local settings reach the actual backend behind Supavisor.
@@ -13,7 +17,7 @@ def connection(factory, *, slots=None):
     # route error handling returns 503; the desktop retains and retries its event.
     limiter=slots if slots is not None else _slots
     if not limiter.acquire(blocking=False):
-        raise RuntimeError('Companion polling is busy; retry the saved event shortly.')
+        raise PollBusy('Companion polling is busy; retry the saved event shortly.')
     try:
         with factory() as conn:
             with conn.cursor() as cur:
