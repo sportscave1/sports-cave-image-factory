@@ -16,11 +16,48 @@ import prodigi_preparation_api as api
 from test_auto_editions_jobs import database
 from test_prodigi_preparation import store
 from test_prodigi_product_browser import blank, saved
+from test_prodigi_browser import handoff, offline
+from test_prodigi_upload_recovery import waiting, write, KEY as ARTWORK_KEY
 import prodigi_product_browser as product
 
 TOKEN = 't' * 43
 HEADERS = {'x-sports-cave-orders-version': '1.7.70', 'x-sports-cave-orders-lease': '1',
            'x-sports-cave-orders-products': '1'}
+
+
+@pytest.mark.parametrize('supported',[False,True])
+def test_preserving_editor_capability_reaches_real_recovery_through_durable_queue(waiting,monkeypatch,supported):
+    import prodigi_browser as browser
+    import prodigi_upload_recovery as recovery
+    store,provider,old,_=waiting;value=prep.read(1)
+    value['browser'].update(last_stage='page',client_error=recovery.PAGE_EDITOR_ERROR)
+    write(store,value)
+    assert recovery.recover({'id':'owner'},preserve_editor_supported=True)==1
+    tasks=[]
+    monkeypatch.setattr(api,'desktop',lambda *a,**k:{'id':'fixture'})
+    monkeypatch.setattr(delivery,'launch',lambda *args:tasks.append(args))
+    headers={**HEADERS,'x-sports-cave-orders-version':'1.7.73',
+        'x-sports-cave-orders-browser':'1','x-sports-cave-orders-upload-recovery':'1'}
+    if supported:headers['x-sports-cave-orders-preserve-editor']='1'
+    assert delivery.poll(TOKEN,headers) is None
+    delivery.prepare(*tasks[-1])
+    if not supported:
+        assert state()['state']=='idle' and not prep.read(1).get('browser')
+        assert not provider.writes
+        return
+    assert state()['state']=='ready'
+    plan=delivery.poll(TOKEN,headers)
+    assert plan['preserve_existing_editor'] is True and plan['fresh_empty_item'] is True
+    assert plan['item_id']==old['item_id'] and plan['sha256']==old['sha256']
+    assert delivery.poll(TOKEN,headers)==plan # Lost HTTP response retains this exact claim.
+    legacy={k:v for k,v in headers.items() if k!='x-sports-cave-orders-preserve-editor'}
+    assert delivery.poll(TOKEN,legacy) is None and state()['plan']==plan
+    with pytest.raises(PermissionError):browser.permit(ARTWORK_KEY,plan['token'],plan['sha256'])
+    assert execution.acknowledge(dict(key=plan['key'],kind='artwork',token=plan['token'],action='accept',
+        worker_id='00000000-0000-4000-8000-000000000001',version='1.7.73',stage='received'))['status']=='accepted'
+    assert browser.permit(ARTWORK_KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(ARTWORK_KEY,plan['token'],plan['sha256'])
+    assert not provider.writes
 
 
 def test_general_delivery_plans_qa_once_without_a_nested_delivery_lease(monkeypatch):
