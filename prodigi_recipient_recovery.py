@@ -8,6 +8,8 @@ import prodigi_preparation as prep
 import prodigi_browser as browser
 import prodigi_stage as stages
 
+SOURCE_WAIT='A numbered item source changed before order QA.'
+
 
 def legacy_recipient(fresh):
     recipient=deepcopy(fresh.get('recipient') or {})
@@ -35,7 +37,54 @@ def recover(user):
     for key in keys:
         try:recovered+=bool(recover_one(key))
         except (ValueError,PermissionError):pass
+    return recovered+recover_qa_admission(user)
+
+
+def recover_qa_admission(user):
+    """Resume the known migration race; never forgive an actual source change."""
+    prep.require_user(user)
+    from companion_poll_transaction import connection
+    with connection(prep.connect) as conn,conn.cursor() as q:
+        q.execute("""SELECT key FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+          AND value->>'status'='Needs review' AND value->>'message'=%s
+          AND value->'snapshot'->'recipient' ? 'shopify_line2'
+          AND value->'browser'->>'verified'='true'
+          AND value->'history' @> '[{"event":"shopify_company_line2_recovered"}]'::jsonb
+          AND NOT value ? 'submission' AND NOT value ? 'dashboard_qa'
+          AND NOT COALESCE((value->>'recipient_qa_admission_recovered')::boolean,false)
+          AND NOT COALESCE((value->>'hidden')::boolean,false)
+          ORDER BY updated_at LIMIT 2""",(SOURCE_WAIT,))
+        keys=[r['key'] for r in q.fetchall()]
+    recovered=0
+    for key in keys:
+        try:recovered+=bool(recover_one_qa_admission(key))
+        except (ValueError,PermissionError):pass
     return recovered
+
+
+@stages.stale_result(False)
+def recover_one_qa_admission(key):
+    provider,resolver,_,sandbox=browser.context(key)
+    if sandbox:return False
+    resolver=stages.resolver_once(resolver)
+    with stages.edit(browser.LOCK) as q:
+        value=browser.read(q,key);receipt=value.get('browser') or {}
+        from orders_execution import read,alive
+        if (value.get('status')!='Needs review' or value.get('message')!=SOURCE_WAIT
+                or value.get('recipient_qa_admission_recovered')
+                or not any(h.get('event')=='shopify_company_line2_recovered' for h in value.get('history',[]))
+                or not (value.get('snapshot',{}).get('recipient') or {}).get('shopify_line2')
+                or prep.digest(value['snapshot'])!=value.get('fingerprint')
+                or receipt.get('verified') is not True or value.get('write_intent') is not True
+                or any(value.get(k) for k in ('dashboard_qa','submission','consolidation_binding','document_write_intent','hidden'))
+                or (value.get('signin_wait') or {}).get('state')=='waiting'
+                or any(alive(value,read(q,value,kind),kind) for kind in ('artwork','product','qa'))):return False
+        from prodigi_dashboard_qa import current,enqueue
+        _,order,_=current(value,provider,resolver)
+        value['recipient_qa_admission_recovered']=True
+        value.setdefault('history',[]).append(dict(at=prep.now(),event='recipient_qa_admission_recovered'))
+        enqueue(value,provider,resolver,lambda v:browser.save(q,key,v),verified_order=order)
+        return True
 
 
 @stages.stale_result(False)

@@ -61,6 +61,10 @@ def test_immediate_upload_to_qa_still_waits_for_and_revalidates_siblings(pair):
     def resolver(aid):
         calls.append(aid);return prep.resolve(aid)
     result=qa.enqueue(a,p,resolver,lambda _:None,verified_order=deepcopy(p.data))
+    assert result['status']==qa.WAITING and calls==[]
+    b['browser']['verified']=True
+    with prep.connect() as c,c.cursor() as q:prep.save(q,b)
+    result=qa.enqueue(a,p,resolver,lambda _:None,verified_order=deepcopy(p.data))
     assert result['status']==qa.WAITING and calls==[2]
     assert not p.submits
 
