@@ -24,6 +24,16 @@ function setup(oldState='frozen',freshReady=true){
  return{context,events,storage,listeners};
 }
 
+test('an editor collision preserves the old tab without probing or reloading it',async()=>{
+ const {context,events,storage}=setup();
+ context.plan={order_url:url,fresh_empty_item:true,preserve_existing_editor:true};
+ const probe=context.chrome.tabs.sendMessage;
+ context.chrome.tabs.sendMessage=async(id,message)=>{assert.equal(id,10,'Old editor must remain untouched');return probe(id,message);};
+ const tab=await vm.runInContext('prodigiReadyOwnedPage(plan,tab,true,3)',context);
+ assert.equal(tab.id,10);assert.equal(storage.ordersWorkerTabs[url],10);
+ assert.deepEqual(events.map(e=>e.action),['create']);
+});
+
 for(const state of ['frozen','missing','unidentified'])test('fresh owned page recovers '+state+' previous document without reloading it',async()=>{
  const {context,events,storage}=setup(state);
  const result=await vm.runInContext('prodigiReadyOwnedPage(plan,tab,true,3)',context);

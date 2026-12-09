@@ -34,6 +34,7 @@ ERRORS = {
 }
 STAGES = {'download','open','signin','readiness','row','editor','picker','transfer','uploaded','orientation','permit'}
 LEGACY_READBACK_MESSAGE = 'Supplier order changed or Save was not permitted. Review this exact draft. Browser stage: readback.'
+PAGE_EDITOR_ERROR = 'An existing editor requires manual review.'
 
 
 class ChangedDraft(ValueError):
@@ -57,6 +58,7 @@ def clear_deferred_retry(value):
 
 def recoverable_receipt(value):
     receipt=value.get('browser') or {}
+    if receipt.get('last_stage')=='page' and receipt.get('client_error')==PAGE_EDITOR_ERROR:return True
     if transient_artwork_ack(receipt):return True
     if receipt.get('last_stage') in STAGES and receipt.get('client_error') in ERRORS:return True
     # Older workers resumed a persisted plan without completion evidence as a
@@ -113,7 +115,7 @@ def reusable_upload(provider, value, receipt, previous, snap):
     return receipt['filename'],None
 
 
-def recover(user):
+def recover(user,*,preserve_editor_supported=False):
     prep.require_user(user)
     from companion_poll_transaction import connection
     from orders_execution import POLICY
@@ -130,6 +132,8 @@ def recover(user):
                      OR (COALESCE(value->'browser'->>'client_error_code','')=''
                          AND value->'browser'->>'client_error'=ANY(%s)))
                 AND value->'browser'->'readback_changed_fields'='[]'::jsonb)
+              OR (%s AND value->'browser'->>'last_stage'='page'
+                AND value->'browser'->>'client_error'=%s)
               OR (value->'browser'->>'last_stage'='readback'
                 AND COALESCE(value->'browser'->>'client_error','')=''
                 AND value->'browser'->'readback_changed_fields'='[]'::jsonb
@@ -144,12 +148,12 @@ def recover(user):
                   AND (lease.value->>'lease_until')::timestamptz>now())
             AND COALESCE((value->>'upload_retry_at')::timestamptz,
                 (value->'upload_recovery'->>'retry_at')::timestamptz,'epoch')<now()
-            ORDER BY updated_at LIMIT 2""", (list(STAGES), list(ERRORS), ACK_UNAVAILABLE_CODE, list(TRANSIENT_ACK_ERRORS), LEGACY_READBACK_MESSAGE, POLICY))
+            ORDER BY updated_at LIMIT 2""", (list(STAGES), list(ERRORS), ACK_UNAVAILABLE_CODE, list(TRANSIENT_ACK_ERRORS), preserve_editor_supported, PAGE_EDITOR_ERROR, LEGACY_READBACK_MESSAGE, POLICY))
         keys = [row['key'] for row in cur.fetchall()]
     recovered = 0
     for key in keys:
         try:
-            result = recover_one(key)
+            result = recover_one(key,**({'preserve_editor_supported':True} if preserve_editor_supported else {}))
             recovered += bool(result)
             if not result:defer(key,'not_eligible')
         except Exception as error:
@@ -177,7 +181,7 @@ def defer(key, reason='verification_unavailable', fields=()):
 
 
 @stages.stale_result(False)
-def recover_one(key):
+def recover_one(key,*,preserve_editor_supported=False):
     provider, resolver, _, sandbox = browser.context(key)
     if sandbox:
         return False
@@ -185,6 +189,8 @@ def recover_one(key):
         value = browser.read(cur, key)
         receipt = value.get('browser') or {}
         previous = value.get('upload_recovery') or {}
+        editor_wait=receipt.get('last_stage')=='page' and receipt.get('client_error')==PAGE_EDITOR_ERROR
+        if editor_wait and not preserve_editor_supported:return False
         if (value.get('status') != 'Needs review' or receipt.get('started') is not False
                 or (value.get('signin_wait') or {}).get('state') == 'waiting'
                 or receipt.get('verified') or not recoverable_receipt(value)
@@ -206,6 +212,8 @@ def recover_one(key):
             source_sha256=snap['output']['sha256'], filename=filename,
             asset_id=asset_id, before=before, verification=verified,
             empty_slots=deepcopy(receipt.get('empty_slots', [])))
+        if editor_wait or previous.get('preserve_existing_editor'):
+            recovery['preserve_existing_editor']=True
         value['browser_history'] = (value.get('browser_history', []) + [
             {**{k:receipt.get(k) for k in ('claimed_at','filename','started','last_stage','client_error')},
              'source_sha256':snap['output']['sha256']}])[-8:]

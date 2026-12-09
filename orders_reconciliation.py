@@ -13,7 +13,7 @@ import prodigi_preparation as prep
 
 PREFIX = 'orders_reconcile:'
 CONFIG = 'orders_reconcile_config'
-KINDS = ('execution','upload','empty','product','qa','merge','prepare','prefetch')
+KINDS = ('execution','upload','empty','product','qa','merge','prepare','prefetch','recipient')
 _gate = threading.Lock()
 _slots = threading.BoundedSemaphore(2)
 
@@ -23,6 +23,7 @@ def schedule(actor, headers, idle):
     flags = {k:v for k,v in headers.items() if k in (
         'x-sports-cave-orders-upload-recovery','x-sports-cave-orders-empty-editor',
         'x-sports-cave-orders-upload-ready','x-sports-cave-orders-fresh-page',
+        'x-sports-cave-orders-preserve-editor',
         'x-sports-cave-orders-item-qa','x-sports-cave-orders-merge') and v == '1'}
     value = dict(actor_id=str(actor['id']), capabilities=flags, idle=bool(idle), seen_at=prep.now())
     with connection(prep.connect, slots=_slots) as conn, conn.cursor() as q:
@@ -93,11 +94,14 @@ def execute(task, actor):
     if kind=='execution':
         from orders_execution import recover
         return recover(actor)
+    if kind=='recipient':
+        from prodigi_recipient_recovery import recover as recover_recipients
+        return recover_recipients(actor)
     if kind=='upload' and caps.get('x-sports-cave-orders-upload-recovery')=='1':
         from orders_delivery_recovery import recover_artwork
         recover_artwork(actor)
         from prodigi_upload_recovery import recover
-        return recover(actor)
+        return recover(actor,**({'preserve_editor_supported':True} if caps.get('x-sports-cave-orders-preserve-editor')=='1' else {}))
     if kind=='empty' and caps.get('x-sports-cave-orders-empty-editor')=='1':
         from prodigi_browser import recover_selected_empty_editors
         kw={}

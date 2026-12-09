@@ -3,6 +3,16 @@ import pytest
 import orders_prodigi_grid as grid
 
 
+def test_passed_item_waiting_for_siblings_is_not_a_failed_product():
+    saved={'status':'Waiting for order','checks':{'image_quality':True,'final_check':False},
+        'message':'Item QA passed. Waiting for other items.'}
+    for summary in (False,True):
+        view=grid.review(saved,{'edition_order_id':'1'},'',summary=summary)
+        assert view['status']=='Waiting for order' and not view['has_error'] and not view['can_restart']
+    state=grid.action_state(saved)
+    assert state['label']=='Waiting for other items' and state['tone']=='pending'
+
+
 def test_framed_certificate_is_clickable_before_supplier_completion():
     aid='4755579388464993'
     raw=dict(edition_order_id=aid, source_kind='framed_certificate',prodigi='Pending')
