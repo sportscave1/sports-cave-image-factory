@@ -118,6 +118,10 @@ def test_passive_tracking_during_sibling_download_preserves_only_its_schedule(wa
     assert not p.writes
     if change!='backoff':
         assert first.get('browser') and not first.get('upload_recovery')
+        if change=='source':
+            from datetime import datetime,timezone
+            assert first['upload_recovery_check']['code']=='verification_raced'
+            assert 0<(datetime.fromisoformat(first['upload_retry_at'])-datetime.now(timezone.utc)).total_seconds()<=60
         return
     assert first['upload_recovery']['verification']['verified_siblings']==['89']
     plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
