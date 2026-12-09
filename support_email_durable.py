@@ -1,6 +1,7 @@
 """Private durable Inbox drafts and SMTP intents. Never retries uncertain DATA."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -16,6 +17,8 @@ from support_email_compose import ComposeError, MAX_MIME_BYTES
 from support_email_smtp import report_progress
 
 LOG = logging.getLogger(__name__)
+LARGE_PAYLOAD_BYTES = 512 * 1024
+PAYLOAD_WRITE_TIMEOUT_MS = 15000
 
 
 class DraftConflict(ComposeError):
@@ -71,10 +74,31 @@ def receipt(row):
 
 
 class MailStore(SignalStore):
+    @contextmanager
+    def _payload_transaction(self, payload, action):
+        """Allow attachment uploads without relaxing metadata/lease deadlines."""
+        large = len(payload) >= LARGE_PAYLOAD_BYTES
+        started = time.monotonic()
+        try:
+            with self.transaction() as cur:
+                if large:
+                    # The statement deadline includes receiving bound parameters.
+                    # A frozen MIME is base64 encoded again for private JSON storage.
+                    cur.execute(f"SET LOCAL statement_timeout='{PAYLOAD_WRITE_TIMEOUT_MS}ms'; "
+                                "SET LOCAL lock_timeout='2000ms'")
+                yield cur
+        except Exception as error:
+            LOG.warning('email_payload_write_failed action=%s bytes=%d category=%s duration_ms=%.1f',
+                        action, len(payload), type(error).__name__, (time.monotonic()-started)*1000)
+            raise
+        if large:
+            LOG.info('email_payload_write action=%s bytes=%d duration_ms=%.1f',
+                     action, len(payload), (time.monotonic()-started)*1000)
+
     def save_draft(self, mailbox, actor, draft):
         data=deepcopy(draft);expected=int(data.pop('_storage_version',0))
         payload=encode(data)
-        with self.transaction() as cur:
+        with self._payload_transaction(payload, 'draft') as cur:
             cur.execute('''INSERT INTO support_email_drafts(mailbox,actor,draft_id,operation_id,payload)
                 VALUES(%s,%s,%s,%s,%s::jsonb) ON CONFLICT(mailbox,actor,draft_id) DO UPDATE
                 SET payload=EXCLUDED.payload,operation_id=EXCLUDED.operation_id,
@@ -152,7 +176,7 @@ class MailStore(SignalStore):
         if len(mime['bytes'])>MAX_MIME_BYTES:raise ComposeError('Email exceeds the message size limit.')
         fingerprint = hashlib.sha256(mime['bytes']).hexdigest()
         payload = encode(mime)
-        with self.transaction() as cur:
+        with self._payload_transaction(payload, 'outbox') as cur:
             if saved_draft is not None:
                 # A tab may reuse an unchanged saved draft only while its exact
                 # revision is still current. Hold the lock through the outbox insert.
