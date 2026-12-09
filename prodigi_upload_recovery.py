@@ -185,7 +185,7 @@ def recover_one(key,*,preserve_editor_supported=False):
     provider, resolver, _, sandbox = browser.context(key)
     if sandbox:
         return False
-    with stages.edit(browser.LOCK) as cur:
+    with stages.edit(browser.LOCK,allow_tracking_backoff=True) as cur:
         value = browser.read(cur, key)
         receipt = value.get('browser') or {}
         previous = value.get('upload_recovery') or {}

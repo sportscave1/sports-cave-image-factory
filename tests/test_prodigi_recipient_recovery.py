@@ -105,10 +105,21 @@ def recovering_group(pair,monkeypatch):
     return a,b,p,sources
 
 
-def test_unready_legacy_sibling_does_not_fail_recovered_item_qa(recovering_group):
+@pytest.mark.parametrize('tracking',[False,True])
+def test_unready_legacy_sibling_does_not_fail_recovered_item_qa(recovering_group,monkeypatch,tracking):
     import prodigi_dashboard_qa as qa
     a,b,p,_=recovering_group
+    if tracking:
+        original=p.order
+        def tracked(oid):
+            value=prep.read(2);value['supplier_sync']={'next_at':'2099-01-01T00:00:00+00:00'}
+            with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+            return original(oid)
+        monkeypatch.setattr(p,'order',tracked)
     assert recovery.recover_qa_admission({'id':'owner'})==1
+    if tracking:
+        monkeypatch.setattr(p,'order',original)
+        assert prep.read(2)['supplier_sync']['next_at']=='2099-01-01T00:00:00+00:00'
     saved=prep.read(2)
     assert saved['status']==qa.WAITING and saved['write_intent'] is True
     assert saved['browser']==b['browser'] and not saved.get('last_failure')

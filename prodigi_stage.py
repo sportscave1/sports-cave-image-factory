@@ -3,6 +3,8 @@
 No Save/Select/shipping permit is returned until every observed preparation is
 rechecked under the existing browser lock. A concurrent Reset or sibling change
 discards the entire result, including successful network readback.
+Recovery may explicitly tolerate a passive tracking backoff, retaining its
+latest schedule while still comparing every source, receipt and supplier fact.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,9 +25,25 @@ class Changed(ValueError):
     pass
 
 
+def without_tracking_backoff(rows):
+    """Exclude only the passive draft-check schedule, never supplier facts."""
+    rows = deepcopy(rows)
+    for row in rows:
+        value = row.get('value')
+        if not str(row.get('key', '')).startswith('prodigi_prepare:') or not isinstance(value, dict):
+            continue
+        value.pop('updated_at', None)
+        sync = value.get('supplier_sync')
+        if isinstance(sync, dict):
+            sync.pop('next_at', None)
+            if not sync:value.pop('supplier_sync')
+    return rows
+
+
 class Stage:
-    def __init__(self, lock):
+    def __init__(self, lock, *, allow_tracking_backoff=False):
         self.lock = lock
+        self.allow_tracking_backoff = allow_tracking_backoff
         self.observations = []
         self.pending = {}
         self.rows = []
@@ -68,20 +86,35 @@ class Stage:
             keys = sorted({r['key'] for _, _, rows in self.observations for r in rows if 'key' in r})
             cur.execute('SELECT key FROM app_settings WHERE key=ANY(%s) ORDER BY key FOR UPDATE NOWAIT', (keys,))
             cur.fetchall()
+            tracking = {}
             for sql, params, before in self.observations:
                 cur.execute(sql, params)
-                if cur.fetchall() != before:
+                current = cur.fetchall()
+                matches = current == before
+                if not matches and self.allow_tracking_backoff:
+                    matches = without_tracking_backoff(current) == without_tracking_backoff(before)
+                if not matches:
                     raise Changed('Order changed while checking it; the old handoff was discarded. Retry the current order.')
+                if self.allow_tracking_backoff:
+                    for row in current:
+                        if str(row.get('key', '')).startswith('prodigi_prepare:') and isinstance(row.get('value'), dict):
+                            tracking[row['key']] = deepcopy(row['value'].get('supplier_sync'))
             for check in self.validators:
                 check(cur)
             for key, value in self.pending.items():
+                # Opt-in recovery stages do not edit tracking. Preserve the
+                # latest schedule under the row lock instead of overwriting a
+                # concurrent passive check with their older copy.
+                if key in tracking:
+                    if tracking[key] is None:value.pop('supplier_sync', None)
+                    else:value['supplier_sync'] = tracking[key]
                 value['planning_ms'] = round((time.monotonic() - self.started) * 1000)
                 browser.save(cur, key, value)
 
 
 @contextmanager
-def edit(lock):
-    stage = Stage(lock)
+def edit(lock, *, allow_tracking_backoff=False):
+    stage = Stage(lock, allow_tracking_backoff=allow_tracking_backoff)
     token = _current.set(stage)
     try:
         yield stage

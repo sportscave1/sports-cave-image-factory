@@ -157,6 +157,19 @@ def test_concurrent_claim_returns_only_the_committed_token(handoff,monkeypatch):
     assert browser.permit(KEY,winner[0]['token'],winner[0]['sha256'])=={'permitted':True}
 
 
+def test_tracking_exception_is_not_enabled_for_normal_browser_permits(handoff,monkeypatch):
+    factory,provider,_=handoff
+    plan=browser.claim();old=provider.order
+    def tracking(oid):
+        value=sandbox.list_tests()[0]
+        value['supplier_sync']={'next_at':prep.now()}
+        with factory() as conn,conn.cursor() as cur:sandbox.save(cur,value)
+        return old(oid)
+    monkeypatch.setattr(provider,'order',tracking)
+    with pytest.raises(stages.Changed):browser.permit(KEY,plan['token'],plan['sha256'])
+    assert sandbox.list_tests()[0]['browser']['started'] is False
+
+
 def test_owner_pause_during_submission_preflight_blocks_intent(pair,monkeypatch):
     _,_,p,_=pair;old=p.order
     def pause(oid):

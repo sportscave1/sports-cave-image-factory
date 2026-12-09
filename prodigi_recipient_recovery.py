@@ -67,7 +67,7 @@ def recover_one_qa_admission(key):
     provider,resolver,_,sandbox=browser.context(key)
     if sandbox:return False
     resolver=stages.resolver_once(resolver)
-    with stages.edit(browser.LOCK) as q:
+    with stages.edit(browser.LOCK,allow_tracking_backoff=True) as q:
         value=browser.read(q,key);receipt=value.get('browser') or {}
         from orders_execution import read,alive
         if (value.get('status')!='Needs review' or value.get('message')!=SOURCE_WAIT
@@ -91,7 +91,7 @@ def recover_one_qa_admission(key):
 def recover_one(key):
     provider,resolver,_,sandbox=browser.context(key)
     if sandbox:return False
-    with stages.edit(browser.LOCK) as q:
+    with stages.edit(browser.LOCK,allow_tracking_backoff=True) as q:
         value=browser.read(q,key);before=value.get('snapshot') or {};receipt=value.get('browser') or {}
         # A verified Save keeps its permanent boolean write fence. Preserve it;
         # it must not prevent this read-only correction of address evidence.
