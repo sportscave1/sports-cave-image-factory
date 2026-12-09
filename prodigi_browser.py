@@ -188,6 +188,16 @@ def verified_sibling_baseline(cur,value,order,target,provider,resolver):
     return before,verified
 
 
+def verified_sibling_progress(cur,value,order,target,provider,resolver):
+    """Prove product selection first, then independently prove saved artwork."""
+    from prodigi_reset import selected_sibling_baseline
+    before,selected=selected_sibling_baseline(cur,value,order,target,resolver,
+        before=value['browser']['before'],product_changes_only=True)
+    before,verified=verified_sibling_baseline(cur,
+        {**value,'browser':{**value['browser'],'before':before}},order,target,provider,resolver)
+    return before,verified,selected
+
+
 def has_existing_artwork(item):
     """Prodigi creates a required print-area slot before a file is attached."""
     assets=item.get('assets') or []
@@ -665,7 +675,7 @@ def recover_missing_save(key):
         # readback. A completely omitted optional quote pair cannot strand a
         # proved empty draft. The observations below still hash the full actual
         # response, requiring two identical reads before retiring the old token.
-        before,_=verified_sibling_baseline(q,value,order,item['id'],provider,resolver)
+        before,_,_=verified_sibling_progress(q,value,order,item['id'],provider,resolver)
         comparable_business=business(order,item['id'],after_save=True,before=before)
         original_business=business(before,item['id'],after_save=True)
         from prodigi_reset import consumed_reset_empty_recovery
@@ -881,12 +891,8 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
                 # A sibling can select its mapped product after this Save began.
                 # Require its independent blank-to-product proof, then its saved
                 # original bytes. This advances a comparison, never a Save permit.
-                from prodigi_reset import selected_sibling_baseline
-                before,selected=selected_sibling_baseline(cur,value,order,item['id'],resolver,
-                    before=before,product_changes_only=True)
+                before,verified,selected=verified_sibling_progress(cur,value,order,item['id'],provider,resolver)
                 if selected:value['browser']['verified_selected_sibling_items']=selected
-                before,verified=verified_sibling_baseline(cur,
-                    {**value,'browser':{**value['browser'],'before':before}},order,item['id'],provider,resolver)
                 if verified:value['browser']['verified_sibling_items']=verified
             current_business=business(order,item['id'],after_save=True,before=before)
             expected_business=business(before,item['id'],after_save=True)
@@ -921,6 +927,7 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
                     reason='page stopped responding' if page_wait else 'upload or image selection did not complete'
                     raise ValueError('The supplier '+reason+' before artwork Save. The saved draft is unchanged; safe recovery is pending.')
                 raise ValueError('Supplier order changed or Save was not permitted. Review this exact draft.')
+            value['browser'].pop('readback_changed_fields',None)
             if value['browser'].get('companion_sha256')!=snap['output']['sha256']:
                 raise ValueError('The paired companion source checksum was not confirmed.')
             assets=item.get('assets') or []

@@ -5,6 +5,8 @@ Its baseline still contained a blank Ronaldo item, while Ronaldo's separate
 product selection and artwork Save had already been verified. The remaining
 business difference was `items[4].sku`. Existing sibling verification advanced
 only artwork and fit, so the legitimate product selection stranded Messi.
+Fresh supplier readback also showed that Messi had no attached artwork. The
+earlier business mismatch hid this missing-Save result.
 
 Post-Save readback now checks the existing unique sibling product receipt before
 advancing that sibling's product fields. It requires an independently permitted
@@ -17,6 +19,12 @@ The existing read-only recovery loop also considers these product-field
 differences. Eligibility grants only another verification attempt; it cannot
 issue a Save, upload, reset, create an order, or bypass submission QA. Customer,
 shipping, quantity, charges, source identity and pinned currencies remain strict.
+If readback confirms no artwork, the existing bounded missing-Save recovery
+uses the same sibling proofs. It still requires two identical empty supplier
+observations at least 30 seconds apart and verifies any reusable library JPG's
+metadata and bytes before atomically retiring the old token. Only then may the
+same item receive one fresh, single-use handoff. Delayed or unexpected artwork
+prevents this recovery.
 
 Synthetic regression coverage in `test_prodigi_saved_readback_incident.py`
 exercises immediate completion and recovery of a stranded receipt, plus failed
