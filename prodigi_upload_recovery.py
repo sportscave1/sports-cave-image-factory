@@ -159,7 +159,8 @@ def recover(user,*,preserve_editor_supported=False):
         except Exception as error:
             # One unavailable draft must not cancel other ready orders' poll.
             logging.getLogger(__name__).warning('Orders upload recovery deferred kind=%s', type(error).__name__)
-            reason='business_changed' if isinstance(error,ChangedDraft) else 'dependency_'+type(error).__name__
+            reason=('verification_raced' if isinstance(error,stages.Changed) else
+                'business_changed' if isinstance(error,ChangedDraft) else 'dependency_'+type(error).__name__)
             if str(error).startswith('Changed sibling artwork'):reason='sibling_artwork_unverified'
             if str(error).startswith('Changed sibling product'):reason='sibling_product_unverified'
             try:defer(key,reason,getattr(error,'fields',()))
@@ -175,17 +176,19 @@ def defer(key, reason='verification_unavailable', fields=()):
         if value.get('status')!='Needs review' or (value.get('browser') or {}).get('started') is not False:return
         value.pop('upload_retry_pending',None) # A changed/unsupported candidate must stay visible for review.
         # A failed dependency check cannot manufacture or alter recovery proof.
-        value['upload_retry_at']=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()
+        # Expected sibling progress during a long readback needs a fresh check,
+        # not the dependency/unsupported-state cooldown. No proof is retained.
+        seconds=60 if reason=='verification_raced' else 900
+        value['upload_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=seconds)).isoformat()
         value['upload_recovery_check']=dict(at=prep.now(),code=reason,changed_fields=list(fields)[:40])
         browser.save(cur,key,value)
 
 
-@stages.stale_result(False)
 def recover_one(key,*,preserve_editor_supported=False):
     provider, resolver, _, sandbox = browser.context(key)
     if sandbox:
         return False
-    with stages.edit(browser.LOCK) as cur:
+    with stages.edit(browser.LOCK,allow_tracking_backoff=True) as cur:
         value = browser.read(cur, key)
         receipt = value.get('browser') or {}
         previous = value.get('upload_recovery') or {}

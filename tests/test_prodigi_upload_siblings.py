@@ -92,3 +92,38 @@ def test_every_source_business_and_consumed_save_fence_remains(waiting,monkeypat
     write(store,receipt);write(store,v)
     assert recovery.recover({'id':'owner'})==0
     assert prep.read(1).get('browser') and not prep.read(1).get('upload_recovery') and not p.writes
+
+
+@pytest.mark.parametrize('change',['backoff','reset','source','save','submission','supplier_status'])
+def test_passive_tracking_during_sibling_download_preserves_only_its_schedule(waiting,monkeypatch,change):
+    store,p,_,_=sibling(waiting,monkeypatch,selected=True)
+    old=p.assets;changes=[]
+    def assets():
+        if not changes:
+            changes.append(True)
+            for aid in (1,2):
+                value=prep.read(aid)
+                value.setdefault('supplier_sync',{})['next_at']='2099-01-01T00:00:00+00:00'
+                if change=='reset':value.update(status='Needs repair',reset_generation='new-reset')
+                if change=='source':value['snapshot']['output']['sha256']='f'*64
+                if change=='save':value['browser']['started']=True;value['write_intent']=True
+                if change=='submission':value['submission']={'intent_at':prep.now()}
+                if change=='supplier_status':value['supplier_sync']['status']='in_production'
+                write(store,value)
+        return old()
+    p.assets=assets
+    assert recovery.recover({'id':'owner'})==int(change=='backoff')
+    first,second=prep.read(1),prep.read(2)
+    assert first['supplier_sync']['next_at']==second['supplier_sync']['next_at']=='2099-01-01T00:00:00+00:00'
+    assert not p.writes
+    if change!='backoff':
+        assert first.get('browser') and not first.get('upload_recovery')
+        if change=='source':
+            from datetime import datetime,timezone
+            assert first['upload_recovery_check']['code']=='verification_raced'
+            assert 0<(datetime.fromisoformat(first['upload_retry_at'])-datetime.now(timezone.utc)).total_seconds()<=60
+        return
+    assert first['upload_recovery']['verification']['verified_siblings']==['89']
+    plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
+    assert plan and browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'])
