@@ -9,6 +9,75 @@ from test_prodigi_upload_recovery import waiting, write, KEY
 from test_prodigi_browser import handoff, offline, render_url
 from test_prodigi_preparation import store
 from test_auto_editions_jobs import database
+from test_prodigi_upload_siblings import sibling
+from copy import deepcopy
+
+
+def saved_with_selected_sibling(waiting,monkeypatch):
+    """Own Save starts against a blank sibling; that sibling then progresses."""
+    db,p,plan,_=waiting
+    db,p,receipt,sources=sibling(waiting,monkeypatch,selected=True)
+    progressed=deepcopy(p.data['items'][1])
+    for field in ('unitPrice','lineTotal'):
+        receipt['product_browser']['blank_item'][field]=deepcopy(progressed[field])
+    write(db,receipt)
+    p.data['items'][1]=deepcopy(receipt['product_browser']['blank_item'])
+    value=prep.read(1);value.update(status='Browser uploading')
+    value['browser']['before']=browser.business(p.data,'88')
+    value['browser'].pop('client_error',None);write(db,value)
+    browser.permit(KEY,plan['token'],plan['sha256'])
+    p.artwork('99','88',render_url(),'a'*32)
+    p.data['items'][1]=progressed
+    monkeypatch.setattr(browser,'verify_original',lambda provider,url,name,*_:
+        ('sibling-asset' if name=='sibling.jpg' else 'asset-id',True))
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    monkeypatch.setattr('prodigi_full_qa.enabled',lambda:False)
+    return db,p,plan,receipt,sources
+
+
+@pytest.mark.parametrize('stranded',[False,True])
+def test_saved_readback_accepts_independently_selected_and_saved_sibling(waiting,monkeypatch,stranded):
+    db,p,plan,_,_=saved_with_selected_sibling(waiting,monkeypatch)
+    original=deepcopy(prep.read(1)['browser'])
+    if stranded:
+        value=prep.read(1);value.update(status='Needs review',last_failure=dict(
+            stage='artwork.readback',error_type='ValueError',message='Supplier order changed or Save was not permitted. Review this exact draft. Browser stage: readback.'))
+        value['browser'].update(last_stage='readback',readback_changed_fields=['items[1].sku'])
+        write(db,value)
+        assert browser.saved_readback_candidate(value)
+        assert browser.recover_saved_uploads({'id':'owner'})==1
+    else:
+        assert browser.finish(KEY,plan['token'])['status']=='Needs QA'
+    saved=prep.read(1);proof=saved['browser']
+    assert proof['verified'] and proof['verified_selected_sibling_items']==['89']
+    assert proof['verified_sibling_items']==['89']
+    assert proof['before']==original['before'] and proof['token_hash']==original['token_hash']
+    assert proof['save_permitted_at']==original['save_permitted_at'] and len(p.writes)==1
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'])
+
+
+@pytest.mark.parametrize('change',[
+    'selection_unverified','selection_unstarted','wrong_sku','blank_source_changed',
+    'artwork_unverified','artwork_asset','sibling_source','source','address','quantity','shipping','currency',
+])
+def test_saved_sibling_product_reconciliation_preserves_every_fence(waiting,monkeypatch,change):
+    db,p,plan,receipt,sources=saved_with_selected_sibling(waiting,monkeypatch)
+    if change=='selection_unverified':receipt['product_browser']['verified']=False
+    if change=='selection_unstarted':receipt['product_browser']['started']=False
+    if change=='wrong_sku':receipt['product_browser']['sku']='wrong'
+    if change=='blank_source_changed':receipt['product_browser']['blank_item']['quantity']=2
+    if change=='artwork_unverified':receipt['browser']['verified']=False
+    if change=='artwork_asset':receipt['browser']['original_asset_id']='wrong'
+    if change=='sibling_source':sources[2]['output']['sha256']='c'*64
+    if change=='source':sources[1]['output']['sha256']='d'*64
+    if change=='address':p.data['recipient']={'name':'Changed synthetic recipient'}
+    if change=='quantity':p.data['items'][1]['quantity']=2
+    if change=='shipping':p.data['shippingMethod']='Express'
+    if change=='currency':p.data['items'][1]['unitPrice']['currency']='AUD'
+    write(db,receipt)
+    assert browser.finish(KEY,plan['token'])['status']=='Needs review'
+    assert not prep.read(1)['browser'].get('verified') and len(p.writes)==1
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'])
 
 
 @pytest.mark.parametrize('failure',[
