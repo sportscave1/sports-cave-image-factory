@@ -8,6 +8,7 @@ from test_prodigi_upload_recovery import waiting, write, KEY
 from test_prodigi_browser import handoff, offline, render_url
 from test_prodigi_preparation import store
 from test_auto_editions_jobs import database
+from test_prodigi_upload_siblings import sibling
 
 
 def ago(seconds):
@@ -34,6 +35,46 @@ def observe_twice(store):
     value['missing_save_recovery'].update(observed_at=ago(31),next_check_at=ago(1));write(store,value)
 
 
+@pytest.mark.parametrize('change',['none','unverified_selection','unverified_artwork','source','business','delayed_target_art'])
+def test_missing_save_after_sibling_selection_still_requires_stable_empty_proof(waiting,monkeypatch,change):
+    store,p,old,_=waiting
+    store,p,receipt,sources=sibling(waiting,monkeypatch,selected=True)
+    progressed=deepcopy(p.data['items'][1])
+    p.data['items'][1]=deepcopy(receipt['product_browser']['blank_item'])
+    value=prep.read(1);value.update(status='Browser uploading')
+    value['browser'].pop('client_error',None);write(store,value)
+    browser.permit(KEY,old['token'],old['sha256'])
+    p.data['items'][1]=progressed
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    assert browser.finish(KEY,old['token'],'readback')['status']=='Needs review'
+    value=prep.read(1);assert browser.missing_save_candidate({**value,'browser':{**value['browser'],'save_permitted_at':ago(120)}})
+    assert not value['browser'].get('readback_changed_fields')
+    value['browser']['save_permitted_at']=ago(120);write(store,value)
+    observe_twice(store)
+    if change=='unverified_selection':receipt['product_browser']['verified']=False
+    if change=='unverified_artwork':receipt['browser']['verified']=False
+    if change=='source':sources[2]['output']['sha256']='c'*64
+    if change=='business':p.data['shippingMethod']='Express'
+    if change=='delayed_target_art':
+        p.data['items'][0]['assets']=[dict(printArea='default',url='unexpected-original')]
+        def verify(provider,url,name,*_):
+            if name!='sibling.jpg':raise ValueError('Unexpected original asset')
+            return 'sibling-asset',True
+        monkeypatch.setattr(browser,'verify_original',verify)
+    write(store,receipt)
+    assert browser.recover_saved_uploads({'id':'owner'})==int(change=='none')
+    value=prep.read(1)
+    assert not p.writes
+    if change!='none':
+        assert value['browser']['started'] and not value.get('upload_recovery');return
+    assert value['missing_save_recovery']['attempts']==1 and not value.get('browser')
+    assert browser.finish(KEY,old['token'])['status']=='Handoff unavailable'
+    plan=browser.claim(exact_item_supported=True,upload_recovery_supported=True)
+    assert plan['token']!=old['token'] and plan['library_asset_id']=='asset-id'
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'])
+
+
 def test_consumed_empty_save_requires_two_stable_reads_then_fresh_single_use_permit(missing):
     store,provider,old,_=missing
     observe_twice(store)
@@ -50,6 +91,33 @@ def test_consumed_empty_save_requires_two_stable_reads_then_fresh_single_use_per
     browser.finish(KEY,plan['token'],'save')
     assert browser.recover_saved_uploads({'id':'owner'})==0
     assert not provider.writes
+
+
+@pytest.mark.parametrize('change',['none','wrong_id','missing_url','wrong_bytes','unavailable'])
+def test_v5_library_without_list_url_requires_exact_original_before_recovery(missing,monkeypatch,change):
+    store,p,old,_=missing
+    listed=p.assets();listed[0].pop('url');p.assets=lambda:deepcopy(listed)
+    calls=[]
+    def original(asset_id):
+        calls.append(asset_id)
+        if change=='unavailable':raise OSError('Synthetic asset GET unavailable')
+        return dict(id='wrong' if change=='wrong_id' else asset_id,
+                    **({} if change=='missing_url' else {'url':'https://synthetic.blob.core.windows.net/exact-original'}))
+    p.asset=original
+    reads=[]
+    def verify(url,output):
+        reads.append((url,output['sha256']))
+        if change=='wrong_bytes':raise ValueError('Supplier artwork does not match the exact archived numbered JPG.')
+        return True
+    monkeypatch.setattr(browser,'verify_file',verify)
+    observe_twice(store)
+    assert browser.recover_saved_uploads({'id':'owner'})==int(change=='none')
+    assert calls==['asset-id'] and not p.writes
+    value=prep.read(1)
+    if change!='none':
+        assert value['browser']['started'] and not value.get('upload_recovery');return
+    assert reads==[('https://synthetic.blob.core.windows.net/exact-original',old['sha256'])]
+    assert not value.get('browser') and value['upload_recovery']['asset_id']=='asset-id'
 
 
 def test_recent_or_single_empty_read_never_repeats_save(missing):

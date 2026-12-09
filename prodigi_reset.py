@@ -187,13 +187,13 @@ def advance_authorisation(cur,value,order,item,provider,resolver):
         verified_siblings=verified,verified_selected_siblings=products,verified_unit_splits=splits)
 
 
-def selected_sibling_baseline(cur,value,order,target,resolver):
+def selected_sibling_baseline(cur,value,order,target,resolver,*,before=None,product_changes_only=False):
     """Adopt only a separately permitted blank-to-mapped product selection.
 
     Existing artwork still requires the independent Save/original-byte readback.
     No source, target or supplier operation is changed here.
     """
-    before=deepcopy(value['reset_authorisation']['before']);verified=[]
+    before=deepcopy(value['reset_authorisation']['before'] if before is None else before);verified=[]
     fields=('sku','catalogueVariantId','catalogueProductId','attributes','name','productName')
     for previous in before.get('items',[]):
         iid=str(previous.get('id'))
@@ -203,7 +203,7 @@ def selected_sibling_baseline(cur,value,order,target,resolver):
         current=matches[0]
         empty=not browser.has_existing_artwork(current)
         if (all(previous.get(k)==current.get(k) for k in fields)
-                and (not empty or previous.get('assets')==current.get('assets'))):continue
+                and (product_changes_only or not empty or previous.get('assets')==current.get('assets'))):continue
         cur.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
             AND value->>'order_id'=%s AND value->>'item_id'=%s
             AND NOT COALESCE((value->>'hidden')::boolean,false) LIMIT 2""",(str(order['id']),iid))

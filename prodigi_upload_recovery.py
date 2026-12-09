@@ -94,7 +94,16 @@ def reusable_asset(provider, filename, snap, *, assets=None):
         raise ValueError('The previous uploaded JPG metadata changed.')
     if not re.fullmatch(r'[A-Za-z0-9-]{1,100}', str(asset.get('id', ''))):
         raise ValueError('The previous uploaded JPG identity is invalid.')
-    return str(asset['id']) if browser.verify_file(asset['url'], snap['output']) else None
+    asset_id=str(asset['id']);url=asset.get('url')
+    if not url:
+        # v5 list metadata omits the original URL. Resolve only this exact asset;
+        # neither a matching filename nor a successful GET proves its bytes.
+        original=provider.asset(asset_id)
+        if (not isinstance(original,dict) or original.get('id') not in (None,asset_id)
+                or not isinstance(original.get('url'),str) or not original['url']):
+            raise ValueError('The previous uploaded JPG original is unavailable.')
+        url=original['url']
+    return asset_id if browser.verify_file(url, snap['output']) else None
 
 
 def reusable_upload(provider, value, receipt, previous, snap):
