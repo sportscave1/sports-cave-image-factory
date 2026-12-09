@@ -26,6 +26,13 @@ metadata and bytes before atomically retiring the old token. Only then may the
 same item receive one fresh, single-use handoff. Delayed or unexpected artwork
 prevents this recovery.
 
+Prodigi's current v5 asset list omits `url`; the existing reusable-JPG path
+therefore raised `KeyError` even when its metadata matched. When the list omits
+the URL, recovery now GETs only that exact validated asset ID, rejects a
+different echoed identity or missing original, and verifies the original bytes
+with the existing supplier-host and checksum checks. Unavailable or mismatching
+originals leave the consumed permit fenced and recovery deferred.
+
 Synthetic regression coverage in `test_prodigi_saved_readback_incident.py`
 exercises immediate completion and recovery of a stranded receipt, plus failed
 selection proofs, source and asset changes, and business changes. These tests

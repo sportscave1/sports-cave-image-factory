@@ -93,6 +93,33 @@ def test_consumed_empty_save_requires_two_stable_reads_then_fresh_single_use_per
     assert not provider.writes
 
 
+@pytest.mark.parametrize('change',['none','wrong_id','missing_url','wrong_bytes','unavailable'])
+def test_v5_library_without_list_url_requires_exact_original_before_recovery(missing,monkeypatch,change):
+    store,p,old,_=missing
+    listed=p.assets();listed[0].pop('url');p.assets=lambda:deepcopy(listed)
+    calls=[]
+    def original(asset_id):
+        calls.append(asset_id)
+        if change=='unavailable':raise OSError('Synthetic asset GET unavailable')
+        return dict(id='wrong' if change=='wrong_id' else asset_id,
+                    **({} if change=='missing_url' else {'url':'https://synthetic.blob.core.windows.net/exact-original'}))
+    p.asset=original
+    reads=[]
+    def verify(url,output):
+        reads.append((url,output['sha256']))
+        if change=='wrong_bytes':raise ValueError('Supplier artwork does not match the exact archived numbered JPG.')
+        return True
+    monkeypatch.setattr(browser,'verify_file',verify)
+    observe_twice(store)
+    assert browser.recover_saved_uploads({'id':'owner'})==int(change=='none')
+    assert calls==['asset-id'] and not p.writes
+    value=prep.read(1)
+    if change!='none':
+        assert value['browser']['started'] and not value.get('upload_recovery');return
+    assert reads==[('https://synthetic.blob.core.windows.net/exact-original',old['sha256'])]
+    assert not value.get('browser') and value['upload_recovery']['asset_id']=='asset-id'
+
+
 def test_recent_or_single_empty_read_never_repeats_save(missing):
     store,provider,_,_=missing;value=prep.read(1)
     value['browser']['save_permitted_at']=ago(10);write(store,value)
