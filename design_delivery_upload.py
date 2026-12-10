@@ -10,6 +10,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 from pathlib import PurePosixPath
 
 ORIGIN = 'https://sports-cave-image-factory.onrender.com'
@@ -60,7 +61,7 @@ After the PSD completes, POST receipt with the provisional upload JSON as the JS
 **END DIRECT APP REVIEW DELIVERY**\n'''
 
 
-def _authorize(cur, token, *, now=None):
+def _authorize(cur, token, *, now=None, lock=False):
     from morning_design_queue import _output_key, CANCELLED
     try:
         encoded, signature = token.split('.')
@@ -70,7 +71,7 @@ def _authorize(cur, token, *, now=None):
         key, output, expires = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
         if type(expires) is not int or not (now or time.time()) < expires <= (now or time.time()) + 49*3600:
             raise ValueError()
-        cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
+        cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s' + (' FOR UPDATE' if lock else ''), (key,))
         job = cur.fetchone()
         if (not job or _output_key(job) != output or job['section'] == 'edit'
                 or job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n')
@@ -98,9 +99,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
     from design_review_metadata import handoff_paths, _handoff_details
     from files_upload_api import UPLOAD_MANAGER, invalidate_directory_cache, invalidate_thumbnail_cache
     with connect() as conn, conn.cursor() as cur:
-        job = _authorize(cur, token)
-        # A per-job transaction lock prevents simultaneous starts and receipt writes.
-        cur.execute('SELECT id FROM morning_design_jobs WHERE id=%s FOR UPDATE', (job['id'],))
+        # Read authorization under the same lock as writes, so a concurrent
+        # cancellation/retry cannot leave a previously read grant usable.
+        job = _authorize(cur, token, lock=True)
         key = PREFIX + _output_key(job)
         state = _load(cur, key)
         if job['file_id'] and (not state or state.get('metadata', {}).get('id') != job['file_id']):
@@ -111,7 +112,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             size = payload.get('size')
             content_hash = payload.get('content_hash', '')
             if (not isinstance(name, str) or not 5 <= len(name) <= 200 or
-                    name != PurePosixPath(name).name or any(c in name for c in '\\/:\x00') or
+                    name != PurePosixPath(name).name or name != name.strip(' .') or
+                    unicodedata.normalize('NFC', name) != name or
+                    any(ord(c) < 32 or c in '\\/:<>"|?*' for c in name) or
                     not name.endswith('.psd') or type(size) is not int or not 26 <= size <= 512*1024*1024 or
                     not isinstance(content_hash, str) or not re.fullmatch('[a-f0-9]{64}', content_hash)):
                 raise ValueError('Choose one bounded, named PSD with its exact byte size and Dropbox hash.')
