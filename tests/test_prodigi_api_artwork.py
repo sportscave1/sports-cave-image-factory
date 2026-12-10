@@ -114,6 +114,48 @@ def test_ingestion_stays_reconcilable_when_library_visibility_is_delayed(prepare
     assert supplier.writes==['ingest']
 
 
+def test_saved_original_can_use_a_different_signed_download_wrapper(prepared,monkeypatch):
+    saved,supplier,_,persist=prepared
+    original=supplier.attach
+    actual='https://imagelibraryimagessalive.blob.core.windows.net/original/'+ASSET+'.jpg?sig=order-link'
+    reads=[]
+    monkeypatch.setattr('prodigi_browser.verify_file',lambda url,output:reads.append((url,output['sha256'])) or True)
+    def attach(*args):
+        original(*args);supplier.data['items'][0]['assets'][0]['url']=actual
+    supplier.attach=attach
+    api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert reads==[(URL,snapshot()['output']['sha256']),(actual,snapshot()['output']['sha256'])]
+    assert saved['browser']['verified'] and supplier.writes==['ingest','patch']
+
+
+def test_api_ingest_without_dimension_metadata_requires_dimensions_from_original_bytes(prepared,monkeypatch):
+    saved,supplier,_,_=prepared
+    supplier.ingest('https://archive.example/a','synthetic')
+    supplier.original.pop('dimensions');reads=[]
+    monkeypatch.setattr('prodigi_browser.verify_file',lambda url,output:reads.append(deepcopy(output)) or True)
+    api.verify_asset(supplier,ASSET,saved['snapshot'])
+    assert reads==[{**saved['snapshot']['output'],'expected_dimensions':saved['snapshot']['dimensions']}]
+
+
+@pytest.mark.parametrize('wrong',[None,'dimensions','checksum'])
+def test_stream_verification_checks_real_jpeg_header_and_entire_file(monkeypatch,wrong):
+    import io,hashlib
+    from PIL import Image
+    import prodigi_browser as browser
+    output=io.BytesIO();Image.new('RGB',(8,5)).save(output,format='JPEG');data=output.getvalue()
+    class Response:
+        status_code=200
+        def __enter__(self):return self
+        def __exit__(self,*_):pass
+        def iter_content(self,_):return (data[n:n+37] for n in range(0,len(data),37))
+    monkeypatch.setattr(browser.requests if hasattr(browser,'requests') else requests,'get',lambda *_,**__:Response())
+    expected=dict(bytes=len(data),sha256=hashlib.sha256(data).hexdigest(),expected_dimensions=[9,5] if wrong=='dimensions' else [8,5])
+    if wrong=='checksum':expected['sha256']='f'*64
+    if wrong:
+        with pytest.raises(ValueError):browser.verify_file(URL,expected)
+    else:assert browser.verify_file(URL,expected) is True
+
+
 @pytest.mark.parametrize('kind',['ingest','patch'])
 def test_request_that_never_arrived_recovers_only_after_two_stable_absence_reads(prepared,kind):
     saved,supplier,_,persist=prepared

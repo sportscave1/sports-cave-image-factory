@@ -77,6 +77,25 @@ def test_global_routing_waits_for_real_canary_artwork_and_dashboard_qa(ready):
     assert worker.setting()['enabled'] is True
 
 
+def test_ready_canary_does_not_wait_behind_legacy_preparation_scans(ready):
+    db,supplier=ready
+    saved=prep.read(1);saved['status']='Queued';write(db,saved)
+    with db() as conn,conn.cursor() as q:
+        q.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',
+            (json.dumps(dict(enabled=False,canary_allocation=1)),worker.SETTING))
+    assert worker.tick() and supplier.writes==['ingest','patch']
+
+
+def test_api_dispatch_is_not_blocked_by_a_running_legacy_recovery_pass(monkeypatch):
+    import orders_reconciliation as legacy
+    calls=[]
+    monkeypatch.setattr(worker,'kick',lambda:calls.append('api'))
+    assert legacy._gate.acquire(blocking=False)
+    try:assert legacy.kick() is False
+    finally:legacy._gate.release()
+    assert calls==['api']
+
+
 def test_source_change_before_patch_loses_the_durable_fence(ready,monkeypatch):
     db,supplier=ready;verify=api.verify_asset
     def changed(*args):
@@ -87,3 +106,13 @@ def test_source_change_before_patch_loses_the_durable_fence(ready,monkeypatch):
     assert worker.tick() is False
     assert supplier.writes==['ingest']
     assert not prep.read(1).get('browser')
+
+
+def test_owner_recheck_retains_the_original_unresolved_operation(ready,monkeypatch):
+    db,_=ready
+    saved=prep.read(1);saved.update(status='Needs review',api_artwork=dict(policy=api.POLICY,phase='ingest_intent',asset_id='pinned',source_sha256=saved['snapshot']['output']['sha256']))
+    write(db,saved);monkeypatch.setattr(worker,'kick',lambda:False)
+    worker.recheck({'id':'owner'},1)
+    current=prep.read(1)
+    assert current['status']=='API artwork waiting'
+    assert {k:v for k,v in current['api_artwork'].items() if k!='retry_at'}==saved['api_artwork']

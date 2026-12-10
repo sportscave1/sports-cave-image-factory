@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import datetime,timezone,timedelta
 import json
 import secrets
-from threading import Event,Thread
+from threading import Event,Thread,Lock
 
 import prodigi_preparation as prep
 import prodigi_api_artwork as api
@@ -11,6 +11,7 @@ import prodigi_api_artwork as api
 SETTING='orders_api_artwork:v1'
 LOCK=19721148
 LEASE_SECONDS=180
+_gate=Lock()
 
 
 def setting(cur=None):
@@ -68,6 +69,22 @@ def activate_after_proof():
             (json.dumps(updated),SETTING,json.dumps(config)))
 
 
+def recheck(user,allocation_id):
+    """Owner resumes the same fenced operation; no checkpoint is discarded."""
+    prep.require_user(user)
+    with prep.connect() as conn,conn.cursor() as q:
+        q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
+        q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE',(prep.PREFIX+str(int(allocation_id)),))
+        row=q.fetchone();value=row['value'] if row else {};before=deepcopy(value)
+        if not value.get('api_artwork') or value.get('submission') or value.get('hidden'):
+            raise ValueError('There is no unresolved API operation to recheck.')
+        if value['api_artwork'].get('phase')=='verified':return value
+        value['api_artwork']['retry_at']=prep.now()
+        value.update(status='API artwork waiting',message='Resuming verification of the same API artwork operation.')
+        if not prep.save(q,value,expected=before):raise ValueError('The API operation advanced; refresh its status.')
+    kick();return value
+
+
 def tick():
     if not prep.enabled():return False
     activate_after_proof()
@@ -79,10 +96,12 @@ def tick():
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
             AND (value->>'status'='Awaiting browser upload'
               OR (value->>'status'='Needs review' AND NOT value ? 'browser' AND NOT value ? 'api_artwork' AND value ? 'reset_authorisation')
-              OR value->>'status' IN ('API artwork uploading','API artwork waiting'))
+              OR value->>'status' IN ('API artwork uploading','API artwork waiting')
+              OR (value->>'status'='Queued' AND value->>'allocation_id'=%s
+                AND COALESCE(value->>'order_id','')<>'' AND COALESCE(value->>'item_id','')<>''))
             AND NOT value ? 'browser' AND NOT COALESCE((value->>'write_intent')::boolean,false)
             AND COALESCE((value->'api_artwork'->>'retry_at')::timestamptz,'epoch')<=now()
-            ORDER BY updated_at LIMIT 20""")
+            ORDER BY updated_at LIMIT 20""",(str(config.get('canary_allocation','')),))
         candidates=q.fetchall();chosen=None
         for row in candidates:
             value=row['value']
@@ -147,12 +166,32 @@ def tick():
             q.execute("DELETE FROM app_settings WHERE key=%s AND value->>'owner'=%s",(lease_key,owner))
 
 
+def kick():
+    """Independent of long legacy recovery scans; SQL still owns each lease."""
+    if not prep.enabled() or not _gate.acquire(blocking=False):return False
+    def run():
+        try:tick()
+        except Exception as error:
+            __import__('logging').getLogger(__name__).warning('API artwork scheduler deferred kind=%s',type(error).__name__)
+        finally:_gate.release()
+    try:Thread(target=run,daemon=True,name='orders-api-artwork').start()
+    except Exception:
+        _gate.release();raise
+    return True
+
+
 def controls(user):
     import streamlit as st
     with st.expander('API artwork reliability upgrade'):
         config=setting()
         if config.get('enabled'):st.success('API artwork uploads enabled after imported-order proof and QA.')
         elif config.get('canary_allocation'):st.info('Existing-order API proof queued · allocation '+str(config['canary_allocation']))
+        if config.get('canary_allocation'):
+            canary=prep.read(config['canary_allocation']) or {}
+            if canary.get('status')=='Needs review' and canary.get('api_artwork'):
+                st.warning(canary.get('message','API artwork verification needs review.'))
+                if st.button('Recheck saved API operation',key='orders-api-proof-recheck'):
+                    recheck(user,config['canary_allocation']);st.rerun()
         st.caption('Proves the exact numbered JPG on an existing unpaid Shopify draft, then enables API uploads after its QA passes. Existing submission safeguards remain active.')
         aid=st.number_input('Existing allocation for API proof',min_value=1,step=1,key='orders-api-proof-allocation')
         if st.button('Prove existing order and enable API uploads',key='orders-api-proof-start',disabled=bool(config.get('canary_allocation'))):
