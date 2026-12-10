@@ -25,7 +25,7 @@ def test_new_refresh_edit_and_queue_continue_with_available_images(prompt):
     assert "The user performs photographic, licensing and collector-art suitability review manually after delivery" in prompt
     assert "Do not ask the user to supply, approve or confirm photographs" in prompt
     assert "an unavailable original or limited resolution is a source limitation to note, never a prerequisite for generation" in prompt
-    assert "SC_DESIGN_BLOCKED" not in prompt
+    assert "Never emit that marker solely for photographic, licensing or visual-quality concerns" in prompt
     assert "**Creative review before generation.**" not in prompt
     assert "Use the selected full-resolution originals as actual inputs" not in prompt
     assert prompt.index(CONTINUOUS_DESIGN_FLOW) < prompt.index("**1.")

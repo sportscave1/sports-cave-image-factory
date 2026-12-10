@@ -228,6 +228,7 @@ def article_html(item, *, heading=None, allow_ads=False, legend=False, design_st
             'Ready for review': ('✓', 'complete'),
             'Uploaded · needs review': ('!', 'attention'),
             'Needs attention': ('!', 'attention'),
+            'Delivery incomplete · needs attention': ('!', 'attention'),
             'Deleted · ready to redo': ('!', 'attention'),
             'Generating': ('◌', 'running'),
             'Opening ChatGPT': ('◌', 'running'),
