@@ -24,6 +24,23 @@ def submit(actor, revision='A'):
     return queue.enqueue({'id': actor}, {'id': 'id:original', 'rev': revision}, 'Design', 'NFL Wall Art')
 
 
+def test_tick_checkpoint_changes_only_with_verified_progress_and_missing_destination_releases_slot(store):
+    first, second = submit('staff', 'A'), submit('staff', 'B')
+    token = queue.pair({'id':'desktop-admin'})
+    initial = queue.tick(token, {})['job']
+    unchanged = queue.tick(token, {})['job']
+    assert initial['checkpoint'] == unchanged['checkpoint']
+    queue.advance(first, 'desktop-admin', 2, 'Generating mockups · 1 of 5', allowed=[1, 2, 3])
+    progressing = queue.tick(token, {})['job']
+    assert progressing['stage'] == 2 and progressing['checkpoint'] != initial['checkpoint']
+    queue.advance(first, 'desktop-admin', 2, 'Generating mockups · 1 of 5', allowed=[1, 2, 3])
+    assert queue.tick(token, {})['job']['checkpoint'] == progressing['checkpoint']
+    queue.advance(first, 'desktop-admin', 7, 'No verified Dropbox output folder is selected.', allowed=[1, 2, 3])
+    next_job = queue.tick(token, {'id':str(first)})
+    assert next_job['job']['id'] == str(second)
+    assert next_job['stop']['id'] == str(first)
+
+
 def test_header_display_does_not_reconcile_or_write_stalled_jobs(store):
     key = submit('staff-one')
     with store() as conn, conn.cursor() as cur:
@@ -162,10 +179,11 @@ def test_pause_finishes_current_and_holds_next_until_play(store, monkeypatch, ou
     second = submit('staff', 'B')
     token = queue.pair({'id': 'desktop'})
     assert queue.settings() == {'enabled': True}
-    assert queue.tick(token, {})['job']['id'] == str(first)
+    claimed = queue.tick(token, {})['job']
+    assert claimed['id'] == str(first) and claimed['stage'] == 1
     assert queue.settings(False) == {'enabled': False}
     # Ongoing preparation is still returned to the companion while paused.
-    assert queue.tick(token, {})['job'] == {'id': str(first), 'stage': 1}
+    assert queue.tick(token, {})['job'] == claimed
     queue.advance(first, 'desktop', 4)
     verified = []
     def finish(job):

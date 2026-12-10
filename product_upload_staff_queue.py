@@ -665,7 +665,8 @@ def tick(token, event):
         advance(key, actor, 7, detail, storefront=current['storefront'],
                 allowed=[stage])
         return {'stop': {'id': str(key)}}
-    return dict(stop, job=dict(id=str(key), stage=current['stage']))
+    return dict(stop, job=dict(id=str(key), stage=current['stage'],
+                              checkpoint=current['updated_at'].isoformat()))
 
 
 async def tick_route(request):

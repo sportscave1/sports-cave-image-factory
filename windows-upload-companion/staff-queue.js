@@ -112,6 +112,37 @@ async function stopStaffJob(local) {
   return true;
 }
 
+async function recoverStaffTab(local, job, address) {
+  // Only preparation can be replayed through its source-bound server jobs.
+  // A ChatGPT handoff/receipt, even an uncertain one, must never be replayed.
+  if (job.stage < 1 || job.stage > 3 || local.receipt ||
+      typeof job.checkpoint !== 'string' || !Number.isFinite(Date.parse(job.checkpoint))) return;
+  try {
+    const url = new URL(address);
+    if (url.origin !== osOrigin || url.pathname !== '/' ||
+        url.searchParams.get('page') !== 'product_uploads' ||
+        url.searchParams.get('staff_upload_job') !== job.id) return;
+  } catch { return; }
+  const now = Date.now();
+  const previous = local.recovery;
+  const recovery = previous?.checkpoint === job.checkpoint ? previous :
+    {checkpoint:job.checkpoint, since:now, attempts:0};
+  const retry = recovery.attempts < 3 && now - recovery.since >= 120000 * 2 ** recovery.attempts;
+  // Re-read after async tab/server reads: a new receipt or a new assignment
+  // supersedes the recovery snapshot. Persist before reload across MV3 restarts.
+  const current = await staffRead(staffJobKey);
+  if (current?.id !== job.id || current.tab !== local.tab || current.receipt) return;
+  if (retry) {
+    await staffWrite(staffJobKey, {...current, recovery:{...recovery, since:now, attempts:recovery.attempts+1}});
+    const latest = await staffRead(staffJobKey);
+    if (latest?.id !== job.id || latest.tab !== local.tab || latest.receipt) return;
+    await chrome.tabs.reload(local.tab);
+    await staffDiagnostic('preparation-recovery', {attempt:recovery.attempts+1});
+  } else if (previous?.checkpoint !== job.checkpoint) {
+    await staffWrite(staffJobKey, {...current, recovery});
+  }
+}
+
 async function staffQueueTick() {
   if (staffTickRunning) return;
   staffTickRunning = true;
@@ -166,7 +197,11 @@ async function staffQueueTick() {
     if (local?.id === job.id) {
       const existing = await chrome.tabs.get(local.tab).catch(() => null);
       const address = existing?.pendingUrl || existing?.url;
-      if (address && new URL(address).searchParams.get('staff_upload_job') === job.id) return;
+      if (address && new URL(address).origin === osOrigin &&
+          new URL(address).searchParams.get('staff_upload_job') === job.id) {
+        await recoverStaffTab(local, job, address);
+        return;
+      }
       if (local.receipt && ['sending', 'submitted', 'uncertain'].includes(report.state)) return;
     }
     const tab = await chrome.tabs.create({url:url.href, active:false});
