@@ -165,3 +165,30 @@ def test_review_has_bounded_admission_even_when_listing_slots_are_busy(monkeypat
     with pytest.raises(ValueError):feed.page_window({},'',purpose='review')
     assert reviews.acquire(False)
     reviews.release();listings.release();listings.release()
+
+
+def test_identical_inflight_review_reads_share_work_but_never_cache_completed_state(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import orders_feed as feed
+    started=threading.Event();release=threading.Event();joined=threading.Event();calls=[]
+    class ObservedFuture(feed.Future):
+        def result(self,*a,**kw):
+            joined.set();return super().result(*a,**kw)
+    monkeypatch.setattr(feed,'Future',ObservedFuture)
+    def read(*a,**kw):
+        calls.append(a);started.set();assert release.wait(3)
+        return {'rows':[{'status':len(calls)}]}
+    monkeypatch.setattr(feed,'_read_page_window',read)
+    monkeypatch.setattr(feed,'_review_builders',threading.BoundedSemaphore(2))
+    monkeypatch.setattr(feed,'_review_pending',{})
+    with ThreadPoolExecutor(3) as pool:
+        first=pool.submit(feed.page_window,{'id':'synthetic'},'',purpose='review')
+        assert started.wait(3)
+        second=pool.submit(feed.page_window,{'id':'synthetic'},'',purpose='review')
+        assert joined.wait(3)
+        release.set();one=first.result(3);two=second.result(3)
+    assert len(calls)==1 and one==two
+    one['rows'][0]['status']='mutated'
+    assert two['rows'][0]['status']==1
+    assert not feed._review_pending
+    assert feed.page_window({'id':'synthetic'},'',purpose='review')['rows'][0]['status']==2
