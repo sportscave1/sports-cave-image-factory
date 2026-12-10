@@ -428,3 +428,59 @@ def test_staged_edit_receipt_rejects_another_source_before_any_write(files, monk
         apply(provider, original, '', staged['path_display'])
     provider.api.upload_revision.assert_not_called()
     provider.api.delete_path_recoverable.assert_not_called()
+
+
+def test_legacy_collector_names_require_exact_original_layer_ids_and_kinds(monkeypatch):
+    from design_review_replace import _inspect
+    from psd_tools import PSDImage
+
+    def layer(name, kind, ident, bbox=(0, 0, 100, 100), visible=True):
+        return SimpleNamespace(name=name, kind=kind, layer_id=ident, text='#041/100',
+                               left=bbox[0], top=bbox[1], right=bbox[2], bottom=bbox[3],
+                               is_visible=lambda: visible)
+    plaque = layer('Generative Fill 5', 'smartobject', 226)
+    number = layer('#041/100', 'type', 227, (20, 20, 60, 40))
+    staged = [plaque, number, layer('ORIGINAL REVIEW SOURCE', 'pixel', -1, visible=False),
+              layer('ORIGINAL EDITABLE ARTWORK', 'group', -1, visible=False),
+              layer('FINAL POLISHED ARTWORK', 'group', -1)]
+    class Document(list):
+        def descendants(self):
+            return iter(self)
+    monkeypatch.setattr('design_review_replace.validate_structure', lambda _: None)
+    monkeypatch.setattr('auto_editions_colour_source.inspect_psd',
+                        lambda _: dict(width=100, height=100, icc=b'synthetic', mode=3, depth=8))
+    monkeypatch.setattr(PSDImage, 'open', lambda path: Document(staged if path == 'staging' else [plaque, number]))
+    mapping = dict(SC_EDITION_PLAQUE=dict(layer_id=226, name='Generative Fill 5'),
+                   SC_EDITION_NUMBER=dict(layer_id=227, name='#041/100'))
+    with pytest.raises(ValueError, match='exactly one visible'):
+        _inspect('original', 'trial', 'staging')
+    _inspect('original', 'trial', 'staging', collector_layers=mapping)
+    staged[1] = layer('#041/100', 'type', 999, (20, 20, 60, 40))
+    with pytest.raises(ValueError, match='exactly one visible'):
+        _inspect('original', 'trial', 'staging', collector_layers=mapping)
+    staged[1] = number
+    plaque.kind = 'pixel'
+    with pytest.raises(ValueError, match='original smart object'):
+        _inspect('original', 'trial', 'staging', collector_layers=mapping)
+
+
+@pytest.mark.parametrize('invalid', ['no_receipt', 'same_id', 'negative_id', 'wrong_source'])
+def test_legacy_layer_mapping_is_bound_to_the_selected_revision_before_writes(files, monkeypatch, invalid):
+    provider, original, _, staged, _, _ = files
+    data = dict(dropbox_file_id=staged['id'], dropbox_revision=staged['rev'], dropbox_path=staged['path_display'],
+                review_edit_job_id='c555a18d-6bfa-43d8-b86e-8ad8878f4b19',
+                review_edit_source_id=original['id'], review_edit_source_revision=original['rev'],
+                collector_source_layers=dict(SC_EDITION_PLAQUE=dict(layer_id=226, name='Generative Fill 5'),
+                                             SC_EDITION_NUMBER=dict(layer_id=227, name='#041/100')))
+    if invalid == 'no_receipt':
+        data.pop('review_edit_job_id')
+    elif invalid == 'wrong_source':
+        data['review_edit_source_revision'] = 'stale'
+    else:
+        data['collector_source_layers']['SC_EDITION_NUMBER']['layer_id'] = 226 if invalid == 'same_id' else -1
+    monkeypatch.setattr('design_review_replace.read_handoff_record',
+                        lambda _, source: (data, {}) if source['id'] == staged['id'] else None)
+    with pytest.raises(ValueError, match='source revision|Legacy collector'):
+        apply(provider, original, '', staged['path_display'])
+    provider.api.copy_path.assert_not_called()
+    provider.api.upload_revision.assert_not_called()

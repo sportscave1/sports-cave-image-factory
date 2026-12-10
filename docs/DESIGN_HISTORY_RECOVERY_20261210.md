@@ -51,3 +51,24 @@ validation passed. CI includes the historical recovery and replacement tests.
 
 This report distinguishes diagnosis from verified recovery. Pending checkpoints
 must not be represented as completed deliveries or print approval.
+
+## Legacy collector compatibility
+
+The LeBron quote PSD uses original smart-object layer 226 (`Generative Fill 5`)
+and editable number 227 (`#041/100`), rather than the newer SC_EDITION names.
+Replacement now supports an explicit `collector_source_layers` map in staging
+JSON, only with a valid edit receipt bound to the selected source ID/revision.
+Both names and non-negative distinct IDs must match actual visible layers in
+the selected original and staging; the legacy plaque must remain a smart object.
+Original number text, layer IDs, plaque kind, alignment, dimensions/profile,
+backup, revision-checked write and readback requirements still apply. No fuzzy
+layer-name matching or replacement of original collector assets is allowed.
+
+The first recovery release is live as `eb5248cf620ffb3c9a8075c5b15ed00512643ff8`
+([PR 79](https://github.com/sportscave1/sports-cave-image-factory/pull/79)), Render
+deploy `dep-dcd226gjo6nc7394ilcg`. Health returned 200. Its historical scanner
+automatically reconciled Federer, Leeds and Cochrane after their exact bound
+Review handoffs arrived. Federer was restored under its unchanged file ID and
+verified from downloaded bytes and saved PSD composite. The newer Jordan
+`Rise When It Matters` PSD was preserved; its stale JSON was rebound and both
+older edits explicitly reconciled as superseded, with original rows audited.
