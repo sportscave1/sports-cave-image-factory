@@ -37,6 +37,7 @@ def test_each_image_call_is_scoped_to_its_own_room_and_original_reference():
     assert 'industrial converted garage lounge' not in blocks[1]
     assert 'implicit latest-image selection' in prompt
     assert 'ONLY image reference' in prompt
+    assert 'exact focused visual request and actual resolved original-reference inputs' in prompt
     assert 'at most ONE corrected call' in prompt
     assert 'continue the next independent card' in prompt
     assert 'Native pixel dimensions alone are not a reason to regenerate' in prompt
@@ -62,3 +63,52 @@ def test_nonidentical_shared_template_customisation_is_never_deduplicated():
     prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, texts)
     assert 'AUTHORED OFFICE PHOTOGRAPHIC RULES' in prompt
     assert prompt.count('GLOBAL PHOTOGRAPHIC REALISM RULES - MANDATORY') == 2
+
+
+def test_saved_bedroom_does_not_inherit_living_room_furniture():
+    import mockup_product_prompts as scenes
+    texts = actual_pack()
+    selected = (f'{scenes.MARKER}\nSelected room: Minimal bedroom\n'
+                'Selected camera angle: Gently elevated from the right\n'
+                f'Selected wall colour: muted taupe plaster\n{scenes.END}')
+    texts[2] = scenes.SCENE.sub(lambda _: selected, texts[2])
+    prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, texts)
+    block = re.search(r'BEGIN IMAGE TOOL BRIEF 3.*?END IMAGE TOOL BRIEF 3', prompt, re.S).group()
+    assert 'a bed and restrained bedside furniture' in block
+    assert 'upholstered seating' not in block
+    assert 'domestic living/sitting room' not in block
+    assert 'Delivery slot: Living Room\nSelected room: Minimal bedroom' in prompt
+    assert 'Assigned room category: Living Room' not in prompt
+    assert 'slot names and legacy default room examples do not override it' in prompt
+    assert selected in block
+    assert prompt == lifestyle.compose(lifestyle.INSTRUCTIONS, texts)
+
+
+def test_authored_cross_slot_rooms_and_physical_settings_remain_authoritative():
+    texts = ['Selected room: private music studio\nSelected camera angle: saved camera\nKeep the piano.',
+             'Selected room: quiet reading alcove\nUse a chaise and the saved brass lamp.',
+             'Selected room: commissioned bedroom\nKeep the saved bed and 92 cm physical width.']
+    prompt = lifestyle.compose('Commissioned master: honour these exact settings.', texts)
+    blocks = re.findall(r'BEGIN IMAGE TOOL BRIEF \d+.*?END IMAGE TOOL BRIEF \d+', prompt, re.S)
+    for text, block in zip(texts, blocks):
+        assert text in block
+        assert 'Establish the authored room' in block
+        assert not any(anchor in block for anchor in ('functional desk/work surface', 'upholstered seating', 'media furniture'))
+
+
+def test_resolved_scene_wins_over_a_stale_selected_room_outside_its_block():
+    import mockup_product_prompts as scenes
+    from product_upload_scene_execution import visual_brief
+    saved = (f'Selected room: Living Room\n{scenes.MARKER}\n'
+             f'Selected room: Hotel-style bedroom suite\n{scenes.END}')
+    block = visual_brief(3, 'Living Room', saved)
+    assert 'a bed and restrained bedside furniture' in block
+    assert 'upholstered seating' not in block
+    assert lifestyle.selected_details(saved, 3).startswith('Selected room: Hotel-style bedroom suite;')
+
+
+def test_legacy_authored_room_without_a_selection_gets_no_slot_furniture():
+    from product_upload_scene_execution import visual_brief
+    block = visual_brief(2, 'Office', 'Commissioned bedroom with a low oak bed.')
+    assert 'Commissioned bedroom with a low oak bed.' in block
+    assert 'functional desk/work surface' not in block

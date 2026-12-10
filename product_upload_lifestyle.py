@@ -1430,7 +1430,7 @@ Read the entire prompt before generating any images. Review all requirements tog
 - Generate exactly THREE separate finished mockup images."""
 
 DISTINCT_ROOMS = """Each image must depict a clearly different room with its own architecture, furniture, materials, colour palette and lighting. Use distinct room layouts and furniture arrangements across the set. Do not reuse the same wall, furniture composition or room with minor restyling. A changed camera angle, crop or small decorative change does not count as a different room.
-Honour the resolved room subtype and camera angle in each image brief. Scene libraries below provide supporting options within those selections; they do not authorise choosing a different subtype or angle. Vary unspecified scene details within each assigned category."""
+Honour the resolved room subtype and camera angle in each image brief. Scene libraries below provide supporting options within those selections; they do not authorise choosing a different subtype or angle. Vary unspecified scene details within each saved room."""
 
 OUTPUT_MANIFEST = """DOWNLOADABLE OUTPUT MANIFEST
 After all three finished images are available, also provide a downloadable UTF-8 CSV named mockup-outputs.csv with the columns role,filename. Include exactly three rows, one each for Man Cave, Office and Living Room. Each filename must be the actual downloadable image filename for that role, including its extension. Keep random filenames unchanged and map them explicitly; never infer roles from file order or invent a missing output. If any image or CSV cannot be delivered, report which output is missing and do not claim completion."""
@@ -1438,21 +1438,18 @@ After all three finished images are available, also provide a downloadable UTF-8
 FINAL_CHECK = """FINAL CHECK — BEFORE GENERATION
 Before generating any image, check the complete plan against every detailed instruction:
 - Three separate finished images are planned.
-- Each uses its assigned room category and selected scene details and camera angle.
+- Each uses its saved selected room, scene details and camera angle; delivery slot names do not prescribe another room.
 - All three rooms are visibly distinct in architecture, layout, furniture arrangement, materials, colour palette and lighting.
 - Artwork fidelity, frame/glass realism, scale, dimensions, output requirements and every other detailed instruction are covered.
-If two scenes would look similar, revise their scene plans within their assigned categories and saved selections before generating. Then follow the automatic three-image sequence above."""
+If two scenes would look similar, revise their scene plans within their saved room selections before generating. Then follow the automatic three-image sequence above."""
 
 
 def selected_details(text, index):
     """Read the same resolved brief used below; never draw new selections at copy."""
-    import mockup_product_prompts as scenes
-    scene = scenes.SCENE.search(text)
-    source = scene.group() if scene else text
+    from product_upload_scene_execution import selected_value
     details = []
     for field in ('Selected room', 'Selected camera angle', 'Selected wall colour', 'Selected wall finish'):
-        found = re.search(r'^' + field + r':[^\S\n]*(.+)$', source, re.M)
-        value = found.group(1).strip() if found else f'As specified in Image {index} saved brief below'
+        value = selected_value(text, field) or f'As specified in Image {index} saved brief below'
         details.append(f'{field}: {value}')
     return '; '.join(details)
 
@@ -1466,6 +1463,7 @@ def compose(instructions, texts):
     # three-card handoff, preserving any per-card physical or scene overrides.
     from sports_cave_physical_realism import BLOCK
     from product_upload_scene_execution import CALL_ISOLATION, execution_master, visual_brief, share_identical_defaults
+    import mockup_product_prompts as scenes
 
     texts = [individual_prompt(text).removeprefix(FINISHED_MOCKUPS + '\n\n') for text in texts]
     shared = ('SHARED REQUIREMENTS FOR ALL THREE IMAGE GENERATION CALLS\n'
@@ -1485,17 +1483,17 @@ def compose(instructions, texts):
                  for text in texts]
     selections = [selected_details(text, index) for index, text in enumerate(texts, 1)]
     summary = READ_FIRST + '\n' + '\n'.join(
-        f'- Image {index}: {label}. {selection}'
+        f'- Image {index} delivery slot: {label}. {selection}'
         for index, (label, selection) in enumerate(zip(LABELS, selections), 1))
     summary += ('\n- ' + DISTINCT_ROOMS +
                 '\n- Preserve the supplied artwork, frame and all existing product-fidelity requirements.'
                 '\n- Generate each room and framed artwork together as one convincing photographic scene, including realistic glass, lighting, shadows, perspective and scale.'
                 '\n- Follow all detailed requirements below.')
     briefs = '\n\n'.join(
-        f'## IMAGE {index} — {label.upper()}\nAssigned room category: {label}\n{selection}\n'
+        f'## IMAGE {index} — {label.upper()}\nDelivery slot: {label}\n{selection}\n'
         'Use this image’s saved scene details below and the shared detailed requirements above. '
         'Keep its room layout and furniture arrangement visibly different from the other two images.\n\n'
-        + visual_brief(index, label, text)
+        + visual_brief(index, label, text, known_rooms=(*ROOMS[index - 1], *scenes.ROOMS[FILENAMES[index - 1]]))
         for index, (label, text, selection) in enumerate(zip(LABELS, texts, selections), 1))
     master = execution_master(instructions, INSTRUCTIONS, sequential_instructions)
     return '\n\n'.join((summary, master, shared, CALL_ISOLATION, briefs, OUTPUT_MANIFEST, FINAL_CHECK))
