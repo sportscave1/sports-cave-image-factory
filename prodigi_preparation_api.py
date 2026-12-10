@@ -142,6 +142,7 @@ async def _ready_handoff_inline(request, merge_supported):
     if browser is None and request.headers.get('x-sports-cave-orders-qa')=='1':
         from prodigi_dashboard_qa import claim as qa_claim
         options=dict(tax_supported=request.headers.get('x-sports-cave-orders-tax')=='1',exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',batch_supported=request.headers.get('x-sports-cave-orders-qa-batch')=='1',sequential_supported=request.headers.get('x-sports-cave-orders-sequential')=='1',item_qa_supported=request.headers.get('x-sports-cave-orders-item-qa')=='1',**priority)
+        if request.headers.get('x-sports-cave-orders-api-quality')=='1':options['api_quality_supported']=True
         # Current leased clients already plan inside the general durable outbox.
         # Claim QA here so its delivery window is not nested behind another poll.
         browser=await run_in_threadpool(qa_claim,**options)

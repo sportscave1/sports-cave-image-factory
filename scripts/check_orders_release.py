@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 EMAIL=['test_email_phase4_operations.py','test_email_phase3_experience.py','test_email_phase2_speed.py','test_email_async_read_recovery.py','test_email_inbox_reliability.py','test_email_v2d.py::Search','test_email_v2d.py::InboxTools','test_email_reconnect_recovery.py','test_email_companion_receipts.py','test_inbox_certificate_replies.py','test_support_email.py','test_support_email_live.py',
  'test_support_email_signatures.py','test_support_email_v2.py','test_support_email_idle.py',
  'test_support_email_performance.py','test_support_email_render.py']
-PYTHON=['test_prodigi_api_artwork.py','test_orders_api_artwork.py','test_prodigi_initial_artwork.py','test_orders_release_gate.py','test_prodigi_signin.py','test_prodigi_upload_recovery.py','test_prodigi_handoff_recovery.py','test_prodigi_first_prices.py','test_prodigi_reset_selection.py',
+PYTHON=['test_prodigi_api_quality.py','test_prodigi_api_artwork.py','test_orders_api_artwork.py','test_prodigi_initial_artwork.py','test_orders_release_gate.py','test_prodigi_signin.py','test_prodigi_upload_recovery.py','test_prodigi_handoff_recovery.py','test_prodigi_first_prices.py','test_prodigi_reset_selection.py',
  'test_prodigi_verified_sibling.py','test_inbox_companion.py','test_prodigi_product_browser.py','test_prodigi_browser.py','test_prodigi_dashboard_qa.py',
  'test_prodigi_order_group.py','test_prodigi_submission.py','test_prodigi_stage.py','test_prodigi_reset.py',
  'test_orders_fast_handoffs.py','test_orders_runtime.py','test_orders_qa_scaling.py','test_orders_prodigi_grid.py',
