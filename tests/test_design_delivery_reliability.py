@@ -16,6 +16,9 @@ def test_every_design_workflow_includes_single_use_transfer_and_honest_closeout(
         assert 'one fresh link for one bounded retry' in prompt
         assert 'without regenerating completed artwork' in prompt
         assert 'SC_DESIGN_BLOCKED:' in prompt
+        assert 'UNREGISTERED_FILE_REFERENCE' in prompt
+        assert 'absolute path of the completed local PSD or JSON' in prompt
+        assert 'registered downloadable file attachments' in prompt
 
 
 def test_old_snapshot_gets_transfer_recovery_without_changing_receipts():

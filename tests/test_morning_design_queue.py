@@ -44,6 +44,27 @@ def publish(cur, day='2026-11-17', count=5):
     return edition
 
 
+def test_hosted_ingestion_without_desktop_poll_preserves_receipts_and_no_claims(store):
+    cur, token = store
+    publish(cur, count=2)
+    assert queue.reconcile_published()
+    cur.execute('SELECT id,stage,prompt FROM morning_design_jobs ORDER BY id')
+    before = cur.fetchall()
+    assert len(before) == 2 and all(row['stage'] == 0 for row in before)
+    assert queue.reconcile_published()
+    cur.execute('SELECT id,stage,prompt FROM morning_design_jobs ORDER BY id')
+    assert cur.fetchall() == before
+
+
+def test_hosted_ingestion_respects_disabled_queue(store):
+    cur, token = store
+    queue.settings(False)
+    publish(cur, count=2)
+    assert queue.reconcile_published()
+    cur.execute('SELECT count(*) n FROM morning_design_jobs')
+    assert cur.fetchone()['n'] == 0
+
+
 def test_single_design_limit_even_with_concurrent_two_slot_clients(store, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     cur, token = store

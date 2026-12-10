@@ -167,6 +167,9 @@ def status(kind):
             json.dumps(job["edition"], ensure_ascii=False), day)) if job else None
     elif job.get("error"):
         result["error"] = job["error"]
+    if kind == 'sports':
+        from design_delivery_health import status as design_status
+        result['design_delivery'] = design_status(day, published or {}, connect=connect)
     return result
 
 
@@ -201,6 +204,9 @@ def reconcile_morning(now=None):
     health = {"date": str(day), "slot": slot, "checked_at": now.isoformat(),
               "briefs": states, "ready": all(s["verified"] for s in states.values()),
               "deadline_reached": slot >= 390}
+    delivery = states['sports'].get('design_delivery', {})
+    health['design_delivery_ready'] = delivery.get('ready') is True
+    health['design_delivery_needs_attention'] = delivery.get('needs_attention') is True
     with connect() as conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES (%s,%s::jsonb,now())
                        ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()""",
@@ -303,6 +309,11 @@ def main():
     seo_thread = threading.Thread(target=seo_run, args=(stop,), name='seo-companion', daemon=True)
     seo_thread.start()
     while not stop.is_set():
+        try:
+            from morning_design_queue import reconcile_published
+            reconcile_published()
+        except Exception as error:
+            LOG.warning('daily_design_ingestion_failed type=%s', type(error).__name__)
         try:
             reconcile_morning()
         except Exception as error:
