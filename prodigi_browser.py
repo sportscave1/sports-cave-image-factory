@@ -654,8 +654,11 @@ def saved_readback_candidate(value):
             and isinstance(sha,str) and re.fullmatch(r'[a-f0-9]{64}',sha)
             and receipt.get('retained_original_sha256')==sha==receipt.get('companion_sha256')
             and failure.get('error_type')=='ValueError' and failure.get('stage') in ('artwork.save','artwork.readback')
-            and failure.get('message')=='Supplier original-file metadata differs from the archived JPG. Browser stage: '
-                +failure['stage'].removeprefix('artwork.')+'.'):
+            and failure.get('message') in tuple(message+' Browser stage: '
+                +failure['stage'].removeprefix('artwork.')+'.' for message in (
+                    'Supplier original-file metadata differs from the archived JPG.',
+                    'Changed sibling artwork has not passed its own Save verification.',
+                    'Changed sibling product has not passed its own selection verification.'))):
         return True
     # One read-only migration check for a legacy verifier that hashed a supplier
     # transform as though it were the original. A new-policy checksum failure
