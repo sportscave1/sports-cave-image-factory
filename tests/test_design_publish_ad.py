@@ -16,7 +16,8 @@ from test_product_upload_staff_queue import database, store
 from tests.test_ads_posting_handoff import completed_ad
 
 
-def test_combined_job_preserves_upload_and_posts_once_after_four_files(store, monkeypatch):
+@pytest.mark.parametrize('retried', [False, True])
+def test_combined_job_preserves_upload_and_posts_once_after_four_files(store, monkeypatch, retried):
     import meta_posting_jobs
     import os_accounts
 
@@ -48,8 +49,16 @@ def test_combined_job_preserves_upload_and_posts_once_after_four_files(store, mo
     uploads.advance(upload, 'desktop', 5, intake=uuid4())
     assert ads.tick(token, {}) == {}
     uploads.advance(upload, 'desktop', 6, storefront='https://example.test/products/fixture')
+    dispatch = uuid4() if retried else None
+    if dispatch:
+        with store() as conn, conn.cursor() as cur:
+            cur.execute('UPDATE product_upload_staff_jobs SET dispatch_id=%s WHERE id=%s', (dispatch, upload))
     staged = dict(stage='opening', prompt='Sports Cave automatic ad job ' + key, folder='/fixture')
-    monkeypatch.setattr(ads, '_prepare', lambda *_: deepcopy(staged))
+    def prepare(value, job):
+        assert str(job.get('dispatch_id') or upload) == str(dispatch or upload)
+        assert value['upload'] == key  # Ad delivery/posting IDs never become the retry token.
+        return deepcopy(staged)
+    monkeypatch.setattr(ads, '_prepare', prepare)
     with store() as conn, conn.cursor() as cur:
         cur.execute("UPDATE app_settings SET updated_at=now()-interval '2 days' WHERE key=%s",
                     (ads.PREFIX + key,))
