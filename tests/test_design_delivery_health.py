@@ -49,6 +49,8 @@ def test_pending_online_work_is_not_a_failure():
     result = status([job(stage=2, message='')])
     assert not result['ready'] and not result['needs_attention']
     assert result['counts']['active'] == 1
+    transferring=status([job(delivery_transfer_active=True)])
+    assert transferring['counts']['active']==1 and not transferring['needs_attention']
 
 
 def test_explicit_user_choices_are_not_retried_or_counted_as_delivery():
@@ -64,3 +66,11 @@ def test_unavailable_status_fails_closed_without_leaking_exception():
     result = health.status(DAY, EDITION, connect=unavailable)
     assert not result['available'] and not result['ready'] and result['needs_attention']
     assert 'private' not in str(result)
+
+
+def test_artifact_transport_requires_a_fresh_capability_heartbeat():
+    args=(DAY,EDITION,dict(enabled=True),dict(seen_at=NOW),[job(stage=0)],NOW)
+    old=health.summarize(*args,transfer={})
+    assert old['companion_online'] and not old['companion_transfer_ready'] and old['needs_attention']
+    live=health.summarize(*args,transfer=dict(version='1.7.80',seen_at=NOW.isoformat(),library_transfer=True))
+    assert live['companion_transfer_ready'] and not live['needs_attention']

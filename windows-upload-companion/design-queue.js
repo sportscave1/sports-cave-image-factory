@@ -98,16 +98,21 @@ async function designQueueTick() {
     }
     const response = await fetch(osOrigin + '/api/morning-designs/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
-      body:JSON.stringify({events, capacity:1}), credentials:'omit', signal:AbortSignal.timeout(25000),
+      body:JSON.stringify({events, capacity:1,library_transfer:true,version:chrome.runtime.getManifest().version}), credentials:'omit', signal:AbortSignal.timeout(25000),
     });
     if (!response.ok) return;
     const result = await response.json();
     if (!Array.isArray(result.jobs) || result.jobs.length > 2) return;
+    void designDeliveryTick(result.delivery_jobs);
     const activeReceipts = new Map(result.jobs.map(job => [job.id,job.receipt]));
     // A deferred/cancelled job keeps its chat and can receive late delivery,
     // but its generation must stop before the next design starts.
     const current=await staffRead(designStorage)||{};
     for(const job of Object.values(current)) {
+      if(result.delivery_jobs?.some(delivery=>delivery.id===job.id) && job.tab) {
+        const progress=await companionMessage(job.tab,{type:'project:progress'},{frameId:0}).catch(()=>null);
+        if(progress?.generating)return; // Let the original finish its fallback table.
+      }
       if(activeReceipts.get(job.id)!==job.receipt && !await retireDesign(job))return;
     }
     // Reload after asynchronous stopping so concurrent tab references survive.

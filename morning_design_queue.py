@@ -561,9 +561,11 @@ def tick(token, events, capacity=1):
                     occupied.add(slot)
         cur.execute('SELECT * FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3 ORDER BY slot')
         jobs = cur.fetchall()
+        from design_delivery_upload import pending_deliveries
+        deliveries = pending_deliveries(cur) if enabled else []
     from home_morning_brief_actions import PROJECT_URL
     return dict(enabled=enabled, jobs=[dict(id=str(r['id']), stage=r['stage'], kind=r['section'], project=PROJECT_URL,
-        prompt=r['prompt'], receipt=_receipt(r)) for r in jobs], capacity=1)
+        prompt=r['prompt'], receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
 
 
 async def tick_route(request):
@@ -578,6 +580,10 @@ async def tick_route(request):
         if not isinstance(body, dict):
             raise ValueError('Invalid design report.')
         result = await run_in_threadpool(tick, authorization[7:], body.get('events', []), body.get('capacity', 1))
+        version = body.get('version', '')
+        if body.get('library_transfer') is True and isinstance(version, str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
+            from design_delivery_upload import companion_seen
+            await run_in_threadpool(companion_seen, version)
         return JSONResponse(result, headers=HEADERS)
     except Exception as error:
         return failure(error)

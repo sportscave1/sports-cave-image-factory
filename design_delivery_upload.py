@@ -41,16 +41,41 @@ def _secret(cur):
     return _load(cur, key).encode()
 
 
+def capability(job, cur):
+    from morning_design_queue import _output_key
+    body = json.dumps([str(job['id']), _output_key(job), int(time.time()) + 48*3600], separators=(',', ':')).encode()
+    encoded = base64.urlsafe_b64encode(body).decode().rstrip('=')
+    signature = hmac.new(_secret(cur), encoded.encode(), hashlib.sha256).hexdigest()
+    return encoded + '.' + signature
+
+
+def companion_seen(version):
+    from datetime import datetime, timezone
+    from morning_design_queue import connect
+    with connect() as conn, conn.cursor() as cur:
+        _save(cur, PREFIX+'companion', dict(version=version, seen_at=datetime.now(timezone.utc).isoformat(), library_transfer=True))
+
+
+def pending_deliveries(cur):
+    from morning_design_queue import _output_key, CHAT
+    cur.execute('''SELECT * FROM morning_design_jobs WHERE stage BETWEEN 2 AND 5
+        AND file_id='' AND chat_url<>'' AND updated_at>now()-interval '48 hours'
+        AND section<>'edit' AND prompt NOT LIKE 'SPORTS CAVE EXISTING DESIGN REFRESH%'
+        AND message NOT LIKE 'Cancelled by user.%' AND message NOT LIKE 'Moved to pending by user.%'
+        ORDER BY updated_at DESC,id LIMIT 12''')
+    return [dict(id=str(job['id']), stage=job['stage'], output=_output_key(job), chat=job['chat_url'],
+                 capability=capability(job, cur)) for job in cur.fetchall()
+            if CHAT.fullmatch(job['chat_url']) and job['section'] != 'edit'
+            and not job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n')]
+
+
 def instructions(job):
     from morning_design_queue import connect, _output_key
     # Existing-product edits need revision updates, never the create-only grant.
     if job.get('section') == 'edit' or job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n'):
         return ''
-    body = json.dumps([str(job['id']), _output_key(job), int(time.time()) + 48*3600], separators=(',', ':')).encode()
-    encoded = base64.urlsafe_b64encode(body).decode().rstrip('=')
     with connect() as conn, conn.cursor() as cur:
-        signature = hmac.new(_secret(cur), encoded.encode(), hashlib.sha256).hexdigest()
-    token = encoded + '.' + signature
+        token = capability(job, cur)
     return f'''\n\n**DIRECT APP REVIEW DELIVERY — use this instead of the Dropbox upload adapter**
 The completed original PSD and JSON can be delivered from this runtime with Python requests to the existing Sports Cave app. This job-scoped capability expires in 48 hours and can only create this job's Review files. Keep it out of artwork, JSON, reports and final responses.
 Base URL: {ORIGIN}/api/morning-designs/delivery/
@@ -58,6 +83,7 @@ Authorization header: Bearer {token}
 Use POST start with JSON {{"name":"<exact final title>.psd","size":<file bytes>,"content_hash":"<Dropbox content hash>"}}. Compute Dropbox content_hash as SHA256 of concatenated binary SHA256 digests of consecutive 4194304-byte file blocks (not the normal file SHA256). Keep normal SHA256 in the integrity manifest too.
 start returns offset and state. If state is not complete, POST chunk with raw file bytes, at most 4194304 bytes, headers X-Upload-Offset (decimal), and X-Upload-Final:true on the last chunk. Seek to the returned offset before each chunk. Use requests timeouts (15,120). After an uncertain HTTP outcome, POST status with JSON {{}}; use its acknowledged offset before retrying, never blindly resend or regenerate. A lost server session can be restarted with the SAME start descriptor; an existing file is reused only if its size and content hash match. Never choose a new name to evade a conflict.
 After the PSD completes, POST receipt with the provisional upload JSON as the JSON body, retaining morning_design_job_id="{_output_key(job)}" and all honest source/visual/manual-review notes. The app binds dropbox_file_id/dropbox_revision/dropbox_path to the verified saved PSD, validates the handoff, and creates its matching Review/JSON sidecar. It returns the verified PSD and receipt metadata. Only these actual saved receipts establish delivery. This does not publish a Shopify product or ad. Do not use the broken Dropbox source_file adapter when this direct transfer is available. Preserve registered originals if network access fails.
+If this runtime has no network/DNS access, do not keep retrying. The paired browser Companion can transfer the preserved originals automatically. Save the PSD and provisional JSON into the Library, OPEN their saved Library records to get their actual persistent libfile_ identifiers (not file_000 runtime IDs), and include a table whose first column is the exact Filename and second column is its Library URL. Include exactly one final .psd row and its matching .upload.json row. URLs must be https://chatgpt.com/library?file_id=<actual persistent libfile_ ID>. No ZIP, public sharing, invented IDs or credentials in this table. Preserve morning_design_job_id="{_output_key(job)}" in the provisional JSON and every source/quality note. Put SC_DESIGN_FILES: {_output_key(job)} after the table, BEFORE any SC_DESIGN_BLOCKED line. The Companion verifies the original files and saved receipts; do not claim delivery before that verification. This fallback needs no further generation or user approval.
 **END DIRECT APP REVIEW DELIVERY**\n'''
 
 

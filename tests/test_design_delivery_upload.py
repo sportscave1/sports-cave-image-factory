@@ -161,3 +161,31 @@ def test_http_auth_body_bounds_and_real_route_flow(setup):
             headers={**headers,'X-Upload-Offset':'0','X-Upload-Final':'true'})
         assert response.status_code == 200
         assert response.json()['state'] == 'complete'
+
+
+def test_paired_companion_gets_only_eligible_original_delivery_grants(setup):
+    cur,job,token,raw,descriptor,saved,files,review = setup
+    source='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654-sports-cave-designs/c/11111111-1111-4111-8111-111111111111'
+    cur.execute("UPDATE morning_design_jobs SET stage=5,chat_url=%s WHERE id=%s",(source,job['id']))
+    result=delivery.pending_deliveries(cur)
+    assert len(result)==1 and result[0]['chat']==source and result[0]['output']==job['id']
+    assert str(delivery._authorize(cur,result[0]['capability'])['id'])==job['id']
+    cur.execute("UPDATE morning_design_jobs SET message='Moved to pending by user.' WHERE id=%s",(job['id'],))
+    assert delivery.pending_deliveries(cur)==[]
+
+
+def test_live_status_reads_transport_progress_without_exposing_upload_credentials(setup):
+    import design_delivery_health as health
+    cur,job,token,raw,descriptor,saved,files,review=setup
+    cur.execute('UPDATE morning_design_jobs SET stage=5 WHERE id=%s',(job['id'],))
+    delivery.transfer(token,'start',descriptor)
+    delivery.companion_seen('1.7.80')
+    from home_brief_calendar import HISTORY_PREFIX
+    cur.execute('SELECT value FROM app_settings WHERE key=%s',(HISTORY_PREFIX+'2026-11-17',))
+    edition=cur.fetchone()['value']
+    result=health.status(date(2026,11,17),edition,connect=queue.connect)
+    assert result['available'] and result['counts']['active']==1
+    assert result['companion_transfer_ready'] and not result['needs_attention']
+    assert 'upload_secret' not in str(result) and 'signing_key' not in str(result)
+    cur.execute("UPDATE morning_design_jobs SET message='',file_id='id:delivered' WHERE id=%s",(job['id'],))
+    assert delivery.pending_deliveries(cur)==[]
