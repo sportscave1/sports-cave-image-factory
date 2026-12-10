@@ -137,7 +137,7 @@ def render_page(app):
     if not row or not row['data'].get('basic_validated'): return
     with st.container(key='product-upload-workspace'):
         with st.container(key='mockups-workspace'):
-            render_design(app,row,user)
+            render_design(app,row,user,staff_job=staff_key)
     # Do not mount a second workflow iframe (polling, mapping, preview effects)
     # until this product's complete Save All result is current. A CSS hide still
     # runs those effects and competed with PSD preparation in the last release.
@@ -173,7 +173,10 @@ def desktop_progress(job_id, intake, actor):
         if task['state'] in ('Failed', 'Cancelled'):
             advance(job_id, actor, 7, task.get('error') or 'Artwork processing was cancelled.', allowed=[1, 2, 3])
         else:
-            advance(job_id, actor, stage, allowed=[1, 2, 3])
+            message = task.get('stage') or ''
+            if task.get('total'):
+                message += f" · {task.get('completed', 0)} of {task['total']}"
+            advance(job_id, actor, stage, message, allowed=[1, 2, 3])
         return
 
 
@@ -240,7 +243,7 @@ def poll_generation(app,key,actor,name,sport,source_hash,*,can_autosave=False):
 
 
 @st.fragment
-def render_design(app,row,user):
+def render_design(app,row,user,*,staff_job=None):
     from product_upload_api import connect,Dropbox
     from product_upload_intake import Intakes
     from product_upload_jobs import JOBS,generate,prepare
@@ -263,6 +266,17 @@ def render_design(app,row,user):
             choice=render_selector(app,key,user,disabled=busy,
                 suggested_sport=(row['data'].get('metadata') or {}).get('sport', '') if row['data'].get('smart_upload') else '')
     sport=choice['sport'] if choice else ''
+    if staff_job and not choice and not busy and not row['data'].get('mockups_exported'):
+        # An unattended upload cannot wait for a human to fill a blank selector.
+        # Retain the exact source/intake and release its slot with a diagnosis.
+        from product_upload_staff_queue import advance
+        requested_sport = (row['data'].get('metadata') or {}).get('sport') or 'this sport'
+        reason = (f'No verified Dropbox output folder is selected for {requested_sport}. '
+                  'Check the sport destination in Product Uploads, then restart this upload. '
+                  'The original PSD is retained; other queued uploads can continue.')
+        advance(staff_job, user['id'], 7, reason, allowed=[1])
+        st.error(reason)
+        return
     from product_upload_recorder import publish
     publish(row, name, choice)
     if result and choice and not busy:

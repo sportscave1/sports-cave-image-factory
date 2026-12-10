@@ -17,6 +17,24 @@ def selected(key):
     return st.session_state.get(state_key(key)+'-resolved')
 
 
+def suggested_category(options, sport):
+    """Use a unique exact destination, or an existing motorsport family folder.
+
+    Some supported disciplines (for example IndyCar) share the Motorsport
+    output folder. Never choose a sibling discipline, invent a folder, or
+    replace an operator's retained selection.
+    """
+    from product_upload_export import folder_sport
+    from sports_categories import MOTORSPORT_DISCIPLINES
+    sport = folder_sport(sport)
+    candidates = [value['id'] for value in options.values()
+                  if value['sport'].casefold() == sport.casefold()]
+    if not candidates and sport in MOTORSPORT_DISCIPLINES:
+        candidates = [value['id'] for value in options.values()
+                      if value['sport'] == 'Motorsport']
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def render_selector(app,key,user,*,disabled=False,suggested_sport=''):
     state=state_key(key);api=app.dropbox_integration
     error=st.session_state.pop(state+'-error','')
@@ -33,11 +51,9 @@ def render_selector(app,key,user,*,disabled=False,suggested_sport=''):
         # Resolve retained ID before rendering: renames update labels and paths;
         # removals stay unselected, never fall back to the first available sport.
         if suggested_sport and state+'-id' not in st.session_state:
-            from product_upload_export import folder_sport
-            candidates = [value['id'] for value in options.values()
-                          if value['sport'].casefold() == folder_sport(suggested_sport).casefold()]
-            if len(candidates) == 1:
-                st.session_state[state+'-id'] = candidates[0]
+            suggested = suggested_category(options, suggested_sport)
+            if suggested:
+                st.session_state[state+'-id'] = suggested
         retained=st.session_state.get(state+'-id')
         if retained:
             try:
