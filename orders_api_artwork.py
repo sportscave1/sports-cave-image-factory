@@ -14,6 +14,17 @@ LEASE_SECONDS=180
 _gate=Lock()
 
 
+def retry_delay(error,failures):
+    """Bound local backoff and respect the supplier's longer Retry-After."""
+    import math
+    delay=min(900,30*2**min(max(failures-1,0),5))
+    try:
+        supplier=float(getattr(error,'retry_after',0))
+        if math.isfinite(supplier) and supplier>0:delay=max(delay,supplier)
+    except (TypeError,ValueError,OverflowError):pass
+    return delay
+
+
 def setting(cur=None):
     if cur is None:
         with prep.connect() as conn,conn.cursor() as q:return setting(q)
@@ -169,7 +180,7 @@ def tick():
         transient=isinstance(error,(api.ReadUnavailable,__import__('requests').RequestException,psycopg.OperationalError,psycopg.InterfaceError)) or getattr(error,'sqlstate',None) in ('40001','40P01','55P03','57014')
         receipt=value.setdefault('api_artwork',{})
         attempts=receipt.get('recoveries',0)+1
-        receipt.update(recoveries=attempts,retry_at=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(attempts-1,5)))).isoformat())
+        receipt.update(recoveries=attempts,retry_at=(datetime.now(timezone.utc)+timedelta(seconds=retry_delay(error,attempts))).isoformat())
         value.update(status='API artwork waiting' if transient else 'Needs review',
             message=str(error) if isinstance(error,ValueError) else 'API artwork verification deferred; the existing order is preserved.')
         prep.record_failure(value,'api.artwork',value['message'],type(error).__name__)

@@ -73,6 +73,9 @@ class Adapter:
             raise ReadUnavailable('Artwork acknowledgement uncertain; verifying the same saved operation.') from None
         if response.status_code not in (200,201):
             error=ReadUnavailable('Supplier artwork request deferred.') if response.status_code in (429,500,502,503,504) else ProdigiError('Supplier artwork update rejected (HTTP '+str(response.status_code)+').')
+            if response.status_code==429:
+                from prodigi_client import read_retry_delay
+                error.retry_after=read_retry_delay(response)
             raise error
         data=response.json().get('data')
         if not isinstance(data,dict):raise ReadUnavailable('Artwork response unavailable; verifying saved state.')

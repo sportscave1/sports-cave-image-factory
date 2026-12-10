@@ -10,6 +10,17 @@ ASSET='12345678-1234-4234-8234-123456789abc'
 URL='https://imagelibraryimagessalive.blob.core.windows.net/artwork/'+ASSET+'.jpg?sig=synthetic'
 
 
+def test_upload_rate_limit_keeps_the_supplier_retry_after():
+    from prodigi_client import Client
+    calls=[]
+    def request(*args,**kwargs):
+        calls.append(args)
+        return SimpleNamespace(status_code=429,headers={'Retry-After':'1200'})
+    adapter=api.Adapter(Client(key='synthetic',transport=SimpleNamespace(request=request)))
+    with pytest.raises(api.ReadUnavailable) as error:adapter.attach('99','88',ASSET)
+    assert error.value.retry_after==1200 and len(calls)==1
+
+
 class Supplier:
     def __init__(self):
         self.data=order();self.original=None;self.writes=[];self.lost=None

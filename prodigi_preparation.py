@@ -337,7 +337,7 @@ def validate_order_identity(order,snapshot,order_id,item_id,*,allow_unselected=F
     return item
 
 
-def discover(snapshot, provider):
+def discover(snapshot, provider,*,wait_for_import=False):
     references = {str(snapshot['order_reference']), str(snapshot['order_reference']).lstrip('#'),
                   str(snapshot['identity']['order_id']), str(snapshot['identity']['order_id']).rsplit('/', 1)[-1]}
     candidates = {}
@@ -345,6 +345,9 @@ def discover(snapshot, provider):
         for order in provider.find(reference):
             if str(order.get('merchantReference')) in references:
                 candidates[str(order.get('id'))] = order
+    if not candidates and wait_for_import:
+        from prodigi_client import ReadUnavailable
+        raise ReadUnavailable('Waiting for the existing Shopify order to appear in Prodigi; no new order will be created.')
     if len(candidates) != 1:
         raise ValueError('The API could not prove one existing Shopify-imported order. Open Fulfilment for manual matching; no order was created.')
     order_id = next(iter(candidates))
@@ -353,6 +356,9 @@ def discover(snapshot, provider):
         raise ValueError('Prodigi returned a different order during matching.')
     line = str(snapshot['identity']['line_id'])
     items = [i for i in order.get('items', []) if str(i.get('merchantReference')) in {line, line.rsplit('/', 1)[-1]}]
+    if not items and wait_for_import and editable_order(order):
+        from prodigi_client import ReadUnavailable
+        raise ReadUnavailable('Waiting for this Shopify line to appear in the existing supplier draft.')
     if len(items) != 1:
         raise ValueError('The API could not prove one item for this Shopify line. No artwork was attached.')
     item_id = identifier(items[0]['id'])
@@ -483,13 +489,13 @@ def browser_artwork_link(snapshot):
     return issue(snapshot), None
 
 
-def run(value, provider, resolver, link, persist):
+def run(value, provider, resolver, link, persist,*,api_supported=False):
     """Injected state machine; persist commits write intent before the HTTP call."""
     snapshot = resolver(value['allocation_id'])
     if not source_matches(value,snapshot):
         raise ValueError('Allocation, artwork or Fulfilment mapping changed. Manual reconciliation is required.')
     if not value['order_id'] and not value['item_id']:
-        value['order_id'], value['item_id'] = discover(snapshot, provider)
+        value['order_id'], value['item_id'] = discover(snapshot, provider,wait_for_import=api_supported)
         value['history'].append(dict(at=now(), event='existing_item_matched'))
         persist(value)
     order = provider.order(value['order_id'])
@@ -527,8 +533,10 @@ def run(value, provider, resolver, link, persist):
             raise ValueError('A browser upload was already attempted. Review the same supplier item; no automatic retry.')
         from prodigi_initial_artwork import authorise
         authorise(value,snapshot,order,item)
-        value['status'] = 'Awaiting browser upload'
-        value['message'] = 'Exact draft found. Waiting for the companion browser upload; payment and production remain manual.'
+        value.pop('preflight_retry',None)
+        value['status'] = 'API artwork waiting' if api_supported else 'Awaiting browser upload'
+        value['message'] = ('Existing supplier draft verified. API artwork upload queued; final order QA follows automatically.' if api_supported else
+            'Exact draft found. Waiting for the companion browser upload; payment and production remain manual.')
         persist(value)
         return value
     if item.get('assets'):
@@ -560,6 +568,7 @@ def tick(*,queued_only=False):
         cur.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
         cur.execute('''SELECT value FROM app_settings WHERE key LIKE %s
             AND value->>'status'=ANY(%s)
+            AND COALESCE((value->'preflight_retry'->>'retry_at')::timestamptz,'epoch')<=now()
             ORDER BY CASE WHEN value->>'status'='Queued'
               AND value->'snapshot'->>'source_kind'='framed_certificate' THEN 0 ELSE 1 END,
               updated_at LIMIT 1''', (PREFIX + '%',
@@ -623,7 +632,8 @@ def tick(*,queued_only=False):
                 phase='source_identity'
                 validate_current_artwork(value['snapshot'])
             phase='artwork_readback' if value.get('write_intent') else 'supplier_match'
-            return run(value, Client(), resolve, artwork_link, persist)
+            from orders_api_artwork import routed
+            return run(value, Client(), resolve, artwork_link, persist,api_supported=routed(value))
         except PreparationChanged:
             return read(value['allocation_id'])
         except UploadFenceLost as error:
@@ -637,6 +647,19 @@ def tick(*,queued_only=False):
                     if not save(stopped_cur,current,expected=before):return read(value['allocation_id'])
             return current
         except Exception as error:
+            from prodigi_client import ReadUnavailable
+            from orders_api_artwork import routed,retry_delay
+            if (isinstance(error,ReadUnavailable) and phase in ('supplier_match','source_identity')
+                    and not any(value.get(k) for k in ('browser','product_browser','write_intent','api_artwork',
+                        'document_write_intent','submission','hidden')) and routed(value)):
+                # No supplier write began. Preserve the original request history,
+                # source and owner scope so a retry needs no Reset or new authority.
+                failures=(value.get('preflight_retry') or {}).get('failures',0)+1
+                value['preflight_retry']=dict(failures=failures,
+                    retry_at=(datetime.now(timezone.utc)+timedelta(seconds=retry_delay(error,failures))).isoformat())
+                value.update(status='Queued',message=str(error))
+                persist(value)
+                return value
             value.update(status='Needs review', message=str(error) if isinstance(error, ValueError)
                          else 'Preparation could not be verified. Review the same order before retrying.')
             value['history'].append(dict(at=now(), event='stopped'))
