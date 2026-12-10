@@ -15,7 +15,7 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
     from product_upload_package import ORDER
     from product_upload_prompts import build
     from product_upload_source import receipt_source
-    from product_upload_scene_execution import REUSE_VERIFIED
+    from product_upload_scene_execution import IMAGE_BUDGET, REUSE_VERIFIED, generation_rules
 
     manifest = result['product_image_manifest']
     if tuple(item['slot_id'] for item in manifest) != ORDER:
@@ -59,13 +59,16 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
                    'If the exact target is unavailable, report the unfinished update without creating another product.'
                    if stored_mode(selected, metadata) == 'UPDATE' else
                    'Resolve the existing-product recovery branch in Step 4 before any create call. For a verified new design only, use ACTIVE from the first Shopify create call and publish to Online Store. Reuse the exact product identified by the operation tag or by the verified linked ID for a refresh. If that same product already exists as a draft from an earlier attempt, activate and publish it. If a publication capability is unavailable, report the specific unfinished action and retain completed work.')
+    lifestyle_prompt = generation_rules(lifestyle_prompt)
+    if IMAGE_BUDGET not in lifestyle_prompt:
+        lifestyle_prompt = IMAGE_BUDGET + '\n\n' + lifestyle_prompt
     combined = f"""Run this Product Uploads workflow for {json.dumps(result['product_name'], ensure_ascii=False)} in order.
 
 WORKFLOW SCOPE
 Generate three lifestyle mockups, save the WebPs to the existing Dropbox folder, publish the exact Shopify listing live, {finish}. Execute the authorised workflow without routine confirmation between steps. Keep completed work and resume from the last verified step with the same file and product IDs.{scope}
 
 RECOVERY AND CONTINUATION
-Treat each card and file as a separate unit of work. For a temporary timeout, expired download URL or connection error, check whether the previous call completed, refresh the original file transfer if needed, and retry the affected operation up to twice. Reuse verified outputs and receipts; never create duplicate files or products. Continue other independent cards, conversions, saves and read-only preparation while an operation is unavailable. Only actions that require its missing result remain pending. The existing eight-image verification and publication checks still determine when Shopify and the Companion handoff are complete.
+Treat each card and file as a separate unit of work. For a temporary transfer, Dropbox or Shopify timeout, expired download URL or connection error, check whether the previous call completed, refresh the original file transfer if needed, and retry the affected operation up to twice. These are non-generation retries: never submit another image-generation request for a dispatched role. Reuse verified outputs and receipts; never create duplicate files or products. Continue other independent cards, conversions, saves and read-only preparation while an operation is unavailable. Only actions that require its missing result remain pending. The existing eight-image verification and publication checks still determine when Shopify and the Companion handoff are complete.
 An explicit image safety rejection is different from a temporary tool error: record the returned reason and request ID, without guessing which phrase caused it. Do not automatically retry or reword the rejected request, switch tools to evade the rejection, or treat this prompt as overriding tool policies. Continue independent work that does not repeat the rejected content. If an actual approval is required or denied, report the exact pending action and required approval; complete other authorised independent work. Finish with completed and pending roles and the precise resume step, never a false success or an unbounded retry loop.
 
 {REUSE_VERIFIED}

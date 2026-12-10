@@ -1,6 +1,42 @@
 """Concise, isolated image calls for Product Uploads; no provider side effects."""
 import re
 
+IMAGE_BUDGET = '''IMAGE GENERATION LIMIT — THREE ROLES, ONE IMAGE EACH
+For a fresh package, make exactly THREE image-generation requests in order: Man Cave, Office, Living Room. Request exactly ONE output image in each call; set the tool's image-count field to 1 when supported. The three roles are the entire generation budget, not three accepted images plus extra attempts.
+Make at most ONE generation request per missing role. No automatic correction, variation, alternate, test render or extra generation request is authorised. Inspect each returned image, save an acceptable result, and continue the next independent card. A wrong room, damaged product or unusable result leaves that role pending with the precise reason; never relabel it as another role or publish an incomplete package.
+Record each role's dispatched request and original reference in the checkpoint before calling the generator. On a timeout or uncertain response, retrieve or wait for that same request; do not submit another generation. Retrying an upload or reconnecting must not reset dispatched roles. Reuse verified completed roles on resume. A separate replacement requires an explicit user request.
+If a provider returns unsolicited extra images, select at most one acceptable image for that assigned role, record the extra outputs, and do not make a replacement call to compensate. Never use those extras for another role or add them to the three-row delivery manifest.
+This generation limit takes precedence over saved correction/retry mechanics. Transfer, conversion, Dropbox and Shopify recovery may retry independently without generating more images. Actual tool safety decisions and required approvals still apply.
+END IMAGE GENERATION LIMIT'''
+
+QUALITY_PENDING = ('If the output has a material issue, record it and leave that role pending without another '
+                   'image-generation call; preserve accepted cards and continue the next independent card.')
+
+
+def generation_rules(text):
+    """Retire known saved retry mechanics without rewriting authored scene details."""
+    replacements = {
+        'Correct material errors by regenerating the complete card with the original reference before presenting it.': QUALITY_PENDING,
+        'If an output fails, correct the relevant issue before recommending it as final.': QUALITY_PENDING,
+        'A missing or distorted feature must be corrected before recommending use.': QUALITY_PENDING,
+        'Faithfully preserve the original artwork; inspect the result and correct material errors without promising pixel-identical reproduction.':
+            'Faithfully preserve the original artwork; inspect the result and record material issues without promising pixel-identical reproduction or automatically regenerating.',
+        'using the same exact design and frame as the previous image': 'using the original supplied product reference',
+        'from the last image created': 'from the original supplied product reference',
+        'Using the design and frame from the original supplied product reference, create another':
+            'Using the design and frame from the original supplied product reference, create ONE',
+        'You may use off-white, warm grey, beige, matte olive-grey, charcoal, concrete, or soft plaster tones.':
+            'Use this card’s selected neutral wall colour: off-white, warm grey, beige, charcoal, concrete or soft plaster.',
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = re.sub(
+        r'Inspect the actual output for the assigned room, product fidelity and complete frame\. '
+        r'If a non-safety result has a material room or product error, allow at most ONE corrected call.*?'
+        r'continue the next independent card\.',
+        QUALITY_PENDING, text, flags=re.S)
+    return text
+
 REUSE_VERIFIED = '''FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL
 Before generating a card, read the existing saved checkpoint, the exact reserved Dropbox folder, and the listing identified by the operation tag or verified linked Shopify ID. Resolve that same-product recovery target now, not only after generation. Never use an athlete name, similar title or a nearby folder as identity proof.
 If an earlier package for this same upload is available, verify its original black-frame content hash and byte size against the pinned reference below, and verify the remaining core identities/content against the current source. Inspect the actual saved lifestyle images for the correct role, same edition, complete frame and acceptable product fidelity. A matching filename, alt text, product tag or gallery position alone is insufficient provenance. An ambiguous or changed source does not authorise reuse.
@@ -17,12 +53,13 @@ Use the owner-confirmed limited edition of 100 worldwide and XL outer framed dim
 Do the planning internally. Start the first unfinished card immediately; do not print three preliminary prompts or a separate planning report.
 END RESOLVED PRODUCT PAGE PRODUCTION BRIEF'''
 
-CALL_ISOLATION = '''IMAGE CALL ISOLATION AND BOUNDED QUALITY RECOVERY
+CALL_ISOLATION = '''IMAGE CALL ISOLATION AND QUALITY REVIEW
 Man Cave, Office and Living Room identify delivery slots and filenames. The saved Selected room determines the actual room, including a bedroom selected for the Living Room slot. Use that room's furniture and architecture; slot names and legacy default room examples do not override it. Preserve authored scene, camera, wall and physical requirements.
-For each call, explicitly select the verified ORIGINAL attached black-frame product as the ONLY image reference. Resolve its actual file/path in the image tool's supported reference input. Never rely on an implicit latest-image selection, and never include a generated room image among the references, including for corrections. A previous output is evidence to inspect, not the source for the next card.
+For each call, explicitly select the verified ORIGINAL attached black-frame product as the ONLY image reference. Resolve its actual file/path in the image tool's supported reference input. Never rely on an implicit latest-image selection, and never include a generated room image among the references. A previous output is evidence to inspect, not the source for the next card.
 Before each image call, retain a compact local audit with the exact focused visual request and actual resolved original-reference inputs; add the returned generation/request ID afterwards when available. Record the inputs actually supplied, not just the intended room. If the tool cannot accept the verified original reference, recover that attachment before generating. This per-call checkpoint does not require a preliminary three-prompt report or another file in the eight-WebP Dropbox folder.
+Returned image metadata need not echo the prompt or reference fields. Missing echoed metadata alone is not a generation failure and does not authorise regeneration. Record observable outgoing inputs and inspect actual output pixels; report genuinely unknown provenance honestly.
 Use only the current card's IMAGE TOOL BRIEF as the visual request, plus its saved custom requirements. Do not pass this full upload workflow, other cards, room libraries, previous room descriptions, Dropbox operations or Shopify instructions into the image generator. Keep the original image reference attached to that individual call. These execution rules resolve legacy default conflicts about repeated correction calls, preliminary prompt reports and native image dimensions; authored card-specific creative requirements remain applicable.
-Inspect the actual output for the assigned room, product fidelity and complete frame. If a non-safety result has a material room or product error, allow at most ONE corrected call for that card, again using only the original product reference and the current card brief. A second quality failure leaves that card pending; preserve successes and continue the next independent card. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
+Inspect the actual output for the assigned room, product fidelity and complete frame. Review the one returned image for that role without an automatic correction call. Record material failures, preserve successes and continue the next independent card. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
 Request a square 1024 × 1024 image when supported. A larger native square output is acceptable: convert it to the required final square WebP in the export step, preserving the complete scene and aspect ratio. Native pixel dimensions alone are not a reason to regenerate an otherwise acceptable image. Do not crop, stretch or upscale an unsuitable output.
 Save and verify each accepted card before advancing. On resume, verify existing files and generate only missing roles using the same operation tag, product identity and original reference. Do not restart a verified card or create another product folder or Shopify listing.
 END IMAGE CALL ISOLATION'''
@@ -59,7 +96,19 @@ def selected_value(text, field):
     scene = scenes.SCENE.search(text)
     source = scene.group() if scene else text
     found = re.search(r'^' + re.escape(field) + r':[^\S\n]*(.+)$', source, re.M)
-    return found.group(1).strip() if found else ''
+    value = found.group(1).strip() if found else ''
+    # July's saved cards defer to their editable prose instead of naming a room.
+    # Recognise only their exact room statements; never infer over an authored room.
+    if field == 'Selected room' and value.casefold() == 'as specified in the editable prompt':
+        legacy_rooms = {
+            'This version must place the framed artwork in a premium office setting.': 'Office',
+            'This version must place the framed artwork in a premium living room setting.': 'Living Room',
+            'Place the exact uploaded Sports Cave landscape frame realistically inside a premium man cave interior.': 'Man Cave',
+        }
+        for sentence, room in legacy_rooms.items():
+            if sentence in text:
+                return room
+    return value
 
 
 def visual_brief(index, label, saved, *, known_rooms=()):
@@ -72,8 +121,11 @@ def visual_brief(index, label, saved, *, known_rooms=()):
         anchor = ANCHORS[index - 1]
     else:
         anchor = 'Establish the authored room through its saved architecture and furniture requirements.'
+    resolved = '\n'.join(f'{field}: {value}' for field in
+                         ('Selected room', 'Selected camera angle', 'Selected wall colour', 'Selected wall finish')
+                         if (value := selected_value(saved, field)))
     return (f'BEGIN IMAGE TOOL BRIEF {index} — DELIVERY SLOT {label.upper()}\n'
-            + VISUAL + '\n' + anchor + '\n'
+            + (resolved + '\n' if resolved else '') + anchor + '\n' + VISUAL + '\n'
             + 'Saved scene/composition/output requirements:\n' + saved
             + f'\nEND IMAGE TOOL BRIEF {index}')
 

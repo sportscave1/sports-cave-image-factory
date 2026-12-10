@@ -1,4 +1,5 @@
 import unittest
+import re
 
 import mockup_product_prompts as scenes
 from product_upload_lifestyle import (
@@ -26,7 +27,10 @@ class ProductUploadMasterV6Tests(unittest.TestCase):
         self.assertIn(AUTOMATIC_START + '\n\n' + FINISHED_MOCKUPS + '\n\n', prompt)
         self.assertEqual(prompt.count(FINISHED_MOCKUPS), 1)
         self.assertNotIn('stop and wait', prompt)
-        self.assertEqual(prompt.count('Selected camera angle: low three-quarter'), 9)
+        blocks = re.findall(r'BEGIN IMAGE TOOL BRIEF \d+.*?END IMAGE TOOL BRIEF \d+', prompt, re.S)
+        self.assertEqual(len(blocks), 3)
+        for block in blocks:
+            self.assertIn('Selected camera angle: low three-quarter', block)
         self.assertTrue(INSTRUCTIONS.startswith(AUTOMATIC_START + '\n\n' + FINISHED_MOCKUPS))
         self.assertTrue(PER_IMAGE.startswith(FINISHED_MOCKUPS))
         self.assertNotIn('generate a blank room/frame scene and identify', prompt)
@@ -151,7 +155,7 @@ Generate Card 1 and wait for approval.
                          'not guaranteed pixel-identical reproduction',
                          'natural frame bevel highlights', 'narrow contact shadows',
                          'noticeable but controlled window or room-light reflections',
-                         'Correct material errors', '1024 × 1024'):
+                         'without another image-generation call', '1024 × 1024'):
             assert required in text
     # Conversion is scoped to Product Upload: the shared source still has its old contract.
     assert 'immutable' in shared and 'source-preserving compositing' in shared

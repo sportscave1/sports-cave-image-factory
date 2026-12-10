@@ -2,6 +2,7 @@
 import hashlib
 import random
 import re
+from product_upload_scene_execution import IMAGE_BUDGET, generation_rules
 
 PROMPT_ID = 'lifestyle::product-upload-master-v6'
 ROOMS = (
@@ -15,6 +16,7 @@ WALL_FINISHES = ('matte painted plaster', 'subtle mineral limewash', 'painted re
 FILENAMES = ('01-man-cave-prompt.txt', '02-office-prompt.txt', '03-living-room-prompt.txt')
 
 AUTOMATIC_START = '''AUTOMATIC START — GENERATE ALL THREE IN SEQUENCE
+''' + IMAGE_BUDGET + '''
 When this prompt and a product image are supplied, immediately execute the complete mockup workflow.
 
 Prepare three independent scene prompts, then generate:
@@ -28,11 +30,11 @@ Do not wait for approval between cards. Do not ask whether to continue. Do not r
 
 Use the ORIGINAL supplied framed product as the image reference for every call. Generate each complete mockup in one unified image-generation call, following the artwork-preservation and physical-realism requirements. Create three genuinely different rooms while respecting saved scene selections.
 
-For temporary image-loading, timeout or connection errors, check for a completed output before retrying the affected operation up to twice, using the original reference. Preserve completed cards and continue independent work. An explicit safety rejection is not a transient error: record its reason and request ID without guessing a cause or automatically retrying, rewording or switching tools to evade it. Continue only independent work that does not repeat the rejected content. Identify unfinished cards and the exact resume step honestly.
+For image-loading failures, recover the original attachment before dispatching a generation. For a generation timeout or connection error, reconcile the same request without another generation call. Preserve completed cards and continue independent work. An explicit safety rejection is not a transient error: record its reason and request ID without guessing a cause or automatically retrying, rewording or switching tools to evade it. Continue only independent work that does not repeat the rejected content. Identify unfinished cards and the exact resume step honestly.
 
 RECOVERY AND CHECKPOINTS
 After each successful card, save and verify its final WebP before starting the next. Preserve its Dropbox ID, path, byte size and card role in a checkpoint with the operation tag and original reference identity. On resume, verify and reuse completed files; generate only missing cards. Never restart the entire package or create a second Shopify product to recover a later-stage failure.
-For a transient timeout, rate limit or retrieval failure, follow the tool's retry guidance with at most two retries of the failed step. Check whether a write already succeeded before retrying it. If retries fail, report the exact failed step and tool error.
+For a transient transfer, Dropbox or Shopify failure, follow the tool's retry guidance with at most two retries of the failed non-generation step. Check whether a write already succeeded before retrying it. If retries fail, report the exact failed step and tool error. These retries never authorise another image-generation request.
 A moderation_blocked result is not a transient failure. Do not repeatedly regenerate, disguise the request, switch tools to evade the decision or substitute an unapproved output. Preserve completed cards, report the affected cards and request IDs, and state that approved missing outputs are required to resume. In an Upload Companion run, emit SC_UPLOAD_BLOCKED: MODERATION on its own line.
 When blocked, include a concise recovery checkpoint: operation tag, verified completed files, missing roles, Shopify ID if already created, last verified stage and next executable step. Never present submission, image generation or publication alone as completed PSD mapping. Once the required assets are verified, continue the existing publication and mapping handoff instructions in order, and verify their actual receipts before reporting completion. Preserve all selected publication modes and approval requirements.
 END AUTOMATIC START'''
@@ -61,7 +63,7 @@ END FINISHED MOCKUPS ONLY'''
 
 
 from product_upload_scene_quality import upgrade as upgrade_scene_quality
-FINISHED_MOCKUPS = upgrade_scene_quality(FINISHED_MOCKUPS)
+FINISHED_MOCKUPS = generation_rules(upgrade_scene_quality(FINISHED_MOCKUPS))
 
 
 def unified_instructions(text):
@@ -105,7 +107,7 @@ def unified_instructions(text):
                 part = 'Continue automatically to the next unfinished card without approval or another message.'
             kept.append(part)
         lines.append(' '.join(kept))
-    return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+    return generation_rules(re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip())
 
 
 
