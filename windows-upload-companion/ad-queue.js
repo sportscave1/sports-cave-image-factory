@@ -191,7 +191,7 @@ async function startAd(job) {
   if (local?.id !== job.id) await staffWrite(adStorage, {id:job.id, receipt:job.receipt});
   if (previous) return;
   const operation = {tab:null, sending:false, project:adProject, adJob:job.id};
-  if (job.workflow_mode === 'creative_refresh') {
+  if (['creative_refresh','publish_upload'].includes(job.workflow_mode)) {
     if (!job.reference || !await verifiedReference(job.reference)) return;
     operation.reference = job.reference;
   }
@@ -254,7 +254,7 @@ async function adQueueTick() {
     if(matched && local.chat_url!==progress.chat_url)
       await staffWrite(adStorage,{...local,chat_url:progress.chat_url});
     const response = await pollAdCheckpoint(token, {
-                          id:local?.id, creative_refresh_reference:true,
+                          id:local?.id, creative_refresh_reference:true, product_upload_reference:true,
                           state:matched && progress.blocked ? 'blocked' : report.state,
                           reason:matched && progress.reason || report.reason, chat_url:matched ? progress.chat_url : undefined,
                           generating:matched ? progress.generating : undefined,

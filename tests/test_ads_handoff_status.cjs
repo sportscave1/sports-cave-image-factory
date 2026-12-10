@@ -21,6 +21,7 @@ test('missed send receipt recovers while thinking without another Send',async()=
   for(const state of ['uncertain','sending']) {
     const f=await tick(state,{chat_url:chat,generating:true,finished:false,activity:'0'});
     assert.equal(f.events[0].state,'submitted');assert.equal(f.events[0].generating,true);
+    assert.equal(f.events[0].product_upload_reference,true);
     assert.equal(f.records.get('publishAdJob').chat_url,chat);
     assert.equal(f.saves.length,1);assert.deepEqual(f.messages,['project:progress']);
   }
