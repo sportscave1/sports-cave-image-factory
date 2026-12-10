@@ -33,13 +33,23 @@ def select(refs, result, *, client, saved=None):
 
     explicit = saved or result.get('posting_settings') or {}
     product_sets = sorted(refs.get('product_sets') or [], key=lambda row: str(row.get('id','')))
-    from sports_categories import normalize_sport_category
+    from sports_categories import normalize_sport_category, sport_family, SPORT_COLLECTION_HANDLES
     sport = normalize_sport_category(result['category'])
     # Collection labels, not athlete/team relevance, determine the catalogue.
     # Prefer the canonical wall-art title, accepting exact taxonomy aliases.
     ranked = [row for row in product_sets
               if sport and normalize_sport_category(row.get('name')) == sport]
-    canonical_name = ' '.join(tokens(sport + ' Wall Art'))
+    collection_sport = sport
+    # Some product-supported disciplines (including IndyCar) share the audited
+    # Motorsport collection. Prefer a discipline set when present; only use its
+    # exact taxonomy parent when it has no dedicated Shopify collection. Never
+    # substitute another discipline or a merchandising/market-specific label.
+    family = sport_family(sport)
+    if not ranked and sport and sport not in SPORT_COLLECTION_HANDLES and family != sport:
+        collection_sport = family
+        ranked = [row for row in product_sets
+                  if normalize_sport_category(row.get('name')) == family]
+    canonical_name = ' '.join(tokens(collection_sport + ' Wall Art'))
     ranked.sort(key=lambda row: (
         ' '.join(tokens(row.get('name'))) != canonical_name,
         not ' '.join(tokens(row.get('name'))).endswith('wall art'),
