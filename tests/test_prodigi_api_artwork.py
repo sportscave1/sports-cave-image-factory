@@ -1,0 +1,143 @@
+"""Offline restart/lost-acknowledgement proof for existing-item API artwork."""
+from copy import deepcopy
+from types import SimpleNamespace
+import pytest
+import requests
+import prodigi_api_artwork as api
+from test_prodigi_preparation import snapshot,order,value,offline
+
+ASSET='12345678-1234-4234-8234-123456789abc'
+URL='https://imagelibraryimagessalive.blob.core.windows.net/artwork/'+ASSET+'.jpg?sig=synthetic'
+
+
+class Supplier:
+    def __init__(self):
+        self.data=order();self.original=None;self.writes=[];self.lost=None
+    def order(self,_):return deepcopy(self.data)
+    def assets(self):return [deepcopy(self.original)] if self.original else []
+    def asset(self,_):return deepcopy(self.original)
+    def ingest(self,url,name):
+        self.writes.append('ingest')
+        self.original=dict(id=ASSET,name=name,status='ready',mimeType='image/jpeg',
+            dimensions=dict(widthPx=4200,heightPx=5940),url=URL)
+        if self.lost=='ingest':raise api.ReadUnavailable('Lost ingestion response')
+        return deepcopy(self.original)
+    def attach(self,oid,iid,aid):
+        assert (oid,iid,aid)==('99','88',ASSET)
+        self.writes.append('patch')
+        self.data['items'][0].update(sizing='fitPrintArea',assets=[dict(printArea='default',url=URL,status='complete')])
+        if self.lost=='patch':raise api.ReadUnavailable('Lost PATCH response')
+
+
+@pytest.fixture
+def prepared(monkeypatch):
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    monkeypatch.setattr('prodigi_browser.verify_file',lambda *_:True)
+    saved=value();supplier=Supplier();checkpoints=[]
+    def persist(current):checkpoints.append(deepcopy(current))
+    return saved,supplier,checkpoints,persist
+
+
+@pytest.mark.parametrize('lost',[None,'ingest','patch'])
+def test_same_existing_order_completes_after_process_restart_without_repeated_writes(prepared,lost):
+    saved,supplier,checkpoints,persist=prepared;supplier.lost=lost
+    def run():return api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/numbered.jpg',persist)
+    if lost:
+        with pytest.raises(api.ReadUnavailable):run()
+        saved.clear();saved.update(deepcopy(checkpoints[-1])) # durable state after a process restart
+        supplier.lost=None
+    run()
+    assert saved['api_artwork']['phase']=='verified'
+    assert saved['browser']['original_sha256']==snapshot()['output']['sha256']
+    assert saved['status']=='Awaiting dashboard QA'
+    assert supplier.writes==['ingest','patch']
+    run();assert supplier.writes==['ingest','patch']
+    assert saved['order_id']=='99' and saved['item_id']=='88' and not saved.get('submission')
+    assert any(x['api_artwork']['phase']=='ingest_intent' and not x['api_artwork'].get('asset_id') for x in checkpoints)
+    assert any(x['api_artwork']['phase']=='patch_intent' and not x.get('browser') for x in checkpoints)
+
+
+@pytest.mark.parametrize('changed',['source','recipient','sku','quantity','charges','submitted','target','checksum'])
+def test_changes_after_an_uncertain_update_never_authorise_another_write(prepared,monkeypatch,changed):
+    saved,supplier,checkpoints,persist=prepared;supplier.lost='patch'
+    with pytest.raises(api.ReadUnavailable):api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    supplier.lost=None;snap=snapshot()
+    if changed=='source':snap['output']['sha256']='b'*64
+    if changed=='recipient':supplier.data['recipient']={'name':'Changed synthetic recipient'}
+    if changed=='sku':supplier.data['items'][0]['sku']='wrong'
+    if changed=='quantity':supplier.data['items'][0]['quantity']=2
+    if changed=='charges':supplier.data['charges']=[{'amount':'1'}]
+    if changed=='submitted':saved['submission']={'intent_at':'synthetic'}
+    if changed=='target':supplier.data['items'][0]['assets']=[dict(printArea='default',url='https://elsewhere.invalid/other.jpg')]
+    if changed=='checksum':monkeypatch.setattr('prodigi_browser.verify_file',lambda *_:False)
+    with pytest.raises(ValueError):api.run(saved,supplier,lambda _:snap,lambda _:pytest.fail('No new link'),persist)
+    assert supplier.writes==['ingest','patch'] and not saved.get('browser')
+
+
+def test_independent_sibling_artwork_progress_does_not_form_a_verification_cycle(prepared):
+    saved,supplier,_,persist=prepared
+    supplier.data['items'].append({**deepcopy(supplier.data['items'][0]),'id':'89','merchantReference':'457'})
+    original=supplier.ingest
+    def ingest(*args):
+        result=original(*args);supplier.data['items'][1]['assets']=[dict(url='https://synthetic.example/sibling.jpg')];return result
+    supplier.ingest=ingest
+    api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert saved['browser']['verified'] and supplier.writes==['ingest','patch']
+
+
+@pytest.mark.parametrize('changed',[None,'permission','history','actor','source'])
+def test_fresh_owner_authority_covers_only_the_original_numbered_line_in_a_group(prepared,monkeypatch,changed):
+    saved,supplier,_,persist=prepared
+    saved.update(browser_requested=True,requester='owner',history=[dict(event='requested',actor='owner')])
+    supplier.data['items'][0]['assets']=[dict(printArea='default',url='https://synthetic.example/original-preview.jpg')]
+    other={**deepcopy(supplier.data['items'][0]),'id':'89','merchantReference':'457'}
+    supplier.data['items'].append(deepcopy(other))
+    monkeypatch.setattr('prodigi_initial_artwork.current_permission',lambda *_:changed!='permission')
+    if changed=='history':saved['history'].append(dict(event='previous_failed_save'))
+    if changed=='actor':saved['history'][0]['actor']='another'
+    snap=snapshot()
+    if changed=='source':snap['output']['sha256']='b'*64
+    if changed is None:
+        api.run(saved,supplier,lambda _:snap,lambda _:'https://archive.example/exact',persist)
+        assert supplier.data['items'][1]==other
+        assert saved['browser']['verified'] and supplier.writes==['ingest','patch']
+    else:
+        with pytest.raises(ValueError):api.run(saved,supplier,lambda _:snap,lambda _:'https://archive.example/exact',persist)
+        assert not supplier.writes
+
+
+def test_ingestion_stays_reconcilable_when_library_visibility_is_delayed(prepared):
+    saved,supplier,_,persist=prepared;supplier.lost='ingest'
+    with pytest.raises(api.ReadUnavailable):api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    supplier.assets=lambda:[]
+    with pytest.raises(api.ReadUnavailable):api.run(saved,supplier,lambda _:snapshot(),lambda _:pytest.fail('No regeneration'),persist)
+    assert supplier.writes==['ingest']
+
+
+@pytest.mark.parametrize('kind',['ingest','patch'])
+def test_request_that_never_arrived_recovers_only_after_two_stable_absence_reads(prepared,kind):
+    saved,supplier,_,persist=prepared
+    actual=getattr(supplier,'ingest' if kind=='ingest' else 'attach')
+    def lost_before(*args):raise api.ReadUnavailable('Request never reached supplier')
+    setattr(supplier,'ingest' if kind=='ingest' else 'attach',lost_before)
+    def run():return api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    with pytest.raises(api.ReadUnavailable):run()
+    setattr(supplier,'ingest' if kind=='ingest' else 'attach',actual)
+    with pytest.raises(api.ReadUnavailable):run()
+    before=list(supplier.writes)
+    with pytest.raises(api.ReadUnavailable):run()
+    assert supplier.writes==before
+    saved['api_artwork'][kind+'_absent']['at']='2020-01-01T00:00:00+00:00'
+    run()
+    assert supplier.writes==['ingest','patch'] and saved['browser']['verified']
+
+
+@pytest.mark.parametrize('status',[429,500,503])
+def test_transport_never_blindly_retries_writes(status):
+    calls=[]
+    def request(*args,**kwargs):calls.append((args,kwargs));return SimpleNamespace(status_code=status)
+    adapter=api.Adapter(SimpleNamespace(transport=SimpleNamespace(request=request),key='synthetic'))
+    with pytest.raises(api.ReadUnavailable):adapter.attach('99','88',ASSET)
+    assert len(calls)==1
+    assert calls[0][0][0]=='PATCH' and calls[0][0][1].endswith('/orders/99/items/88')
+    assert calls[0][1]['json']==dict(sizing='fitPrintArea',assets=[dict(printArea='default',assetId=ASSET)])

@@ -114,6 +114,8 @@ def dashboard():
     if user and os_accounts.is_admin(user):
         from prodigi_submission import controls
         controls(user)
+        from orders_api_artwork import controls as api_controls
+        api_controls(user)
     if not queue.enabled():
         st.info('Orders preparation is disabled pending imported-order acceptance.')
         return

@@ -1,0 +1,89 @@
+"""Real disposable SQL checkpoint/lease tests; no live supplier operations."""
+from copy import deepcopy
+import json
+import pytest
+import orders_api_artwork as worker
+import prodigi_api_artwork as api
+import prodigi_preparation as prep
+from test_prodigi_upload_recovery import waiting,write,KEY
+from test_prodigi_browser import handoff,offline
+from test_prodigi_preparation import store
+from test_auto_editions_jobs import database
+from test_prodigi_api_artwork import Supplier
+
+
+@pytest.fixture
+def ready(waiting,monkeypatch):
+    db,original,_,_=waiting
+    saved=prep.read(1);saved.pop('browser');saved['status']='Awaiting browser upload';write(db,saved)
+    supplier=Supplier();supplier.data=deepcopy(original.data)
+    monkeypatch.setenv('SPORTS_CAVE_PRODIGI_PREPARE','true')
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    monkeypatch.setattr(api,'Adapter',lambda:supplier)
+    monkeypatch.setattr(prep,'resolve',lambda _:deepcopy(saved['snapshot']))
+    monkeypatch.setattr('prodigi_artwork.issue',lambda _:'https://archive.example/exact.jpg')
+    monkeypatch.setattr('prodigi_browser.verify_file',lambda *_:True)
+    with db() as conn,conn.cursor() as q:
+        q.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',(worker.SETTING,json.dumps(dict(enabled=True))))
+    return db,supplier
+
+
+@pytest.mark.parametrize('lost',[None,'ingest','patch'])
+def test_durable_worker_recovers_lost_response_without_duplicate_item_updates(ready,lost):
+    db,supplier=ready;supplier.lost=lost
+    assert worker.tick() is (lost is None)
+    if lost:
+        saved=prep.read(1)
+        assert saved['status']=='API artwork waiting' and not saved.get('browser')
+        saved['api_artwork']['retry_at']='2020-01-01T00:00:00+00:00';write(db,saved)
+        supplier.lost=None
+        assert worker.tick()
+    saved=prep.read(1)
+    assert saved['api_artwork']['phase']=='verified' and saved['browser']['verified']
+    assert saved['order_id']=='99' and saved['item_id']=='88' and not saved.get('submission')
+    assert supplier.writes==['ingest','patch']
+    assert not worker.tick() and supplier.writes==['ingest','patch']
+
+
+def test_second_worker_cannot_update_an_order_during_the_first_lease(ready):
+    _,supplier=ready;attach=supplier.attach
+    def overlap(*args):
+        assert worker.tick() is False
+        return attach(*args)
+    supplier.attach=overlap
+    assert worker.tick() and supplier.writes==['ingest','patch']
+
+
+def test_reset_cannot_discard_an_inflight_api_receipt(ready,monkeypatch):
+    _,supplier=ready;attach=supplier.attach
+    from prodigi_reset import reset_order
+    def overlap(*args):
+        with pytest.raises(ValueError,match='must reconcile'):reset_order({'id':'owner'},1)
+        return attach(*args)
+    supplier.attach=overlap
+    assert worker.tick() and supplier.writes==['ingest','patch']
+
+
+def test_global_routing_waits_for_real_canary_artwork_and_dashboard_qa(ready):
+    db,_=ready
+    with db() as conn,conn.cursor() as q:
+        q.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',
+            (json.dumps(dict(enabled=False,canary_allocation=1,activate_after_qa=True)),worker.SETTING))
+    assert worker.tick()
+    config=worker.setting()
+    assert config.get('accepted_at') and config['enabled'] is False
+    saved=prep.read(1);saved['dashboard_qa']={'verified':True};write(db,saved)
+    worker.activate_after_proof()
+    assert worker.setting()['enabled'] is True
+
+
+def test_source_change_before_patch_loses_the_durable_fence(ready,monkeypatch):
+    db,supplier=ready;verify=api.verify_asset
+    def changed(*args):
+        result=verify(*args)
+        saved=prep.read(1);saved['snapshot']['output']['sha256']='f'*64;write(db,saved)
+        return result
+    monkeypatch.setattr(api,'verify_asset',changed)
+    assert worker.tick() is False
+    assert supplier.writes==['ingest']
+    assert not prep.read(1).get('browser')

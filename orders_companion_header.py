@@ -31,16 +31,16 @@ def snapshot(connect):
                   frame.value->>'shopify_order_id',to_jsonb(e)->>'shopify_order_id'),'^.*/',''))
               LEFT JOIN LATERAL (SELECT """+completion_sql('o')+""" AS label) closed ON true
             ), stats AS (SELECT count(*) FILTER(WHERE value->>'upload_retry_pending'='true' OR value->>'status' IN
-              ('Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Merge preparing')) AS waiting FROM units)
+              ('API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Merge preparing')) AS waiting FROM units)
             SELECT value,updated_at,stats.waiting,
               EXISTS(SELECT 1 FROM app_settings WHERE key='orders_submit_after_qa' AND value->>'enabled'='true') AS automatic,
               (EXISTS(SELECT 1 FROM app_settings WHERE key='orders_companion_seen' AND updated_at>now()-interval '95 seconds')
                OR EXISTS(SELECT 1 FROM product_upload_desktop WHERE singleton AND seen_at>now()-interval '95 seconds')) AS online
             FROM stats LEFT JOIN LATERAL (SELECT * FROM units ORDER BY
               CASE WHEN value->'signin_wait'->>'state'='waiting' THEN -1
-                   WHEN value->>'status' IN ('Uploading','Selecting product','Browser uploading','Generating','Checking QA','Checking dashboard QA','Submitting','Certificate pending') THEN 0
+                   WHEN value->>'status' IN ('API artwork uploading','Uploading','Selecting product','Browser uploading','Generating','Checking QA','Checking dashboard QA','Submitting','Certificate pending') THEN 0
                    WHEN value->>'status' IN ('Needs QA','Needs review','Repair','Submission uncertain') THEN 1
-                   WHEN value->>'status' IN ('Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true""")
+                   WHEN value->>'status' IN ('API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true""")
             rows=q.fetchall()
         jobs=[]
         for row in rows:
@@ -51,8 +51,8 @@ def snapshot(connect):
             closed=bool(v.get('closed_order'))
             recovering=not closed and pending(v)
             state=('complete' if status in ('Complete','Ready','Submitted','Refunded','Cancelled') else 'running' if status in
-                ('Uploading','Selecting product','Browser uploading','Generating','Checking QA','Checking dashboard QA','Submitting','Certificate pending')
-                else 'waiting' if status in ('Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment') else 'failed')
+                ('API artwork uploading','Uploading','Selecting product','Browser uploading','Generating','Checking QA','Checking dashboard QA','Submitting','Certificate pending')
+                else 'waiting' if status in ('API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment') else 'failed')
             snap=v.get('snapshot') or {}
             signin=not closed and (v.get('signin_wait') or {}).get('state')=='waiting'
             jobs.append(dict(id=str(v.get('allocation_id')),title=(snap.get('order_reference') or v.get('order_reference') or '')+' · '+(snap.get('product') or v.get('title') or 'Order'),

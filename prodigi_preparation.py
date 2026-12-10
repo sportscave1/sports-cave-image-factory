@@ -427,6 +427,7 @@ def _request(user, allocation_id, order_id='', item_id=''):
                 raise ValueError('This Prodigi item is already bound to another numbered unit.')
             if saved['allocation_id'] == allocation_id:
                 if saved.get('submission'):return saved
+                if saved.get('api_artwork'):return saved
                 if saved.get('product_browser'):
                     if not saved['product_browser'].get('verified'):return saved
                     value['product_browser']=saved['product_browser']

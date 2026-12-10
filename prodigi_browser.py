@@ -175,9 +175,15 @@ def verified_sibling_baseline(cur,value,order,target,provider,resolver):
         if (len(assets)!=1 or assets[0].get('printArea')!='default'
                 or receipt.get('original_sha256')!=snap['output']['sha256']):
             raise ValueError('Changed sibling artwork does not match its verified source.')
-        asset_id,_=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
-            receipt['filename'],snap['output'],snap['dimensions'],
-            **({'asset_id':receipt['retained_asset_id']} if receipt.get('retained_asset_id') else {}))
+        if receipt.get('api_artwork'):
+            from prodigi_api_artwork import verify_saved
+            if not verify_saved(provider,current,sibling.get('api_artwork') or {},snap):
+                raise ValueError('Changed sibling API artwork differs from its verified source.')
+            asset_id=receipt['original_asset_id']
+        else:
+            asset_id,_=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
+                receipt['filename'],snap['output'],snap['dimensions'],
+                **({'asset_id':receipt['retained_asset_id']} if receipt.get('retained_asset_id') else {}))
         if asset_id!=receipt.get('original_asset_id'):
             raise ValueError('Changed sibling artwork is a different supplier asset.')
         # Only the separately verified artwork/fit may advance. SKU, quantity,
@@ -227,6 +233,9 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
               updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
+            if key.startswith('prodigi_prepare:'):
+                from orders_api_artwork import routed
+                if routed(value,cur):continue
             from prodigi_units import pending_root,awaiting_units
             if pending_root(cur,value) or awaiting_units(cur,value):continue
             if key.startswith('prodigi_sandbox_test:'):
@@ -428,6 +437,9 @@ def verify_file(url,output):
     with response:
         if response.status_code==404:
             return False  # The asset API sometimes reports an unavailable raw-original URL.
+        if response.status_code in (429,500,502,503,504):
+            from prodigi_client import ReadUnavailable
+            raise ReadUnavailable('Supplier original download is temporarily unavailable; saved artwork will be rechecked.')
         if response.status_code!=200:
             raise ValueError('The supplier original artwork is not available for verification.')
         total=0; digest=hashlib.sha256()
