@@ -255,11 +255,11 @@ def review(saved,row,jpg,*,summary=False):
         preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '')
 
 
-def payload_rows(rows,display_rows,statuses,*,allowed,summary=False,read_connection=None):
+def payload_rows(rows,display_rows,statuses,*,allowed,summary=False,read_connection=None,inbox_flags=None):
     from order_completion import completion_label
     from inbox_companion import available,FLAG,prep,order_identity
-    flags={}
-    if allowed and available():
+    flags=dict(inbox_flags or {})
+    if inbox_flags is None and allowed and available():
         # Include requests received before an allocation/preparation exists, in one read.
         keys=list({FLAG+order_identity(r.get('shopify_order_id')) for r in rows if order_identity(r.get('shopify_order_id'))})
         with (read_connection or prep.connect)() as c,c.cursor() as q:

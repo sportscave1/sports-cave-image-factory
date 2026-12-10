@@ -167,7 +167,8 @@ def _review_base(actor, query, page, kind, cursor, opened):
     target = next(row for row in saved['raw'] if grid.row_identity(row) == opened)
     if not target.get('edition_order_id'):
         return None
-    keys = listing.review_keys(actor, query, str(target['edition_order_id']))
+    keys = listing.review_keys(actor, query, str(target['edition_order_id']),
+        order_id=str(target.get('shopify_order_id') or ''))
     ids = list(dict.fromkeys(k['order_id'] for k in keys))
     if not ids:
         raise ValueError('This edition changed. Refresh the Orders listing.')
@@ -177,8 +178,7 @@ def _review_base(actor, query, page, kind, cursor, opened):
     fresh = [orders_page._normalise_row(row) for row in source.get('rows', [])]
     if not any(grid.row_identity(row) == opened for row in fresh):
         raise ValueError('This edition changed. Refresh the Orders listing.')
-    display = orders_page._display_rows(fresh, normalised=True, include_files=False)
-    payload = orders_display_reads.payload(fresh, display, permitted=allowed(actor), summary=True)
+    payload = orders_display_reads.review_group(fresh, opened, permitted=allowed(actor))
     # Keep table membership stable. New sibling units are review-only pins until
     # the normal listing poll rechecks its filter and cursor.
     listed = {row['id'] for row in saved['rows'] if not row.get('pinned')}
@@ -249,7 +249,7 @@ def _read_page_window(actor, query, page=0, filter='all', opened='', known=None,
         display = orders_page._display_rows(raw,normalised=True,include_files=False) if raw else []
         rich = orders_display_reads.payload(raw,display,permitted=allowed(actor),summary=True) if raw else []
         summary_at=time.perf_counter()
-    if opened:
+    if opened and base is None:
         target=next((r for r in raw if grid.row_identity(r)==opened),None)
         if target:
             try:

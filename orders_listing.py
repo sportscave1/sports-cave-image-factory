@@ -393,18 +393,45 @@ def counts(actor, query=''):
                 duration_ms=diagnostic.get('duration_ms',0))
 
 
-def review_keys(actor, query, allocation):
+def review_keys(actor, query, allocation, *, order_id=None):
     """Bound the open review and its saved supplier group independently."""
     context = scope(actor,query,'all')
     import supabase_backend as db
     def read(cur):
-        cur.execute(index_sql(cur) + """
+        sql = index_sql(cur)
+        params = ()
+        # Narrow before the materialized history index expands allocations and
+        # certificates. Retain the same canonical-unit and search rules below.
+        if str(allocation).isdigit() or order_id:
+            sql = sql.replace('WITH orders AS MATERIALIZED (', '''WITH review_order_ids AS MATERIALIZED (
+              SELECT e.shopify_order_id AS id FROM edition_orders e
+              LEFT JOIN app_settings p ON p.key='prodigi_prepare:'||e.id::text
+              WHERE e.id::text=%s OR (%s AND coalesce(p.value->>'order_id','')<>''
+                AND p.value->>'order_id'=(SELECT value->>'order_id' FROM app_settings
+                  WHERE key='prodigi_prepare:'||%s))
+              UNION
+              SELECT f.value->>'shopify_order_id' FROM app_settings f
+              LEFT JOIN app_settings p ON p.key='prodigi_prepare:'||(f.value->>'id')
+              WHERE f.key LIKE 'certificate_frame_unit:%%' AND
+                (f.value->>'id'=%s OR (%s AND coalesce(p.value->>'order_id','')<>''
+                AND p.value->>'order_id'=(SELECT value->>'order_id' FROM app_settings
+                  WHERE key='prodigi_prepare:'||%s)))
+              UNION SELECT %s::text WHERE %s::text IS NOT NULL
+            ), orders AS MATERIALIZED (''', 1)
+            sql = sql.replace('FROM shopify_orders o\n WHERE', '''FROM (SELECT * FROM shopify_orders mirror WHERE mirror.shopify_order_id IN (
+              SELECT variant FROM review_order_ids r CROSS JOIN LATERAL unnest(ARRAY[
+                r.id,regexp_replace(r.id,'^gid://shopify/Order/',''),
+                'gid://shopify/Order/'||regexp_replace(r.id,'^gid://shopify/Order/','')]) variant
+            )) o
+ WHERE''', 1)
+            params = (allocation,context[2],allocation,allocation,context[2],allocation,order_id,order_id)
+        cur.execute(sql + """
           SELECT c.* FROM classified c
           LEFT JOIN app_settings p ON p.key='prodigi_prepare:'||c.aid
           WHERE c.aid=%s OR (%s AND coalesce(p.value->>'order_id','')<>'' AND
             p.value->>'order_id'=(SELECT value->>'order_id' FROM app_settings
               WHERE key='prodigi_prepare:'||%s))
           ORDER BY (c.aid=%s) DESC,c.stamp DESC,c.order_id DESC,c.line_id DESC,c.unit_index DESC
-          LIMIT 100""",(*index_params(query,context[2]),allocation,context[2],allocation,allocation))
+          LIMIT 100""",(*params,*index_params(query,context[2]),allocation,context[2],allocation,allocation))
         return cur.fetchall()
     return db._run_read_operation('orders.page.review_identities',read)[0]
