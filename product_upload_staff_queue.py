@@ -219,11 +219,28 @@ def delivery(row):
 
 
 def restart(key, user, expected):
-    """Resume verified mapping conflicts; otherwise restart the failed image package."""
+    """Resume a reconciled handoff or mapping conflict; otherwise restart preparation."""
     key = UUID(str(key))
     if not isinstance(expected, str) or not expected:
         raise ValueError('Refresh the upload status before restarting.')
     administrator = can_control_queues(user)
+    # Provider reads must not hold the desktop claim lock. Recheck the exact
+    # job and package below before accepting this read-only recovery evidence.
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('''SELECT j.* FROM product_upload_staff_jobs j WHERE j.id=%s AND
+            (%s OR EXISTS(SELECT 1 FROM product_upload_staff_requests r
+                          WHERE r.job_id=j.id AND r.requester=%s))''',
+                    (key, administrator, user['id']))
+        before = cur.fetchone()
+    if not before:
+        raise PermissionError('This upload is unavailable to this account.')
+    if before['stage'] != 7 or before['updated_at'] != datetime.fromisoformat(expected):
+        raise ValueError('This upload changed or is no longer failed. Refresh its status.')
+    reconciled = None
+    if before['message'] in ('ChatGPT reported an upload failure: DROPBOX',
+                             'ChatGPT reported an upload failure: SHOPIFY'):
+        from product_upload_staff_mapping import reconciled_version
+        reconciled = reconciled_version(connect, delivery(before))
     with connect() as conn, conn.cursor() as cur:
         # Match claim locking and intake -> job ordering used by mapping.
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
@@ -233,7 +250,7 @@ def restart(key, user, expected):
             raise ValueError('This upload is unavailable. Refresh its status.')
         intake = None
         if selected['intake_id']:
-            cur.execute('SELECT data FROM product_upload_intakes WHERE id=%s FOR UPDATE', (selected['intake_id'],))
+            cur.execute('SELECT * FROM product_upload_intakes WHERE id=%s FOR UPDATE', (selected['intake_id'],))
             intake = cur.fetchone()
         cur.execute('''SELECT j.* FROM product_upload_staff_jobs j WHERE j.id=%s AND
             (%s OR EXISTS(SELECT 1 FROM product_upload_staff_requests r
@@ -244,14 +261,26 @@ def restart(key, user, expected):
             raise PermissionError('This upload is unavailable to this account.')
         if job['stage'] != 7 or job['updated_at'] != datetime.fromisoformat(expected):
             raise ValueError('This upload changed or is no longer failed. Refresh its status.')
-        if intake and job['message'].startswith('Destination conflict:'):
+        if reconciled and (not intake or job['intake_id'] != before['intake_id']
+                           or job['worker_actor'] != before['worker_actor']
+                           or job.get('dispatch_id') != before.get('dispatch_id')):
+            raise ValueError('The upload assignment changed during recovery. Refresh its status.')
+        if intake and (reconciled or job['message'].startswith('Destination conflict:')):
             data = dict(intake['data'])
             saved = data.get('staff_mapping') or {}
             dispatch = str(job.get('dispatch_id') or job['id'])
-            if (saved.get('verified') and saved.get('job') == dispatch
+            same_package = (saved.get('job') == dispatch
                     and saved.get('source') == data.get('source')
                     and saved.get('source', {}).get('id') == job['source_id']
-                    and saved.get('source', {}).get('rev') == job['source_rev']):
+                    and saved.get('source', {}).get('rev') == job['source_rev'])
+            if reconciled and (not same_package or saved.get('version') != reconciled
+                               or saved.get('mode') != intake.get('mode')):
+                raise ValueError('The upload package changed during recovery. Refresh its status.')
+            if same_package and (reconciled or saved.get('verified')):
+                # The regular mapping worker rechecks the complete package;
+                # restart is never itself a publication or mapping receipt.
+                if reconciled:
+                    saved['verified'] = False
                 data['staff_mapping_resume'] = dispatch
                 cur.execute('UPDATE product_upload_intakes SET data=%s::jsonb,updated_at=now() WHERE id=%s',
                             (json.dumps(data), job['intake_id']))
@@ -652,7 +681,16 @@ def tick(token, event):
     ))
     if str(key) == event.get('id') and current['stage'] == 4 and event.get('state') == 'uncertain':
         advance(key, actor, 4, 'ChatGPT handoff unconfirmed · check the existing conversation; no duplicate prompt will be sent.', allowed=[4])
-    if str(key) == event.get('id') and current['stage'] >= 4 and not observation_only and event.get('state') in ('failed', 'blocked'):
+    browser_failure = (str(key) == event.get('id') and current['stage'] >= 4
+                       and not observation_only and event.get('state') in ('failed', 'blocked'))
+    if browser_failure and current['stage'] == 5 and current.get('intake_id'):
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute('SELECT data FROM product_upload_intakes WHERE id=%s', (current['intake_id'],))
+            intake = cur.fetchone()
+        # An explicitly resumed mapping has no new ChatGPT work. Its old
+        # conversation's blocker cannot cancel this independently verified step.
+        browser_failure = not (intake and intake['data'].get('staff_mapping_resume') == str(key))
+    if browser_failure:
         advance(key, actor, 7, str(event.get('reason') or 'ChatGPT stopped without a verified upload result.'), allowed=[4, 5])
         return {'stop': {'id': str(key)}}
     timeout = timedelta(minutes=STALL_MINUTES)
