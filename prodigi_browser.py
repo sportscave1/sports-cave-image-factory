@@ -500,7 +500,10 @@ def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
         logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING named=%d matched=%d',len(named),len(candidates))
         raise ValueError('The print image could not be bound to one original uploaded asset.')
     asset,detail=candidates[0]
-    if asset.get('sizeBytes')!=output['bytes'] or asset.get('mimeType')!='image/jpeg':
+    # A pinned GET omits the listing's sizeBytes field. Its complete original
+    # stream must prove the count and SHA; legacy list metadata stays required.
+    stream_size=asset_id is not None and 'sizeBytes' not in asset
+    if (not stream_size and asset.get('sizeBytes')!=output['bytes']) or asset.get('mimeType')!='image/jpeg':
         raise ValueError('Supplier original-file metadata differs from the archived JPG.')
     dims=asset.get('dimensions') or {}
     if [dims.get('widthPx'),dims.get('heightPx')]!=dimensions:
@@ -515,7 +518,7 @@ def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
             str(asset['id']) in wanted.path.split('/'))
         raise ValueError('The print image could not be bound to one original uploaded asset.')
     raw_verified=bool(verify_file(original_url,output))
-    if byte_binding and not raw_verified:
+    if (byte_binding or stream_size) and not raw_verified:
         raise ValueError('The print image could not be bound to one original uploaded asset.')
     return str(asset['id']),raw_verified
 

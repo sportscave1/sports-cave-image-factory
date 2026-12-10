@@ -58,6 +58,10 @@ JPEG MIME type, dimensions and complete archived SHA-256.
 The individual asset GET omits `sizeBytes` in the actual supplier schema.
 Its original-file stream therefore supplies the authoritative byte count as
 well as SHA-256; an explicitly returned conflicting size still stops Save.
+The same rule applies to subsequent readback of a pinned original: a missing
+GET size requires a successful complete original read and cannot fall back to
+metadata-only verification. Existing saved artwork reconciles without replaying
+its already consumed Save.
 It rechecks source, draft and execution ownership after the download, then consumes the existing
 single-use permit. The pinned asset identity also removes repeated full-account
 library scans from that upload's later readbacks.

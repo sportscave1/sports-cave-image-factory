@@ -90,6 +90,27 @@ def test_observed_asset_get_omits_size_but_still_requires_complete_original_byte
     assert reads==[(detail['url'],snap['output'])]
 
 
+@pytest.mark.parametrize('available',[True,False])
+def test_saved_retained_original_reconciles_actual_get_schema_without_another_save(waiting,monkeypatch,available):
+    db,provider,plan,_=waiting
+    saved=prep.read(1);saved['status']='Browser uploading';saved['browser']['retained_original_required']=True;write(db,saved)
+    detail=asset(saved['snapshot'],plan['filename']);detail.pop('sizeBytes')
+    provider.asset=lambda _:deepcopy(detail)
+    provider.assets=lambda:pytest.fail('A retained identity must not scan the account library')
+    monkeypatch.setattr(browser,'verify_file',lambda *_:True)
+    assert browser.permit(KEY,plan['token'],plan['sha256'],asset_id=ASSET)=={'permitted':True}
+    provider.artwork('99','88',render_url(),'a'*32)
+    monkeypatch.setattr(browser,'verify_file',lambda *_:available)
+    browser.finish(KEY,plan['token'],'save')
+    receipt=prep.read(1)['browser']
+    assert bool(receipt.get('verified')) is available
+    if available:
+        assert receipt['original_asset_id']==ASSET and receipt['original_sha256']==plan['sha256']
+        browser.finish(KEY,plan['token'])
+    else:assert prep.read(1)['status']=='Needs review'
+    assert len(provider.writes)==1
+
+
 def test_retained_original_is_rechecked_after_long_byte_verification(waiting, monkeypatch):
     db, provider, plan, _ = waiting
     saved = prep.read(1); saved.update(status='Browser uploading')
