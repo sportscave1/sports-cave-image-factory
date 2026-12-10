@@ -170,6 +170,10 @@ class DropboxAssets:
 
     def verify_output(self,output):
         metadata=self.integration.psd_open_metadata(self.token,output['file_id'],include_preview=False)
+        return self._verify_output_metadata(output,metadata)
+
+    @staticmethod
+    def _verify_output_metadata(output,metadata):
         if (not metadata or metadata.get('id')!=output['file_id']
                 or metadata.get('rev')!=output['revision'] or metadata.get('size')!=output['bytes']
                 or (output.get('dropbox_content_hash') and metadata.get('content_hash')!=output['dropbox_content_hash'])):
@@ -181,15 +185,16 @@ class DropboxAssets:
 
     def output_preview(self,output):
         """A bounded thumbnail of the exact verified archived JPG revision."""
-        expected=self.verify_output(output)
         sdk=self.integration._dropbox_sdk()
         actual,response=self.integration.team_space_client(self.token).files_get_thumbnail(
-            expected['id'],format=sdk.files.ThumbnailFormat('jpeg'),
+            output['file_id'],format=sdk.files.ThumbnailFormat('jpeg'),
             size=sdk.files.ThumbnailSize('w1024h768'),mode=sdk.files.ThumbnailMode('bestfit'))
         try:
             actual=self.integration._metadata_to_dict(actual)
-            if actual.get('id')!=output['file_id'] or actual.get('rev')!=output['revision']:
-                raise PreparationBlocked('Saved JPG changed during preview; reopen the order.')
+            # The thumbnail response carries the original file metadata. Check
+            # the same ID/revision/size/hash/root fence against this one atomic
+            # provider response, avoiding a redundant metadata network request.
+            self._verify_output_metadata(output,actual)
             data=bytearray()
             for block in response.iter_content(chunk_size=64*1024):
                 data.extend(block)

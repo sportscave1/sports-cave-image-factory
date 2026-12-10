@@ -208,7 +208,8 @@ def test_summary_status_matches_full_labels_without_qa_payload(light):
          'last_failure':{'stage':'artwork.readback','error_type':'ValueError','message':LEGACY_READBACK_MESSAGE}},
     ]
     for value in cases:
-        value.update(snapshot={'identity':{'order_id':'120'},'large':'x'*100000},history=['x'*100000])
+        value.update(snapshot={'identity':{'order_id':'120'},'job_id':'a'*64,
+            'output':{'sha256':'b'*64,'large':'x'*100000},'large':'x'*100000},history=['x'*100000])
         cur.execute("""INSERT INTO app_settings(key,value) VALUES('prodigi_prepare:120',%s::jsonb)
           ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value""",(json.dumps(value),))
         full=grid.batch_status(['120'],read_connection=lambda:cur.connection)
@@ -219,6 +220,9 @@ def test_summary_status_matches_full_labels_without_qa_payload(light):
         assert feed.category(actual)==feed.category(expected)
         assert actual['review']['status']==expected['review']['status']
         assert 'large' not in small['120']['snapshot'] and 'history' not in small['120']
+        assert small['120']['snapshot']['output']=={'sha256':'b'*64}
+        assert actual['review']['preview']==expected['review']['preview']
+        assert 'preview=1' in actual['review']['preview']
         assert len(json.dumps(small))<10000
 
 
