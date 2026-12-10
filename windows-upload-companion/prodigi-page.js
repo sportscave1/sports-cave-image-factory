@@ -410,7 +410,9 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
           if(retainedAsset&&retainedAsset!==id)throw Error('The retained original changed during selection.');
           retainedAsset=id;
         }:null);
-      if(plan.retain_original&&!retainedAsset)throw Error('The uploaded JPG has no retained library identity. No artwork was saved.');
+      // Automatic attachment can close the picker before a tile is observed.
+      // Without a hint the server resolves the unique handoff filename and
+      // verifies the original bytes; only its successful permit allows Save.
       const compact=text(loaded).replace(/\s/g,'');
       if(!Array.isArray(plan.dimensions)||!compact.includes(plan.dimensions.join('x')+'px'))
         throw Error('Uploaded image dimensions differ from the numbered archive.');
@@ -430,7 +432,7 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
       button(fitted,'fit').click();
       await delay(500); // Let the editor commit its orientation/fit state before Save.
       stage='permit';reportStage(stage,plan);
-      const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:hash,...(plan.retain_original?{asset_id:retainedAsset}:{})});
+      const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:hash,...(plan.retain_original&&retainedAsset?{asset_id:retainedAsset}:{})});
       if(permission?.permitted!==true) throw Error('The draft changed before Save.');
       locationMatches(plan);
       stage='save';reportStage(stage,plan);

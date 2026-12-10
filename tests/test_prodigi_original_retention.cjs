@@ -1,6 +1,8 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
+const vm=require('node:vm'),fs=require('node:fs'),crypto=require('node:crypto');
+const {File}=require('node:buffer');
 const {prodigiRetainOriginal,prodigiOriginalIdentity,prodigiUploadedEditor}=require('../windows-upload-companion/prodigi-page.js');
 const id='12345678-1234-4234-8234-123456789abc';
 
@@ -65,4 +67,36 @@ test('selection captures the retained identity before clicking the exact image',
   ()=>selected?null:library,async check=>{for(let n=0;n<3;n++){const result=check();if(result)return result;}throw Error('Not loaded');},
   ()=>{},e=>e?.textContent||'',()=>true,asset=>calls.push(asset));
  assert.equal(loaded,editor);assert.deepEqual(calls,[id,'select']);
+});
+
+for(const permitted of [true,false])test('automatic attachment reaches independent server verification before Save: '+permitted,async()=>{
+ let listener,editorOpen=false,pickerOpen=false,loaded=false,saves=0,permits=0,clock=0,transfers=0;
+ const bytes=Buffer.from('synthetic archived numbered JPG'),sha256=crypto.createHash('sha256').update(bytes).digest('hex');
+ const node=textContent=>({textContent,isConnected:true,getClientRects:()=>[{}],getAttribute:()=>null});
+ const button=(name,click)=>({...node(name),disabled:false,click});
+ const upload=button('Upload',()=>editorOpen=true),add=button('Add image',()=>pickerOpen=true),fit=button('fit',()=>{}),
+  save=button('Save',()=>{saves++;editorOpen=false;});
+ const control={...node(''),disabled:false,getAttribute:n=>n==='aria-checked'?'true':null};
+ const input={files:null,dispatchEvent(){transfers++;loaded=true;pickerOpen=false;}};
+ const editor={...node('GLOBAL-CFP-A2'),get textContent(){return 'GLOBAL-CFP-A2 '+(loaded?'Uploaded image: 4200x5940px':'');},
+  querySelectorAll:s=>s==='h1,h2'?[node('Image Editor')]:s==='button'?[add,fit,save]:[]};
+ const picker={...node('Select image'),querySelectorAll:s=>s==='h1,h2'?[node('Select image')]:s==='[data-test="save-to-library-checkbox"][role="checkbox"]'?[control]:[]};
+ const row={...node(''),querySelector:s=>s==='[data-test="line-item-preview-88"]'?{}:null,
+  querySelectorAll:s=>s==='*'?[node('GLOBAL-CFP-A2')]:s==='button'?[upload]:[]};
+ const document={querySelector:()=>node('fixture'),querySelectorAll:s=>s==='[role="dialog"]'?[...(editorOpen?[editor]:[]),...(pickerOpen?[picker]:[])]:
+  s==='input[data-test="image-library-upload-from-file-input"][type="file"]'?[input]:s==='h1'?[node('99')]:s==='table tbody tr'?[row]:[]};
+ class Transfer {constructor(){this.files=[];this.items={add:file=>this.files.push(file)};}}
+ const ctx=vm.createContext({document,URL,File,DataTransfer:Transfer,Event:class{},Uint8Array,crypto:crypto.webcrypto,atob,
+  Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},
+  location:{href:'https://dashboard.prodigi.com/orders/99/detail',pathname:'/orders/99/detail'},
+  chrome:{runtime:{id:'paired',onMessage:{addListener:f=>listener=f},sendMessage:async m=>{
+   if(m.type==='prodigi:chunk')return {base64:bytes.toString('base64')};
+   assert.equal(m.type,'prodigi:permit');assert.equal(m.sha256,sha256);assert.equal(m.asset_id,undefined);permits++;return{permitted};
+  }}}});
+ vm.runInContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-page.js'),'utf8'),ctx);
+ const result=await new Promise(resolve=>listener({type:'prodigi:upload',plan:{filename:'SC-1-aaaaaaaaaaaaaaaa-bbbbbbbb.jpg',
+  dimensions:[4200,5940],bytes:bytes.length,sha256,retain_original:true,environment:'live',order_url:ctx.location.href,
+  order_id:'99',reference:'fixture',item_id:'88',exact_item:true,sku:'GLOBAL-CFP-A2',colour:''}},{id:'paired'},resolve));
+ assert.equal(result.saved,permitted,JSON.stringify(result));assert.equal(transfers,1,JSON.stringify(result));assert.equal(permits,1,JSON.stringify(result));assert.equal(saves,permitted?1:0);
+ assert.equal(crypto.createHash('sha256').update(Buffer.from(await input.files[0].arrayBuffer())).digest('hex'),sha256);
 });
