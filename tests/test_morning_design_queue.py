@@ -128,7 +128,7 @@ def test_missing_browser_reports_cannot_bypass_stall_release(store):
     assert next_job['id']!=first['id']
     old=next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])
     assert old['stage']==5 and old['can_cancel'] and not old['can_defer']
-    assert old['label']=='Pending · queue continues'
+    assert old['label']=='Delivery incomplete · needs attention'
     assert 'unavailable browser reports' in old['detail']
 
 
@@ -343,7 +343,7 @@ def test_one_slot_duplicate_publications_and_next_day(store, monkeypatch):
         assert f'morning_design_job_id = "{job["id"]}"' in job['prompt']
         assert 'Use the original photos as the authority' in job['prompt']
         assert 'Generate the collector treatment once' in job['prompt']
-        assert 'SC_DESIGN_BLOCKED' not in job['prompt']
+        assert 'SC_DESIGN_BLOCKED:' in job['prompt']
         assert 'continue the complete design flow without a confirmation or approval pause.' in job['prompt']
     queue.tick(token, [dict(id=job['id'], state='submitted') for job in first])
     assert {j['stage'] for j in queue.list_jobs() if j['id'] in {r['id'] for r in first}} == {2}
@@ -620,6 +620,7 @@ def test_pause_keeps_current_chat_and_holds_next_until_play(store, monkeypatch):
     ('Completed · uploaded', '✓', 'complete'), ('Ready for review', '✓', 'complete'),
     ('Uploaded · needs review', '!', 'attention'), ('Needs attention', '!', 'attention'),
     ('Generating', '◌', 'running'), ('Pending', '○', 'pending'),
+    ('Delivery incomplete · needs attention', '!', 'attention'),
 ])
 def test_home_status_icons_preserve_honest_labels(status, icon, tone):
     from home_morning_brief_actions import article_html

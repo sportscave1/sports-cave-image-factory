@@ -325,7 +325,8 @@ def list_jobs(day=None, *, display_only=False):
                      label=('Completed · uploaded' if r['id'] in published
                             else 'Deleted · ready to redo' if r['id'] in deleted
                             else 'Cancelled' if r['message'].startswith(CANCELLED)
-                            else 'Pending · queue continues' if r['stage'] == 5 and not r['file_path']
+                            else 'Deferred · queue continues' if r['stage'] == 5 and not r['file_path'] and r['message'].startswith('Moved to pending by user.')
+                            else 'Delivery incomplete · needs attention' if r['stage'] == 5 and not r['file_path']
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
                      cancelled=r['message'].startswith(CANCELLED),
                      can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path']) and not r['message'].startswith(CANCELLED),

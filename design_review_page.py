@@ -622,7 +622,9 @@ def _gallery(app, user):
     picked = sport.selectbox('Sport', ('All sports', *CANONICAL_SPORT_CATEGORIES), label_visibility='collapsed')
     if refresh.button('Refresh', help='Check Dropbox for new designs and revisions.'):
         _folder.clear(actor)
+        _incomplete_deliveries.clear()
         selection_only = False
+    _delivery_alerts()
     context = (actor, view, query, picked)
     reuse = bool(selection_only and snapshot and snapshot['context'] == context)
     try:
@@ -664,6 +666,35 @@ def _gallery(app, user):
                 with column:
                     _card(app, user, entry, details, reason, key, rows.get(key), editing=editing,
                           eager=i < 2, show_replacement=view == 'Editing', selectable=selectable)
+
+
+@st.cache_data(ttl=30, max_entries=1, show_spinner=False)
+def _incomplete_deliveries():
+    from morning_design_queue import list_jobs
+    return [job for job in list_jobs(display_only=True)
+            if job['stage'] == 5 and not job.get('file_path') and not job.get('cancelled')
+            and job['label'] == 'Delivery incomplete · needs attention']
+
+
+def _delivery_alerts():
+    try:
+        jobs = _incomplete_deliveries()
+    except Exception:
+        logging.getLogger(__name__).warning('Design delivery status unavailable', exc_info=True)
+        st.caption('Generation delivery status unavailable. Refresh to retry.')
+        return
+    if not jobs:
+        return
+    st.warning(f'{len(jobs)} design job(s) stopped before a verified Review PSD arrived. '
+               'Dropbox sync does not mean generation and delivery completed.')
+    with st.expander('Inspect incomplete design deliveries'):
+        for job in jobs:
+            st.write(job['title'])
+            st.caption(job.get('detail') or 'No verified final Review PSD and matching JSON were received.')
+            if job.get('chat_url'):
+                st.link_button('Open saved design conversation', job['chat_url'], key='delivery-chat-'+job['id'])
+        st.caption('Preserve the existing artwork and job receipt when resuming the saved conversation. '
+                   'Use Add to Queue only for a deliberate new attempt.')
 
 
 def render(app, user):
