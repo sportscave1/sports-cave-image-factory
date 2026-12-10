@@ -91,19 +91,43 @@ def published_product(row, saved, shopify):
 
 def publication_ready(connect, job):
     """Recover a lost browser receipt only from this exact published package."""
-    import shopify_sync
-    if not job.get('intake_id'):
-        return False
-    row = Intakes(connect).read(str(job['intake_id']), job['worker_actor'])
+    row, saved = handoff_snapshot(connect, job)
     if not row:
         return False
+    import shopify_sync
+    return bool(published_product(row, saved, shopify_sync))
+
+
+def handoff_snapshot(connect, job):
+    """Read the source-bound server receipt, including its current delivery token."""
+    if not job.get('intake_id'):
+        return None, {}
+    row = Intakes(connect).read(str(job['intake_id']), job['worker_actor'])
+    if not row:
+        return None, {}
     saved = row['data'].get('staff_mapping') or {}
     if (saved.get('job') != str(job['id']) or saved.get('source') != row['data'].get('source')
             or saved.get('source', {}).get('id') != job['source_id']
             or saved.get('source', {}).get('rev') != job['source_rev']
             or saved.get('mode') != row['mode'] or not saved.get('ready_tag')):
-        return False
-    return bool(published_product(row, saved, shopify_sync))
+        return None, {}
+    return row, saved
+
+
+def reconciled_version(connect, job):
+    """A repaired handoff may resume only after live publication and all eight files."""
+    import shopify_sync
+    from product_upload_package import ORDER
+    from product_upload_services import Dropbox
+
+    row, saved = handoff_snapshot(connect, job)
+    if (not row or not saved.get('version')
+            or saved.get('ready_tag') != 'sc-companion-ready-' + saved['version'][:32]
+            or set(saved.get('originals') or {}) != {'black-frame', 'oak-frame', 'white-frame', 'unframed', 'size-guide'}
+            or tuple(item['role'] for item in saved['files']) != ORDER
+            or not published_product(row, saved, shopify_sync)):
+        return None
+    return saved['version'] if verify_webps(Dropbox(), saved) else None
 
 
 def verify_webps(provider, saved):

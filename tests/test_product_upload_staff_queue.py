@@ -113,6 +113,9 @@ def test_offline_requests_are_durable_private_and_claimed_once(store, monkeypatc
     queue.tick(token, {'id': str(first), 'state': 'submitted'})
     assert verify_calls
     assert queue.list_jobs('staff-two')['jobs'][0]['stage'] == 5
+    # Production has the intake table even when a legacy receipt has no row.
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('CREATE TABLE product_upload_intakes(id uuid PRIMARY KEY,data jsonb)')
     queue.tick(token, {'id': str(first), 'state': 'blocked', 'reason': 'PSD mapping unavailable.'})
     stopped = queue.list_jobs('staff-two')['jobs'][0]
     assert stopped['stage'] == 7
@@ -263,7 +266,9 @@ def test_manual_reset_preserves_upload_and_rejects_old_events(store, monkeypatch
         queue.restart(key, {'id': 'staff'}, done['updated_at'])
 
 
-def test_reset_retains_intake_product_files_and_records_prior_error(store):
+@pytest.mark.parametrize('reason', ['Image generation rejected', 'ChatGPT reported an upload failure: DROPBOX'])
+def test_reset_retains_intake_product_files_and_records_prior_error(store, monkeypatch, reason):
+    monkeypatch.setattr('product_upload_staff_mapping.reconciled_version', lambda *args: None)
     key = submit('staff')
     token = queue.pair({'id': 'desktop'})
     queue.tick(token, {})
@@ -277,7 +282,7 @@ def test_reset_retains_intake_product_files_and_records_prior_error(store):
         cur.execute('CREATE TABLE product_upload_intakes(id uuid PRIMARY KEY,data jsonb,updated_at timestamptz DEFAULT now())')
         cur.execute('INSERT INTO product_upload_intakes(id,data) VALUES (%s,%s::jsonb)', (intake, json.dumps(data)))
     queue.advance(key, 'desktop', 1, intake=intake)
-    queue.advance(key, 'desktop', 7, 'Image generation rejected', allowed=[1])
+    queue.advance(key, 'desktop', 7, reason, allowed=[1])
     stopped = queue.list_jobs('staff')['jobs'][0]
     queue.restart(key, {'id': 'staff'}, stopped['updated_at'])
     with store() as conn, conn.cursor() as cur:
@@ -296,12 +301,48 @@ def test_reset_retains_intake_product_files_and_records_prior_error(store):
     assert saved['staff_full_restart'] == str(job['dispatch_id'])
     assert saved['design_review']['decision'] == 'approved'
     assert saved['staff_upload_attempt'] == str(job['dispatch_id'])
-    assert saved['staff_upload_restarts'][0]['reason'] == 'Image generation rejected'
+    assert saved['staff_upload_restarts'][0]['reason'] == reason
     assert 'staff_mapping' not in saved  # re-armed for the new delivery only
     task = saved['upload_operation']['sync_map']
     assert task['staff_job'] == str(job['dispatch_id'])
     assert task['moved'] == {'id': 'id:original'} and task['completed'] == ['moved']
     assert 'lease' not in task
+
+
+@pytest.mark.parametrize('fault', ['changed_version', 'outage', 'unauthorized'])
+def test_reconciled_restart_rechecks_ownership_and_package_before_writing(store, monkeypatch, fault):
+    import product_upload_staff_mapping as mapping
+    key = submit('staff')
+    dispatch, intake = uuid4(), uuid4()
+    data = dict(source=dict(id='id:original', rev='A'),
+                staff_mapping=dict(job=str(dispatch), mode='LIVE', source=dict(id='id:original', rev='A'),
+                                   version='a' * 64))
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('CREATE TABLE product_upload_intakes(id uuid PRIMARY KEY,data jsonb,mode text)')
+        cur.execute("INSERT INTO product_upload_intakes VALUES(%s,%s::jsonb,'LIVE')", (intake, json.dumps(data)))
+        cur.execute("UPDATE product_upload_staff_jobs SET stage=7,dispatch_id=%s,intake_id=%s,worker_actor='desktop',message='ChatGPT reported an upload failure: DROPBOX' WHERE id=%s",
+                    (dispatch, intake, key))
+    failed = queue.list_jobs('staff')['jobs'][0]
+    reads = []
+    def ready(connect, job):
+        reads.append(job['id'])
+        assert str(job['id']) == str(dispatch)  # Never reconcile a retired delivery.
+        if fault == 'outage': raise ConnectionError('provider offline')
+        if fault == 'changed_version':
+            changed = dict(data, staff_mapping=dict(data['staff_mapping'], version='b' * 64))
+            with store() as conn, conn.cursor() as cur:
+                cur.execute('UPDATE product_upload_intakes SET data=%s::jsonb WHERE id=%s', (json.dumps(changed), intake))
+        return 'a' * 64
+    monkeypatch.setattr(mapping, 'reconciled_version', ready)
+    expected_error = PermissionError if fault == 'unauthorized' else ConnectionError if fault == 'outage' else ValueError
+    with pytest.raises(expected_error):
+        queue.restart(key, {'id': 'unrelated' if fault == 'unauthorized' else 'staff'}, failed['updated_at'])
+    current = queue.list_jobs('staff')['jobs'][0]
+    assert current['stage'] == 7 and current['dispatch_id'] == str(dispatch)
+    assert bool(reads) == (fault != 'unauthorized')
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT data FROM product_upload_intakes WHERE id=%s', (intake,))
+        assert 'staff_full_restart' not in cur.fetchone()['data']
 
 
 def test_clicked_attempt_clears_only_old_errors_once():
