@@ -70,6 +70,20 @@ def test_upload_order_ignores_pending_ads_and_prefers_latest_completion(store):
     assert queue.list_jobs(display_only=True)['jobs'][0]['id']==str(current)
 
 
+def test_recent_failed_upload_is_visible_after_twenty_older_completions(store):
+    completed = [submit('staff', 'complete-'+str(i)) for i in range(21)]
+    failed = submit('staff', 'failed-recent')
+    with store() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE product_upload_staff_jobs SET stage=6,updated_at=now()-interval '1 day' WHERE id=ANY(%s)", (completed,))
+        cur.execute("UPDATE product_upload_staff_jobs SET stage=7,message='Generation needs attention' WHERE id=%s", (failed,))
+    for actor in (None, 'staff'):
+        rows = queue.list_jobs(actor, display_only=True)['jobs']
+        assert len(rows) == 20
+        assert next(row for row in rows if row['id'] == str(failed))['stage'] == 7
+        assert rows[0]['stage'] == 6  # Keep the existing completed-header preference.
+    assert queue.list_jobs('unrelated', display_only=True)['jobs'] == []
+
+
 def test_offline_requests_are_durable_private_and_claimed_once(store, monkeypatch):
     first = submit('staff-one')
     assert submit('staff-two') == first

@@ -69,7 +69,8 @@ def test_full_main_routes_product_upload_with_session_namespace(mode, tmp_path, 
             assert copied.startswith(READ_FIRST)
             assert copied.endswith(FINAL_CHECK)
             assert AUTOMATIC_START + '\n\n' + FINISHED_MOCKUPS + '\n\n' in copied
-            assert copied.count(FINISHED_MOCKUPS) == 4
+            assert copied.count(FINISHED_MOCKUPS) == 1
+            assert copied.count('BEGIN IMAGE TOOL BRIEF') == 3
             assert copied.count('AUTOMATIC START —') == 1
             assert copied.count('END AUTOMATIC START') == 1
             assert 'Generate each COMPLETE mockup in one image-generation call' in copied

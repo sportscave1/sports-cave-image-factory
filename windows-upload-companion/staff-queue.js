@@ -113,9 +113,9 @@ async function stopStaffJob(local) {
 }
 
 async function recoverStaffTab(local, job, address) {
-  // Only preparation can be replayed through its source-bound server jobs.
+  // Preparation and an unregistered handoff can reload their source-bound page.
   // A ChatGPT handoff/receipt, even an uncertain one, must never be replayed.
-  if (job.stage < 1 || job.stage > 3 || local.receipt ||
+  if (job.stage < 1 || job.stage > 4 || local.receipt || local.chatTab ||
       typeof job.checkpoint !== 'string' || !Number.isFinite(Date.parse(job.checkpoint))) return;
   try {
     const url = new URL(address);
@@ -131,11 +131,11 @@ async function recoverStaffTab(local, job, address) {
   // Re-read after async tab/server reads: a new receipt or a new assignment
   // supersedes the recovery snapshot. Persist before reload across MV3 restarts.
   const current = await staffRead(staffJobKey);
-  if (current?.id !== job.id || current.tab !== local.tab || current.receipt) return;
+  if (current?.id !== job.id || current.tab !== local.tab || current.receipt || current.chatTab) return;
   if (retry) {
     await staffWrite(staffJobKey, {...current, recovery:{...recovery, since:now, attempts:recovery.attempts+1}});
     const latest = await staffRead(staffJobKey);
-    if (latest?.id !== job.id || latest.tab !== local.tab || latest.receipt) return;
+    if (latest?.id !== job.id || latest.tab !== local.tab || latest.receipt || latest.chatTab) return;
     await chrome.tabs.reload(local.tab);
     await staffDiagnostic('preparation-recovery', {attempt:recovery.attempts+1});
   } else if (previous?.checkpoint !== job.checkpoint) {

@@ -1465,6 +1465,7 @@ def compose(instructions, texts):
     # Keep standalone exports intact. Share only byte-identical rules in the
     # three-card handoff, preserving any per-card physical or scene overrides.
     from sports_cave_physical_realism import BLOCK
+    from product_upload_scene_execution import CALL_ISOLATION, execution_master, visual_brief, share_identical_defaults
 
     texts = [individual_prompt(text).removeprefix(FINISHED_MOCKUPS + '\n\n') for text in texts]
     shared = ('SHARED REQUIREMENTS FOR ALL THREE IMAGE GENERATION CALLS\n'
@@ -1473,6 +1474,9 @@ def compose(instructions, texts):
               'Keep all resolved room, camera, artwork, glass, scale and realism requirements; '
               'keep upload operations and recovery instructions outside the image-tool prompt.\n\n'
               + PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n'))
+    texts, defaults = share_identical_defaults(texts, lambda text: upgrade_scene_quality(unified_instructions(text)))
+    if defaults:
+        shared += '\n\nSHARED UNCHANGED IMAGE-TEMPLATE REQUIREMENTS\n' + defaults
     physical = [BLOCK.findall(text) for text in texts]
     if len(physical[0]) == 1 and all(blocks == physical[0] for blocks in physical):
         block = physical[0][0]
@@ -1491,6 +1495,7 @@ def compose(instructions, texts):
         f'## IMAGE {index} — {label.upper()}\nAssigned room category: {label}\n{selection}\n'
         'Use this image’s saved scene details below and the shared detailed requirements above. '
         'Keep its room layout and furniture arrangement visibly different from the other two images.\n\n'
-        f'Saved scene/composition/output requirements:\n{text}'
+        + visual_brief(index, label, text)
         for index, (label, text, selection) in enumerate(zip(LABELS, texts, selections), 1))
-    return '\n\n'.join((summary, sequential_instructions(instructions), shared, briefs, OUTPUT_MANIFEST, FINAL_CHECK))
+    master = execution_master(instructions, INSTRUCTIONS, sequential_instructions)
+    return '\n\n'.join((summary, master, shared, CALL_ISOLATION, briefs, OUTPUT_MANIFEST, FINAL_CHECK))

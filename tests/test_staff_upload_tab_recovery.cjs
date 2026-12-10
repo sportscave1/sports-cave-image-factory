@@ -46,11 +46,21 @@ test('an MV3 restart retains the recovery delay and attempt budget',async()=>{
   assert.equal(restarted.values.staffQueueJob.recovery.attempts,2);
 });
 
-test('handed-off, uncertain, and stage-four-or-later uploads are never replayed',async()=>{
-  for(const options of [{stage:4},{stage:5},{receipt:'a'.repeat(64)}]){
+test('a stage-four component failure before receipt registration recovers in place',async()=>{
+  const f=fixture({stage:4});await f.tick();f.advance(120000);await f.tick();
+  assert.equal(f.reloads(),1);assert.equal(f.creates(),0);
+});
+
+test('registered handoffs, uncertain sends and stage five are never replayed',async()=>{
+  for(const options of [{stage:5},{receipt:'a'.repeat(64)},{stage:4,receipt:'a'.repeat(64)}]){
     const f=fixture(options);await f.tick();f.advance(9999999);await f.tick();
     assert.equal(f.reloads(),0);assert.equal(f.creates(),0);
   }
+});
+
+test('an owned ChatGPT tab prevents handoff recovery even without a receipt',async()=>{
+  const f=fixture({stage:4});f.values.staffQueueJob.chatTab=2;
+  await f.tick();f.advance(120000);await f.tick();assert.equal(f.reloads(),0);
 });
 
 test('an unrelated origin with the same job parameter is never reloaded',async()=>{
@@ -59,10 +69,18 @@ test('an unrelated origin with the same job parameter is never reloaded',async()
 });
 
 test('a receipt arriving during observation supersedes preparation recovery',async()=>{
-  const f=fixture();await f.tick();f.advance(120000);
-  f.onPoll(()=>{f.values.staffQueueJob.receipt='b'.repeat(64);});
-  await f.tick();assert.equal(f.reloads(),0);
-  assert.equal(f.values.staffQueueJob.receipt,'b'.repeat(64));
+  for(const stage of [1,4]){
+    const f=fixture({stage});await f.tick();f.advance(120000);
+    f.onPoll(()=>{f.values.staffQueueJob.receipt='b'.repeat(64);});
+    await f.tick();assert.equal(f.reloads(),0);
+    assert.equal(f.values.staffQueueJob.receipt,'b'.repeat(64));
+  }
+});
+
+test('an assignment changed during stage-four observation is left untouched',async()=>{
+  const f=fixture({stage:4});await f.tick();f.advance(120000);
+  f.onPoll(()=>{f.values.staffQueueJob={id:'new-assignment',tab:3};});
+  await f.tick();assert.equal(f.reloads(),0);assert.equal(f.values.staffQueueJob.id,'new-assignment');
 });
 
 test('old servers without a progress checkpoint keep their existing behavior',async()=>{
