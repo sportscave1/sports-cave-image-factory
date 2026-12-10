@@ -94,6 +94,42 @@ def test_missing_sport_collection_never_falls_back_to_other_sport():
         select(refs,result,client=client)
 
 
+def test_indycar_uses_existing_taxonomy_parent_without_changing_market_or_audience():
+    result,refs,client=fixture()
+    result.update(category='IndyCar', product_name='Back to the Brickyard Colton Herta Wall Art')
+    refs['product_sets']=[dict(id='f1',name='FORMULA 1 WALL ART POPULAR'),
+        dict(id='uk',name='MOTOR RACING UK'),dict(id='parent',name='Motor Racing Wall Art')]
+    refs['saved_audiences']=[
+        dict(id='us',name='Colton Herta IndyCar',targeting={'geo_locations':{'countries':['US']}}),
+        dict(id='au',name='Colton Herta IndyCar',targeting={'geo_locations':{'countries':['AU']}})]
+    chosen=select(refs,result,client=client)
+    assert (chosen['product_set_id'],chosen['product_set_name']) == ('parent','Motor Racing Wall Art')
+    assert chosen['audience']['id']=='us'
+    assert result['category']=='IndyCar' and result['country']=='USA'
+    refs['product_sets'].append(dict(id='discipline',name='IndyCar Wall Art'))
+    assert select(refs,result,client=client,saved=chosen)['product_set_id']=='discipline'
+
+
+@pytest.mark.parametrize('name', ['All Products','MOTOR RACING UK','Formula One Wall Art','NASCAR Wall Art'])
+def test_indycar_missing_parent_remains_pending_instead_of_selecting_unrelated_set(name):
+    from ads_companion_targeting import CatalogPending
+    result,refs,client=fixture()
+    result['category']='IndyCar'
+    refs['product_sets']=[dict(id='unrelated',name=name)]
+    with pytest.raises(CatalogPending,match='IndyCar Wall Art'):
+        select(refs,result,client=client)
+
+
+@pytest.mark.parametrize('category', ['MotoGP','NASCAR','V8 Supercars'])
+def test_discipline_with_dedicated_collection_does_not_fall_back_to_parent(category):
+    from ads_companion_targeting import CatalogPending
+    result,refs,client=fixture()
+    result['category']=category
+    refs['product_sets']=[dict(id='parent',name='Motor Racing Wall Art')]
+    with pytest.raises(CatalogPending):
+        select(refs,result,client=client)
+
+
 @pytest.mark.parametrize('category', ['Formula One', 'Formula 1', 'F1', 'formula-one-wall-art'])
 def test_formula_one_always_uses_popular_even_with_saved_old_selection(category):
     result,refs,client=fixture()
