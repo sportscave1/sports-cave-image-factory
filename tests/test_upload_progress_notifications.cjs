@@ -26,7 +26,7 @@ let disconnected=false;
 const writes=[];
 const context={state, timers:new Set(), URLSearchParams, icon:name=>name,
  doc:{createElement:()=>new Element(),addEventListener:(event,callback)=>documentEvents[event]=callback},
- root:{querySelector:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},classList:{toggle(){}}},
+ root:{querySelectorAll:()=>[],querySelector:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},classList:{toggle(){}}},
  listenerController:new AbortController(), listenerOptions:{}, later:(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer;},
  parentWindow:{AbortController,
  setInterval:()=>({kind:'interval'}),

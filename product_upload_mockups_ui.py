@@ -56,10 +56,25 @@ def render_page(app):
                 logging.getLogger(__name__).exception('Desktop PSD preparation could not start')
                 advance(staff_key, user['id'], 7, 'Could not open the original PSD. Check Dropbox and Design Studio.', allowed=[1])
                 return
+        if not staff_job:
+            st.info('This desktop upload has finished or was cancelled.')
+            return
         requested = str(staff_job['intake_id'])
         if staff_job.get('dispatch_id'):
             from product_upload_jobs import JOBS
             attempt_row=Intakes(connect).read(requested,user['id'])
+            attempt = str(staff_job['dispatch_id'])
+            if (attempt_row or {}).get('data', {}).get('staff_upload_attempt') != attempt:
+                from product_upload_staff_queue import cancellation_requested
+                try:
+                    with Intakes(connect).locked(requested, user['id']) as (attempt_data, cur):
+                        if cancellation_requested(cur, attempt):
+                            st.info('This desktop upload was cancelled.')
+                            return
+                        attempt_data['data']['staff_upload_attempt'] = attempt
+                except ValueError as error:
+                    st.info(str(error))
+                    return
             JOBS.begin_staff_attempt(requested, user['id'], str(staff_job['dispatch_id']),
                                     full=bool((attempt_row or {}).get('data',{}).get('staff_full_restart')))
         if st.session_state.get('_product_upload_active') != requested:

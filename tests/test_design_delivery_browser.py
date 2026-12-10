@@ -19,7 +19,7 @@ def test_companion_package_contains_every_runtime_dependency():
     from upload_companion_page import extension_package
     with ZipFile(BytesIO(extension_package())) as package:
         manifest=json.loads(package.read('manifest.json'))
-        assert manifest['version']=='1.7.80'
+        assert manifest['version']=='1.7.81'
         assert set(manifest['permissions'])=={'storage','alarms','downloads'}
         scripts={manifest['background']['service_worker']}
         scripts.update(js for group in manifest['content_scripts'] for js in group['js'])

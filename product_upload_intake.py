@@ -105,8 +105,15 @@ class Intakes:
             row = dict(row)
             if row['data'].get('staff_upload_cancelled'):
                 raise ValueError('This upload was cancelled. Restart it explicitly before continuing.')
+            attempt = row['data'].get('staff_upload_attempt') or (row['data'].get('staff_mapping') or {}).get('job')
+            if attempt:
+                from product_upload_staff_queue import cancellation_requested
+                if cancellation_requested(cur, attempt):
+                    raise ValueError('This upload was cancelled. Restart it explicitly before continuing.')
             before = (row['mode'], json.dumps(row['data'], sort_keys=True))
             yield row, cur
+            if attempt and cancellation_requested(cur, attempt):
+                raise ValueError('This upload was cancelled. Restart it explicitly before continuing.')
             if before != (row['mode'], json.dumps(row['data'], sort_keys=True)):
                 cur.execute('UPDATE product_upload_intakes SET mode=%s,data=%s::jsonb,updated_at=now() WHERE id=%s',
                             (row['mode'], json.dumps(row['data']), row['id']))

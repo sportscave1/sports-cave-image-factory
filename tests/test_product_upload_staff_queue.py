@@ -24,6 +24,119 @@ def submit(actor, revision='A'):
     return queue.enqueue({'id': actor}, {'id': 'id:original', 'rev': revision}, 'Design', 'NFL Wall Art')
 
 
+CHAT = 'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/c/00000000-0000-0000-0000-000000000002'
+
+
+def test_chat_links_are_private_attempt_bound_and_do_not_fake_progress(store, monkeypatch):
+    key = submit('owner')
+    token = queue.pair({'id':'desktop'})
+    queue.tick(token, {})
+    queue.advance(key, 'desktop', 4)
+    before = queue.requested_status({'id':'owner'}, key)['job']
+    queue.tick(token, dict(id=str(key), chat_url=CHAT))
+    current = queue.requested_status({'id':'owner'}, key)['job']
+    assert current['chat_url'] == CHAT
+    assert current['updated_at'] == before['updated_at']
+    assert queue.list_jobs('owner')['jobs'][0]['chat_url'] == CHAT
+    assert queue.list_jobs('unrelated')['jobs'] == []
+    with pytest.raises(PermissionError):
+        queue.requested_status({'id':'unrelated'}, key)
+    for invalid in (CHAT.replace('chatgpt.com/', 'chatgpt.com.evil.test/'), CHAT+'?secret=1', 'javascript:alert(1)'):
+        queue.tick(token, dict(id=str(key), chat_url=invalid))
+    assert queue.list_jobs('owner')['jobs'][0]['chat_url'] == CHAT
+    stopped = queue.cancel(key, {'id':'owner'}, current['updated_at'], current['dispatch_id'])
+    fresh = queue.restart(key, {'id':'owner'}, stopped['updated_at'])
+    assert fresh['dispatch_id'] != str(key)
+    assert queue.list_jobs('owner')['jobs'][0]['chat_url'] == ''
+    queue.tick(token, dict(id=str(key), chat_url=CHAT))
+    assert queue.list_jobs('owner')['jobs'][0]['chat_url'] == ''
+
+
+def test_fast_cancel_check_authenticates_without_claiming_or_verifying(store, monkeypatch):
+    first, second = submit('owner','A'), submit('owner','B')
+    token = queue.pair({'id':'desktop'})
+    queue.tick(token, {})
+    before = queue.requested_status({'id':'owner'}, first)['job']
+    assert queue.tick(token, dict(id=str(first),control='cancel')) == {}
+    with pytest.raises(PermissionError):
+        queue.tick('wrong-token', dict(id=str(first),control='cancel'))
+    queue.cancel(first, {'id':'owner'}, before['updated_at'], before['dispatch_id'])
+    monkeypatch.setattr(queue, 'desktop_tick', lambda *a: pytest.fail('Stop checks must not claim the next upload'))
+    monkeypatch.setattr(queue, 'verify', lambda *a: pytest.fail('Stop checks must not wait for providers'))
+    assert queue.tick(token, dict(id=str(first),control='cancel')) == {'stop':{'id':str(first)}}
+    assert queue.requested_status({'id':'owner'}, second)['job']['stage'] == 0
+
+
+@pytest.mark.parametrize('cleanup_failure', ['locked', 'disconnected'])
+def test_cancel_receipt_survives_busy_provider_locks_and_fences_late_workers(store, monkeypatch, cleanup_failure):
+    from product_upload_intake import Intakes
+    first, second = submit('owner','A'), submit('owner','B')
+    token = queue.pair({'id':'desktop'})
+    queue.tick(token, {})
+    intake = uuid4()
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('''CREATE TABLE IF NOT EXISTS product_upload_intakes(
+            id uuid PRIMARY KEY,actor_id text,mode text,data jsonb,updated_at timestamptz DEFAULT now())''')
+        cur.execute('INSERT INTO product_upload_intakes(id,actor_id,mode,data) VALUES(%s,%s,%s,%s::jsonb)',
+                    (intake,'desktop','NEW',json.dumps({'staff_upload_attempt':str(first)})))
+    queue.advance(first, 'desktop', 2, intake=intake)
+    class BusyProvider(Exception):
+        sqlstate = '55P03'
+    error = BusyProvider() if cleanup_failure == 'locked' else ConnectionError('Synthetic cleanup connection lost')
+    monkeypatch.setattr(queue, '_finish_cancel', lambda *a, **kw: (_ for _ in ()).throw(error))
+    before = queue.requested_status({'id':'owner'}, first)['job']
+    stopped = queue.cancel(first, {'id':'owner'}, before['updated_at'], before['dispatch_id'])
+    assert stopped['cancelled'] and not stopped['cancellable']
+    assert not stopped['restartable']
+    assert queue.requested_status({'id':'owner'}, first)['job']['cancelled']
+    assert queue.worker_job(str(first), 'desktop') is None
+    assert queue.tick(token, dict(id=str(first),control='cancel')) == {'stop':{'id':str(first)}}
+    queue.advance(first, 'desktop', 6, 'Late completed result', allowed=[2])
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT stage FROM product_upload_staff_jobs WHERE id=%s', (first,))
+        assert cur.fetchone()['stage'] == 2  # The receipt blocks late completion before cleanup.
+    with pytest.raises(ValueError, match='cancelled'):
+        with Intakes(store).locked(str(intake), 'desktop'):
+            pytest.fail('A cancelled intake must not begin another provider operation')
+    assert queue.desktop_tick(token)['id'] == second
+    done = queue.requested_status({'id':'owner'}, first)['job']
+    assert done['cancelled'] and done['restartable']
+
+
+def test_cancelled_waiting_receipt_is_excluded_from_header_counts_before_cleanup(store, monkeypatch):
+    import companion_header, auto_editions_header, orders_companion_header
+    monkeypatch.setattr(companion_header, 'enrich_queues', lambda value: value)
+    monkeypatch.setattr(auto_editions_header, 'snapshot', lambda *a: {})
+    monkeypatch.setattr(orders_companion_header, 'snapshot', lambda *a: {})
+    first, second = submit('owner','A'), submit('owner','B')
+    token = queue.pair({'id':'desktop'})
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('CREATE TABLE IF NOT EXISTS morning_design_jobs(stage smallint)')
+        cur.execute('CREATE TABLE IF NOT EXISTS morning_design_control(singleton boolean,enabled boolean)')
+    monkeypatch.setattr(queue, '_finish_cancel', lambda *a, **kw: (_ for _ in ()).throw(ConnectionError()))
+    before = queue.requested_status({'id':'owner'}, first)['job']
+    queue.cancel(first, {'id':'owner'}, before['updated_at'], before['dispatch_id'])
+    assert queue.header_queue_status()['upload']['waiting'] == 1
+    assert queue.desktop_tick(token)['id'] == second
+
+
+def test_intake_cancellation_is_rechecked_before_saving_provider_results(store, monkeypatch):
+    from product_upload_intake import Intakes
+    key = uuid4()
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('''CREATE TABLE IF NOT EXISTS product_upload_intakes(
+            id uuid PRIMARY KEY,actor_id text,mode text,data jsonb,updated_at timestamptz DEFAULT now())''')
+        cur.execute('INSERT INTO product_upload_intakes(id,actor_id,mode,data) VALUES(%s,%s,%s,%s::jsonb)',
+                    (key,'desktop','NEW',json.dumps({'staff_upload_attempt':str(uuid4())})))
+    stopping = []
+    monkeypatch.setattr(queue, 'cancellation_requested', lambda *a: bool(stopping))
+    with pytest.raises(ValueError, match='cancelled'):
+        with Intakes(store).locked(str(key), 'desktop') as (row, _):
+            row['data']['late_result'] = 'must not be saved'
+            stopping.append(True)
+    assert 'late_result' not in Intakes(store).read(str(key), 'desktop')['data']
+
+
 def test_tick_checkpoint_changes_only_with_verified_progress_and_missing_destination_releases_slot(store):
     first, second = submit('staff', 'A'), submit('staff', 'B')
     token = queue.pair({'id':'desktop-admin'})

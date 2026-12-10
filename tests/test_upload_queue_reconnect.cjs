@@ -43,3 +43,20 @@ test('one-shot wakes remain one-shot and unloading stops persistent reconnects',
   f.render({mode:'queue-wake',persistent:true});await f.settle();assert.equal(f.intervals.size,1);
   f.hide();assert.equal(f.intervals.size,0);
 });
+
+test('top-level cancel and play hints reach the extension without exposing a credential or prompt',async()=>{
+  const listeners=new Map(),messages=[];
+  const context=vm.createContext({document:{hidden:true,addEventListener:(name,fn)=>listeners.set(name,fn)},
+    window:{addEventListener(){}},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,
+    chrome:{runtime:{id:'fixture',sendMessage:async message=>messages.push(message)}}});
+  vm.runInContext(fs.readFileSync('windows-upload-companion/queue-wake.js','utf8'),context);
+  const dispatch='00000000-0000-0000-0000-000000000001';
+  listeners.get('sc-upload-cancelled')({detail:{dispatch_id:dispatch}});
+  listeners.get('sc-upload-cancelled')({detail:{dispatch_id:'invalid'}});
+  listeners.get('sc-upload-queue-changed')({});
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(messages)),[
+    {type:'os:cancel-upload',id:dispatch},{type:'os:wake-uploads',immediate:true}]);
+  vm.runInContext('chrome.runtime=undefined',context);
+  assert.doesNotThrow(()=>listeners.get('sc-upload-cancelled')({detail:{dispatch_id:dispatch}}));
+});

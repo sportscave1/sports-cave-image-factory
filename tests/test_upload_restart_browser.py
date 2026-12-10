@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 def test_failed_upload_icons_are_small_and_click_only(tmp_path):
     source = (Path(__file__).resolve().parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
     css = source[source.index('    #sc-upload-notices'):source.index('    #${ROOT_ID}.sc-has-staff-upload')]
-    markup = source[source.index('    <div id="sc-upload-notices"'):source.index('    <div class="sc-os-topbar-actions"')]
+    markup = source[source.index('    <div id="sc-upload-notices"'):source.index('  `;', source.index('    <div id="sc-upload-notices"'))]
     logic = source[source.index('    const uploadNotices ='):source.index('    const state =')]
     with sync_playwright() as p:
         browser = p.chromium.launch(channel='msedge', headless=True)
@@ -27,7 +27,7 @@ def test_failed_upload_icons_are_small_and_click_only(tmp_path):
                 parentWindow.fetch=async(url,options)=>{
                     if(options?.method!=='POST') reads.push(url);
                     if(options?.method==='POST') {requests.push({url,body:JSON.parse(options.body)});job={...job,stage:0,restartable:false,label:'Restart requested'};}
-                    return {ok:true,json:async()=>({online:true,jobs:[job]})};
+                    return {ok:true,json:async()=>(options?.method==='POST'?{job}:{online:true,jobs:[job]})};
                 };
                 eval(logic+';window.refreshFixture=refreshStaffProgress;');
                 return refreshFixture();
@@ -52,7 +52,7 @@ def test_failed_upload_icons_are_small_and_click_only(tmp_path):
 
 def test_active_upload_can_be_cancelled_from_popup_without_restarting():
     source = (Path(__file__).resolve().parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
-    markup = source[source.index('    <div id="sc-upload-notices"'):source.index('    <div class="sc-os-topbar-actions"')]
+    markup = source[source.index('    <div id="sc-upload-notices"'):source.index('  `;', source.index('    <div id="sc-upload-notices"'))]
     logic = source[source.index('    const uploadNotices ='):source.index('    const state =')]
     with sync_playwright() as p:
         browser = p.chromium.launch(channel='msedge', headless=True)
@@ -72,7 +72,7 @@ def test_active_upload_can_be_cancelled_from_popup_without_restarting():
                         requests.push({url,body:JSON.parse(options.body)});
                         job={...job,stage:7,cancelled:true,cancellable:false,label:'Cancelled'};
                     }
-                    return {ok:true,json:async()=>({online:true,jobs:[job]})};
+                    return {ok:true,json:async()=>(options?.method==='POST'?{job}:{online:true,jobs:[job]})};
                 };
                 eval(logic+';window.refreshFixture=refreshStaffProgress;');return refreshFixture();
             }''', dict(markup=markup,logic=logic))

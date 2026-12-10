@@ -28,7 +28,7 @@ def _summary(jobs, *, designs, paused=False):
     active = sum(1 <= j['stage'] <= (3 if designs else 5) for j in jobs)
     waiting = sum(j['stage'] == 0 for j in jobs)
     saved = sum(bool(j.get('file_path')) if designs else j['stage'] == 6 for j in jobs)
-    attention = sum(j['stage'] == (5 if designs else 7) and not j.get('file_path') for j in jobs)
+    attention = sum(j['stage'] == (5 if designs else 7) and not j.get('file_path') and not j.get('cancelled') for j in jobs)
     cards = [('Running', active, 'One active job', 'blue'),
              ('Waiting', waiting, 'Paused · press Play' if paused else 'Starts automatically', 'gold'),
              ('Completed' if designs else 'Published', saved, 'Verified output', 'green'),
@@ -63,7 +63,7 @@ def _jobs(jobs, *, designs, paused=False, user=None):
     waiting = [j for j in jobs if j['stage'] == 0]
     finished = [j for j in jobs if j['stage'] > active_end]
     if not designs:
-        failed = [j for j in finished if j['stage'] == 7]
+        failed = [j for j in finished if j['stage'] == 7 and not j.get('cancelled')]
         if failed:
             _markup('<div class="cq-section"><h3>Needs attention</h3></div>')
         for job in failed:
@@ -72,6 +72,8 @@ def _jobs(jobs, *, designs, paused=False, user=None):
                 with text:
                     _markup(f'<div class="cq-job"><h4>{_html(job["title"])}</h4></div>')
                     st.caption(job.get('detail') or job['label'])
+                    if job.get('chat_url'):
+                        st.link_button('See chat', job['chat_url'])
                 with action:
                     if st.button('', icon=':material/restart_alt:', key='cq-upload-reset-'+job['id'],
                                  help='Restart from the original PSD and regenerate mockups', disabled=user is None):
@@ -82,7 +84,7 @@ def _jobs(jobs, *, designs, paused=False, user=None):
                             st.rerun()
                         except (ValueError, PermissionError) as error:
                             st.error(str(error))
-        finished = [j for j in finished if j['stage'] != 7]
+        finished = [j for j in finished if j['stage'] != 7 or j.get('cancelled')]
     _markup('<div class="cq-section"><h3>Running now</h3></div>')
     if not active:
         message = ('Queue paused. Press Play to start the next job.' if paused else
@@ -98,7 +100,15 @@ def _jobs(jobs, *, designs, paused=False, user=None):
             if job.get('detail'):
                 st.caption(job['detail'])
             if job.get('chat_url'):
-                st.link_button('Open design chat ↗', job['chat_url'])
+                st.link_button('Open design chat ↗' if designs else 'See chat', job['chat_url'])
+            if not designs and job.get('cancellable') and st.button('Cancel upload', key='cq-upload-cancel-'+job['id'], disabled=user is None):
+                from product_upload_staff_queue import cancel
+                try:
+                    cancel(job['id'], user, job['updated_at'], job.get('dispatch_id'))
+                    invalidate_display()
+                    st.rerun()
+                except (ValueError, PermissionError) as error:
+                    st.error(str(error))
             if designs:
                 for action, label in (('defer', 'Move to pending'), ('cancel', 'Cancel design')):
                     if job.get('can_'+action) and st.button(label, key='cq-design-'+action+'-'+job['id'], disabled=user is None):
@@ -118,6 +128,7 @@ def _jobs(jobs, *, designs, paused=False, user=None):
         if finished:
             st.dataframe([{'Design' if designs else 'Artwork': j['title'], 'Status': j['label'],
                            'Saved file' if designs else 'Live listing': j.get('file_path') if designs else j.get('storefront'),
+                           'Chat': j.get('chat_url', ''),
                            'Last update': j.get('updated_at'), 'Notes': j.get('detail', '')} for j in page_rows(finished, 'cq-design-history-page' if designs else 'cq-upload-history-page')], hide_index=True, width='stretch')
         else:
             st.caption('No completed jobs yet.')
