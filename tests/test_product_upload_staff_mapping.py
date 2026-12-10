@@ -40,6 +40,7 @@ def test_reset_rearms_mapping_version_without_losing_moved_psd(monkeypatch):
     [(refresh, old, lost) for refresh, old in [(False, None), (False, 'same'), (True, None), (True, 'different'), (True, 'same')]
      for lost in [False, True, 'already_moved']] + [(True, fault, False) for fault in ['changed', 'busy', 'wrong_target']]
      + [(True, 'different', kind) for kind in ['collision', 'collision_lost']]
+     + [(refresh, None, 'dropbox_reconciled') for refresh in [False, True]]
      + [(False, 'same', 'busy_recovery')])
 def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monkeypatch, lost_move_response, refresh, old_mapping):
     service, intake_id, original, listing = setup(env, arrived=False)
@@ -134,6 +135,25 @@ def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monk
         path = f'{folder}/WEBP/{name}'
         provider.files.setdefault(path, dict(id='id:' + name, rev='new', content_hash='a' * 64,
                                              size=90, path_display=path, name=name))
+    if lost_move_response == 'dropbox_reconciled':
+        from copy import deepcopy
+        queue.advance(job_id, ADMIN['id'], 7, 'ChatGPT reported an upload failure: DROPBOX', allowed=[5])
+        failed = queue.list_jobs('staff-fixture')['jobs'][0]
+        before_resume = deepcopy(store.read(intake_id, ADMIN['id'])['data'])
+        queue.settings(False)
+        assert queue.restart(job_id, {'id': 'staff-fixture'}, failed['updated_at'])['stage'] == 0
+        resumed = store.read(intake_id, ADMIN['id'])['data']
+        assert resumed['staff_mapping']['version'] == saved['version']
+        assert resumed['staff_mapping']['verified'] is False
+        assert resumed['staff_mapping_resume'] == str(job_id)
+        assert resumed['source'] == before_resume['source']
+        assert 'staff_full_restart' not in resumed
+        assert queue.tick(token, {}) == {}  # Explicit resume still honours Pause.
+        queue.settings(True)
+        with monkeypatch.context() as waiting:
+            waiting.setattr(queue, 'verify', lambda job: None)
+            late = queue.tick(token, dict(id=str(job_id), state='blocked', reason='ChatGPT reported an upload failure: DROPBOX'))
+        assert late['job']['stage'] == 5 and 'stop' not in late
     if lost_move_response == 'busy_recovery':
         sql.execute("UPDATE auto_edition_onboarding SET status='Preparing' WHERE product_gid=%s", (PID,))
         queue.tick(token, {})
