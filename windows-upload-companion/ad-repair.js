@@ -28,7 +28,7 @@
   }
   const users=()=>[...document.querySelectorAll('[data-message-author-role="user"],h4[data-conversation-role="user"]')]
     .map(n=>(n.matches('h4')?n.nextElementSibling:n)?.textContent||'');
-  const editor=()=>document.querySelector('#prompt-textarea[contenteditable="true"], [role="textbox"][contenteditable="true"][aria-label="Work with ChatGPT"]');
+  const editor=()=>document.querySelector('#prompt-textarea[contenteditable="true"], [role="textbox"][contenteditable="true"][aria-label="Work with ChatGPT"], [role="textbox"][contenteditable="true"][aria-label="Ask ChatGPT"]');
   const generating=()=>Boolean(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop response"]'));
   function status(m) {
     if(!uuid.test(m.job||'') || !uuid.test(m.repair||'') || m.chat!==location.href || !chat.test(m.chat))throw Error('Invalid repair destination');

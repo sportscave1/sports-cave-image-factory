@@ -101,7 +101,8 @@ def public(value):
         posting_label = 'Meta Posting needs review · ' + str(saved_count(value)) + ' covers saved'
     elif value.get('partial_posting') and value['stage'] == 'posting':
         posting_label = 'Creating 2 Meta ads'
-    return dict(label=posting_label or review_label or ('Companion update needed for refresh' if value.get('waiting_for_refresh_companion') and value['stage']=='opening' else
+    return dict(label=posting_label or review_label or ('Companion update needed for product reference' if value.get('waiting_for_upload_companion') and value['stage']=='opening' else
+                       'Companion update needed for refresh' if value.get('waiting_for_refresh_companion') and value['stage']=='opening' else
                        'Continuing updated ad workflow' if value.get('superseded_by') else
                        'Automatic recovery scheduled' if value['stage']=='waiting' and retry.get('state')=='scheduled' else
                        'Confirming the existing ChatGPT handoff' if value.get('handoff_pending') and value['stage']=='opening' else
@@ -190,11 +191,14 @@ def _prompt(result, saved, folder, job):
     black_path = saved['folder'] + '/' + black['filename']
     preview = ('https://www.dropbox.com/home' + quote(saved['folder'], safe='/')
                + '?' + urlencode({'preview': black['filename']}))
-    reference = f"""First retrieve the original black-frame WebP through connected Dropbox, by file ID
+    reference = f"""The launcher attaches the original black-frame WebP as {black['filename']}.
+First decode that attachment and verify its size and Dropbox content hash below.
+A matching attachment satisfies the original-reference requirement; no external-host download is needed.
+Its connected Dropbox identity is file ID
 {black['file_id']}, revision {black['revision']}, and exact path {json.dumps(black_path, ensure_ascii=False)}.
 Expected size: {black['size_bytes']} bytes. Dropbox content hash: {black['content_hash']}.
 Dropbox preview for identification: {preview}
-Use that exact file as the image reference for all three covers, following the artwork
+Use that exact attached original as the explicit image reference for each of the three separate covers, following the artwork
 preservation rules below. A storefront image, preview or other frame is not a substitute."""
     return delivery_prompt(result, reference, folder, job)
 
@@ -205,8 +209,14 @@ def delivery_prompt(result, reference, folder, job):
     outputs = '\n'.join(f'- {idea["scene_name"]}: {folder}/{COVERS[idea["id"]]}'
                         for idea in INSTANT_EXPERIENCE_CONCEPTS)
     brief = 'New Ads Instant Experience'
+    execution = '''COVER CALL ISOLATION
+Resolve the verified original product file into the image tool's actual reference input for EVERY cover, including a quality correction. A previously generated cover is for inspection only and must not become another cover's product reference. Never rely on implicit latest-image selection.
+Use one focused visual request for the current cover's saved room, camera, product, composition and exact footer. Keep the other covers, room libraries, CSV, Dropbox, catalogue, posting and delivery instructions outside the image-tool request. Request one standalone image per call, never a collage or three-cover sheet.
+Retain a compact local per-call record of the exact visual request, actual reference input and returned generation ID when available. Record actual submitted inputs rather than reconstructing them from commentary. Preserve accepted covers and correct only a failing slot within the brief's bounded recovery rules.
+END COVER CALL ISOLATION'''
     if result.get('workflow_mode') == 'creative_refresh':
         brief = 'existing Creative Refresh Instant Experience'
+        execution = ''  # Its approved winner/canonical reference roles remain independent.
         outputs = '\n'.join(f'- Refresh {index}: {folder}/{name}' for index, name in enumerate(COVERS.values(), 1))
         footer_review = 'Apply the existing Creative Refresh brief’s own final image, copy and CSV review. Preserve its exact assigned footer wording and reference roles. Do not replace them with New Ads instructions.'
     return f"""Sports Cave automatic ad job {job}
@@ -233,6 +243,8 @@ in the job's Dropbox folder, selects verified targeting, and submits the existin
 Once all four downloadable files are present, emit SC_AD_READY: {job}.
 If a required step is blocked, finish independent work and end with SC_AD_BLOCKED:
 followed by the exact incomplete checkpoint. Once delivery is verified, report completion.
+
+{execution}
 
 {result['master_prompt']}
 
@@ -284,6 +296,7 @@ def _prepare(value, job):
     folder = destination(dbx.api, root, result) + '/publish-' + value['upload']
     dbx.api.ensure_folder_path(dbx.token, folder, root_path=root)
     return dict(stage='opening', result=result, folder=folder,
+                upload_reference=dict(black, path=path),
                 handle=product.get('handle') or PurePosixPath(job['storefront'].split('?')[0]).name,
                 prompt=_prompt(result, saved, folder, value['upload']))
 
@@ -470,6 +483,14 @@ def _step(key, value, job, event, age):
         if collected is not None:
             return collected
     if stage == 'opening':
+        if value.get('upload_reference') and event.get('product_upload_reference') is not True:
+            value['waiting_for_upload_companion'] = True
+            value['detail'] = 'Waiting for the companion update that attaches the verified product original. No ad prompt has been sent.'
+            write(key, value)
+            return {}
+        if value.pop('waiting_for_upload_companion', False):
+            value['detail'] = 'Opening the ad with the verified product original attached.'
+            write(key, value)
         if value.get('source') == 'creative_refresh' and event.get('creative_refresh_reference') is not True:
             value['waiting_for_refresh_companion'] = True
             value['detail'] = 'Waiting for the companion update that attaches the winning banner. No refresh prompt has been sent.'
@@ -485,6 +506,9 @@ def _step(key, value, job, event, age):
         if value.get('source') == 'creative_refresh':
             from ads_refresh_companion import opening_reference
             opening.update(workflow_mode='creative_refresh', reference=opening_reference(value))
+        elif value.get('upload_reference'):
+            from ads_upload_reference import opening_reference
+            opening.update(workflow_mode='publish_upload', reference=opening_reference(value))
         return opening
     if stage == 'generating':
         if (CHAT.fullmatch(str(event.get('chat_url') or '')) and event.get('chat_url') == value.get('chat_url')
@@ -696,6 +720,7 @@ def tick(token, event):
         if not requester or not all(can_access_page(requester, page) for page in ('Ads', 'Posting', 'Files')):
             raise ValueError('The requesting account no longer has Ads, Posting and Files access.')
         delivered = event if event.get('id') == value['upload'] and not recovering else {}
+        delivered = {**delivered, 'product_upload_reference': event.get('product_upload_reference') is True}
         if value.get('source') == 'creative_refresh':
             delivered = {**delivered, 'creative_refresh_reference': event.get('creative_refresh_reference') is True}
         response = {'job': _step(key, value, job, delivered, age)}

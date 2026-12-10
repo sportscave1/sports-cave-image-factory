@@ -175,6 +175,8 @@ def test_handoff_pins_black_frame_and_existing_ad_prompt():
     assert all(term in prompt for term in ('/upload/original-black.webp', 'id:exact', 'abcd123456',
                                            'hash-exact', 'EXISTING APPROVED AD PROMPT'))
     assert all('/approved/ads/fixture/' + name in prompt for name in (*ads.COVERS.values(), 'ad_copy.csv'))
+    assert 'previously generated cover is for inspection only' in prompt
+    assert 'one standalone image per call, never a collage' in prompt
 
 
 
