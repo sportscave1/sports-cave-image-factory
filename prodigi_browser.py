@@ -10,6 +10,7 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import hmac
 import json
+import re
 import secrets
 from urllib.parse import urlsplit,parse_qs
 
@@ -420,6 +421,11 @@ def original_file(url,dimensions):
 
 class OriginalMismatch(ValueError):
     """Downloaded original bytes differ; never approval to attach or submit."""
+    def __init__(self,message,**diagnostics):
+        super().__init__(message)
+        # Deliberately exclude URLs, headers, response bodies and credentials.
+        self.read_diagnostics={k:v for k,v in diagnostics.items() if k in
+            ('reason','http_status','content_type','declared_bytes','actual_bytes','expected_bytes','actual_sha256','expected_sha256')}
 
 
 def verify_file(url,output):
@@ -430,14 +436,15 @@ def verify_file(url,output):
     if parsed.scheme!='https' or parsed.username or parsed.password or parsed.port not in (None,443) or not (
         host.endswith('.blob.core.windows.net') or host=='live-services.pwinty.com'):
         raise ValueError('Supplier original-file location is not approved for verification.')
-    response=requests.get(url,stream=True,timeout=(5,90),allow_redirects=False)
+    read_headers={'Cache-Control':'no-cache','Pragma':'no-cache'}
+    response=requests.get(url,stream=True,timeout=(5,90),allow_redirects=False,headers=read_headers)
     if response.status_code==302 and host=='live-services.pwinty.com':
         target=response.headers.get('Location',''); response.close()
         parsed=urlsplit(target)
         if (parsed.scheme!='https' or not (parsed.hostname or '').endswith('.blob.core.windows.net')
             or parsed.username or parsed.password or parsed.port not in (None,443)):
             raise ValueError('Supplier original-file redirect is not approved.')
-        response=requests.get(target,stream=True,timeout=(5,90),allow_redirects=False)
+        response=requests.get(target,stream=True,timeout=(5,90),allow_redirects=False,headers=read_headers)
     with response:
         if response.status_code==404:
             return False  # The asset API sometimes reports an unavailable raw-original URL.
@@ -446,11 +453,20 @@ def verify_file(url,output):
             raise ReadUnavailable('Supplier original download is temporarily unavailable; saved artwork will be rechecked.')
         if response.status_code!=200:
             raise ValueError('The supplier original artwork is not available for verification.')
+        headers=getattr(response,'headers',{}) or {}
+        content_type=str(headers.get('Content-Type','')).split(';',1)[0].strip().lower()
+        if not re.fullmatch(r'[a-z0-9.+/-]{1,100}',content_type):content_type='unknown'
+        raw_length=str(headers.get('Content-Length',''))
+        declared=int(raw_length) if raw_length.isdigit() and len(raw_length)<13 else None
+        diagnostics=dict(http_status=200,content_type=content_type,declared_bytes=declared,
+            expected_bytes=output['bytes'],expected_sha256=output['sha256'])
+        if declared is not None and headers.get('Content-Encoding','identity').lower() in ('','identity') and declared!=output['bytes']:
+            raise OriginalMismatch('Supplier artwork declared size differs from this numbered JPG.',reason='declared_size',actual_bytes=None,**diagnostics)
         total=0; digest=hashlib.sha256();header=bytearray();actual_dimensions=None
         for block in response.iter_content(1024*1024):
             total+=len(block)
             if total>output['bytes']:
-                    raise OriginalMismatch('Supplier artwork bytes differ from this numbered JPG.')
+                raise OriginalMismatch('Supplier artwork bytes differ from this numbered JPG.',reason='oversized_body',actual_bytes=total,**diagnostics)
             digest.update(block)
             if output.get('expected_dimensions') and actual_dimensions is None:
                 header.extend(block)
@@ -459,7 +475,8 @@ def verify_file(url,output):
                 actual_dimensions=jpeg_dimensions(header)
                 if actual_dimensions is not None:header.clear()
     if total!=output['bytes'] or digest.hexdigest()!=output['sha256']:
-        raise OriginalMismatch('Supplier artwork does not match the exact archived numbered JPG.')
+        raise OriginalMismatch('Supplier artwork does not match the exact archived numbered JPG.',
+            reason='short_body' if total<output['bytes'] else 'different_bytes',actual_bytes=total,actual_sha256=digest.hexdigest(),**diagnostics)
     if output.get('expected_dimensions') and actual_dimensions!=output['expected_dimensions']:
         raise ValueError('Supplier JPEG dimensions differ from the archived numbered JPG.')
     return True

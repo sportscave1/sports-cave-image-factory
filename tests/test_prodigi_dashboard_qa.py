@@ -25,6 +25,8 @@ def fixture():
 
 @pytest.mark.parametrize('case',['unchanged','old_policy','started','changed_address','changed_shipping','changed_asset','exhausted'])
 @pytest.mark.parametrize('message',['QA shipping: The exact draft or shipping quotes changed before QA.','QA inserts: The expected Prodigi control did not finish loading.',
+    'QA inserts: Saved inserts button did not become ready.','QA inserts: Saved inserts dialog did not open after two attempts.',
+    'QA inserts: Saved insert names did not finish loading.','QA inserts: Saved inserts dialog did not close.',
     'Interrupted QA; recheck the saved order without repeating an upload.','QA open: Receiving end does not exist'])
 def test_prepermit_connection_failure_recovers_only_unchanged_verified_work(store,monkeypatch,case,message):
     value,snap,p,_=fixture()
