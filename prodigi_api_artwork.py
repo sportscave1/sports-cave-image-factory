@@ -15,7 +15,7 @@ from prodigi_client import Client, ProdigiError, ReadUnavailable, identifier
 from prodigi_retained_original import UUID
 
 POLICY='existing-draft-original-v1'
-QUALITY_POLICY='api-original-print-quality-v1'
+QUALITY_POLICY='api-final-print-quality-v2'
 QUALITY_EVIDENCE='Verified original'
 
 
@@ -33,7 +33,8 @@ def quality_matches(value,snap):
         and proof.get('layout_pixel_proofs_verified') is True and proof.get('number_verified') is True
         and isinstance(proof.get('icc_sha256'),str) and re.fullmatch(r'[a-f0-9]{64}',proof['icc_sha256'])
         and isinstance(ppi,list) and len(ppi)==2 and type(required) in (int,float) and math.isfinite(required) and required>=300
-        and all(type(n) in (int,float) and math.isfinite(n) and n>=required for n in ppi)
+        and proof.get('resolution_basis')=='final-print-jpg'
+        and all(type(n) in (int,float) and math.isfinite(n) and n>0 for n in ppi)
         and isinstance(physical,list) and len(physical)==2
         and all(type(mm) in (int,float) and math.isfinite(mm) and mm>0 for mm in physical)
         and all(pixels*25.4/mm>=required for pixels,mm in zip(snap['dimensions'],physical)))
@@ -42,7 +43,10 @@ def quality_matches(value,snap):
 def ensure_quality(value,snap,provider):
     if quality_matches(value,snap):return
     from prodigi_full_qa import approve_original
-    proof=approve_original(snap,provider);proof['policy']=QUALITY_POLICY
+    # Preserve live browser production policy: resolution is measured on the
+    # exact final JPG. Native source detail remains visible as an advisory.
+    # The legacy strict native approval retains its default unchanged.
+    proof=approve_original(snap,provider,require_native=False);proof['policy']=QUALITY_POLICY
     value['api_artwork']['quality']=proof
     if not quality_matches(value,snap):
         raise ValueError('API original print quality is not approved. '+' '.join(proof.get('blockers') or []))

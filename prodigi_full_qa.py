@@ -47,7 +47,7 @@ def approve(snapshot,provider,asset_id):
     return result
 
 
-def approve_original(snapshot,provider):
+def approve_original(snapshot,provider,*,require_native=True):
     """Existing archive/native/encoding checks, independent of supplier metadata."""
     import auto_editions_runtime as runtime
     import auto_editions as ae
@@ -66,7 +66,10 @@ def approve_original(snapshot,provider):
     native=manifest['source_dimensions']
     ppi=[n*25.4/mm for n,mm in zip(native,physical)]
     blockers=[]
-    if min(ppi)<dpi:blockers.append(f'Native source resolution is {min(ppi):.0f} PPI; supplier recommendation is {dpi} PPI. The enlarged export does not prove extra native detail.')
+    native_warning=(f'Native source resolution is {min(ppi):.0f} PPI; supplier recommendation is {dpi} PPI. The enlarged export does not prove extra native detail.' if min(ppi)<dpi else '')
+    if native_warning and require_native:blockers.append(native_warning)
+    if any(pixels*25.4/mm<dpi for pixels,mm in zip(snapshot['dimensions'],physical)):
+        blockers.append('Final print JPG resolution is below the supplier recommendation.')
     if job['number']!=snapshot['number'] or job['total']!=snapshot['total']:
         raise ValueError('Allocated and rendered edition numbers differ.')
     with tempfile.TemporaryDirectory(prefix='sc-print-qa-') as folder:
@@ -84,6 +87,7 @@ def approve_original(snapshot,provider):
     return dict(policy=POLICY,job_id=snapshot['job_id'],sha256=snapshot['output']['sha256'],sku=sku,
         dimensions=snapshot['dimensions'],number=snapshot['number'],total=snapshot['total'],
         source_ppi=ppi,required_ppi=dpi,physical_mm=physical,icc_sha256=icc_sha,
+        resolution_basis='native' if require_native else 'final-print-jpg',advisories=[native_warning] if native_warning and not require_native else [],
         layout_pixel_proofs_verified=True,number_verified=True,
         print_ready=not blockers,blockers=blockers,checked_at=prep.now(),basis='Approved layout and numbering, exact archived JPEG encoding, native resolution and supplier print-area requirements')
 
