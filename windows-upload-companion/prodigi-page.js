@@ -59,14 +59,22 @@ async function prodigiRetainOriginal(picker,wait,pin) {
   },15000);
 }
 function prodigiOriginalIdentity(tile) {
-  const match=tile.getAttribute('data-test')?.match(/^image-library-tile-([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/);
+  const uuid='[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
+  const match=tile.getAttribute('data-test')?.match(new RegExp(`^image-library-tile-(${uuid}|[0-9]{1,6})$`));
   if(!match)throw Error('The uploaded JPG has no retained library identity. No artwork was saved.');
+  // The current picker numbers tiles by position. Its public thumbnail URL
+  // carries the original's UUID; the exact caption/dimensions are checked by
+  // prodigiLibraryImage, and the server independently verifies this asset's bytes.
   const images=Array.from(tile.querySelectorAll('img'));
+  let identity=null;
   if(!images.length||images.some(image=>{
-    try{const url=new URL(image.getAttribute('src'));return url.protocol!=='https:'||url.hostname!=='live-services.pwinty.com'||
-      url.username||url.password||url.pathname!==`/image-library/image/${match[1]}/thumbnail/small`;}catch{return true;}
+    try{const url=new URL(image.getAttribute('src')),asset=url.pathname.match(new RegExp(`^/image-library/image/(${uuid})/thumbnail/small$`));
+      if(url.protocol!=='https:'||url.hostname!=='live-services.pwinty.com'||url.username||url.password||url.port||url.hash||!asset)return true;
+      if(identity&&identity!==asset[1])return true;
+      identity=asset[1];return match[1].includes('-')&&match[1]!==identity;
+    }catch{return true;}
   }))throw Error('The uploaded JPG retained identity differs. No artwork was saved.');
-  return match[1];
+  return identity;
 }
 async function prodigiReadyProductCard(scope,sku,colour,wait,pin) {
   return wait(()=>{
