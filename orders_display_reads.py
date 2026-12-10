@@ -1,5 +1,9 @@
 """Fresh, bounded Orders display reads; generation/write workflows are untouched."""
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+
+# Bounded across all requests. Each job owns its own read-only database lease.
+_review_reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orders-review")
 
 
 def download_links(rows):
@@ -36,17 +40,83 @@ def payload(rows,display_rows,*,permitted,summary):
     return db._run_read_operation(operation,read)[0]
 
 
-def resources(rows):
+def resources(rows, *, executor=None):
     import supabase_backend as db,psd_directory,auto_editions_runtime as runtime
     from psd_mapping_store import PostgresMappings
-    def read(cur):
+    def mapping(cur):
         @contextmanager
         def lease():
             yield cur.connection
         ids=list(dict.fromkeys(psd_directory.product_id(r) for r in rows if psd_directory.product_id(r)))
-        mapping=PostgresMappings(lease).read_products(ids)
-        return mapping,runtime.download_links(rows,read_connection=lease)
+        return PostgresMappings(lease).read_products(ids)
+    if executor is not None:
+        mapped=executor.submit(lambda:db._run_read_operation('orders.page.files',mapping)[0])
+        links=executor.submit(download_links,rows)
+        # Drain both jobs on failure, retaining no work beyond the request.
+        try:
+            return mapped.result(),links.result()
+        finally:
+            for job in (mapped,links):
+                try:job.result()
+                except Exception:pass
+    def read(cur):
+        @contextmanager
+        def lease():
+            yield cur.connection
+        return mapping(cur),runtime.download_links(rows,read_connection=lease)
     return db._run_read_operation('orders.page.files',read)[0]
+
+
+def _review_state(row, permitted):
+    import supabase_backend as db,orders_prodigi_grid as grid
+    if not permitted:
+        return {},{}
+    def read(cur):
+        @contextmanager
+        def lease():
+            yield cur.connection
+        states=grid.batch_status([row.get('edition_order_id')],read_connection=lease)
+        from inbox_companion import available,FLAG,order_identity
+        flags={}
+        identity=order_identity(row.get('shopify_order_id'))
+        if available() and identity:
+            cur.execute('SELECT key,value FROM app_settings WHERE key=ANY(%s)',([FLAG+identity],))
+            flags={r['key']:r['value'] for r in cur.fetchall()}
+        return states,flags
+    return db._run_read_operation('orders.page.review',read)[0]
+
+
+def review_group(rows, opened, *, permitted):
+    """Build the full open panel with independent bounded reads in parallel."""
+    import orders_page,orders_prodigi_grid as grid,logging
+    target=review_row(next(row for row in rows if grid.row_identity(row)==opened))
+    siblings=[row for row in rows if grid.row_identity(row)!=opened]
+    state=_review_reads.submit(_review_state,target,permitted)
+    summary=_review_reads.submit(payload,siblings,
+        orders_page._display_rows(siblings,normalised=True,include_files=False),
+        permitted=permitted,summary=True) if siblings else None
+    try:
+        resource_error=None
+        try:assets=resources([target],executor=_review_reads)
+        except Exception as error:resource_error=error
+        statuses,flags=state.result()
+        rich=summary.result() if summary else []
+        if resource_error is None:
+            display=orders_page._display_rows([target],normalised=True,resources=assets)
+            detail=grid.payload_rows([target],display,statuses,allowed=permitted,inbox_flags=flags)[0]
+            detail['details_loaded']=True
+        else:
+            logging.getLogger(__name__).warning('ORDERS_REVIEW deferred kind=%s',type(resource_error).__name__)
+            display=orders_page._display_rows([target],normalised=True,include_files=False)
+            detail=grid.payload_rows([target],display,statuses,allowed=permitted,summary=True,inbox_flags=flags)[0]
+            detail['details_error']='Review details are temporarily unavailable. Retry.'
+        by_id={row['id']:row for row in rich+[detail]}
+        return [by_id[grid.row_identity(row)] for row in rows]
+    finally:
+        for job in (state,summary):
+            if job is not None:
+                try:job.result()
+                except Exception:pass
 
 
 def frame_rows(rows,*,order_ids,unit_ids):

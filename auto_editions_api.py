@@ -126,6 +126,16 @@ async def download(request):
             if small.is_file():
                 await run_in_threadpool(assets.verify_output,output)
                 return FileResponse(small,media_type='image/jpeg',headers=HEADERS)
+            if isinstance(assets,cloud.DropboxAssets):
+                # Never transfer the print-sized original to render the drawer.
+                data=await run_in_threadpool(assets.output_preview,output)
+                await stored_current(request,assets=assets)
+                from io import BytesIO
+                from orders_preview import create
+                small=await run_in_threadpool(create,BytesIO(data),output['sha256'])
+                elapsed=(time.monotonic()-started)*1000
+                logging.getLogger(__name__).info('ORDERS_PREVIEW strategy=thumbnail bytes=%d duration_ms=%.1f',len(data),elapsed)
+                return FileResponse(small,media_type='image/jpeg',headers={**HEADERS,'Server-Timing':f'orders_preview;dur={elapsed:.1f}'})
         folder=tempfile.TemporaryDirectory(prefix='sc-edition-download-')
         path=Path(folder.name)/'output.jpg'
         def fetch():

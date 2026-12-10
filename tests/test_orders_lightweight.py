@@ -12,6 +12,14 @@ from tests.test_orders_database_pagination import database,sql,seed,install_hydr
 def light(sql,database,monkeypatch):
     import prodigi_preparation as queue,inbox_companion,auto_editions_runtime,requests
     cur,calls=sql;jobs,_=database;seed(cur,120)
+    # Concurrent review jobs get independent production leases. This transport
+    # fixture has one synthetic cursor, so serialize complete read callbacks.
+    import threading,supabase_backend as db
+    read=db._run_read_operation
+    guard=threading.RLock()
+    def locked_read(*args,**kwargs):
+        with guard:return read(*args,**kwargs)
+    monkeypatch.setattr(db,'_run_read_operation',locked_read)
     install_hydration_schema(cur,jobs,monkeypatch)
     cur.execute("""
       ALTER TABLE auto_edition_onboarding ADD COLUMN reason text,ADD COLUMN updated_at timestamptz,
@@ -321,7 +329,7 @@ def test_review_click_reads_new_hold_and_keeps_unloaded_actions_blocked_on_failu
     monkeypatch.setattr(inbox_companion, 'available', lambda: True)
     cur.execute("INSERT INTO app_settings(key,value) VALUES('inbox_companion_order:000120', %s::jsonb)",
         (json.dumps({'blocking': True, 'kind': 'address', 'label': 'Customer address request'}),))
-    def failed(_): raise RuntimeError('Synthetic file lookup interruption')
+    def failed(*args, **kwargs): raise RuntimeError('Synthetic file lookup interruption')
     monkeypatch.setattr(display_reads, 'resources', failed)
     detail = feed.page_window(actor, '', opened='allocation:120',
         cursor=first['page_info']['cursor'], purpose='review')
@@ -348,3 +356,67 @@ def test_review_click_includes_supplier_siblings_outside_visible_page(light):
     next_detail = feed.page_window(actor, '', opened='allocation:119', cursor=first['page_info']['cursor'], purpose='review')
     assert 'allocation:1' not in next_detail['order']
     assert len(next_detail['order']) == 50
+
+
+def test_review_scope_matches_history_without_expanding_unrelated_orders(light, monkeypatch):
+    cur, _, _ = light
+    actor = {'id': 'synthetic', 'admin': True}
+    for aid in (1, 120):
+        cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+            ('prodigi_prepare:'+str(aid), json.dumps({'status':'Submitted','order_id':'synthetic-group'})))
+    queries=[]
+    original=cur.execute
+    def execute(sql,args=()):
+        if sql.startswith('\nWITH review_order_ids') or 'WITH review_order_ids AS' in sql:
+            queries.append((sql,args))
+        return original(sql,args)
+    monkeypatch.setattr(cur,'execute',execute)
+    selected=listing.review_keys(actor,'','120')
+    assert {r['aid'] for r in selected}=={'1','120'}
+    statement,params=queries[-1]
+    original('EXPLAIN (ANALYZE, FORMAT JSON) '+statement,params)
+    plan=cur.fetchall()
+    def nodes(value):
+        if isinstance(value,dict):
+            yield value
+            for child in value.values():yield from nodes(child)
+        elif isinstance(value,list):
+            for child in value:yield from nodes(child)
+    orders=[n for n in nodes(plan) if n.get('Subplan Name')=='CTE orders']
+    assert orders and orders[0]['Actual Rows']==2
+    # Search and permission checks still apply after narrowing the source.
+    assert {r['aid'] for r in listing.review_keys(actor,'#SYN120','120')}=={'120'}
+    assert {r['aid'] for r in listing.review_keys({'id':'synthetic','admin':False},'','120')}=={'120'}
+
+
+def test_parallel_full_review_reads_qa_only_for_the_open_unit(light, monkeypatch):
+    import orders_prodigi_grid as grid
+    cur, _, _ = light
+    actor={'id':'synthetic','admin':True}
+    for aid in (1,120):
+        cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+            ('prodigi_prepare:'+str(aid),json.dumps({'status':'Submitted','order_id':'synthetic-group'})))
+    first=feed.page_window(actor,'')
+    observed=[]
+    original=grid.batch_status
+    def status(ids,**kwargs):
+        observed.append((list(map(str,ids)),kwargs.get('summary',False)))
+        return original(ids,**kwargs)
+    monkeypatch.setattr(grid,'batch_status',status)
+    result=feed.page_window(actor,'',opened='allocation:120',cursor=first['page_info']['cursor'],purpose='review')
+    assert sorted(observed)==[(['1'],True),(['120'],False)]
+    assert next(r for r in result['rows'] if r['id']=='allocation:120')['details_loaded'] is True
+    assert all(r['details_loaded'] is False for r in result['rows'] if r['id']!='allocation:120')
+
+
+def test_manual_review_uses_bound_order_scope_and_keeps_canonical_fences(light):
+    cur, _, _ = light
+    actor={'id':'synthetic','admin':True}
+    cur.execute('UPDATE edition_orders SET allocation_valid=false WHERE id=120')
+    cur.execute("""INSERT INTO manual_order_line_editions(external_order_id,external_line_item_id,
+        canonical_product_gid,source_channel,edition_number,edition_total)
+        VALUES('000120','120','gid://shopify/Product/100','shopify',42,100)""")
+    selected=listing.review_keys(actor,'','manual-edition:1',order_id='gid://shopify/Order/000120')
+    assert [r['aid'] for r in selected]==['manual-edition:1']
+    cur.execute('UPDATE edition_orders SET allocation_valid=true WHERE id=120')
+    assert listing.review_keys(actor,'','manual-edition:1',order_id='gid://shopify/Order/000120')==[]

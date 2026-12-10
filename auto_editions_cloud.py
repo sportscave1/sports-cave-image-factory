@@ -179,6 +179,28 @@ class DropboxAssets:
             raise PreparationBlocked('Saved JPG is outside the approved Auto Editions location.')
         return metadata
 
+    def output_preview(self,output):
+        """A bounded thumbnail of the exact verified archived JPG revision."""
+        expected=self.verify_output(output)
+        sdk=self.integration._dropbox_sdk()
+        actual,response=self.integration.team_space_client(self.token).files_get_thumbnail(
+            expected['id'],format=sdk.files.ThumbnailFormat('jpeg'),
+            size=sdk.files.ThumbnailSize('w1024h768'),mode=sdk.files.ThumbnailMode('bestfit'))
+        try:
+            actual=self.integration._metadata_to_dict(actual)
+            if actual.get('id')!=output['file_id'] or actual.get('rev')!=output['revision']:
+                raise PreparationBlocked('Saved JPG changed during preview; reopen the order.')
+            data=bytearray()
+            for block in response.iter_content(chunk_size=64*1024):
+                data.extend(block)
+                if len(data)>4*1024*1024:
+                    raise PreparationBlocked('Artwork preview exceeded its safe transfer limit.')
+            if not data:
+                raise PreparationBlocked('Artwork preview is unavailable. Use Open proof.')
+            return bytes(data)
+        finally:
+            response.close()
+
     def output_response(self,output):
         # Dropbox now requires revision paths; the SDK rev argument is deprecated.
         # Reuse the authenticated team client and pin the archived bytes directly.
