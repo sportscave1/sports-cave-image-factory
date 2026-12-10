@@ -15,6 +15,21 @@ edition. Browser upload admission skips that allocation while the API worker
 prepares it. The canary must pass exact original-byte readback and existing
 dashboard QA before automatic admission enables for other eligible items.
 
+After activation, newly admitted wall-art requests discover their existing
+Shopify-imported order and enter `API artwork waiting` directly. They do not
+request a browser artwork handoff. This also covers grouped orders and requests
+whose numbered JPG is still generating. Automatic intake and API recovery run
+from the existing server worker; the desktop remains necessary for the existing
+product-selection and final dashboard QA stages. Framed certificates retain
+their specialised verified workflow.
+
+An absent imported order/line or a transient supplier lookup failure before any
+write preserves the original request, source and owner authority in a durable
+backoff. It retries without Reset or minting another replacement permission.
+Ambiguous matches, changed sources, customer holds and auth/configuration errors
+still stop safely. Both preflight and API upload backoff honour a longer supplier
+`Retry-After`, preventing retries from ignoring a rate-limit cooldown.
+
 Existing browser operations finish through their original fences. API receipts
 never fall back to a browser Save. Framed certificates retain their specialised
 workflow. Product selection, shipping, branding, tax, whole-order QA, certificate

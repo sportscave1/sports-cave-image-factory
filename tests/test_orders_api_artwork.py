@@ -127,3 +127,19 @@ def test_known_prepatch_original_mismatch_automatically_reads_the_same_asset(rea
     assert worker.tick()
     assert supplier.writes==['ingest','patch'] and prep.read(1)['browser']['verified']
     assert prep.read(1)['api_artwork']['original_read_recovery_policy']=='same-asset-read-v1'
+
+
+def test_restart_reclaims_expired_order_lease_and_reconciles_existing_ingestion(ready):
+    db,supplier=ready;supplier.lost='ingest'
+    assert worker.tick() is False
+    saved=prep.read(1);saved['api_artwork']['retry_at']='2020-01-01T00:00:00+00:00';write(db,saved)
+    with db() as conn,conn.cursor() as q:
+        q.execute("INSERT INTO app_settings(key,value) VALUES('orders_api_artwork_lease:99',%s::jsonb)",
+            (json.dumps(dict(owner='dead-worker',until='2999-01-01T00:00:00+00:00')),))
+    assert worker.tick() is False and supplier.writes==['ingest']
+    with db() as conn,conn.cursor() as q:
+        q.execute("UPDATE app_settings SET value=jsonb_set(value,'{until}',%s::jsonb) WHERE key='orders_api_artwork_lease:99'",
+            (json.dumps('2020-01-01T00:00:00+00:00'),))
+    supplier.lost=None
+    assert worker.tick() and prep.read(1)['browser']['verified']
+    assert supplier.writes==['ingest','patch']
