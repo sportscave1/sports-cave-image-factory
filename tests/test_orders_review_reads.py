@@ -145,3 +145,23 @@ def test_preview_does_not_serve_pixels_if_access_is_revoked_during_transfer(tmp_
         'query_string':b'preview=1&allocation_id=1&job_id='+b'a'*64,'headers':[]})
     assert asyncio.run(api.download(request)).status_code==403
     assert not orders_preview.cached('b'*64).is_file()
+
+
+def test_review_has_bounded_admission_even_when_listing_slots_are_busy(monkeypatch):
+    import orders_feed as feed
+    listings=threading.BoundedSemaphore(2);reviews=threading.BoundedSemaphore(1)
+    monkeypatch.setattr(feed,'_page_builders',listings)
+    monkeypatch.setattr(feed,'_review_builders',reviews)
+    monkeypatch.setattr(feed,'_read_page_window',lambda *a,**kw:kw.get('purpose','refresh'))
+    assert listings.acquire(False) and listings.acquire(False)
+    with pytest.raises(feed.OrdersBusy):feed.page_window({},'')
+    assert feed.page_window({},'',purpose='review')=='review'
+    # Independent admission is bounded, and both success/failure release it.
+    assert reviews.acquire(False)
+    with pytest.raises(feed.OrdersBusy):feed.page_window({},'',purpose='review')
+    reviews.release()
+    def failed(*a,**kw):raise ValueError('Synthetic failed read')
+    monkeypatch.setattr(feed,'_read_page_window',failed)
+    with pytest.raises(ValueError):feed.page_window({},'',purpose='review')
+    assert reviews.acquire(False)
+    reviews.release();listings.release();listings.release()

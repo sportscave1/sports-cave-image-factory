@@ -13,6 +13,9 @@ import prodigi_preparation as prep
 _lock=threading.Lock()
 _builders=threading.BoundedSemaphore(2)
 _page_builders=threading.BoundedSemaphore(2)
+# A click must not be rejected by speculative/polling listing reads. The DB
+# pool remains unchanged; one bounded review may proceed independently.
+_review_builders=threading.BoundedSemaphore(1)
 _cache=OrderedDict()
 _building=set()
 _windows=OrderedDict()
@@ -142,12 +145,13 @@ class OrdersBusy(RuntimeError):
 
 
 def page_window(*args, **kwargs):
-    if not _page_builders.acquire(blocking=False):
+    gate=_review_builders if kwargs.get('purpose')=='review' else _page_builders
+    if not gate.acquire(blocking=False):
         raise OrdersBusy('Orders are busy. Retry shortly.')
     try:
         return _read_page_window(*args, **kwargs)
     finally:
-        _page_builders.release()
+        gate.release()
 
 
 
