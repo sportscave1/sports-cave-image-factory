@@ -15,7 +15,7 @@ from orders_feed import signature
 
 @contextmanager
 def fixture(width):
-    state=dict(hold=False,pending=[],fail=False,expired=False,requests=[],scope='synthetic-account-session')
+    state=dict(hold_review=False,hold=False,pending=[],fail=False,expired=False,requests=[],scope='synthetic-account-session')
     errors=[];events=[]
     def result(body):
         number=body['page'];kind=body['filter'];rows=[]
@@ -58,7 +58,7 @@ def fixture(width):
                 if state['fail']:
                     route.fulfill(status=503,json=dict(code='orders_busy'));return
                 payload=result(body)
-                if state['hold'] and body['page']==1:state['pending'].append((route,payload))
+                if state['hold_review'] and body.get('purpose')=='review' or state['hold'] and body['page']==1:state['pending'].append((route,payload))
                 else:route.fulfill(json=payload)
             else:raise AssertionError('Unexpected fixture request: '+path)
         page.route('**/*',respond);page.goto('http://fixture.test/')
@@ -124,4 +124,24 @@ def test_expired_page_has_a_working_latest_orders_recovery_control():
         state['expired']=False;frame.get_by_role('button',name='Latest orders',exact=True).click()
         frame.wait_for_function('page===0&&!feedRefreshing&&!ordersPageExpired')
         assert state['requests'][-1]['page']==0 and state['requests'][-1]['cursor'] is None
+        assert not errors
+
+
+def test_review_facts_appear_before_slow_details_without_enabling_actions():
+    with fixture(1500) as (page, frame, state, args, send, errors):
+        state['hold_review'] = True
+        frame.locator('tr[data-unit-id="allocation:1"] .order-copy').click()
+        expect(frame.locator('.drawer h3')).to_have_text(args['rows'][0]['cells']['product'])
+        expect(frame.locator('.drawer .facts')).to_contain_text(args['rows'][0]['cells']['edition'])
+        expect(frame.locator('.drawer')).to_contain_text('Loading edition details')
+        expect(frame.locator('.drawer .drawer-actions a')).to_have_count(0)
+        expect(frame.locator('.drawer').get_by_role('button', name='Reset', exact=True)).to_have_count(0)
+        frame.wait_for_function('feedRefreshing')
+        assert state['pending']
+        assert state['requests'][-1]['purpose'] == 'review'
+        assert len(state['requests'][-1]['known']) == 50
+        for route, payload in state['pending']:
+            route.fulfill(json=payload)
+        state['pending'].clear()
+        frame.wait_for_function("args.rows.find(r=>r.id==='allocation:1').details_loaded===true")
         assert not errors
