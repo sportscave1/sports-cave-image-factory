@@ -9,6 +9,7 @@ const latest = 'uploadCompanionLast';
 let queue = Promise.resolve();
 importScripts('message-deadline.js');
 importScripts('staff-queue.js');
+importScripts('design-delivery.js');
 importScripts('design-queue.js');
 importScripts('ad-queue.js');
 importScripts('orders-queue.js');

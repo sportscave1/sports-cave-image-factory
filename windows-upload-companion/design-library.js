@@ -1,0 +1,58 @@
+/* Authenticated original Library bytes; no generation or public download links. */
+(() => {
+  'use strict';
+  let busy=false;
+  const blockSize=4194304,maxBytes=512*1024*1024;
+  const hex=buffer=>Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,'0')).join('');
+  async function original(url,limit) {
+    if(location.href!==url || location.origin!=='https://chatgpt.com' || location.pathname!=='/library')throw Error('Original Library page changed');
+    const id=new URL(url).searchParams.get('file_id');
+    if(!/^libfile_[A-Za-z0-9_-]{8,200}$/.test(id||''))throw Error('Invalid saved Library identity');
+    const path='/api/library/files/'+id+'/content';
+    const response=await fetch(path,{credentials:'same-origin',signal:AbortSignal.timeout(120000)});
+    const actual=new URL(response.url);
+    if(!response.ok || actual.origin!==location.origin || actual.pathname!==path)throw Error('Original Library bytes unavailable');
+    const chunks=[],reader=response.body.getReader();let size=0;
+    for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;
+      if(size>limit){await reader.cancel();throw Error('Original Library file exceeds its bound');}chunks.push(value);}
+    if(!size)throw Error('Original Library file is empty');
+    return new Blob(chunks);
+  }
+  async function transfer(m) {
+    const blob=await original(m.url,maxBytes);
+    const head=new Uint8Array(await blob.slice(0,6).arrayBuffer());
+    if(String.fromCharCode(...head)!=='8BPS\x00\x01')throw Error('Library original is not a PSD');
+    const hashes=[];
+    for(let offset=0;offset<blob.size;offset+=blockSize)hashes.push(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.slice(offset,offset+blockSize).arrayBuffer())));
+    const combined=new Uint8Array(hashes.length*32);hashes.forEach((h,i)=>combined.set(h,i*32));
+    const descriptor={name:m.name,size:blob.size,content_hash:hex(await crypto.subtle.digest('SHA-256',combined))};
+    const request=async(action,extra={})=>{
+      const result=await chrome.runtime.sendMessage({type:'design:transfer',nonce:m.nonce,action,...extra});
+      if(!result || result.error)throw Error(result?.error||'Companion transfer unavailable');return result;
+    };
+    let result=await request('start',{payload:descriptor}),restarts=0;
+    while(result.state!=='complete') {
+      const offset=result.offset;
+      if(!Number.isSafeInteger(offset) || offset<0 || offset>=blob.size)throw Error('Invalid acknowledged original offset');
+      const bytes=new Uint8Array(await blob.slice(offset,offset+blockSize).arrayBuffer());
+      let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+      try{result=await request('chunk',{data:btoa(binary),offset,final:offset+bytes.length===blob.size});}
+      catch {
+        try{result=await request('status');}
+        catch{if(++restarts>1)throw Error('Original transfer interrupted; saved bytes preserved');result=await request('start',{payload:descriptor});}
+        if(result.offset===offset && ++restarts>2)throw Error('Original transfer stalled; saved bytes preserved');
+      }
+    }
+    return {complete:true};
+  }
+  chrome.runtime.onMessage.addListener((m,sender,reply)=>{
+    if(sender.id!==chrome.runtime.id || !['project:design-library-json','project:design-library-psd'].includes(m?.type))return;
+    if(busy){reply({error:'Original Library transfer already running'});return;}
+    busy=true;
+    (async()=>{
+      if(m.type==='project:design-library-json')return {json:JSON.parse(await (await original(m.url,32768)).text())};
+      if(!/^[a-f0-9-]{36}$/.test(m.nonce||'') || typeof m.name!=='string' || !m.name.endsWith('.psd'))throw Error('Invalid original PSD transfer');
+      return transfer(m);
+    })().then(reply,e=>reply({error:String(e.message).slice(0,300)})).finally(()=>{busy=false;});return true;
+  });
+})();

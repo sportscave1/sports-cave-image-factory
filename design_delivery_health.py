@@ -5,7 +5,7 @@ import logging
 LOG = logging.getLogger(__name__)
 
 
-def summarize(day, edition, control, desktop, jobs, now=None):
+def summarize(day, edition, control, desktop, jobs, now=None, *, transfer=None):
     from home_sports_morning_brief import design_sections
     from morning_design_queue import identity
 
@@ -27,6 +27,8 @@ def summarize(day, edition, control, desktop, jobs, now=None):
             state = 'cancelled'
         elif job.get('message', '').startswith('Moved to pending by user.'):
             state = 'deferred'
+        elif job.get('delivery_transfer_active'):
+            state = 'active'
         elif job['stage'] == 5:
             state = 'incomplete'
         elif job['stage'] in (1, 2, 3):
@@ -44,13 +46,22 @@ def summarize(day, edition, control, desktop, jobs, now=None):
     enabled = bool(control and control.get('enabled'))
     published = edition.get('date') == str(day)
     outstanding = counts['pending'] + counts['active'] + counts['missing'] + counts['incomplete']
+    transfer_seen = (transfer or {}).get('seen_at')
+    try:
+        transfer_online = bool(online and transfer_seen and (transfer or {}).get('library_transfer')
+            and now-datetime.fromisoformat(transfer_seen) <= timedelta(minutes=5))
+    except (ValueError, TypeError):
+        transfer_online = False
     return dict(date=str(day), available=True, publication_verified=published,
                 queue_enabled=enabled, companion_online=online,
+                companion_transfer_ready=transfer_online,
+                companion_transfer_version=(transfer or {}).get('version'),
                 companion_seen_at=seen.isoformat() if seen else None,
                 counts=counts, failures=failures,
                 # User cancellations are respected, but are never counted as deliveries.
                 ready=published and counts['delivered'] == counts['expected'],
-                needs_attention=bool(published and (failures or outstanding and (not enabled or not online))))
+                needs_attention=bool(published and (failures or outstanding and
+                    (not enabled or not online or transfer is not None and not transfer_online))))
 
 
 def status(day, edition, *, connect=None, now=None):
@@ -64,10 +75,17 @@ def status(day, edition, *, connect=None, now=None):
             control = cur.fetchone()
             cur.execute('SELECT seen_at FROM product_upload_desktop WHERE singleton')
             desktop = cur.fetchone()
-            cur.execute('''SELECT id,title,stage,file_id,file_rev,file_path,message,chat_url
-                FROM morning_design_jobs WHERE edition_date=%s AND section<>'edit' ''', (day,))
+            cur.execute('''SELECT j.id,j.title,j.stage,j.file_id,j.file_rev,j.file_path,j.message,j.chat_url,
+                COALESCE(t.updated_at>now()-interval '5 minutes' AND
+                    t.value->>'state' IN ('ready','uploading','complete'),false) AS delivery_transfer_active
+                FROM morning_design_jobs j LEFT JOIN app_settings t ON t.key='design_delivery_upload:' ||
+                    COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
+                WHERE j.edition_date=%s AND j.section<>'edit' ''', (day,))
             jobs = cur.fetchall()
-        return summarize(day, edition, control, desktop, jobs, now)
+            cur.execute("SELECT value FROM app_settings WHERE key='design_delivery_upload:companion'")
+            row = cur.fetchone()
+            transfer = row['value'] if row else {}
+        return summarize(day, edition, control, desktop, jobs, now, transfer=transfer)
     except Exception as error:
         LOG.warning('design_delivery_health_unavailable type=%s', type(error).__name__)
         return dict(date=str(day), available=False, ready=False, needs_attention=True,

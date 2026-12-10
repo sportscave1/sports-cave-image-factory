@@ -117,3 +117,36 @@ receipt arrived; the direct-transfer release still requires a live source-runtim
 upload before claiming that replacement path works end to end. The next actual
 overnight schedule has not yet occurred. Exact scheduling and bounded recovery
 improve reliability; external services and the paired desktop can still fail.
+
+## Live network result and Companion 1.7.80
+
+The live source-runtime test did not transfer bytes: its Python environment
+cannot resolve the app hostname. The first-party endpoint itself authorized
+the job correctly from this host, and the web/worker/webhook services are live
+at `7021d84e65f656ed3c934f1b1c2c8f9545e1ca23` after PR #109. Do not equate
+that successful deployment with a successful cloud-runtime upload.
+
+Companion 1.7.80 adds the browser transport for this exact limitation. The paired
+server response supplies only recent, non-retired new-design attempts and their
+scoped grants. It reads original file links in the bound, finished assistant
+response, validates the matching Library JSON receipt, downloads the original
+PSD under the browser's existing ChatGPT session, and uploads bounded chunks
+through the first-party endpoint. It verifies both saved receipts before storing
+a local completion journal. It never generates another image or publishes a
+product. Existing host permissions are unchanged. Temporary transfer tabs close
+after the bounded operation. Uncertain outcomes resume from acknowledged bytes.
+
+Status now exposes a separate transport heartbeat/version; merely being online
+does not establish that the installed Companion can transfer artwork. A recent
+active upload is reported as active rather than a stopped failure.
+
+129 Python checks (including synthetic browser originals and package dependency
+closure), a final real-SQL status regression, and 27 Node checks passed. This
+validates the implementation in isolation, not activation in the user's browser.
+Browser security policy blocks automation of Edge's extension settings. The
+updated existing Companion must be installed/reloaded manually before its live
+automatic transfer can be verified. Skubal's exact original is preserved as that
+pending live verification: 257,723,968 bytes; SHA-256
+`db6849bb1e2ba230fb1dc167ad63b0a2d7266e60f764c5f5a182728a2d846b9c`;
+Dropbox content hash
+`b46f9f2ac4cd516fd68a21de4603c5ec34e06abdec3f479343ec9843c5b71873`.
