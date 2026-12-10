@@ -19,6 +19,12 @@ Existing send journals prevent replay, and already submitted legacy chats keep
 their existing delivery behavior. Creative Refresh retains its separate winner
 reference and unchanged workflow.
 
+The attachment-repair composer also recognises the current Ask ChatGPT textbox.
+The old selector recognised only prompt-textarea and Work with ChatGPT, so a
+valid repair could remain ready forever on the current UI. The existing exact
+chat, job and repair markers, one-shot send permit, empty-draft and attachment
+checks still apply; no other user's text or reference is replaced.
+
 The prompt accepts the matching attachment as the product reference and avoids
 an unnecessary external-host download. Each cover's focused call uses the actual
 original reference, with other scenes and workflow instructions excluded and
