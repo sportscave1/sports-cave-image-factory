@@ -354,7 +354,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   }
   if(message?.type==='prodigi:permit') {
     if(message.sha256!==job.plan.sha256) {reply({error:true});return;}
-    if(job.plan.retain_original&&!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(message.asset_id||'')){reply({error:true});return;}
+    if(job.plan.retain_original&&message.asset_id!==undefined&&
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(message.asset_id||'')){reply({error:true});return;}
     prodigiReceipt(job.plan,'permit','readback','','',job.plan.retain_original?message.asset_id:'').then(reply,()=>reply({error:true}));return true;
   }
 });

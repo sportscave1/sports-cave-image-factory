@@ -98,6 +98,19 @@ function setup(bytes='exact',saved=true) {
   return{context,calls,tabs,storage,listeners};
 }
 
+for(const asset of [undefined,'12345678-1234-4234-8234-123456789abc',null,'temporary-id'])
+test('retained-original worker routes automatic selection and rejects invalid hints: '+asset,async()=>{
+ const {context,calls,listeners}=setup();
+ context.pinned={...plan,environment:'live',order_url:'https://dashboard.prodigi.com/orders/99/detail',retain_original:true};
+ vm.runInContext('prodigiBrowserTransfer={plan:pinned,tab:9}',context);
+ const allowed=asset===undefined||asset==='12345678-1234-4234-8234-123456789abc';
+ const result=await new Promise(resolve=>listeners[0]({type:'prodigi:permit',sha256:plan.sha256,
+  ...(asset===undefined?{}:{asset_id:asset})},{frameId:0,tab:{id:9},url:context.pinned.order_url},resolve));
+ assert.equal(calls.length,allowed?1:0);
+ if(allowed){const body=JSON.parse(calls[0].options.body);assert.equal(body.asset_id,asset);assert.equal(body.sha256,plan.sha256);}
+ else assert.equal(result.error,true);
+});
+
 test('SC3690 admission failure makes no supplier tab or artwork transfer and retains the precise completion on receipt outage',async()=>{
  const {context,tabs,calls,storage}=setup();
  context.plan={...plan,environment:'live',order_url:'https://dashboard.prodigi.com/orders/99/detail',

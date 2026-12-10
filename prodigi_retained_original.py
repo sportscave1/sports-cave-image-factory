@@ -18,6 +18,15 @@ STAMP = r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?
 def verify(provider, asset_id, filename, snapshot):
     """A browser hint selects a GET; server metadata and bytes grant authority."""
     from prodigi_upload_recovery import reusable_asset
+    if asset_id is None:
+        # The picker can auto-attach and close before a tile is observable.
+        # A complete library read must find one exact handoff filename; then
+        # GET that original and verify its fresh metadata and complete bytes.
+        matches = [row for row in provider.assets()
+                   if row.get('name') in (filename, filename.removesuffix('.jpg'))]
+        if len(matches) != 1:
+            raise ValueError(MISSING)
+        asset_id = matches[0].get('id')
     if not isinstance(asset_id, str) or not re.fullmatch(UUID, asset_id):
         raise ValueError(MISSING)
     asset = provider.asset(asset_id)

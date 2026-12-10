@@ -35,7 +35,7 @@ successful readback. The initial missing-original failure caused the subsequent
 
 ## Change
 
-Companion 1.7.76 advertises retained-original support. Every new supported live
+Companion 1.7.77 advertises retained-original support. Every new supported live
 artwork plan requires the picker checkbox to be positively checked before
 upload, and again immediately before dispatching the file. Selection captures
 the persistent original's UUID from the exact named tile and matching supplier
@@ -44,6 +44,11 @@ their identity comes from the identical original UUID on every rendered
 thumbnail, with exact caption and dimension checks. Legacy UUID-labelled tiles
 must also agree with their thumbnails. A temporary ID, ambiguous state or
 missing control stops before Save.
+When automatic attachment closes the picker before a tile is observed, the
+server instead reads the complete library for one exact handoff filename,
+GETs that canonical original UUID and applies the same fresh metadata and
+complete-byte verification. Missing, duplicate or changed originals cannot
+consume the permit. No browser identity hint is itself proof.
 The capability is retained in the durable handoff outbox and its desktop scope,
 so slow background planning cannot silently downgrade the required Save check.
 

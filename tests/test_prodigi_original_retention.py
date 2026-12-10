@@ -108,6 +108,37 @@ def test_retention_failure_never_consumes_save_and_success_pins_asset(waiting, m
     assert not provider.writes
 
 
+@pytest.mark.parametrize('defect', [None, 'missing', 'duplicate', 'temporary_id', 'changed_detail', 'checksum'])
+def test_automatic_attachment_resolves_one_fresh_original_before_save(monkeypatch, defect):
+    snap=snapshot();row=asset(snap);reads=[]
+    listed=deepcopy(row)
+    if defect=='temporary_id': listed['id']='6b1a1ad3f1a475f5e9fbe0b1'
+    rows=[] if defect=='missing' else [listed,deepcopy(listed)] if defect=='duplicate' else [listed]
+    if defect=='changed_detail': row['sizeBytes']+=1
+    monkeypatch.setattr(browser,'verify_file',lambda url,output: reads.append(url) or defect!='checksum')
+    provider=SimpleNamespace(assets=lambda:rows,asset=lambda aid:deepcopy(row))
+    if defect is None:
+        assert retained.verify(provider,None,'pinned.jpg',snap)==ASSET
+        assert reads==[row['url']]
+    else:
+        with pytest.raises(ValueError):retained.verify(provider,None,'pinned.jpg',snap)
+        if defect!='checksum':assert not reads
+
+
+def test_automatic_attachment_still_uses_single_use_permit_and_pins_original(waiting,monkeypatch):
+    db,provider,plan,_=waiting
+    saved=prep.read(1);saved['status']='Browser uploading';saved['browser']['retained_original_required']=True;write(db,saved)
+    original=asset(saved['snapshot'],plan['filename'])
+    provider.assets=lambda:[deepcopy(original)]
+    provider.asset=lambda aid:deepcopy(original)
+    monkeypatch.setattr(browser,'verify_file',lambda *_:True)
+    assert browser.permit(KEY,plan['token'],plan['sha256'])=={'permitted':True}
+    receipt=prep.read(1)['browser']
+    assert receipt['retained_asset_id']==ASSET and receipt['retained_original_sha256']==plan['sha256']
+    with pytest.raises(ValueError,match='already'):browser.permit(KEY,plan['token'],plan['sha256'])
+    assert not provider.writes
+
+
 def test_independent_supplier_status_progress_does_not_invalidate_retained_bytes(waiting, monkeypatch):
     db, provider, plan, _ = waiting
     saved=prep.read(1); saved.update(status='Browser uploading')
