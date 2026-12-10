@@ -105,6 +105,17 @@ def discover(cur):
                     continue
                 insert_suggestion(cur, edition['date'], section, item)
 
+def reconcile_published():
+    """Ingest accepted briefs while the desktop is offline; never claim or resubmit."""
+    from companion_poll_transaction import connection
+    with connection(connect) as conn, conn.cursor() as cur:
+        cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
+        if cur.fetchone() is None:
+            return False
+        discover(cur)
+    return True
+
+
 def _job_prompt(key, title, recommendation, *, primary_market=""):
     from home_morning_brief_actions import _prompt
     return _prompt(title, recommendation, primary_market=primary_market) + (

@@ -1,0 +1,75 @@
+# Scheduled publishing and Design Studio delivery — 11 December 2026
+
+## Verified findings
+
+- Restored the hosted-home-brief-reliability checkout at its original path from
+  `refs/codex/snapshots/9d08cc1aee840bdd49ce719137dd8f7a542da178`
+  (`4163bed69fa7b4482cf0037a03ea4a21a37c22b4`). Its Git status is clean.
+  The daily-brief-upgrade checkout also exists and is clean at `16125f0c`.
+- Enabled `core.longpaths=true` in the shared repository and global Git settings.
+  The archived checkouts now materialize successfully, including the historical
+  accidental PowerShell-command filename. No archived history was rewritten.
+- Canonical Render app is live at `983b912ea242f4f96d7cf293d3aa79cffbf1d54e`,
+  deploy `dep-dcdbbcdg1s2s73ddg89g`. This exact revision is the repair baseline.
+- Today's Sports, Meta and Design Refresh publications are verified and match
+  their submissions. The hosted worker also completed SEO. Logs show Meta at
+  05:00, Design Refresh at 05:16 and Sports at 05:29 Sydney; reconciliation was
+  ready through the 06:30 deadline. This does not verify artwork generation.
+- Sports and Weekly Priorities were configured as flexible schedules. Sports
+  recorded starts tens of minutes after 04:45. They now use exact scheduling at
+  the original 04:45 daily and 08:00 Monday Sydney times; all other times remain.
+- The retired local browser publishers remain paused. Their intentional November
+  replacement is cloud submission plus the durable hosted publisher.
+- Daily designs have continued entering the queue. All four December 9 jobs lack
+  file receipts and report failed master access in their source conversations.
+  All four December 10 jobs have verified file receipts after recovery.
+- December 11 has one design: Jake Oettinger, job
+  `7644d4fd-8aca-51de-ab35-521e4e244c48`. It stopped at Dropbox upload with
+  `UNREGISTERED_FILE_REFERENCE`, then an object/string binding error. It has no
+  verified Review PSD/JSON pair. The displayed recovery ZIP link did not yield
+  a download. Do not call it recovered or regenerate its completed artwork.
+
+## Applied schedule changes
+
+Existing cloud tasks only; no duplicates were created:
+
+- Sports `6acd50574138819183312cae91cdf0ce`: exact 04:45 Sydney, next Dec 12.
+- Weekly `6ad1f8b7cf148191a4271778844a6532`: exact Monday 08:00, next Dec 14.
+- Recovery `6afb69e132d48190974e805b87d304a0`: preserve existing audit times;
+  additionally inspect design receipts, missing queue rows, disabled generation
+  and stale Companion heartbeat. Supports a read-only fallback to the existing
+  production queue tables when the installed connector lacks new status fields.
+- SEO `6b011973b3d08190af28d06510046585`: bounded publication readback before
+  closeout, preserving accepted reports and avoiding duplicate submission.
+
+## Locally prepared app changes, not deployed
+
+- Sports publication status adds `design_delivery`: expected/delivered counts,
+  pending/active work, missing/failed transfers, user deferrals/cancellations and
+  the paired desktop's last heartbeat. It does not read tokens or call Dropbox.
+- Failed status reads report unavailable rather than implying delivery success.
+- Morning reconciliation separately saves design delivery readiness and attention
+  flags, retaining the existing meaning of brief publication readiness.
+- The hosted worker ingests published recommendations even without a desktop poll.
+  It uses the existing singleton lock and deterministic queue identities. It does
+  not claim work, change receipts, retry failed generation, or enable a queue.
+- Shared New/Edit/Refresh prompts follow the runtime's actual upload schema,
+  distinguishing local paths from Library IDs, sandbox links and file objects.
+  They preserve originals, check unknown outcomes before retrying, and require
+  registered recovery attachments instead of assuming typed links are downloads.
+- Regression workflow includes delivery health coverage.
+
+## Validation and remaining work
+
+88 focused Python tests passed with disposable PGlite; 22 companion Node tests
+passed. Render topology validation and `git diff --check` passed. One existing
+Starlette/httpx deprecation warning is unrelated. No production credentials or
+customer records were used in those tests.
+
+Commit/push/deploy require fresh explicit authorization under AGENTS.md. After
+approval, release only these focused changes to the canonical existing app and
+worker, verify their exact deployed commit, check Sports `design_delivery` and
+the next morning's receipts. This improves detection and ingestion; it does not
+repair the external connector itself or establish that today's missing original
+artifact is downloadable. Recovery must preserve the existing conversation and
+original artwork, with no fresh generation or false completion receipt.
