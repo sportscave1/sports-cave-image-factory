@@ -255,7 +255,9 @@ def _prepare(value, job):
     intake = Intakes(connect).read(str(job['intake_id']), job['worker_actor'])
     if not intake:
         raise ValueError('The exact Product Uploads intake is missing.')
-    saved = verified_package(intake, value['upload'])
+    # The ad/posting identity remains the logical upload ID. A restarted upload
+    # has a separate delivery token, which owns its verified image receipt.
+    saved = verified_package(intake, job.get('dispatch_id') or value['upload'])
     info = intake['data']
     pid = info.get('product_gid')
     if not pid or not read_edition(connect, pid):
@@ -622,7 +624,7 @@ def tick(token, event):
             if cur.fetchone(): return {'stop': {'id':reported}}
         cur.execute("""SELECT a.key, a.value,
             CASE WHEN a.value->>'source' IN ('new_ads','creative_refresh') THEN 6 ELSE j.stage END AS stage,
-            j.intake_id, j.worker_actor, j.storefront,
+            j.intake_id, j.worker_actor, j.storefront, j.dispatch_id,
             EXTRACT(EPOCH FROM now()-a.updated_at) AS age
             FROM app_settings a LEFT JOIN product_upload_staff_jobs j
                 ON a.key=%s || j.id::text
