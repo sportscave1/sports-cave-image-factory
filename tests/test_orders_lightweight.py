@@ -270,3 +270,81 @@ def test_compact_customer_hold_preserves_attention_filter_and_qa_hold_label(ligh
     assert result['rows'][0]['review']['customer_hold'] is True
     assert result['rows'][0]['review']['can_restart'] is False
     assert 'None' not in result['rows'][0]['review']['message']
+
+
+def test_review_click_reuses_listing_and_hydrates_only_current_group(light, monkeypatch):
+    import order_allocator
+    actor = {'id': 'synthetic', 'admin': True}
+    first = feed.page_window(actor, '')
+    known = {r['id']: r['revision'] for r in first['rows']}
+    original = order_allocator.load_hybrid_orders_snapshot
+    observed = []
+    def source(**kwargs):
+        observed.append(kwargs)
+        return original(**kwargs)
+    monkeypatch.setattr(order_allocator, 'load_hybrid_orders_snapshot', source)
+    monkeypatch.setattr(listing, 'select_page', lambda *a: pytest.fail('Review must not rebuild the page'))
+    detail = feed.page_window(actor, '', opened='allocation:120', known=known,
+        cursor=first['page_info']['cursor'], purpose='review')
+    assert detail['order'] == first['order']
+    assert [r['id'] for r in detail['rows']] == ['allocation:120']
+    assert detail['rows'][0]['details_loaded'] is True
+    assert len(observed) == 1 and len(observed[0]['order_ids']) == 1
+    assert len(observed[0]['unit_keys']) == 1
+    # The next click rereads source truth even for the same unchanged status.
+    detail = feed.page_window(actor, '', opened='allocation:120',
+        cursor=first['page_info']['cursor'], purpose='review')
+    assert len(observed) == 2
+    assert all(r['revision'] == known[r['id']] for r in detail['rows'] if r['id'] != 'allocation:120')
+
+
+def test_review_listing_cache_cannot_cross_actor_query_role_or_cursor(light):
+    actor = {'id': 'synthetic', 'admin': True}
+    first = feed.page_window(actor, '')
+    cursor = first['page_info']['cursor']
+    assert feed._review_base(actor, '', 0, 'all', cursor, 'allocation:120')
+    for other in ({'id': 'other', 'admin': True}, {'id': 'synthetic', 'admin': False}):
+        with pytest.raises(listing.CursorExpired):
+            feed._review_base(other, '', 0, 'all', cursor, 'allocation:120')
+    with pytest.raises(listing.CursorExpired):
+        feed._review_base(actor, 'another search', 0, 'all', cursor, 'allocation:120')
+    assert feed._review_base(actor, '', 0, 'all', cursor, 'allocation:1') is None
+    feed._windows.clear()
+    assert feed._review_base(actor, '', 0, 'all', cursor, 'allocation:120') is None
+
+
+def test_review_click_reads_new_hold_and_keeps_unloaded_actions_blocked_on_failure(light, monkeypatch):
+    import inbox_companion
+    cur, _, _ = light
+    actor = {'id': 'synthetic', 'admin': True}
+    first = feed.page_window(actor, '')
+    monkeypatch.setattr(inbox_companion, 'available', lambda: True)
+    cur.execute("INSERT INTO app_settings(key,value) VALUES('inbox_companion_order:000120', %s::jsonb)",
+        (json.dumps({'blocking': True, 'kind': 'address', 'label': 'Customer address request'}),))
+    def failed(_): raise RuntimeError('Synthetic file lookup interruption')
+    monkeypatch.setattr(display_reads, 'resources', failed)
+    detail = feed.page_window(actor, '', opened='allocation:120',
+        cursor=first['page_info']['cursor'], purpose='review')
+    row = next(r for r in detail['rows'] if r['id'] == 'allocation:120')
+    assert row['review']['customer_hold'] is True
+    assert row['details_loaded'] is False and row['details_error']
+    assert row['review']['can_restart'] is False
+    assert detail['order'] == first['order']
+
+
+def test_review_click_includes_supplier_siblings_outside_visible_page(light):
+    cur, _, _ = light
+    actor = {'id': 'synthetic', 'admin': True}
+    for allocation in (1, 120):
+        cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+            ('prodigi_prepare:' + str(allocation), json.dumps({'status': 'Submitted', 'order_id': 'synthetic-group'})))
+    first = feed.page_window(actor, '')
+    detail = feed.page_window(actor, '', opened='allocation:120', cursor=first['page_info']['cursor'], purpose='review')
+    assert detail['order'][:50] == first['order']
+    sibling = next(r for r in detail['rows'] if r['id'] == 'allocation:1')
+    assert sibling['pinned'] is True and sibling['details_loaded'] is False
+    assert next(r for r in detail['rows'] if r['id'] == 'allocation:120')['details_loaded'] is True
+
+    next_detail = feed.page_window(actor, '', opened='allocation:119', cursor=first['page_info']['cursor'], purpose='review')
+    assert 'allocation:1' not in next_detail['order']
+    assert len(next_detail['order']) == 50

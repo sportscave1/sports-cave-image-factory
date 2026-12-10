@@ -261,3 +261,16 @@ test('100 failed navigations recover without losing the last useful page or leak
  }
  assert.equal(s.feedCalls().length,200);assert.deepEqual([...s.context.selected],['allocation:999']);
 });
+
+
+test('review clicks use the detail path and send bounded revisions instead of reloading the table',async()=>{
+ const hold=deferred(),s=setup(()=>hold.promise);
+ s.run("ordersOpen('allocation:1')");
+ const call=s.feedCalls()[0];assert.equal(call.body.purpose,'review');
+ assert.equal(Object.keys(call.body.known).length,50);
+ const changed=result();changed.rows=[{...changed.rows[0],details_loaded:true}];
+ hold.resolve(reply(changed));await tick();
+ assert.equal(s.context.args.rows.length,50);assert.equal(s.context.args.rows[0].details_loaded,true);
+ assert(s.patches.some(p=>p.ids.length===1&&p.ids[0]==='allocation:1'));
+ assert(s.patches.every(p=>p.ids.every(id=>id==='allocation:1')));
+});
