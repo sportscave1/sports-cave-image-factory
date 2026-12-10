@@ -99,6 +99,16 @@ def test_capable_handoff_requires_retention_and_keeps_same_allocated_artwork(wai
     assert plan['sha256'] == previous['sha256'] and not provider.writes
 
 
+def test_only_advertised_retention_capability_is_forwarded_to_the_guarded_claim(monkeypatch):
+    import asyncio
+    import prodigi_preparation_api as api
+    calls=[]
+    monkeypatch.setattr(browser,'claim',lambda **kw:calls.append(kw) or {'key':'fixture'})
+    request=SimpleNamespace(headers={'x-sports-cave-orders-browser':'1','x-sports-cave-orders-retained-original':'1'})
+    assert asyncio.run(api.ready_handoff(request,False))=={'key':'fixture'}
+    assert calls==[dict(exact_item_supported=False,reset_supported=False,retained_upload_supported=True)]
+
+
 def test_saved_original_readback_uses_the_pinned_asset_without_account_scan(monkeypatch):
     snap = snapshot(); row = asset(snap)
     provider = SimpleNamespace(asset=lambda _: deepcopy(row), assets=lambda: pytest.fail('Unneeded library scan'))
