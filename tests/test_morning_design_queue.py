@@ -190,7 +190,10 @@ def test_review_edit_apply_is_idempotent_and_keeps_prompt_unchanged(store,monkey
     result=queue.tick(token,[])['jobs'][0]
     assert result['kind']=='edit'
     expected='**USER-REQUESTED DESIGN CHANGES**\nFix the spacing\n\n'+_prompt('Selected','Original story',edit=dict(source=record,metadata=dict(design_name='Selected',product_context='Original story')))
-    assert result['prompt']==expected
+    assert result['prompt'].startswith(expected+'\n\nEDIT QUEUE DELIVERY RECEIPT\n')
+    assert f'review_edit_job_id="{first.json()["id"]}"' in result['prompt']
+    assert 'review_edit_source_id="id:edit"' in result['prompt']
+    assert 'review_edit_source_revision="original"' in result['prompt']
     cur.execute("SELECT count(*) AS n FROM morning_design_jobs WHERE section='edit'")
     assert cur.fetchone()['n']==1
 
