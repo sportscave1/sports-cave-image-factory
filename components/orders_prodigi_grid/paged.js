@@ -100,13 +100,13 @@ async function ordersFetchPage(context,wanted,known,review,abort){
   return response.json();
 }
 function ordersSchedulePrefetch(){
-  if(!args.feed?.paged||ordersRequestedWindow||feedRefreshing||ordersPrefetch||document.hidden||!inView||!args.page_info?.has_next||!args.page_info.next_cursor)return;
+  if(!args.feed?.paged||opened||ordersRequestedWindow||feedRefreshing||ordersPrefetch||document.hidden||!inView||!args.page_info?.has_next||!args.page_info.next_cursor)return;
   if(typeof navigator!=='undefined'&&(navigator.connection?.saveData||['slow-2g','2g'].includes(navigator.connection?.effectiveType)))return;
   if(ordersCache().get(ordersCacheScope(),filter,page+1))return;
   clearTimeout(ordersPrefetchTimer);ordersPrefetchTimer=setTimeout(()=>{ordersPrefetchTimer=null;void ordersPrefetchNext();},350);
 }
 async function ordersPrefetchNext(){
-  if(feedRefreshing||ordersRequestedWindow||ordersPrefetch||document.hidden||!inView||!args.page_info?.has_next)return;
+  if(opened||feedRefreshing||ordersRequestedWindow||ordersPrefetch||document.hidden||!inView||!args.page_info?.has_next)return;
   const context=args.feed,epoch=ordersCacheEpoch,cacheScope=ordersCacheScope(),abort=new AbortController();
   const wanted={page:page+1,filter,cursor:args.page_info.next_cursor,purpose:'next'};
   if(!wanted.cursor||ordersCache().get(cacheScope,filter,wanted.page))return;

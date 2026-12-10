@@ -58,3 +58,14 @@ ID, revision, size, content hash and approved root now pass the exact existing
 archive fence against that response, avoiding a redundant provider metadata call.
 Fresh account/allocation checks before and after the transfer remain unchanged.
 Warm cache requests still verify the archive; full-resolution downloads are unchanged.
+
+
+## Review admission under refresh load
+
+Live clicks intermittently encountered HTTP503 orders_busy while both listing
+slots were occupied by 7–8 second polling reads. The automatic retry made the
+complete panel take longer despite the 2.2-second review response itself.
+Reserve one separately bounded review slot, retaining both listing slots and the
+unchanged database pool limits. No query/access/data freshness checks are skipped.
+Pause speculative next-page prefetch while a review is open; explicit navigation
+and background freshness polling retain their existing behavior.

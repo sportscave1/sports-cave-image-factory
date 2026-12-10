@@ -58,11 +58,11 @@ test('full QA, signed review files, delayed and pinned windows are excluded from
  }
 });
 test('prefetch warms exactly one next page without changing rows, drawer, selection or parent version',async()=>{
- const hold=deferred(),s=setup(()=>hold.promise);s.context.opened='allocation:1';
+ const hold=deferred(),s=setup(()=>hold.promise);
  const pending=s.run('ordersPrefetchNext()');s.run('ordersPrefetchNext();ordersSchedulePrefetch()');
  assert.equal(s.feedCalls().length,1);const call=s.feedCalls()[0];assert.equal(call.body.page,1);assert.equal(call.body.opened,'');assert.deepEqual(call.body.known,{});
  hold.resolve(reply(result(1)));await pending;
- assert.equal(s.context.page,0);assert.equal(s.context.opened,'allocation:1');assert.deepEqual([...s.context.selected],['allocation:999']);assert.equal(s.events.length,0);
+ assert.equal(s.context.page,0);assert.equal(s.context.opened,'');assert.deepEqual([...s.context.selected],['allocation:999']);assert.equal(s.events.length,0);
  assert(s.run("ordersCache().get(ordersCacheScope(),'all',1)"));assert.equal(s.feedCalls().length,1);
 });
 test('a warm Next displays synchronously, preserves selection, resets scroll and revalidates before publishing',async()=>{
@@ -273,4 +273,14 @@ test('review clicks use the detail path and send bounded revisions instead of re
  assert.equal(s.context.args.rows.length,50);assert.equal(s.context.args.rows[0].details_loaded,true);
  assert(s.patches.some(p=>p.ids.length===1&&p.ids[0]==='allocation:1'));
  assert(s.patches.every(p=>p.ids.every(id=>id==='allocation:1')));
+});
+
+
+test('an open review takes priority over speculative next-page reads',async()=>{
+ const s=setup();s.context.opened='allocation:1';
+ s.run('ordersSchedulePrefetch()');await s.run('ordersPrefetchNext()');
+ assert.equal(s.feedCalls().length,0);
+ s.run('ordersRequestPage(1,filter)');await tick();
+ assert.equal(s.feedCalls().length,1);
+ assert.equal(s.feedCalls()[0].body.purpose,'next');
 });
