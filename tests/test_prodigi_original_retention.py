@@ -77,6 +77,19 @@ def test_before_save_requires_exact_retained_identity_metadata_and_bytes(monkeyp
         if defect not in ('checksum', 'missing'): assert not reads
 
 
+@pytest.mark.parametrize('hint',[None,ASSET])
+@pytest.mark.parametrize('verified',[True,False])
+def test_observed_asset_get_omits_size_but_still_requires_complete_original_bytes(monkeypatch,hint,verified):
+    snap=snapshot();listed=asset(snap);detail=deepcopy(listed);detail.pop('sizeBytes')
+    reads=[]
+    provider=SimpleNamespace(assets=lambda:[listed],asset=lambda _:detail)
+    monkeypatch.setattr(browser,'verify_file',lambda url,output:reads.append((url,output)) or verified)
+    if verified:assert retained.verify(provider,hint,'pinned.jpg',snap)==ASSET
+    else:
+        with pytest.raises(ValueError):retained.verify(provider,hint,'pinned.jpg',snap)
+    assert reads==[(detail['url'],snap['output'])]
+
+
 def test_retained_original_is_rechecked_after_long_byte_verification(waiting, monkeypatch):
     db, provider, plan, _ = waiting
     saved = prep.read(1); saved.update(status='Browser uploading')
