@@ -48,6 +48,21 @@ def test_each_image_call_is_scoped_to_its_own_room_and_original_reference():
     assert 'Never repeat an explicit moderation or safety rejection' in prompt
 
 
+def test_pre_start_recovery_is_bounded_and_never_resets_a_started_generation():
+    from product_upload_scene_execution import IMAGE_BUDGET
+    for master in (lifestyle.INSTRUCTIONS, 'Saved master: preserve the commissioned office.'):
+        prompt = lifestyle.compose(master, actual_pack())
+        assert prompt.count(IMAGE_BUDGET) == 1
+        assert 'Start at most ONE rendering job per missing role' in prompt
+        assert 'One narrowly bounded pre-start recovery is allowed per role only' in prompt
+        assert 'actual tool result explicitly confirms generation has NOT STARTED' in prompt
+        assert 'returns no generation/request ID and returns no image' in prompt
+        assert 'Missing IDs or images alone are not evidence' in prompt
+        assert 'never applies to a timeout, an uncertain response, a quality failure or a safety rejection' in prompt
+        assert 'Preserve this retry count across reconnects and upload resumes' in prompt
+        assert 'serialized outgoing arguments' in prompt
+
+
 def test_saved_generation_retries_are_retired_without_losing_scene_or_physical_details():
     legacy = ('Selected room: commissioned office\nSelected camera angle: right\n'
               'Preserve the brass desk lamp and 92 cm frame width.\n'
