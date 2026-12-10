@@ -112,7 +112,7 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
         // resolving the exact item again if Prodigi replaces the row meanwhile.
         const quality=await wait(()=>{
           const row=prodigiPinnedRow(document.querySelectorAll('table tbody tr'),{...plan,...pinned,exact_item:plan.items?true:plan.exact_item});
-          return row&&text(row.querySelector('[title="Image quality"]'));
+          return row&&(pinned.api_quality_verified===true?'Verified original':text(row.querySelector('[title="Image quality"]')));
         });
         items.push({item_id:pinned.item_id,sku:pinned.sku,colour:pinned.colour,quality});
       }

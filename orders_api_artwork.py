@@ -78,7 +78,13 @@ def recheck(user,allocation_id):
         row=q.fetchone();value=row['value'] if row else {};before=deepcopy(value)
         if not value.get('api_artwork') or value.get('submission') or value.get('hidden'):
             raise ValueError('There is no unresolved API operation to recheck.')
-        if value['api_artwork'].get('phase')=='verified':return value
+        if value['api_artwork'].get('phase')=='verified':
+            if (value.get('dashboard_qa') or {}).get('started'):
+                raise ValueError('Order-level QA is in progress; reconcile it before requesting another pass.')
+            value.pop('dashboard_qa',None);value.pop('last_failure',None)
+            value.update(status='Awaiting dashboard QA',message='Original API artwork is verified. Rechecking its print and order QA.')
+            if not prep.save(q,value,expected=before):raise ValueError('QA advanced; refresh its status.')
+            return value
         value['api_artwork']['retry_at']=prep.now()
         value.update(status='API artwork waiting',message='Resuming verification of the same API artwork operation.')
         if not prep.save(q,value,expected=before):raise ValueError('The API operation advanced; refresh its status.')
@@ -188,8 +194,8 @@ def controls(user):
         elif config.get('canary_allocation'):st.info('Existing-order API proof queued · allocation '+str(config['canary_allocation']))
         if config.get('canary_allocation'):
             canary=prep.read(config['canary_allocation']) or {}
-            if canary.get('status')=='Needs review' and canary.get('api_artwork'):
-                st.warning(canary.get('message','API artwork verification needs review.'))
+            if canary.get('api_artwork') and not (canary.get('dashboard_qa') or {}).get('verified'):
+                if canary.get('status')=='Needs review':st.warning(canary.get('message','API artwork verification needs review.'))
                 if st.button('Recheck saved API operation',key='orders-api-proof-recheck'):
                     recheck(user,config['canary_allocation']);st.rerun()
         st.caption('Proves the exact numbered JPG on an existing unpaid Shopify draft, then enables API uploads after its QA passes. Existing submission safeguards remain active.')

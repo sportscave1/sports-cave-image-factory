@@ -16,7 +16,7 @@ RECOVERY_POLICY='nonblocking-telemetry-v1'
 PAGE_RECOVERY_POLICY='fresh-owned-context-v1'
 SET='SC EDITION BRANDING'
 TYPES={'Round packaging sticker','Packing slip (colour)'}
-CHECKS={'product_option':'Product and variant SKU','frame':'Frame colour','size':'Print size','artwork_upload':'Exact saved design','edition_number':'Allocated edition number','sent_to_production':'Full-image fit and orientation','image_quality':'Prodigi image quality: Excellent','customer_address':'Customer shipping details','shipping':'Cheapest shipping / required Express','certificate':'Saved supplier inserts','packing_slip':'Observed packing slip and sticker','inserts_available':'Supplier inserts present','final_check':'All QA checks passed'}
+CHECKS={'product_option':'Product and variant SKU','frame':'Frame colour','size':'Print size','artwork_upload':'Exact saved design','edition_number':'Allocated edition number','sent_to_production':'Full-image fit and orientation','image_quality':'Print image quality verified','customer_address':'Customer shipping details','shipping':'Cheapest shipping / required Express','certificate':'Saved supplier inserts','packing_slip':'Observed packing slip and sticker','inserts_available':'Supplier inserts present','final_check':'All QA checks passed'}
 
 
 def intent(value):
@@ -269,7 +269,7 @@ def enqueue(value,provider,resolver,persist,*,verified_order=None):
 
 
 @stages.stale_result(None)
-def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False,sequential_supported=False,item_qa_supported=False,preferred_order='',lease_supported=False):
+def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False,sequential_supported=False,item_qa_supported=False,preferred_order='',lease_supported=False,api_quality_supported=False):
     with stages.edit(browser.LOCK) as q:
         q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) AND COALESCE((value->>'qa_delivery_retry_at')::timestamptz,'epoch')<=now() ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 5",(WAITING,preferred_order))
         candidates=q.fetchall()
@@ -300,9 +300,13 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
                     if any(intent(v['snapshot'].get('shipping'))!=intent(snap.get('shipping')) for v in values):
                         raise ValueError('Items in one supplier order have different shipping requirements.')
                 batch=[v['allocation_id'] for v in values]
+                if any((v.get('browser') or {}).get('api_artwork') for v in values) and not api_quality_supported:continue
                 stamp=prep.now()
                 for unit in values:
-                    current_for_order(unit,order,resolver)
+                    unit_snap,_,_=current_for_order(unit,order,resolver)
+                    if (unit.get('browser') or {}).get('api_artwork'):
+                        from prodigi_api_artwork import ensure_quality
+                        ensure_quality(unit,unit_snap,provider)
                     previous=unit.get('dashboard_qa')
                     if previous:unit.setdefault('dashboard_qa_history',[]).append({k:previous.get(k) for k in ('policy','claimed_at','checked_at','verified')})
                     unit['dashboard_qa']=dict(token_hash=prep.digest(token),claimed_at=stamp,before=order,started=False,policy=POLICY,tax_policy=TAX_POLICY,tax_required=tax_required,batch=batch,item_only=item_only,colour_policy='canonical-v1')
@@ -314,8 +318,10 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
                     order_url='https://dashboard.prodigi.com/orders/'+value['order_id']+'/detail',
                     reference=order['merchantReference'],sku=item['sku'],colour=canonical_colour(snap),fresh_saved_order=True,
                     shipping_intent=intent(snap.get('shipping')),branding_set=SET,tax_declaration=True,tax_required=tax_required,
+                    **({'api_quality_verified':True} if (value.get('browser') or {}).get('api_artwork') else {}),
                     **({'item_only':True} if item_only else {}),
-                    **({'items':[dict(item_id=v['item_id'],sku=v['snapshot']['mapping']['prodigi_code'],colour=canonical_colour(v['snapshot'])) for v in values]} if len(values)>1 else {}))
+                    **({'items':[dict(item_id=v['item_id'],sku=v['snapshot']['mapping']['prodigi_code'],colour=canonical_colour(v['snapshot']),
+                        **({'api_quality_verified':True} if (v.get('browser') or {}).get('api_artwork') else {})) for v in values]} if len(values)>1 else {}))
             except ValueError as error:
                 value.update(status='Needs review',message=str(error));prep.record_failure(value,'dashboard_qa',str(error));browser.save(q,key,value)
 
@@ -408,10 +414,12 @@ def item_checks(value,snapshot,order,item,evidence,*,identity_verified):
     mapping=snapshot['mapping'];frame=mapping['frame']=='Unframed' or clean((item.get('attributes') or {}).get('color'))==clean(mapping['prodigi_frame_colour'])
     assets=item.get('assets') or []
     attached=(value.get('browser') or {}).get('verified') is True and len(assets)==1 and prep.digest(assets[0].get('url'))==value.get('url_hash')
+    from prodigi_api_artwork import quality_matches,QUALITY_EVIDENCE
+    image_quality=(quality_matches(value,snapshot) and evidence['quality']==QUALITY_EVIDENCE) if (value.get('browser') or {}).get('api_artwork') else evidence['quality']=='Excellent'
     return dict(product_option=item.get('sku')==evidence['sku']==mapping['prodigi_code'],frame=frame and clean(evidence['colour'])==clean((item.get('attributes') or {}).get('color')),
         size=item.get('sku')==mapping['prodigi_code'],artwork_upload=attached and identity_verified,
         edition_number=identity_verified,sent_to_production=(value.get('browser') or {}).get('full_image_fit_verified') is True,
-        image_quality=evidence['quality']=='Excellent',customer_address=address_matches(snapshot.get('recipient'),order.get('recipient')))
+        image_quality=image_quality,customer_address=address_matches(snapshot.get('recipient'),order.get('recipient')))
 
 
 def evaluate(value,snapshot,order,item,evidence,*,identity_verified,asset_resolver=None):
@@ -430,7 +438,7 @@ def evaluate(value,snapshot,order,item,evidence,*,identity_verified,asset_resolv
     checks['final_check']=all(checks.values()) and not order.get('issues') and (prep.editable_order(order) or bool(value.get('consolidation_binding') and value.get('merge_pending') and order.get('status')=='paused'))
     labels={'product_option':'Product/SKU differs.','frame':'Frame colour differs.','size':'Size mapping differs.',
         'artwork_upload':'Exact saved design is not verified.','edition_number':'Allocated edition number is not verified.',
-        'sent_to_production':'Full-image fit/orientation is not verified.','image_quality':'Prodigi image quality must show Excellent.',
+        'sent_to_production':'Full-image fit/orientation is not verified.','image_quality':('Archived JPEG/native print resolution is not verified.' if (value.get('browser') or {}).get('api_artwork') else 'Prodigi image quality must show Excellent.'),
         'customer_address':'Customer shipping details differ from the saved Shopify order.',
         'shipping':'The cheapest quoted shipping (or required Express) is not selected.',
         'certificate':'No saved inserts are shown in Prodigi.',
@@ -439,7 +447,7 @@ def evaluate(value,snapshot,order,item,evidence,*,identity_verified,asset_resolv
         'final_check':'QA has unresolved checks or supplier issues.'}
     return dict(policy=POLICY,checks=checks,blockers=list(dict.fromkeys(labels[k] for k,v in checks.items() if not v)),
         inserts=dict(names=observed_inserts(evidence['inserts']),supplier_available=evidence['inserts'].get('available')),
-        checked_at=prep.now(),basis='Pinned artwork receipt and edition proofs, saved supplier order, live Excellent rating, observed supplier inserts and current shipping quotes',
+        checked_at=prep.now(),basis=('Pinned archived JPEG, native resolution and supplier print-area requirements, saved order, observed inserts and shipping quotes' if (value.get('browser') or {}).get('api_artwork') else 'Pinned artwork receipt and edition proofs, saved supplier order, live Excellent rating, observed supplier inserts and current shipping quotes'),
         supplier_status=order.get('status'),supplier_download_confirmed=bool(assets and clean(assets[0].get('status'))=='complete'))
 
 

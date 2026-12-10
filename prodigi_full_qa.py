@@ -38,6 +38,17 @@ def approve(snapshot,provider,asset_id):
     if snapshot.get('source_kind')=='framed_certificate':
         from certificate_frame_fulfilment import approve as approve_certificate
         return approve_certificate(snapshot,provider,asset_id)
+    result=approve_original(snapshot,provider)
+    validation=provider.validate_asset(asset_id,snapshot['mapping']['prodigi_code'])
+    valid=validation.get('valid') is True and validation.get('status')=='valid' and not validation.get('issues')
+    if not valid:result['blockers'].append('Supplier artwork validation reports a warning or error. Review the full print preview.')
+    result.update(supplier_asset_validated=valid,print_ready=not result['blockers'],
+        basis='Existing approved layout, original pixel proofs, exact archived encoding and supplier validation')
+    return result
+
+
+def approve_original(snapshot,provider):
+    """Existing archive/native/encoding checks, independent of supplier metadata."""
     import auto_editions_runtime as runtime
     import auto_editions as ae
     from PIL import Image,ImageCms,JpegImagePlugin
@@ -70,14 +81,11 @@ def approve(snapshot,provider,asset_id):
                 raise ValueError('JPEG encoding, colour mode, dimensions or quality differ from the generated print file.')
             icc_sha,colour_blocker=colour_evidence(icc)
             if colour_blocker:blockers.append(colour_blocker)
-    validation=provider.validate_asset(asset_id,sku)
-    if validation.get('valid') is not True or validation.get('status')!='valid' or validation.get('issues'):
-        blockers.append('Supplier artwork validation reports a warning or error. Review the full print preview.')
     return dict(policy=POLICY,job_id=snapshot['job_id'],sha256=snapshot['output']['sha256'],sku=sku,
         dimensions=snapshot['dimensions'],number=snapshot['number'],total=snapshot['total'],
         source_ppi=ppi,required_ppi=dpi,physical_mm=physical,icc_sha256=icc_sha,
-        layout_pixel_proofs_verified=True,number_verified=True,supplier_asset_validated=bool(validation.get('valid') is True and validation.get('status')=='valid' and not validation.get('issues')),
-        print_ready=not blockers,blockers=blockers,checked_at=prep.now(),basis='Existing approved layout, original pixel proofs, exact archived encoding and supplier validation')
+        layout_pixel_proofs_verified=True,number_verified=True,
+        print_ready=not blockers,blockers=blockers,checked_at=prep.now(),basis='Approved layout and numbering, exact archived JPEG encoding, native resolution and supplier print-area requirements')
 
 
 def colour_evidence(icc):

@@ -15,6 +15,37 @@ from prodigi_client import Client, ProdigiError, ReadUnavailable, identifier
 from prodigi_retained_original import UUID
 
 POLICY='existing-draft-original-v1'
+QUALITY_POLICY='api-original-print-quality-v1'
+QUALITY_EVIDENCE='Verified original'
+
+
+def quality_matches(value,snap):
+    import math
+    receipt=value.get('api_artwork') or {};proof=receipt.get('quality') or {}
+    ppi=proof.get('source_ppi');required=proof.get('required_ppi')
+    physical=proof.get('physical_mm')
+    return bool(receipt.get('phase')=='verified' and receipt.get('source_sha256')==snap['output']['sha256']
+        and (value.get('browser') or {}).get('original_sha256')==snap['output']['sha256']
+        and proof.get('policy')==QUALITY_POLICY and proof.get('print_ready') is True and not proof.get('blockers')
+        and proof.get('job_id')==snap['job_id'] and proof.get('sha256')==snap['output']['sha256']
+        and proof.get('sku')==snap['mapping']['prodigi_code'] and proof.get('dimensions')==snap['dimensions']
+        and proof.get('number')==snap['number'] and proof.get('total')==snap['total']
+        and proof.get('layout_pixel_proofs_verified') is True and proof.get('number_verified') is True
+        and isinstance(proof.get('icc_sha256'),str) and re.fullmatch(r'[a-f0-9]{64}',proof['icc_sha256'])
+        and isinstance(ppi,list) and len(ppi)==2 and type(required) in (int,float) and math.isfinite(required) and required>=300
+        and all(type(n) in (int,float) and math.isfinite(n) and n>=required for n in ppi)
+        and isinstance(physical,list) and len(physical)==2
+        and all(type(mm) in (int,float) and math.isfinite(mm) and mm>0 for mm in physical)
+        and all(pixels*25.4/mm>=required for pixels,mm in zip(snap['dimensions'],physical)))
+
+
+def ensure_quality(value,snap,provider):
+    if quality_matches(value,snap):return
+    from prodigi_full_qa import approve_original
+    proof=approve_original(snap,provider);proof['policy']=QUALITY_POLICY
+    value['api_artwork']['quality']=proof
+    if not quality_matches(value,snap):
+        raise ValueError('API original print quality is not approved. '+' '.join(proof.get('blockers') or []))
 
 
 class Adapter:

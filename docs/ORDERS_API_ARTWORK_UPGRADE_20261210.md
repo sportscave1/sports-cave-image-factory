@@ -20,6 +20,18 @@ never fall back to a browser Save. Framed certificates retain their specialised
 workflow. Product selection, shipping, branding, tax, whole-order QA, certificate
 delivery and authorised submission retain their existing paths and safeguards.
 
+Companion 1.7.78 negotiates API image QA through both the ordinary request and
+durable outbox. API-ingested images need not have a dashboard editor tile or
+quality badge. Their image quality uses the existing archive checks: original
+layout/number pixel proofs, current source identity, native PPI against the
+supplier's physical print area and recommended DPI, RGB JPEG encoding, colour
+profile, output pixels and exact saved bytes. The browser still pins the exact
+item, product and frame and checks shipping/inserts/tax. It reports `Verified
+original` for this path, never a fabricated supplier `Excellent` rating. Server
+QA independently validates the bound quality proof; a client flag cannot approve
+an image. Native resolution, source/edition changes, invalid encoding or colour
+profiles still block approval. Older companions cannot claim these API QA plans.
+
 The supplier adapter supports only artwork ingestion and PATCH of one existing
 item. It has no create-order, submit, resume, payment or cancellation operation.
 The supplier must report an editable draft without charges or production history.

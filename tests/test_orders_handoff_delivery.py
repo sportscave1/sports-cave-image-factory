@@ -21,6 +21,25 @@ from test_prodigi_upload_recovery import waiting, write, KEY as ARTWORK_KEY
 import prodigi_product_browser as product
 
 TOKEN = 't' * 43
+def test_api_quality_capability_survives_the_real_durable_qa_outbox(store,monkeypatch):
+    from test_prodigi_api_quality import approved_api
+    import prodigi_browser as browser
+    value,snap,provider,_=approved_api()
+    monkeypatch.setattr(prep,'connect',store)
+    monkeypatch.setattr(browser,'context',lambda _:(provider,lambda _:deepcopy(snap),None,False))
+    monkeypatch.setattr(api,'desktop',lambda *a,**k:{'id':'fixture'})
+    with store() as conn,conn.cursor() as q:prep.save(q,value)
+    tasks=[];monkeypatch.setattr(delivery,'launch',lambda *args:tasks.append(args))
+    headers={'x-sports-cave-orders-version':'1.7.78','x-sports-cave-orders-lease':'1',
+        'x-sports-cave-orders-qa':'1','x-sports-cave-orders-products':'1','x-sports-cave-orders-api-quality':'1'}
+    assert delivery.poll(TOKEN,headers) is None
+    delivery.prepare(*tasks[-1])
+    plan=delivery.poll(TOKEN,headers)
+    assert plan['kind']=='qa' and plan['api_quality_verified'] is True
+    legacy={k:v for k,v in headers.items() if k!='x-sports-cave-orders-api-quality'}
+    assert delivery.poll(TOKEN,legacy) is None
+
+
 HEADERS = {'x-sports-cave-orders-version': '1.7.70', 'x-sports-cave-orders-lease': '1',
            'x-sports-cave-orders-products': '1'}
 

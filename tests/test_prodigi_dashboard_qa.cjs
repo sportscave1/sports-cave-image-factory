@@ -1,4 +1,20 @@
 const test=require('node:test'),assert=require('node:assert/strict');
+test('API item quality retains exact row identity without reading a missing dashboard badge',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs');let listener,clock=0;
+ const visible=text=>({textContent:text,isConnected:true,getClientRects:()=>[{}]});
+ const row={querySelector:()=>assert.fail('API originals do not depend on the editor badge')},main=visible('REF-TEST');
+ const document={querySelector:()=>main,querySelectorAll(selector){
+  if(selector==='main h1')return[visible('99')];if(selector==='[role="dialog"]')return[];
+  if(selector==='table tbody tr')return[row];assert.fail('No shared order controls for item-only QA');
+ }};
+ const context={document,URL,Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},location:{href:'https://dashboard.prodigi.com/orders/99/detail'},
+  prodigiPinnedRow:(rows,plan)=>{assert.equal(plan.item_id,'88');return rows[0]},
+  chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:()=>assert.fail('No supplier writes')}}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
+ const result=await new Promise(resolve=>listener({type:'prodigi:qa',plan:{item_only:true,exact_item:true,api_quality_verified:true,
+  item_id:'88',sku:'GLOBAL-CFP-A2',colour:'Black',order_url:context.location.href,order_id:'99',reference:'REF-TEST'}},{id:'paired'},resolve));
+ assert.equal(result.error,undefined);assert.equal(result.evidence.quality,'Verified original');assert.equal(clock,0);
+});
 const {prodigiShippingQuotes,prodigiCheapestShipping}=require('../windows-upload-companion/prodigi-dashboard-qa.js');
 const select=rows=>({options:rows.map(([value,label,disabled=false])=>({value,textContent:label,disabled}))});
 const {prodigiInsertSummary}=require('../windows-upload-companion/prodigi-dashboard-qa.js');

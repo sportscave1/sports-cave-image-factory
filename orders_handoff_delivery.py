@@ -21,7 +21,7 @@ AUTH_SLOTS = BoundedSemaphore(1)
 HEADERS = tuple('x-sports-cave-orders-' + name for name in (
     'version', 'continue', 'lease', 'signin-waiting', 'merge', 'qa', 'tax',
     'products', 'qa-batch', 'sequential', 'item-qa', 'browser', 'reset',
-    'upload-recovery', 'preserve-editor', 'retained-original', 'documents'))
+    'upload-recovery', 'preserve-editor', 'retained-original', 'api-quality', 'documents'))
 
 
 def stamp():
