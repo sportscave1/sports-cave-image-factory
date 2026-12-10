@@ -115,7 +115,11 @@ def recover_waiting_item_qa(user,*,page_supported=False):
                  OR value->>'message'='QA product-row: Close the existing order editor before QA.'
                  OR value->>'message'='QA tax-declaration: The expected Prodigi control did not finish loading.'
                  OR ((value->>'message' IN ('QA shipping: The exact draft or shipping quotes changed before QA.',
-                     'QA inserts: The expected Prodigi control did not finish loading.') OR (%s AND
+                     'QA inserts: The expected Prodigi control did not finish loading.',
+                     'QA inserts: Saved inserts button did not become ready.',
+                     'QA inserts: Saved inserts dialog did not open after two attempts.',
+                     'QA inserts: Saved insert names did not finish loading.',
+                     'QA inserts: Saved inserts dialog did not close.') OR (%s AND
                      (value->>'message'='Interrupted QA; recheck the saved order without repeating an upload.' OR value->>'message' LIKE 'QA open: %%')))
                      AND (COALESCE(value->>'qa_prepermit_recovery_policy','')<>
                           CASE WHEN value->>'message'='Interrupted QA; recheck the saved order without repeating an upload.'
@@ -202,6 +206,10 @@ def _recover_item_qa(key,*,page_supported=False):
         if page_wait and not page_supported:return False
         prepermit=value.get('message') in ('QA shipping: The exact draft or shipping quotes changed before QA.',
             'QA inserts: The expected Prodigi control did not finish loading.',
+            'QA inserts: Saved inserts button did not become ready.',
+            'QA inserts: Saved inserts dialog did not open after two attempts.',
+            'QA inserts: Saved insert names did not finish loading.',
+            'QA inserts: Saved inserts dialog did not close.',
             'Interrupted QA; recheck the saved order without repeating an upload.') or value.get('message','').startswith('QA open: ')
         tax_readback=(value.get('message')=='QA tax-declaration: The expected Prodigi control did not finish loading.'
                       and receipt.get('started') is True and receipt.get('tax_policy')==TAX_POLICY

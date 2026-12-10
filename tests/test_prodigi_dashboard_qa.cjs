@@ -1,4 +1,30 @@
 const test=require('node:test'),assert=require('node:assert/strict');
+for(const opensAfter of [1,2,Infinity])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter,async()=>{
+ const vm=require('node:vm'),fs=require('node:fs');let listener,opened=false,scrolled=false,down=false,clock=0,permits=0,clicks=0;
+ const events=[],visible=text=>({innerText:text,textContent:text,isConnected:true,getClientRects:()=>[{}],getAttribute:()=>null});
+ const heading=visible('Inserts'),card={innerText:'Inserts\nView & edit\nSome inserts are unavailable for this order. You will not be charged for unavailable inserts.',querySelectorAll:()=>[heading]};
+ const header={innerText:'Inserts\nView & edit',querySelectorAll:()=>[heading],parentElement:card};heading.parentElement=header;
+ class InputEvent{constructor(type,options){this.type=type;Object.assign(this,options);}}
+ const edit={...visible('View & edit'),getClientRects:()=>scrolled?[{}]:[],scrollIntoView(){scrolled=true;},focus(){},
+  dispatchEvent(event){events.push(event.type);if(event.type==='pointerdown')down=true;},click(){assert(scrolled&&down);opened=++clicks>=opensAfter;}};
+ const cancel={...visible('Cancel'),click(){opened=false;}};
+ const modal={...visible(''),querySelectorAll(selector){if(selector==='h1,h2')return [visible('Inserts on this order')];if(selector==='button')return [cancel];if(selector.startsWith('[data-test'))return [visible('Packing slip (colour)'),visible('Round packaging sticker')];throw Error(selector);}};
+ const main={...visible('REF-TEST '+card.innerText),querySelectorAll:()=>[heading]};
+ const quotes={...visible(''),value:'standard',options:[{value:'standard',textContent:'Standard: $9.93',disabled:false}]};
+ const document={querySelector:()=>main,querySelectorAll(selector){
+  if(selector==='main h1')return [visible('99')];if(selector==='table tbody tr')return [{}];
+  if(selector==='button[data-test="add-inserts-button"]')return [edit];
+  if(selector==='[role="dialog"]')return opened?[modal]:[];if(selector==='main select')return [quotes];throw Error(selector);
+ }};
+ const context={document,URL,location:{href:'https://dashboard.prodigi.com/orders/99/detail'},prodigiPinnedRow:r=>r[0],
+  PointerEvent:InputEvent,MouseEvent:InputEvent,Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},
+  chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{permits++;return {permitted:true};}}}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
+ const result=await new Promise(resolve=>listener({type:'prodigi:qa',plan:{order_url:context.location.href,order_id:'99',reference:'REF-TEST',sku:'fixture',colour:'Natural',shipping_intent:'standard',api_quality_verified:true}},{id:'paired'},resolve));
+ assert.equal(opened,false);assert.equal(clicks,Math.min(opensAfter,2));assert.equal(events[0],'pointerdown');
+ if(opensAfter<Infinity){assert.equal(result.error,undefined);assert.equal(result.evidence.inserts.saved.length,2);assert.equal(result.evidence.inserts.available,false);assert.equal(permits,1);assert.equal(clock,(opensAfter-1)*8000);}
+ else{assert.match(result.error,/Saved inserts dialog did not open after two attempts/);assert.equal(permits,0);assert.equal(clock,16000);}
+});
 test('API item quality retains exact row identity without reading a missing dashboard badge',async()=>{
  const vm=require('node:vm'),fs=require('node:fs');let listener,clock=0;
  const visible=text=>({textContent:text,isConnected:true,getClientRects:()=>[{}]});
@@ -68,7 +94,7 @@ for(const quality of ['Excellent','Poor'])for(const badgeDelay of [0,25000])test
  const row={querySelector:()=>clock>=badgeDelay?visible(quality):null},main=visible('REF-TEST');
  main.querySelectorAll=()=>assert.fail('No order-level inserts or shipping reads during item QA');
  const document={querySelector:()=>main,querySelectorAll(selector){
-   if(selector==='main h1')return [visible('99')];
+   if(selector==='button[data-test="add-inserts-button"]')return [];if(selector==='main h1')return [visible('99')];
    if(selector==='[role="dialog"]')return [];
    if(selector==='table tbody tr')return [row];
    assert.fail('Unexpected shared control read '+selector);
@@ -92,7 +118,7 @@ for(const rowDelay of [0,25000])for(const batch of [false,true])for(const shippi
  const modal={...visible(''),querySelectorAll(selector){if(selector==='h1,h2')return [visible('Inserts on this order')];if(selector==='button')return [cancel];if(selector.startsWith('[data-test'))return [visible('Current slip'),visible('Current sticker')];throw Error('Unexpected modal read '+selector)}};
  const main={...visible('REF-TEST'),querySelectorAll(selector){if(selector==='button')return ++lookups===1?[]:[edit];throw Error('Unexpected main read '+selector)}};
  const row={querySelector:()=>visible('Excellent')},second={querySelector:()=>visible('Poor')},seen=[];
- const document={querySelector:()=>main,querySelectorAll(selector){if(selector==='main h1')return [visible('99')];if(selector==='table tbody tr')return clock>=rowDelay?[row]:[];if(selector==='[role="dialog"]')return opened?[modal]:[];if(selector==='main select')return clock>=rowDelay+shippingDelay?[quotes]:[];throw Error('Unexpected document read '+selector)}};
+ const document={querySelector:()=>main,querySelectorAll(selector){if(selector==='button[data-test="add-inserts-button"]')return [];if(selector==='main h1')return [visible('99')];if(selector==='table tbody tr')return clock>=rowDelay?[row]:[];if(selector==='[role="dialog"]')return opened?[modal]:[];if(selector==='main select')return clock>=rowDelay+shippingDelay?[quotes]:[];throw Error('Unexpected document read '+selector)}};
  const context={document,URL,location:{href:'https://dashboard.prodigi.com/orders/99/detail'},prodigiExactRow:()=>true,prodigiPinnedRow:(rows,plan)=>{if(!rows.length)return null;seen.push(plan.item_id);return plan.item_id==='89'?second:rows[0]},Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>({permitted:true})}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
  const items=[{item_id:'88',sku:'GLOBAL-CFP-A2',colour:'Black'},{item_id:'89',sku:'GLOBAL-CFP-A4',colour:'Natural'}];
@@ -121,7 +147,7 @@ test('owner-authorised tax control is ticked once and an existing tick is never 
   const control={...visible(''),tagName:'BUTTON',disabled:false,parentElement:visible('I declare that this order has already had sales tax collected.'),getAttribute:key=>key==='role'?'checkbox':key==='aria-checked'?String(checked):null,click(){assert(permitted);checked=!checked;clicks++}};
   const modal={...visible(''),querySelectorAll(selector){if(selector==='h1,h2')return [visible('Inserts on this order')];if(selector==='button')return [cancel];if(selector.startsWith('[data-test'))return [visible('Slip'),visible('Sticker')];throw Error('Unexpected read '+selector)}};
   const main={...visible('REF-TEST'),querySelectorAll:()=>[edit]},row={querySelector:()=>visible('Excellent')};
-  const document={querySelector:()=>main,querySelectorAll(selector){if(selector==='main h1')return [visible('99')];if(selector==='table tbody tr')return [row];if(selector==='[role="dialog"]')return opened?[modal]:[];if(selector==='main select')return [quotes];if(selector==='#taxCollectedCheckbox')return [control];throw Error('Unexpected read '+selector)}};
+  const document={querySelector:()=>main,querySelectorAll(selector){if(selector==='button[data-test="add-inserts-button"]')return [];if(selector==='main h1')return [visible('99')];if(selector==='table tbody tr')return [row];if(selector==='[role="dialog"]')return opened?[modal]:[];if(selector==='main select')return [quotes];if(selector==='#taxCollectedCheckbox')return [control];throw Error('Unexpected read '+selector)}};
   const context={document,URL,Date:{now:()=>clock},location:{href:'https://dashboard.prodigi.com/orders/99/detail'},prodigiExactRow:()=>true,prodigiPinnedRow:rows=>rows[0],setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{permitted=true;return {permitted:true,tax_declaration:true}}}}};
   vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
   const result=await new Promise(resolve=>listener({type:'prodigi:qa',plan:{order_url:context.location.href,order_id:'99',reference:'REF-TEST',sku:'fixture',colour:'black',shipping_intent:'standard',tax_declaration:true,tax_required:true}},{id:'paired'},resolve));

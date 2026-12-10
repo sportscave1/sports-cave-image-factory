@@ -154,6 +154,52 @@ def test_persistent_original_mismatch_stops_before_patch(prepared,monkeypatch):
     assert supplier.writes==['ingest'] and not saved.get('browser')
 
 
+def test_recovery_retains_redacted_first_read_evidence_after_success(prepared,monkeypatch):
+    from prodigi_browser import OriginalMismatch
+    saved,supplier,_,persist=prepared;calls=[]
+    def read(*_):
+        calls.append(1)
+        if len(calls)==1:raise OriginalMismatch('Mismatch',reason='short_body',http_status=200,
+            actual_bytes=25,expected_bytes=100,actual_sha256='b'*64,url='https://private.invalid/?access_token=secret')
+        return True
+    monkeypatch.setattr('prodigi_browser.verify_file',read)
+    run=lambda:api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    with pytest.raises(api.ReadUnavailable):run()
+    run()
+    history=saved['api_artwork']['readback_history']
+    assert history[0]['reason']=='short_body' and history[0]['actual_bytes']==25
+    assert history[-1]['outcome']=='matched' and 'original_read_mismatch' not in saved['api_artwork']
+    assert 'access_token' not in str(history) and 'private.invalid' not in str(history)
+    assert supplier.writes==['ingest','patch']
+
+
+@pytest.mark.parametrize('body,declared,reason',[(b'ab',None,'short_body'),(b'xxxx',None,'different_bytes'),(b'abcd',2,'declared_size'),(b'abcdef',None,'oversized_body')])
+def test_original_read_reports_size_and_digest_without_sensitive_transport_data(monkeypatch,body,declared,reason):
+    import hashlib
+    import prodigi_browser as browser
+    calls=[]
+    class Response:
+        status_code=200
+        headers={'Content-Type':'image/jpeg','ETag':'private-etag',**({'Content-Length':str(declared)} if declared is not None else {})}
+        def __enter__(self):return self
+        def __exit__(self,*_):pass
+        def iter_content(self,_):return [body]
+    def get(*args,**kwargs):calls.append(kwargs);return Response()
+    monkeypatch.setattr(requests,'get',get)
+    with pytest.raises(browser.OriginalMismatch) as error:browser.verify_file(URL,dict(bytes=4,sha256=hashlib.sha256(b'abcd').hexdigest()))
+    proof=error.value.read_diagnostics
+    assert proof['reason']==reason and proof['expected_bytes']==4 and proof['http_status']==200
+    if reason in ('short_body','different_bytes'):assert proof['actual_sha256']==hashlib.sha256(body).hexdigest()
+    assert calls[0]['headers']['Cache-Control']=='no-cache'
+    assert 'sig=' not in str(proof) and 'private-etag' not in str(proof)
+
+
+def test_null_optional_asset_size_still_requires_complete_byte_verification(prepared,monkeypatch):
+    saved,supplier,_,_=prepared;supplier.ingest('https://archive.example/a','synthetic');supplier.original['sizeBytes']=None
+    reads=[];monkeypatch.setattr('prodigi_browser.verify_file',lambda *args:reads.append(args) or True)
+    assert api.verify_asset(supplier,ASSET,saved['snapshot'])['id']==ASSET and len(reads)==1
+
+
 def test_saved_original_can_use_a_different_signed_download_wrapper(prepared,monkeypatch):
     saved,supplier,_,persist=prepared
     original=supplier.attach

@@ -81,6 +81,26 @@ saved-image readback after PATCH. A narrowly identified pre-PATCH failure from
 the earlier release can enter this recovery once, preserving its existing asset.
 Other failures and already-started browser work are not re-admitted by this rule.
 
+Readback now requests cache revalidation on both the original wrapper and its
+allowlisted storage redirect. Mismatches retain bounded, redacted evidence:
+HTTP status, media type, declared/received byte counts and completed-body hashes.
+The journal preserves failed observations and the later successful match. It
+contains no response bodies, headers, URLs or access tokens. A differing declared
+length on an unencoded response can defer verification before downloading the
+wrong-sized body. Missing/null optional asset size still requires full byte proof.
+The old generic checksum error did not retain enough data to distinguish a short
+response from a different complete body; do not retroactively claim which occurred.
+
+Companion1.7.79 handles the supplier's alternative Inserts card: an explicit
+availability warning can replace the count/name summary even though saved inserts
+remain in its dialog. That notice triggers immediate dialog inspection rather
+than waiting for a summary that cannot satisfy the parser. The reader pins the
+exact insert control, scrolls/focuses it and uses the normal pointer/click sequence.
+It opens only the read-only inspection dialog, at most twice, reads actual saved
+names, and cancels. It never assigns a set or saves inserts. Button, open, names
+and close failures are distinguished and use the existing bounded pre-permit
+recovery after independent source/order checks. Missing inserts still block QA.
+
 An uncertain item update is read back before any retry. A repeated identical
 assignment is permitted only after two independent observations, at least sixty
 seconds apart, still prove the original unchanged target. It cannot create or

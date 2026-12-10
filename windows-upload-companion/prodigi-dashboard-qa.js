@@ -32,7 +32,28 @@ function prodigiInsertSummary(main){
   }
   return null;
 }
-if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiCheapestShipping,prodigiInsertSummary};
+function prodigiInsertDialogRequired(main){
+  const headings=Array.from(main?.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')||[]).filter(h=>(h.innerText||h.textContent||'').trim()==='Inserts');
+  if(headings.length!==1)return false;
+  for(let scope=headings[0].parentElement,depth=0;scope&&depth<6;scope=scope.parentElement,depth++){
+    if(scope.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]').length!==1)continue;
+    if(/inserts are unavailable|inserts are not available|will not be charged for unavailable inserts/i.test(scope.innerText||''))return true;
+  }
+  return false;
+}
+function prodigiOpenInsertInspection(control){
+  if(!control?.isConnected||control.disabled)throw Error('The saved inserts control changed before inspection.');
+  control.scrollIntoView?.({block:'center',inline:'nearest'});control.focus?.({preventScroll:true});
+  const rect=control.getBoundingClientRect?.();
+  const at={bubbles:true,cancelable:true,composed:true,button:0,buttons:1,
+    ...(rect?{clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}:{})};
+  if(typeof PointerEvent==='function')control.dispatchEvent(new PointerEvent('pointerdown',{...at,pointerType:'mouse',isPrimary:true}));
+  if(typeof MouseEvent==='function')control.dispatchEvent(new MouseEvent('mousedown',at));
+  if(typeof PointerEvent==='function')control.dispatchEvent(new PointerEvent('pointerup',{...at,buttons:0,pointerType:'mouse',isPrimary:true}));
+  if(typeof MouseEvent==='function')control.dispatchEvent(new MouseEvent('mouseup',{...at,buttons:0}));
+  control.click();
+}
+if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiCheapestShipping,prodigiInsertSummary,prodigiInsertDialogRequired};
 (() => {
   if(typeof document==='undefined')return;
   function reportStage(stage,plan){if(plan?.progress===true)void Promise.resolve(chrome.runtime.sendMessage({type:'prodigi:progress',stage})).catch(()=>{});}
@@ -61,19 +82,28 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
   }
   async function inspectInserts(plan){
     pin(plan);
-    const summary=await wait(()=>prodigiInsertSummary(document.querySelector('main')),8000).catch(()=>null);
-    pin(plan);if(summary)return summary;
-    // The artwork row can render before Prodigi loads the inserts controls.
-    const edit=await wait(()=>{try{return uniqueButton(document.querySelector('main'),'View & edit');}catch{return null;}});
-    pin(plan);edit.click();
+    const summary=await wait(()=>{const main=document.querySelector('main');return prodigiInsertSummary(main)||(prodigiInsertDialogRequired(main)?{dialog_required:true}:null);},8000).catch(()=>null);
+    pin(plan);if(summary&&!summary.dialog_required)return summary;
+    const findEdit=()=>{
+      const all=Array.from(document.querySelectorAll('button[data-test="add-inserts-button"]')).filter(e=>e.isConnected&&!e.disabled);
+      if(all.length>1)throw Error('The saved inserts control is ambiguous.');
+      if(all.length===1)return all[0];
+      try{return uniqueButton(document.querySelector('main'),'View & edit');}catch{return null;}
+    };
     let saved=[];
     try {
-      const modal=await wait(insertDialog);
+      let modal=insertDialog();
+      for(let attempt=0;!modal&&attempt<2;attempt++){
+        const edit=await wait(findEdit,15000).catch(()=>{throw Error('Saved inserts button did not become ready.');});
+        pin(plan);modal=insertDialog();
+        if(!modal){prodigiOpenInsertInspection(edit);modal=await wait(insertDialog,8000).catch(()=>null);}
+      }
+      if(!modal)throw Error('Saved inserts dialog did not open after two attempts.');
       // Read the currently saved selection only. Never select, assign or save a set.
-      saved=await wait(()=>{const rows=insertRows(modal);return rows.length?rows:null;},20000).catch(()=>[]);
+      saved=await wait(()=>{const rows=insertRows(modal);return rows.length?rows:null;},20000).catch(()=>{throw Error('Saved insert names did not finish loading.');});
     } finally {
       const open=insertDialog();if(open)uniqueButton(open,'Cancel').click();
-      await wait(()=>!insertDialog());
+      await wait(()=>!insertDialog(),15000).catch(()=>{throw Error('Saved inserts dialog did not close.');});
     }
     pin(plan);
     const main=text(document.querySelector('main'));

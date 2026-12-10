@@ -167,7 +167,7 @@ def verify_asset(provider,asset_id,snap):
     stream_dimensions=row.get('dimensions') is None
     if (row.get('id')!=asset_id or row.get('status')!='ready' or row.get('mimeType')!='image/jpeg'
             or not stream_dimensions and [(row.get('dimensions') or {}).get(k) for k in ('widthPx','heightPx')]!=snap['dimensions']
-            or 'sizeBytes' in row and row['sizeBytes']!=snap['output']['bytes']
+            or row.get('sizeBytes') is not None and row['sizeBytes']!=snap['output']['bytes']
             or not isinstance(row.get('url'),str)):
         raise ValueError('Retained API artwork does not match the exact archived numbered JPG.')
     output={**snap['output'],'expected_dimensions':snap['dimensions']} if stream_dimensions else snap['output']
@@ -221,15 +221,23 @@ def stable_read(value,kind,read,persist):
     """Bound eventual-consistency reads without granting another supplier write."""
     receipt=value['api_artwork'];key=kind+'_read_mismatch'
     try:result=read()
-    except __import__('prodigi_browser').OriginalMismatch:
+    except __import__('prodigi_browser').OriginalMismatch as error:
         observation=receipt.setdefault(key,dict(first_at=prep.now(),observations=0))
         observation['observations']+=1
+        details=getattr(error,'read_diagnostics',{})
+        observation['last_read']=details
+        receipt['readback_history']=(receipt.get('readback_history',[])+[
+            dict(kind=kind,outcome='mismatch',at=prep.now(),**details)])[-12:]
         elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(observation['first_at'])).total_seconds()
         persist(value)
         if elapsed>=120 and observation['observations']>=3:
             raise ValueError('Supplier '+kind+' repeatedly differs from the archived JPG; automatic writes stopped.') from None
         raise ReadUnavailable('Supplier '+kind+' bytes are settling; rechecking the same retained asset before approval.') from None
-    receipt.pop(key,None)
+    observation=receipt.pop(key,None)
+    if observation:
+        receipt['readback_history']=(receipt.get('readback_history',[])+[
+            dict(kind=kind,outcome='matched',at=prep.now(),previous_mismatches=observation['observations'],
+                first_mismatch_at=observation['first_at'])])[-12:]
     return result
 
 
