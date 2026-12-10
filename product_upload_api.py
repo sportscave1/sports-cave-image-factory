@@ -618,8 +618,9 @@ async def review_source(request):
 from product_upload_staff_queue import ROUTES as STAFF_QUEUE_ROUTES
 
 from morning_design_queue import ROUTES as MORNING_DESIGN_ROUTES
+from design_delivery_upload import ROUTES as DESIGN_DELIVERY_ROUTES
 
-ROUTES = (*RENDER_ROUTES, *STAFF_QUEUE_ROUTES, *MORNING_DESIGN_ROUTES, ('/product-uploads', page, ('GET',)), ('/product-uploads.js', script, ('GET',)),
+ROUTES = (*RENDER_ROUTES, *STAFF_QUEUE_ROUTES, *MORNING_DESIGN_ROUTES, *DESIGN_DELIVERY_ROUTES, ('/product-uploads', page, ('GET',)), ('/product-uploads.js', script, ('GET',)),
           ('/product-upload-native', clipboard_page, ('GET',)),
           ('/product-upload-native.js', clipboard_page, ('GET',)),
           ('/api/product-uploads/clipboard-launch', clipboard_launch, ('POST',)),
