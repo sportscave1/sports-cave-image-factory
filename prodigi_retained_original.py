@@ -12,6 +12,7 @@ import prodigi_preparation as prep
 MISSING = 'The numbered JPG was not retained in the supplier library. No Save was permitted.'
 TEMPORARY_HOST = 'imagelibraryimagessalive.blob.core.windows.net'
 UUID = r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
+STAMP = r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z'
 
 
 def verify(provider, asset_id, filename, snapshot):
@@ -31,9 +32,30 @@ def _temporary_blob(url, extension):
     parsed = urlsplit(url)
     if (parsed.scheme != 'https' or parsed.hostname != TEMPORARY_HOST
             or parsed.username or parsed.password or parsed.port not in (None, 443)
-            or parsed.query or parsed.fragment
+            or parsed.fragment
             or not re.fullmatch('/temporary/' + UUID + r'\.' + extension, parsed.path)):
         raise ValueError('Temporary supplier provenance is not recognised.')
+    # Prodigi redirects to a versioned Azure blob with a read-only SAS. Keep
+    # that exact signed URL; discarding its query loses the supplier's grant.
+    # This permits neither another storage host/path nor arbitrary query data.
+    if parsed.query:
+        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+        required = {'st', 'se', 'sp', 'sv', 'sr', 'sig'}
+        if (len(parsed.query) > 2048 or not required <= set(query) <= required | {'versionId'}
+                or any(len(values) != 1 for values in query.values())
+                or query['sp'] != ['r'] or query['sr'] != ['b']
+                or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', query['sv'][0])
+                or not re.fullmatch(r'[A-Za-z0-9+/]{43}=', query['sig'][0])
+                or any(not re.fullmatch(STAMP, query[key][0]) for key in ('st', 'se'))
+                or ('versionId' in query and not re.fullmatch(STAMP, query['versionId'][0]))):
+            raise ValueError('Temporary supplier read permission is not recognised.')
+        # Reject impossible timestamps as well as malformed ones. Azure itself
+        # still must return the expected image metadata and missing original.
+        datetime.fromisoformat(query['sv'][0])
+        times = {key: datetime.fromisoformat(query[key][0].replace('Z', '+00:00'))
+                 for key in ('st', 'se', 'versionId') if key in query}
+        if times['se'] <= times['st']:
+            raise ValueError('Temporary supplier read permission is not recognised.')
     return url
 
 

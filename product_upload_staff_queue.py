@@ -86,14 +86,18 @@ def list_jobs(actor=None, *, display_only=False):
     from companion_read_connection import read_connection
     with (read_connection(connect) if display_only else connect()) as conn, conn.cursor() as cur:
         if actor is None:
-            cur.execute('''SELECT * FROM product_upload_staff_jobs
+            cur.execute('''SELECT * FROM (SELECT * FROM product_upload_staff_jobs
+                ORDER BY (stage BETWEEN 1 AND 5) DESC, (stage = 0) DESC,
+                    updated_at DESC LIMIT 20) recent
                 ORDER BY (stage BETWEEN 1 AND 5) DESC, (stage = 0) DESC,
                     (stage = 6) DESC, updated_at DESC LIMIT 20''')
         else:
-            cur.execute('''SELECT j.* FROM product_upload_staff_requests r
+            cur.execute('''SELECT * FROM (SELECT j.* FROM product_upload_staff_requests r
                 JOIN product_upload_staff_jobs j ON j.id=r.job_id WHERE r.requester=%s
                 ORDER BY (j.stage BETWEEN 1 AND 5) DESC, (j.stage = 0) DESC,
-                (j.stage = 6) DESC, j.updated_at DESC LIMIT 20''', (actor,))
+                j.updated_at DESC LIMIT 20) recent
+                ORDER BY (stage BETWEEN 1 AND 5) DESC, (stage = 0) DESC,
+                (stage = 6) DESC, updated_at DESC LIMIT 20''', (actor,))
         rows = cur.fetchall()
         # Status remains truthful even when the desktop is disconnected.
         for row in rows:

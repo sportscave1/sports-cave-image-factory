@@ -21,6 +21,13 @@ returned HTTP 404. The surviving transformed JPEG had different encoded bytes.
 Neither matching dimensions nor this metadata can establish the archived JPG's
 checksum. Repeating the old asset lookup could never verify those files.
 
+The temporary Azure redirect includes a versioned read-only SAS query (`st`,
+`se`, `sp=r`, `sv`, `sr=b`, `sig`, and optional `versionId`). Recovery keeps
+that exact signed URL and validates its fields in addition to the fixed host
+and temporary UUID path. It rejects duplicate, unknown, write-permission or
+malformed parameters before fetching storage. A bare-URL-only validator was
+found to refuse the real redirect and was corrected using this observed shape.
+
 On the six-item draft, independently saved items then required each other's
 successful readback. The initial missing-original failure caused the subsequent
 `Changed sibling artwork has not passed its own Save verification` failures.
@@ -32,6 +39,8 @@ artwork plan requires the picker checkbox to be positively checked before
 upload, and again immediately before dispatching the file. Selection captures
 the persistent original's UUID from the exact named tile and matching supplier
 thumbnail. A temporary ID, ambiguous state or missing control stops before Save.
+The capability is retained in the durable handoff outbox and its desktop scope,
+so slow background planning cannot silently downgrade the required Save check.
 
 The Save endpoint accepts this identity only for an ordinary artwork handoff.
 The server independently GETs that asset and verifies its filename, byte count,

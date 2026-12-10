@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
+from urllib.parse import urlencode
 import pytest
 import requests
 
@@ -16,8 +17,39 @@ from test_prodigi_reset import draft
 
 ASSET = '12345678-1234-4234-8234-123456789abc'
 SOURCE = 'https://live-services.pwinty.com/image-library/transform/6b1a1ad3f1a475f5e9fbe0b1/image?access_token=synthetic&preview=false'
-TRANSFORM = 'https://' + retained.TEMPORARY_HOST + '/temporary/' + ASSET + '.png'
+SAS = dict(st='2026-12-10T03:00:00Z', se='2027-01-09T03:00:00Z', sp='r', sv='2026-02-06',
+           sr='b', sig='A' * 43 + '=', versionId='2026-12-10T03:00:00.1234567Z')
+UNSIGNED_TRANSFORM = 'https://' + retained.TEMPORARY_HOST + '/temporary/' + ASSET + '.png'
+TRANSFORM = UNSIGNED_TRANSFORM + '?' + urlencode(SAS)
 ORIGINAL = 'https://' + retained.TEMPORARY_HOST + '/temporary/' + ASSET + '.jpg'
+
+
+@pytest.mark.parametrize('query', [None, SAS, {k:v for k,v in SAS.items() if k!='versionId'}])
+def test_supplier_temporary_blob_accepts_only_its_exact_unsigned_or_signed_read_url(query):
+    url=UNSIGNED_TRANSFORM + ('?' + urlencode(query) if query else '')
+    assert retained._temporary_blob(url, 'png') == url
+
+
+@pytest.mark.parametrize('defect', ['write', 'container', 'missing_signature', 'bad_signature', 'duplicate',
+    'unknown', 'blank', 'bad_version', 'impossible_date', 'reversed', 'redirect', 'fragment', 'host', 'path'])
+def test_temporary_blob_rejects_changed_storage_or_non_read_sas(defect):
+    query=dict(SAS); url=UNSIGNED_TRANSFORM
+    if defect=='write': query['sp']='rw'
+    if defect=='container': query['sr']='c'
+    if defect=='missing_signature': query.pop('sig')
+    if defect=='bad_signature': query['sig']='synthetic-invalid'
+    if defect=='unknown': query['extra']='1'
+    if defect=='blank': query['st']=''
+    if defect=='bad_version': query['versionId']='not-a-version'
+    if defect=='impossible_date': query['st']='2026-02-30T03:00:00Z'
+    if defect=='reversed': query['se']=query['st']
+    if defect=='redirect': query['redirect']='https://attacker.invalid/'
+    if defect=='host': url=url.replace(retained.TEMPORARY_HOST,'attacker.invalid')
+    if defect=='path': url=url.replace('/temporary/','/another-container/')
+    url+='?'+urlencode(query)
+    if defect=='duplicate': url+='&sp=r'
+    if defect=='fragment': url+='#other'
+    with pytest.raises(ValueError): retained._temporary_blob(url, 'png')
 
 
 def asset(snap, filename='pinned.jpg'):
