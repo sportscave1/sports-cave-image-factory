@@ -340,7 +340,14 @@ async def restart_order(request):
                         (__import__('json').dumps(dict(active=False,resolved_at=queue.now())),queue.FAILURE_PREFIX+str(body['allocation_id'])))
             await run_in_threadpool(clear_request_failure)
         return JSONResponse({'status':(result or {}).get('status','Queued')},headers=HEADERS)
-    except Exception as error:return failure(error)
+    except Exception as error:
+        # Never log provider exception text: it can contain signed image URLs.
+        import logging,traceback
+        frames=traceback.extract_tb(error.__traceback__)
+        location=' > '.join(f'{frame.filename.rsplit("/",1)[-1]}:{frame.lineno}:{frame.name}' for frame in frames[-6:])
+        logging.getLogger(__name__).warning('Orders Reset stopped kind=%s sqlstate=%s location=%s',
+            type(error).__name__,getattr(error,'sqlstate',''),location)
+        return failure(error)
 
 
 async def order_status(request):

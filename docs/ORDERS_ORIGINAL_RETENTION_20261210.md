@@ -3,8 +3,9 @@
 Seven new units (allocation IDs 1187–1193, orders SC3713 and SC3714) stopped
 after successful numbered-JPG generation. Five already had saved artwork in
 their existing supplier drafts; two were still empty. Two older attention
-badges are separate deliberate holds: shipping review for SC3365 and supplier
-cancellation for SC3607.
+badges are separate deliberate holds: shipping review for SC3365 and an Inbox
+customer request for SC3689. An older cancelled supplier order, SC3607, also
+remains excluded from automatic resubmission.
 
 ## Cause and evidence
 
@@ -34,11 +35,15 @@ successful readback. The initial missing-original failure caused the subsequent
 
 ## Change
 
-Companion 1.7.75 advertises retained-original support. Every new supported live
+Companion 1.7.76 advertises retained-original support. Every new supported live
 artwork plan requires the picker checkbox to be positively checked before
 upload, and again immediately before dispatching the file. Selection captures
 the persistent original's UUID from the exact named tile and matching supplier
-thumbnail. A temporary ID, ambiguous state or missing control stops before Save.
+thumbnail. Current tiles have positional labels (`image-library-tile-0`), so
+their identity comes from the identical original UUID on every rendered
+thumbnail, with exact caption and dimension checks. Legacy UUID-labelled tiles
+must also agree with their thumbnails. A temporary ID, ambiguous state or
+missing control stops before Save.
 The capability is retained in the durable handoff outbox and its desktop scope,
 so slow background planning cannot silently downgrade the required Save check.
 
