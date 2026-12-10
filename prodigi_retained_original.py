@@ -17,7 +17,7 @@ STAMP = r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?
 
 def verify(provider, asset_id, filename, snapshot):
     """A browser hint selects a GET; server metadata and bytes grant authority."""
-    from prodigi_upload_recovery import reusable_asset
+    from prodigi_browser import verify_file
     if asset_id is None:
         # The picker can auto-attach and close before a tile is observable.
         # A complete library read must find one exact handoff filename; then
@@ -32,7 +32,16 @@ def verify(provider, asset_id, filename, snapshot):
     asset = provider.asset(asset_id)
     if not isinstance(asset, dict) or asset.get('id') != asset_id:
         raise ValueError(MISSING)
-    if reusable_asset(provider, filename, snapshot, assets=[asset]) != asset_id:
+    dimensions=asset.get('dimensions') or {}
+    # GET /assets/{id} omits sizeBytes even though the library listing has it.
+    # The complete original read independently enforces both its byte count
+    # and SHA; absence of that optional metadata is not a failed verification.
+    if (asset.get('name') not in (filename,filename.removesuffix('.jpg'))
+            or asset.get('mimeType')!='image/jpeg'
+            or [dimensions.get('widthPx'),dimensions.get('heightPx')]!=snapshot['dimensions']
+            or ('sizeBytes' in asset and asset['sizeBytes']!=snapshot['output']['bytes'])
+            or not isinstance(asset.get('url'),str) or not asset['url']
+            or verify_file(asset['url'],snapshot['output']) is not True):
         raise ValueError(MISSING)
     return asset_id
 

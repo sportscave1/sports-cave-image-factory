@@ -54,8 +54,11 @@ so slow background planning cannot silently downgrade the required Save check.
 
 The Save endpoint accepts this identity only for an ordinary artwork handoff.
 The server independently GETs that asset and verifies its filename, byte count,
-JPEG MIME type, dimensions and complete archived SHA-256. It rechecks source,
-draft and execution ownership after the download, then consumes the existing
+JPEG MIME type, dimensions and complete archived SHA-256.
+The individual asset GET omits `sizeBytes` in the actual supplier schema.
+Its original-file stream therefore supplies the authoritative byte count as
+well as SHA-256; an explicitly returned conflicting size still stops Save.
+It rechecks source, draft and execution ownership after the download, then consumes the existing
 single-use permit. The pinned asset identity also removes repeated full-account
 library scans from that upload's later readbacks.
 
