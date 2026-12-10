@@ -91,7 +91,7 @@ def keep_original(provider, original, paths):
     return _cleanup(provider, original, temporary)
 
 
-def _inspect(original, trial, staged):
+def _inspect(original, trial, staged, *, collector_layers=None):
     from auto_editions_colour_source import inspect_psd
     from psd_tools import PSDImage
 
@@ -108,6 +108,12 @@ def _inspect(original, trial, staged):
         items = {}
         for name in ('SC_EDITION_PLAQUE', 'SC_EDITION_NUMBER'):
             matches = [layer for layer in layers if layer.is_visible() and layer.name == name]
+            if not matches and collector_layers:
+                selected = collector_layers[name]
+                matches = [layer for layer in layers if layer.is_visible()
+                           and layer.layer_id == selected['layer_id'] and layer.name == selected['name']]
+                if name == 'SC_EDITION_PLAQUE' and any(layer.kind != 'smartobject' for layer in matches):
+                    raise ValueError('The legacy collector plaque must remain its original smart object.')
             if len(matches) != 1:
                 raise ValueError(f'The PSD must contain exactly one visible {name} layer.')
             items[name] = matches[0]
@@ -177,6 +183,17 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
         if (edit_receipt.get('review_edit_source_id') != original['id']
                 or edit_receipt.get('review_edit_source_revision') != original['rev']):
             raise ValueError('The staged edit receipt belongs to another source revision.')
+    collector_layers = edit_receipt.get('collector_source_layers')
+    if collector_layers is not None:
+        expected = {'SC_EDITION_PLAQUE', 'SC_EDITION_NUMBER'}
+        if (not edit_receipt.get('review_edit_job_id') or not isinstance(collector_layers, dict)
+                or set(collector_layers) != expected
+                or any(not isinstance(item, dict) or set(item) != {'layer_id', 'name'}
+                       or type(item['layer_id']) is not int or item['layer_id'] < 0
+                       or not isinstance(item['name'], str) or not item['name'].strip()
+                       for item in collector_layers.values())
+                or len({item['layer_id'] for item in collector_layers.values()}) != 2):
+            raise ValueError('Legacy collector layers require an exact source-bound edit receipt and two distinct layer identities.')
     title = title.strip() or (str(staged_record[0].get('design_title') or '').strip()
                               if record and staged_record else '')
     review_notes = review_notes.strip()
@@ -202,7 +219,7 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                 raise ValueError('A downloaded PSD did not match its exact Dropbox revision.')
             files.append(file)
             downloaded[identity] = file
-        _inspect(*files)
+        _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
         if not _same(provider.metadata_if_present(original['id']), original):
             raise ValueError('The original changed during verification. The staged result was retained.')
         backup = provider.metadata_if_present(backup_path)
@@ -243,7 +260,7 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                 data.update({key: staged_record[0][key] for key in
                              ('design_title', 'design_story', 'review_status', 'review_notes')
                              if key in staged_record[0]})
-                for field in ('review_edit_job_id', 'review_edit_source_id', 'review_edit_source_revision'):
+                for field in ('review_edit_job_id', 'review_edit_source_id', 'review_edit_source_revision', 'collector_source_layers'):
                     data.pop(field, None)
                     if field in staged_record[0]:
                         data[field] = staged_record[0][field]
