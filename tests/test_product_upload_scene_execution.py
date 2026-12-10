@@ -38,10 +38,52 @@ def test_each_image_call_is_scoped_to_its_own_room_and_original_reference():
     assert 'implicit latest-image selection' in prompt
     assert 'ONLY image reference' in prompt
     assert 'exact focused visual request and actual resolved original-reference inputs' in prompt
-    assert 'at most ONE corrected call' in prompt
+    assert 'at most ONE corrected call' not in prompt
+    assert 'exactly THREE image-generation requests' in prompt
+    assert 'Request exactly ONE output image in each call' in prompt
+    assert 'No automatic correction, variation, alternate, test render' in prompt
+    assert 'Missing echoed metadata alone is not a generation failure' in prompt
     assert 'continue the next independent card' in prompt
     assert 'Native pixel dimensions alone are not a reason to regenerate' in prompt
     assert 'Never repeat an explicit moderation or safety rejection' in prompt
+
+
+def test_saved_generation_retries_are_retired_without_losing_scene_or_physical_details():
+    legacy = ('Selected room: commissioned office\nSelected camera angle: right\n'
+              'Preserve the brass desk lamp and 92 cm frame width.\n'
+              'Correct material errors by regenerating the complete card with the original reference before presenting it.\n'
+              'If an output fails, correct the relevant issue before recommending it as final.\n'
+              'Final result using the same exact design and frame as the previous image.')
+    prompt = lifestyle.compose(legacy, [legacy] * 3)
+    assert 'brass desk lamp and 92 cm frame width' in prompt
+    assert 'Correct material errors by regenerating' not in prompt
+    assert 'If an output fails, correct' not in prompt
+    assert 'same exact design and frame as the previous image' not in prompt
+    assert 'without another image-generation call' in prompt
+    from product_upload_scene_execution import IMAGE_BUDGET
+    assert prompt.count(IMAGE_BUDGET) == 1
+
+
+def test_resolved_room_precedes_generic_visual_rules_in_each_call():
+    prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, actual_pack())
+    blocks = re.findall(r'BEGIN IMAGE TOOL BRIEF \d+.*?END IMAGE TOOL BRIEF \d+', prompt, re.S)
+    for block in blocks:
+        assert block.index('Selected room:') < block.index('Create ONE standalone square')
+
+
+def test_saved_legacy_office_has_an_explicit_office_anchor_and_no_green_palette_conflict():
+    from product_upload_scene_execution import visual_brief
+    legacy = ('This version must place the framed artwork in a premium office setting.\n'
+              'You may use off-white, warm grey, beige, matte olive-grey, charcoal, concrete, or soft plaster tones.\n'
+              'Selected room: As specified in the editable prompt')
+    migrated = lifestyle.individual_prompt(legacy)
+    block = visual_brief(2, 'Office', migrated)
+    assert 'Selected room: Office' in block
+    assert 'functional desk/work surface' in block
+    assert 'matte olive-grey' not in block
+    # A real authored choice wins over the legacy office statement.
+    bedroom = migrated.replace('As specified in the editable prompt', 'Minimal bedroom')
+    assert 'a bed and restrained bedside furniture' in visual_brief(2, 'Office', bedroom)
 
 
 def test_custom_master_and_distinct_per_card_requirements_are_retained():
