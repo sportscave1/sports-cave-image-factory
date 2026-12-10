@@ -161,6 +161,8 @@ def run_pass():
 
 
 def kick():
+    from orders_api_artwork import kick as kick_api_artwork
+    kick_api_artwork()
     if not _gate.acquire(blocking=False):return False
     def run():
         try:run_pass()

@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import datetime,timezone,timedelta
 import json
 import secrets
-from threading import Event,Thread
+from threading import Event,Thread,Lock
 
 import prodigi_preparation as prep
 import prodigi_api_artwork as api
@@ -11,6 +11,7 @@ import prodigi_api_artwork as api
 SETTING='orders_api_artwork:v1'
 LOCK=19721148
 LEASE_SECONDS=180
+_gate=Lock()
 
 
 def setting(cur=None):
@@ -79,10 +80,12 @@ def tick():
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
             AND (value->>'status'='Awaiting browser upload'
               OR (value->>'status'='Needs review' AND NOT value ? 'browser' AND NOT value ? 'api_artwork' AND value ? 'reset_authorisation')
-              OR value->>'status' IN ('API artwork uploading','API artwork waiting'))
+              OR value->>'status' IN ('API artwork uploading','API artwork waiting')
+              OR (value->>'status'='Queued' AND value->>'allocation_id'=%s
+                AND COALESCE(value->>'order_id','')<>'' AND COALESCE(value->>'item_id','')<>''))
             AND NOT value ? 'browser' AND NOT COALESCE((value->>'write_intent')::boolean,false)
             AND COALESCE((value->'api_artwork'->>'retry_at')::timestamptz,'epoch')<=now()
-            ORDER BY updated_at LIMIT 20""")
+            ORDER BY updated_at LIMIT 20""",(str(config.get('canary_allocation','')),))
         candidates=q.fetchall();chosen=None
         for row in candidates:
             value=row['value']
@@ -145,6 +148,20 @@ def tick():
         stop.set();keeper.join(timeout=1)
         with prep.connect() as conn,conn.cursor() as q:
             q.execute("DELETE FROM app_settings WHERE key=%s AND value->>'owner'=%s",(lease_key,owner))
+
+
+def kick():
+    """Independent of long legacy recovery scans; SQL still owns each lease."""
+    if not prep.enabled() or not _gate.acquire(blocking=False):return False
+    def run():
+        try:tick()
+        except Exception as error:
+            __import__('logging').getLogger(__name__).warning('API artwork scheduler deferred kind=%s',type(error).__name__)
+        finally:_gate.release()
+    try:Thread(target=run,daemon=True,name='orders-api-artwork').start()
+    except Exception:
+        _gate.release();raise
+    return True
 
 
 def controls(user):

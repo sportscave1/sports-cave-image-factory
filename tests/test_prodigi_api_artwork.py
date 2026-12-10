@@ -114,6 +114,20 @@ def test_ingestion_stays_reconcilable_when_library_visibility_is_delayed(prepare
     assert supplier.writes==['ingest']
 
 
+def test_saved_original_can_use_a_different_signed_download_wrapper(prepared,monkeypatch):
+    saved,supplier,_,persist=prepared
+    original=supplier.attach
+    actual='https://imagelibraryimagessalive.blob.core.windows.net/original/'+ASSET+'.jpg?sig=order-link'
+    reads=[]
+    monkeypatch.setattr('prodigi_browser.verify_file',lambda url,output:reads.append((url,output['sha256'])) or True)
+    def attach(*args):
+        original(*args);supplier.data['items'][0]['assets'][0]['url']=actual
+    supplier.attach=attach
+    api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert reads==[(URL,snapshot()['output']['sha256']),(actual,snapshot()['output']['sha256'])]
+    assert saved['browser']['verified'] and supplier.writes==['ingest','patch']
+
+
 @pytest.mark.parametrize('kind',['ingest','patch'])
 def test_request_that_never_arrived_recovers_only_after_two_stable_absence_reads(prepared,kind):
     saved,supplier,_,persist=prepared

@@ -143,15 +143,17 @@ def verify_saved(provider,item,receipt,snap):
     if len(assets)!=1 or assets[0].get('printArea')!='default' or item.get('sizing')!='fitPrintArea':
         return False
     row=provider.asset(receipt['asset_id'])
-    # assetId resolves to a separately signed link. Bind its immutable storage
-    # object, then independently hash the actual order URL, never a thumbnail.
+    # GET exposes a download wrapper while assetId can resolve to a separately
+    # signed storage link. Transport paths need not match: the canonical ID was
+    # pinned and its full original verified before PATCH. Independently hash
+    # the actual order URL against that same archived SHA, never a thumbnail.
     def identity(url):
         parsed=urlsplit(url or '')
         if parsed.scheme!='https' or parsed.username or parsed.password or parsed.port not in (None,443):return None
         if not ((parsed.hostname or '').endswith('.blob.core.windows.net') or parsed.hostname=='live-services.pwinty.com'):return None
         return parsed.hostname,parsed.path
     expected=identity(row.get('url'));actual=identity(assets[0].get('url'))
-    if not expected or expected!=actual:return False
+    if not expected or not actual:return False
     if row.get('id')!=receipt['asset_id'] or row.get('status')!='ready':return False
     result=verify_file(assets[0]['url'],snap['output'])
     if result is False:raise ReadUnavailable('The saved original is not yet downloadable; readback remains queued.')

@@ -77,6 +77,25 @@ def test_global_routing_waits_for_real_canary_artwork_and_dashboard_qa(ready):
     assert worker.setting()['enabled'] is True
 
 
+def test_ready_canary_does_not_wait_behind_legacy_preparation_scans(ready):
+    db,supplier=ready
+    saved=prep.read(1);saved['status']='Queued';write(db,saved)
+    with db() as conn,conn.cursor() as q:
+        q.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',
+            (json.dumps(dict(enabled=False,canary_allocation=1)),worker.SETTING))
+    assert worker.tick() and supplier.writes==['ingest','patch']
+
+
+def test_api_dispatch_is_not_blocked_by_a_running_legacy_recovery_pass(monkeypatch):
+    import orders_reconciliation as legacy
+    calls=[]
+    monkeypatch.setattr(worker,'kick',lambda:calls.append('api'))
+    assert legacy._gate.acquire(blocking=False)
+    try:assert legacy.kick() is False
+    finally:legacy._gate.release()
+    assert calls==['api']
+
+
 def test_source_change_before_patch_loses_the_durable_fence(ready,monkeypatch):
     db,supplier=ready;verify=api.verify_asset
     def changed(*args):
