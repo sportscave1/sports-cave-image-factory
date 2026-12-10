@@ -1,4 +1,5 @@
 """Concise, isolated image calls for Product Uploads; no provider side effects."""
+import re
 
 REUSE_VERIFIED = '''FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL
 Before generating a card, read the existing saved checkpoint, the exact reserved Dropbox folder, and the listing identified by the operation tag or verified linked Shopify ID. Resolve that same-product recovery target now, not only after generation. Never use an athlete name, similar title or a nearby folder as identity proof.
@@ -17,7 +18,9 @@ Do the planning internally. Start the first unfinished card immediately; do not 
 END RESOLVED PRODUCT PAGE PRODUCTION BRIEF'''
 
 CALL_ISOLATION = '''IMAGE CALL ISOLATION AND BOUNDED QUALITY RECOVERY
+Man Cave, Office and Living Room identify delivery slots and filenames. The saved Selected room determines the actual room, including a bedroom selected for the Living Room slot. Use that room's furniture and architecture; slot names and legacy default room examples do not override it. Preserve authored scene, camera, wall and physical requirements.
 For each call, explicitly select the verified ORIGINAL attached black-frame product as the ONLY image reference. Resolve its actual file/path in the image tool's supported reference input. Never rely on an implicit latest-image selection, and never include a generated room image among the references, including for corrections. A previous output is evidence to inspect, not the source for the next card.
+Before each image call, retain a compact local audit with the exact focused visual request and actual resolved original-reference inputs; add the returned generation/request ID afterwards when available. Record the inputs actually supplied, not just the intended room. If the tool cannot accept the verified original reference, recover that attachment before generating. This per-call checkpoint does not require a preliminary three-prompt report or another file in the eight-WebP Dropbox folder.
 Use only the current card's IMAGE TOOL BRIEF as the visual request, plus its saved custom requirements. Do not pass this full upload workflow, other cards, room libraries, previous room descriptions, Dropbox operations or Shopify instructions into the image generator. Keep the original image reference attached to that individual call. These execution rules resolve legacy default conflicts about repeated correction calls, preliminary prompt reports and native image dimensions; authored card-specific creative requirements remain applicable.
 Inspect the actual output for the assigned room, product fidelity and complete frame. If a non-safety result has a material room or product error, allow at most ONE corrected call for that card, again using only the original product reference and the current card brief. A second quality failure leaves that card pending; preserve successes and continue the next independent card. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
 Request a square 1024 × 1024 image when supported. A larger native square output is acceptable: convert it to the required final square WebP in the export step, preserving the complete scene and aspect ratio. Native pixel dimensions alone are not a reason to regenerate an otherwise acceptable image. Do not crop, stretch or upscale an unsuitable output.
@@ -50,9 +53,27 @@ def execution_master(instructions, default, sequential):
     return normalized
 
 
-def visual_brief(index, label, saved):
-    return (f'BEGIN IMAGE TOOL BRIEF {index} — {label.upper()}\n'
-            + VISUAL + '\n' + ANCHORS[index - 1] + '\n'
+def selected_value(text, field):
+    """Read the resolved scene block before any older surrounding template text."""
+    import mockup_product_prompts as scenes
+    scene = scenes.SCENE.search(text)
+    source = scene.group() if scene else text
+    found = re.search(r'^' + re.escape(field) + r':[^\S\n]*(.+)$', source, re.M)
+    return found.group(1).strip() if found else ''
+
+
+def visual_brief(index, label, saved, *, known_rooms=()):
+    room = selected_value(saved, 'Selected room').casefold()
+    # Add furniture only for recognised presets. Authored rooms must not inherit
+    # an unrelated slot's furniture (e.g. a sofa forced into a saved bedroom).
+    if room in ('minimal bedroom', 'hotel-style bedroom suite'):
+        anchor = 'Make this unmistakably a bedroom within the selected subtype: a bed and restrained bedside furniture establish its purpose.'
+    elif room and room in {str(value).casefold() for value in (*known_rooms, label)}:
+        anchor = ANCHORS[index - 1]
+    else:
+        anchor = 'Establish the authored room through its saved architecture and furniture requirements.'
+    return (f'BEGIN IMAGE TOOL BRIEF {index} — DELIVERY SLOT {label.upper()}\n'
+            + VISUAL + '\n' + anchor + '\n'
             + 'Saved scene/composition/output requirements:\n' + saved
             + f'\nEND IMAGE TOOL BRIEF {index}')
 

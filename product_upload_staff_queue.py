@@ -238,7 +238,8 @@ def restart(key, user, expected):
         raise ValueError('This upload changed or is no longer failed. Refresh its status.')
     reconciled = None
     if before['message'] in ('ChatGPT reported an upload failure: DROPBOX',
-                             'ChatGPT reported an upload failure: SHOPIFY'):
+                             'ChatGPT reported an upload failure: SHOPIFY',
+                             'ChatGPT reported an upload failure: GENERATION'):
         from product_upload_staff_mapping import reconciled_version
         reconciled = reconciled_version(connect, delivery(before))
     with connect() as conn, conn.cursor() as cur:
