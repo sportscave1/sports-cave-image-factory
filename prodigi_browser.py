@@ -418,6 +418,10 @@ def original_file(url,dimensions):
     return params['image']
 
 
+class OriginalMismatch(ValueError):
+    """Downloaded original bytes differ; never approval to attach or submit."""
+
+
 def verify_file(url,output):
     import requests
     parsed=urlsplit(url)
@@ -446,7 +450,7 @@ def verify_file(url,output):
         for block in response.iter_content(1024*1024):
             total+=len(block)
             if total>output['bytes']:
-                raise ValueError('Supplier artwork bytes differ from this numbered JPG.')
+                    raise OriginalMismatch('Supplier artwork bytes differ from this numbered JPG.')
             digest.update(block)
             if output.get('expected_dimensions') and actual_dimensions is None:
                 header.extend(block)
@@ -455,7 +459,7 @@ def verify_file(url,output):
                 actual_dimensions=jpeg_dimensions(header)
                 if actual_dimensions is not None:header.clear()
     if total!=output['bytes'] or digest.hexdigest()!=output['sha256']:
-        raise ValueError('Supplier artwork does not match the exact archived numbered JPG.')
+        raise OriginalMismatch('Supplier artwork does not match the exact archived numbered JPG.')
     if output.get('expected_dimensions') and actual_dimensions!=output['expected_dimensions']:
         raise ValueError('Supplier JPEG dimensions differ from the archived numbered JPG.')
     return True

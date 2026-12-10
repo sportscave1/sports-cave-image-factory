@@ -116,3 +116,14 @@ def test_owner_recheck_retains_the_original_unresolved_operation(ready,monkeypat
     current=prep.read(1)
     assert current['status']=='API artwork waiting'
     assert {k:v for k,v in current['api_artwork'].items() if k!='retry_at'}==saved['api_artwork']
+
+
+def test_known_prepatch_original_mismatch_automatically_reads_the_same_asset(ready):
+    db,supplier=ready;supplier.lost='ingest'
+    assert worker.tick() is False
+    saved=prep.read(1);saved.update(status='Needs review',message='Supplier artwork does not match the exact archived numbered JPG.')
+    saved['api_artwork'].update(asset_id=supplier.original['id'],retry_at='2020-01-01T00:00:00+00:00')
+    write(db,saved);supplier.lost=None
+    assert worker.tick()
+    assert supplier.writes==['ingest','patch'] and prep.read(1)['browser']['verified']
+    assert prep.read(1)['api_artwork']['original_read_recovery_policy']=='same-asset-read-v1'

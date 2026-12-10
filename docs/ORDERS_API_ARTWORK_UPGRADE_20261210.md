@@ -58,6 +58,14 @@ header and checks its actual dimensions, without decoding print-sized pixels.
 Explicit conflicting metadata still blocks the update. Source and business state
 are rechecked after downloads.
 
+A ready supplier asset can briefly return original bytes that do not yet match.
+API checksum mismatches retain the exact asset/checkpoint and retry reads without
+another ingestion or PATCH. At least three mismatches spanning two minutes stop
+automatic writes; no mismatched file is approved. The same protection covers
+saved-image readback after PATCH. A narrowly identified pre-PATCH failure from
+the earlier release can enter this recovery once, preserving its existing asset.
+Other failures and already-started browser work are not re-admitted by this rule.
+
 An uncertain item update is read back before any retry. A repeated identical
 assignment is permitted only after two independent observations, at least sixty
 seconds apart, still prove the original unchanged target. It cannot create or

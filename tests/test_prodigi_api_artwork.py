@@ -114,6 +114,35 @@ def test_ingestion_stays_reconcilable_when_library_visibility_is_delayed(prepare
     assert supplier.writes==['ingest']
 
 
+@pytest.mark.parametrize('stage',['original','saved'])
+def test_ready_original_early_mismatch_recovers_without_another_ingestion_or_patch(prepared,monkeypatch,stage):
+    from prodigi_browser import OriginalMismatch
+    saved,supplier,checkpoints,persist=prepared;calls=[]
+    def verify(*_):
+        calls.append(1)
+        if len(calls)==(1 if stage=='original' else 2):raise OriginalMismatch('Early bytes differ')
+        return True
+    monkeypatch.setattr('prodigi_browser.verify_file',verify)
+    run=lambda:api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    with pytest.raises(api.ReadUnavailable,match='settling'):run()
+    assert not saved.get('browser') and saved['api_artwork']['asset_id']==ASSET
+    run()
+    assert saved['browser']['verified'] and supplier.writes==['ingest','patch']
+
+
+def test_persistent_original_mismatch_stops_before_patch(prepared,monkeypatch):
+    from prodigi_browser import OriginalMismatch
+    saved,supplier,_,persist=prepared
+    def mismatch(*_):raise OriginalMismatch('Wrong original')
+    monkeypatch.setattr('prodigi_browser.verify_file',mismatch)
+    run=lambda:api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    for _ in range(2):
+        with pytest.raises(api.ReadUnavailable):run()
+    saved['api_artwork']['original_read_mismatch']['first_at']='2020-01-01T00:00:00+00:00'
+    with pytest.raises(ValueError,match='automatic writes stopped'):run()
+    assert supplier.writes==['ingest'] and not saved.get('browser')
+
+
 def test_saved_original_can_use_a_different_signed_download_wrapper(prepared,monkeypatch):
     saved,supplier,_,persist=prepared
     original=supplier.attach
