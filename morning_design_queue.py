@@ -285,7 +285,7 @@ def _release_delivered(cur):
     """Legacy stage 3 already holds a verified PSD/receipt, not ongoing generation."""
     cur.execute("""UPDATE morning_design_jobs SET stage=5,
         message=concat_ws(' ', NULLIF(message,''),
-            'PSD delivered to Design Studio Review. Upload metadata needs review; generation is complete and the queue continues.'),
+            'PSD delivered to Design Studio Review. Upload metadata needs review; delivery is verified and the queue continues.'),
         updated_at=now()
         WHERE stage=3 AND file_id<>'' AND file_rev<>'' AND file_path<>'' """)
 
@@ -432,14 +432,14 @@ def verify_outputs(jobs):
             if any(value.get(field) != source.get(key) for field, key in (
                     ('dropbox_file_id', 'id'), ('dropbox_revision', 'rev'), ('dropbox_path', 'path_display'))):
                 continue
-            # Delivery completes generation. Publication metadata and artwork
-            # quality remain review concerns, never a reason to occupy this slot.
+            # Verified delivery releases the slot, including provisional proofs
+            # where creative generation failed. Quality remains a review concern.
             try:
                 details = _handoff_details(value, source)
                 stage = 4 if details['review_status'] == 'ready_for_review' else 5
                 message = details.get('review_notes', '')
                 if stage == 5:
-                    message = ('PSD delivered to Design Studio Review. Generation is complete; '
+                    message = ('PSD delivered to Design Studio Review. Delivery is verified; '
                                'check artwork and upload metadata before publishing. ' + message).strip()
             except ValueError as error:
                 stage = 5

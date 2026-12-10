@@ -506,14 +506,18 @@ def test_real_file_verification_rejects_wrong_revision_and_missing_metadata(monk
     value['morning_design_job_id'] = key
 
     value['review_status'] = 'needs_attention'
-    assert queue.verify_outputs([{'id': key}])[key]['stage'] == 5
+    value['review_notes'] = 'Creative generation moderation-blocked; provisional photographic proof.'
+    provisional = queue.verify_outputs([{'id': key}])[key]
+    assert provisional['stage'] == 5 and 'moderation-blocked' in provisional['message']
+    assert 'Generation is complete' not in provisional['message']
     value['review_status'] = 'ready_for_review'
     value['dropbox_revision'] = 'stale'
     assert queue.verify_outputs([{'id': key}]) == {}
     value['dropbox_revision'] = 'R1'
     value['intended_collections'] = []
     result = queue.verify_outputs([{'id': key}])[key]
-    assert result['stage'] == 5 and 'Generation is complete' in result['message']
+    assert result['stage'] == 5 and 'Delivery is verified' in result['message']
+    assert 'Generation is complete' not in result['message']
     value['upload_intent'] = 'invalid'
     assert queue.verify_outputs([{'id': key}])[key]['stage'] == 5
     value['morning_design_job_id'] = 'some-other-job'
@@ -544,7 +548,8 @@ def test_legacy_delivered_job_releases_slot_even_if_desktop_verification_is_offl
     monkeypatch.setattr(queue, 'verify_outputs', offline)
     # Merely opening the queue fixes the obsolete active state without a desktop.
     saved = next(job for job in queue.list_jobs() if job['id'] == first['id'])
-    assert saved['stage'] == 5 and 'generation is complete' in saved['detail']
+    assert saved['stage'] == 5 and 'delivery is verified' in saved['detail']
+    assert 'generation is complete' not in saved['detail']
     assert saved['file_path'] == '/Review/Completed.psd'
     following = queue.tick(token, [])['jobs']
     assert len(following) == 1 and following[0]['id'] != first['id']
