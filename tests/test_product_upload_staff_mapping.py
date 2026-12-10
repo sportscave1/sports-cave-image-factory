@@ -41,6 +41,7 @@ def test_reset_rearms_mapping_version_without_losing_moved_psd(monkeypatch):
      for lost in [False, True, 'already_moved']] + [(True, fault, False) for fault in ['changed', 'busy', 'wrong_target']]
      + [(True, 'different', kind) for kind in ['collision', 'collision_lost']]
      + [(refresh, None, 'dropbox_reconciled') for refresh in [False, True]]
+     + [(refresh, None, 'generation_reconciled') for refresh in [False, True]]
      + [(False, 'same', 'busy_recovery')])
 def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monkeypatch, lost_move_response, refresh, old_mapping):
     service, intake_id, original, listing = setup(env, arrived=False)
@@ -135,9 +136,10 @@ def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monk
         path = f'{folder}/WEBP/{name}'
         provider.files.setdefault(path, dict(id='id:' + name, rev='new', content_hash='a' * 64,
                                              size=90, path_display=path, name=name))
-    if lost_move_response == 'dropbox_reconciled':
+    if lost_move_response in ('dropbox_reconciled', 'generation_reconciled'):
         from copy import deepcopy
-        queue.advance(job_id, ADMIN['id'], 7, 'ChatGPT reported an upload failure: DROPBOX', allowed=[5])
+        reason = 'GENERATION' if lost_move_response == 'generation_reconciled' else 'DROPBOX'
+        queue.advance(job_id, ADMIN['id'], 7, 'ChatGPT reported an upload failure: ' + reason, allowed=[5])
         failed = queue.list_jobs('staff-fixture')['jobs'][0]
         before_resume = deepcopy(store.read(intake_id, ADMIN['id'])['data'])
         queue.settings(False)

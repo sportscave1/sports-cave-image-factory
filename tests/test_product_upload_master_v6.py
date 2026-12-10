@@ -186,9 +186,9 @@ def test_summary_matches_resolved_briefs_without_drawing_again():
     assert opening.startswith(READ_FIRST)
     for index, (label, text) in enumerate(zip(LABELS, texts), 1):
         selected = selected_details(text, index)
-        assert f'- Image {index}: {label}. {selected}' in opening
+        assert f'- Image {index} delivery slot: {label}. {selected}' in opening
         brief = rest.split(f'## IMAGE {index} — {label.upper()}', 1)[1]
-        assert f'Assigned room category: {label}\n{selected}' in brief
+        assert f'Delivery slot: {label}\n{selected}' in brief
         assert scenes.SCENE.search(text).group() in brief
     assert prompt.endswith(FINAL_CHECK)
 
@@ -212,7 +212,7 @@ def test_saved_custom_details_and_long_tail_are_complete():
     assert 'Saved master: retain verified dimensions and frame.' in prompt
     for index, (label, text) in enumerate(zip(LABELS, texts), 1):
         assert text in prompt
-        assert f'- Image {index}: {label}. Selected room: Authored {label} subtype; Selected camera angle: custom {index}' in prompt
+        assert f'- Image {index} delivery slot: {label}. Selected room: Authored {label} subtype; Selected camera angle: custom {index}' in prompt
     assert prompt.endswith(FINAL_CHECK)
 
 

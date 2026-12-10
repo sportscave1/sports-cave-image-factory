@@ -266,7 +266,8 @@ def test_manual_reset_preserves_upload_and_rejects_old_events(store, monkeypatch
         queue.restart(key, {'id': 'staff'}, done['updated_at'])
 
 
-@pytest.mark.parametrize('reason', ['Image generation rejected', 'ChatGPT reported an upload failure: DROPBOX'])
+@pytest.mark.parametrize('reason', ['Image generation rejected', 'ChatGPT reported an upload failure: DROPBOX',
+                                 'ChatGPT reported an upload failure: GENERATION'])
 def test_reset_retains_intake_product_files_and_records_prior_error(store, monkeypatch, reason):
     monkeypatch.setattr('product_upload_staff_mapping.reconciled_version', lambda *args: None)
     key = submit('staff')
