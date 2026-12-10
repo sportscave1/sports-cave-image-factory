@@ -103,7 +103,14 @@ def tick():
             AND (value->>'status'='Awaiting browser upload'
               OR (value->>'status'='Needs review' AND NOT value ? 'browser' AND NOT value ? 'api_artwork' AND value ? 'reset_authorisation')
               OR value->>'status' IN ('API artwork uploading','API artwork waiting')
-              OR (value->>'status'='Queued' AND value->>'allocation_id'=%s
+                OR (value->>'status'='Needs review'
+                  AND value->>'message' IN ('Supplier artwork does not match the exact archived numbered JPG.','Supplier artwork bytes differ from this numbered JPG.')
+                  AND value->'api_artwork'->>'policy'='existing-draft-original-v1'
+                  AND value->'api_artwork'->>'phase'='ingest_intent'
+                  AND value->'api_artwork' ? 'asset_id'
+                  AND COALESCE((value->'api_artwork'->>'attempts')::int,0)=0
+                  AND NOT value->'api_artwork' ? 'original_read_recovery_policy')
+                OR (value->>'status'='Queued' AND value->>'allocation_id'=%s
                 AND COALESCE(value->>'order_id','')<>'' AND COALESCE(value->>'item_id','')<>''))
             AND NOT value ? 'browser' AND NOT COALESCE((value->>'write_intent')::boolean,false)
             AND COALESCE((value->'api_artwork'->>'retry_at')::timestamptz,'epoch')<=now()
@@ -122,7 +129,10 @@ def tick():
             lease=dict(owner=owner,until=(datetime.now(timezone.utc)+timedelta(seconds=LEASE_SECONDS)).isoformat())
             q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()',
                 (lease_key,json.dumps(lease)))
-            expected=deepcopy(value);value.update(status='API artwork uploading',message='Preparing the retained original through the supplier API.')
+            expected=deepcopy(value)
+            if value.get('status')=='Needs review' and value.get('api_artwork'):
+                value['api_artwork']['original_read_recovery_policy']='same-asset-read-v1'
+            value.update(status='API artwork uploading',message='Preparing the retained original through the supplier API.')
             if not prep.save(q,value,expected=expected):continue
             chosen=(row['key'],value,lease_key,owner);break
     if not chosen:return False

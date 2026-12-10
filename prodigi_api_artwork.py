@@ -214,6 +214,22 @@ def confirmed_absent(receipt,kind,fingerprint,persist,value):
     return False
 
 
+def stable_read(value,kind,read,persist):
+    """Bound eventual-consistency reads without granting another supplier write."""
+    receipt=value['api_artwork'];key=kind+'_read_mismatch'
+    try:result=read()
+    except __import__('prodigi_browser').OriginalMismatch:
+        observation=receipt.setdefault(key,dict(first_at=prep.now(),observations=0))
+        observation['observations']+=1
+        elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(observation['first_at'])).total_seconds()
+        persist(value)
+        if elapsed>=120 and observation['observations']>=3:
+            raise ValueError('Supplier '+kind+' repeatedly differs from the archived JPG; automatic writes stopped.') from None
+        raise ReadUnavailable('Supplier '+kind+' bytes are settling; rechecking the same retained asset before approval.') from None
+    receipt.pop(key,None)
+    return result
+
+
 def run(value,provider,resolver,link,persist):
     """One recoverable pass. persist must commit with source/lease CAS fencing."""
     snap,order,item=guard(value,provider,resolver)
@@ -246,10 +262,10 @@ def run(value,provider,resolver,link,persist):
             receipt.update(phase='ingest_intent',ingest_at=prep.now());persist(value)
             row=provider.ingest(url,receipt['name'])
             receipt['asset_id']=row['id'];persist(value)
-    verify_asset(provider,receipt['asset_id'],snap)
+    stable_read(value,'original',lambda:verify_asset(provider,receipt['asset_id'],snap),persist)
     snap,order,item=guard(value,provider,resolver)
     if not unchanged(receipt['before'],order):raise ValueError('The draft changed during original verification.')
-    if receipt['phase']=='patch_intent' and verify_saved(provider,item,receipt,snap):
+    if receipt['phase']=='patch_intent' and stable_read(value,'saved',lambda:verify_saved(provider,item,receipt,snap),persist):
         return finish(value,order,item,snap,persist)
     if item.get('assets',[])!=receipt['target_assets']:
         raise ValueError('The target artwork changed outside this operation; no replacement was repeated.')
@@ -265,7 +281,7 @@ def run(value,provider,resolver,link,persist):
     provider.attach(value['order_id'],value['item_id'],receipt['asset_id'])
     snap,latest,current=guard(value,provider,resolver)
     if not unchanged(receipt['before'],latest):raise ValueError('The draft changed while attaching the artwork.')
-    if not verify_saved(provider,current,receipt,snap):
+    if not stable_read(value,'saved',lambda:verify_saved(provider,current,receipt,snap),persist):
         raise ReadUnavailable('Supplier artwork is still processing; saved state will be checked again.')
     return finish(value,latest,current,snap,persist)
 
