@@ -40,7 +40,7 @@ def payload(rows,display_rows,*,permitted,summary):
     return db._run_read_operation(operation,read)[0]
 
 
-def resources(rows, *, executor=None):
+def resources(rows, *, executor=None, download_future=None):
     import supabase_backend as db,psd_directory,auto_editions_runtime as runtime
     from psd_mapping_store import PostgresMappings
     def mapping(cur):
@@ -51,7 +51,7 @@ def resources(rows, *, executor=None):
         return PostgresMappings(lease).read_products(ids)
     if executor is not None:
         mapped=executor.submit(lambda:db._run_read_operation('orders.page.files',mapping)[0])
-        links=executor.submit(download_links,rows)
+        links=download_future or executor.submit(download_links,rows)
         # Drain both jobs on failure, retaining no work beyond the request.
         try:
             return mapped.result(),links.result()
@@ -91,13 +91,16 @@ def review_group(rows, opened, *, permitted):
     import orders_page,orders_prodigi_grid as grid,logging
     target=review_row(next(row for row in rows if grid.row_identity(row)==opened))
     siblings=[row for row in rows if grid.row_identity(row)!=opened]
+    sibling_display=orders_page._display_rows(siblings,normalised=True,include_files=False)
+    # The JPG lookup has the longest dependency chain. Start it first so the
+    # existing three-lease DB pool cannot put it behind shorter sibling reads.
+    download=_review_reads.submit(download_links,[target])
     state=_review_reads.submit(_review_state,target,permitted)
-    summary=_review_reads.submit(payload,siblings,
-        orders_page._display_rows(siblings,normalised=True,include_files=False),
+    summary=_review_reads.submit(payload,siblings,sibling_display,
         permitted=permitted,summary=True) if siblings else None
     try:
         resource_error=None
-        try:assets=resources([target],executor=_review_reads)
+        try:assets=resources([target],executor=_review_reads,download_future=download)
         except Exception as error:resource_error=error
         statuses,flags=state.result()
         rich=summary.result() if summary else []
@@ -113,7 +116,7 @@ def review_group(rows, opened, *, permitted):
         by_id={row['id']:row for row in rich+[detail]}
         return [by_id[grid.row_identity(row)] for row in rows]
     finally:
-        for job in (state,summary):
+        for job in (download,state,summary):
             if job is not None:
                 try:job.result()
                 except Exception:pass
