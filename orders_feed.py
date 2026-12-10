@@ -150,6 +150,45 @@ def page_window(*args, **kwargs):
         _page_builders.release()
 
 
+
+def _review_base(actor, query, page, kind, cursor, opened):
+    """Reuse only the listing; always reread the open supplier group's source."""
+    import orders_listing as listing, orders_prodigi_grid as grid
+    import order_allocator, orders_page, orders_display_reads
+    listing.decode_cursor(cursor, listing.scope(actor, query, kind))
+    owner = key(actor, query)
+    with _lock:
+        saved = next((deepcopy(value) for (identity, _), value in reversed(_windows.items())
+            if identity == owner and value.get('page_info', {}).get('cursor') == cursor
+            and value['page_info'].get('page') == page and value['page_info'].get('filter') == kind
+            and any(grid.row_identity(row) == opened for row in value['raw'])), None)
+    if saved is None:
+        return None
+    target = next(row for row in saved['raw'] if grid.row_identity(row) == opened)
+    if not target.get('edition_order_id'):
+        return None
+    keys = listing.review_keys(actor, query, str(target['edition_order_id']))
+    ids = list(dict.fromkeys(k['order_id'] for k in keys))
+    if not ids:
+        raise ValueError('This edition changed. Refresh the Orders listing.')
+    source = order_allocator.load_hybrid_orders_snapshot(limit=len(ids), order_ids=ids, unit_keys=keys)
+    if source is None:
+        raise RuntimeError('Review details are temporarily unavailable.')
+    fresh = [orders_page._normalise_row(row) for row in source.get('rows', [])]
+    if not any(grid.row_identity(row) == opened for row in fresh):
+        raise ValueError('This edition changed. Refresh the Orders listing.')
+    display = orders_page._display_rows(fresh, normalised=True, include_files=False)
+    payload = orders_display_reads.payload(fresh, display, permitted=allowed(actor), summary=True)
+    # Keep table membership stable. New sibling units are review-only pins until
+    # the normal listing poll rechecks its filter and cursor.
+    listed = {row['id'] for row in saved['rows'] if not row.get('pinned')}
+    raw = {grid.row_identity(row): row for row in saved['raw'] if grid.row_identity(row) in listed}
+    rich = {row['id']: row for row in saved['rows'] if row['id'] in listed}
+    raw.update((grid.row_identity(row), row) for row in fresh)
+    rich.update((row['id'], row) for row in payload)
+    return list(raw.values()), list(rich.values()), saved['page_info'], listed, ids, set(row['id'] for row in payload)
+
+
 def _read_page_window(actor, query, page=0, filter='all', opened='', known=None, *,
                 cursor=None, purpose='refresh', initial=None):
     """Seek in the database, then enrich only this window and its open review."""
@@ -158,50 +197,58 @@ def _read_page_window(actor, query, page=0, filter='all', opened='', known=None,
     if type(page) is not int or not 0 <= page <= 10000 or filter not in listing.KINDS:
         raise ValueError('Choose a valid Orders page.')
     started = time.perf_counter()
-    selected = listing.select_page(actor, query, filter, cursor)
-    selected_at=time.perf_counter()
-    info = selected['page_info']
-    if info['page'] != page:
-        raise listing.CursorExpired('This Orders page expired. Refresh the listing.')
-    keys = selected['keys']
-    identity = lambda r: (str(r.get('shopify_order_id') or '').rsplit('/',1)[-1],
-                          str(r.get('shopify_line_item_id') or '').rsplit('/',1)[-1],
-                          int(r.get('allocation_index') or 1))
-    requested = [(str(k['order_id']).rsplit('/',1)[-1],str(k['line_id']).rsplit('/',1)[-1],int(k['unit_index'])) for k in keys]
-    order_ids = list(dict.fromkeys(k['order_id'] for k in keys))
-    review_keys = []
-    # A review outside this page stays bound to its exact account/query window.
-    # Include its original order so the presenter rechecks current source truth.
-    pin = None
-    if opened:
-        with _lock:
-            for (owner, _), saved in reversed(_windows.items()):
-                if owner != key(actor,query):
-                    continue
-                pin = next((r for r in saved['raw'] if grid.row_identity(r)==opened),None)
-                if pin:
-                    break
+    base = _review_base(actor, query, page, filter, cursor, opened) if purpose == 'review' and opened else None
+    refreshed_ids = None
+    if base is not None:
+        raw, rich, info, listed, order_ids, refreshed_ids = base
+        selected_at = started
+        hydrated_at = summary_at = time.perf_counter()
+        selected = {'diagnostic': {'duration_ms': 0}}
+    else:
+        selected = listing.select_page(actor, query, filter, cursor)
+        selected_at=time.perf_counter()
+        info = selected['page_info']
+        if info['page'] != page:
+            raise listing.CursorExpired('This Orders page expired. Refresh the listing.')
+        keys = selected['keys']
+        identity = lambda r: (str(r.get('shopify_order_id') or '').rsplit('/',1)[-1],
+                              str(r.get('shopify_line_item_id') or '').rsplit('/',1)[-1],
+                              int(r.get('allocation_index') or 1))
+        requested = [(str(k['order_id']).rsplit('/',1)[-1],str(k['line_id']).rsplit('/',1)[-1],int(k['unit_index'])) for k in keys]
+        order_ids = list(dict.fromkeys(k['order_id'] for k in keys))
+        review_keys = []
+        # A review outside this page stays bound to its exact account/query window.
+        # Include its original order so the presenter rechecks current source truth.
+        pin = None
+        if opened:
+            with _lock:
+                for (owner, _), saved in reversed(_windows.items()):
+                    if owner != key(actor,query):
+                        continue
+                    pin = next((r for r in saved['raw'] if grid.row_identity(r)==opened),None)
+                    if pin:
+                        break
+            if pin:
+                review_keys = listing.review_keys(actor,query,str(pin.get('edition_order_id') or ''))
+                order_ids = list(dict.fromkeys(order_ids+[k['order_id'] for k in review_keys]))
+        source = order_allocator.load_hybrid_orders_snapshot(limit=max(1,len(order_ids)),
+            order_ids=order_ids,unit_keys=keys+review_keys) if order_ids else {'rows': []}
+        if source is None:
+            raise RuntimeError('Orders are temporarily unavailable.')
+        raw_by_key = {identity(r):orders_page._normalise_row(r) for r in source.get('rows',[])}
+        if any(k not in raw_by_key for k in requested):
+            raise ValueError('Orders changed while loading this page. Refresh the listing.')
+        raw = [raw_by_key[k] for k in requested]
+        listed = {grid.row_identity(r) for r in raw}
         if pin:
-            review_keys = listing.review_keys(actor,query,str(pin.get('edition_order_id') or ''))
-            order_ids = list(dict.fromkeys(order_ids+[k['order_id'] for k in review_keys]))
-    source = order_allocator.load_hybrid_orders_snapshot(limit=max(1,len(order_ids)),
-        order_ids=order_ids,unit_keys=keys+review_keys) if order_ids else {'rows': []}
-    if source is None:
-        raise RuntimeError('Orders are temporarily unavailable.')
-    raw_by_key = {identity(r):orders_page._normalise_row(r) for r in source.get('rows',[])}
-    if any(k not in raw_by_key for k in requested):
-        raise ValueError('Orders changed while loading this page. Refresh the listing.')
-    raw = [raw_by_key[k] for k in requested]
-    listed = {grid.row_identity(r) for r in raw}
-    if pin:
-        # Rehydrate the open order, including its immutable sibling units. No
-        # previously cached action or status authorises a write.
-        sibling_keys = {(str(k['order_id']).rsplit('/',1)[-1],str(k['line_id']).rsplit('/',1)[-1],int(k['unit_index'])) for k in review_keys}
-        raw.extend(r for k,r in raw_by_key.items() if k in sibling_keys and grid.row_identity(r) not in listed)
-    hydrated_at=time.perf_counter()
-    display = orders_page._display_rows(raw,normalised=True,include_files=False) if raw else []
-    rich = orders_display_reads.payload(raw,display,permitted=allowed(actor),summary=True) if raw else []
-    summary_at=time.perf_counter()
+            # Rehydrate the open order, including its immutable sibling units. No
+            # previously cached action or status authorises a write.
+            sibling_keys = {(str(k['order_id']).rsplit('/',1)[-1],str(k['line_id']).rsplit('/',1)[-1],int(k['unit_index'])) for k in review_keys}
+            raw.extend(r for k,r in raw_by_key.items() if k in sibling_keys and grid.row_identity(r) not in listed)
+        hydrated_at=time.perf_counter()
+        display = orders_page._display_rows(raw,normalised=True,include_files=False) if raw else []
+        rich = orders_display_reads.payload(raw,display,permitted=allowed(actor),summary=True) if raw else []
+        summary_at=time.perf_counter()
     if opened:
         target=next((r for r in raw if grid.row_identity(r)==opened),None)
         if target:
@@ -221,7 +268,8 @@ def _read_page_window(actor, query, page=0, filter='all', opened='', known=None,
         raise ValueError('Order identities need review before this page can load.')
     for row in rich:
         row['pinned'] = row['id'] not in listed
-        row['revision'] = signature([row['revision'],row['pinned']])
+        if refreshed_ids is None or row['id'] in refreshed_ids:
+            row['revision'] = signature([row['revision'],row['pinned']])
     stable_info = {k:v for k,v in info.items() if 'cursor' not in k}
     version = signature([stable_info,[(r['id'],r['revision']) for r in rich]])
     saved = dict(raw=raw,rows=rich,version=version,paged=True,page_info=info)
@@ -279,7 +327,7 @@ async def feed(request):
             if not isinstance(opened,str) or (opened and not re.fullmatch(r'[A-Za-z0-9:_.-]{1,150}',opened)):
                 raise ValueError('Choose a valid edition to review.')
             purpose=body.get('purpose','refresh')
-            if purpose not in ('initial','next','previous','filter','refresh'):
+            if purpose not in ('initial','next','previous','filter','refresh','review'):
                 raise ValueError('Choose a valid Orders request.')
             result=await run_in_threadpool(page_window,actor,query.strip(),body['page'],body['filter'],opened,known,
                 cursor=body.get('cursor'),purpose=purpose)

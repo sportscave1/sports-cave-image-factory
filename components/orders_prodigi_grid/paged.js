@@ -38,9 +38,9 @@ async function ordersEnsureCounts(){
     ordersCounts=result;ordersCountsAt=Date.now();patchLiveListing(new Set(),viewportAnchor());
   }catch{if(ordersCountsAbort===abort)ordersCountsAt=Date.now()-20000;}finally{clearTimeout(deadline);if(ordersCountsAbort===abort){ordersCountsBusy=false;ordersCountsAbort=null;}}
 }
-function ordersRequestPage(next,kind,force=false,restart=false){
+function ordersRequestPage(next,kind,force=false,restart=false,reviewOnly=false){
   if(!force&&ordersRequestedWindow?.page===next&&ordersRequestedWindow.filter===kind&&ordersRequestedWindow.opened===opened&&feedRefreshing)return;
-  const changed=kind!==filter,purpose=restart?'refresh':changed?'filter':next>page?'next':next<page?'previous':'refresh';
+  const changed=kind!==filter,purpose=reviewOnly?'review':restart?'refresh':changed?'filter':next>page?'next':next<page?'previous':'refresh';
   const cursor=restart||changed?null:next>page?args.page_info?.next_cursor:next<page?args.page_info?.previous_cursor:args.page_info?.cursor;
   ordersPause();if(changed)ordersInvalidatePages();
   ordersRequestedWindow={page:next,filter:kind,cursor,purpose,opened,serial:++ordersPageSerial};
@@ -51,11 +51,11 @@ function ordersRequestPage(next,kind,force=false,restart=false){
   feedRetryAt=0;
   if(!feedRefreshing)void refreshFeed();
 }
-function ordersOpen(id){opened=id;if(args.feed?.paged)ordersRequestPage(page,filter);render();}
+function ordersOpen(id){opened=id;if(args.feed?.paged)ordersRequestPage(page,filter,false,false,true);render();}
 function ordersEnsureDetails(){
   if(!args.feed?.paged||!opened||feedRefreshing||ordersRequestedWindow)return;
   const row=(args.rows||[]).find(r=>r.id===opened);
-  if(row?.details_loaded===false&&!row.details_error)ordersRequestPage(page,filter);
+  if(row?.details_loaded===false&&!row.details_error)ordersRequestPage(page,filter,false,false,true);
 }
 function ordersValidatePage(result,wanted,previous){
     const info=result.page_info;
@@ -132,7 +132,7 @@ async function refreshOrdersPage(){
   try{
     // Navigation always obtains a complete fresh window, including after an
     // optimistic cache hit. Delta polling remains bounded to visible rows.
-    const known=ordersRequestedWindow?{}:Object.fromEntries((args.rows||[]).filter(r=>r.revision&&!r.detached).slice(0,200).map(r=>[r.id,r.revision]));
+    const known=ordersRequestedWindow&&wanted.purpose!=='review'?{}:Object.fromEntries((args.rows||[]).filter(r=>r.revision&&!r.detached).slice(0,200).map(r=>[r.id,r.revision]));
     const result=await ordersFetchPage(context,wanted,known,review,abort);
     if(ordersActiveRequest!==request||abort.signal.aborted||args.feed?.scope!==context.scope||wanted.serial!==ordersPageSerial||opened!==review)return;
     const complete=ordersValidatePage(result,wanted,previous);
