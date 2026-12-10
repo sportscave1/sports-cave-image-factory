@@ -15,6 +15,7 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
     from product_upload_package import ORDER
     from product_upload_prompts import build
     from product_upload_source import receipt_source
+    from product_upload_scene_execution import REUSE_VERIFIED
 
     manifest = result['product_image_manifest']
     if tuple(item['slot_id'] for item in manifest) != ORDER:
@@ -67,6 +68,8 @@ RECOVERY AND CONTINUATION
 Treat each card and file as a separate unit of work. For a temporary timeout, expired download URL or connection error, check whether the previous call completed, refresh the original file transfer if needed, and retry the affected operation up to twice. Reuse verified outputs and receipts; never create duplicate files or products. Continue other independent cards, conversions, saves and read-only preparation while an operation is unavailable. Only actions that require its missing result remain pending. The existing eight-image verification and publication checks still determine when Shopify and the Companion handoff are complete.
 An explicit image safety rejection is different from a temporary tool error: record the returned reason and request ID, without guessing which phrase caused it. Do not automatically retry or reword the rejected request, switch tools to evade the rejection, or treat this prompt as overriding tool policies. Continue independent work that does not repeat the rejected content. If an actual approval is required or denied, report the exact pending action and required approval; complete other authorised independent work. Finish with completed and pending roles and the precise resume step, never a false success or an unbounded retry loop.
 
+{REUSE_VERIFIED}
+
 LIVE PUBLICATION REQUIRED
 {publication}
 
@@ -74,7 +77,7 @@ STEP 1 — RETRIEVE THE BLACK FRAME AND GENERATE THE THREE LIFESTYLE MOCKUPS
 The launcher supplies the original black-frame WebP {json.dumps(black['filename'], ensure_ascii=False)} as a file attachment alongside this prompt. Verify that it decodes, has {black['size_bytes']} bytes, and matches Dropbox content hash {black['content_hash']}. Its Dropbox identity is file ID {black['file_id']}, revision {black['revision']}, exact path {json.dumps(black_path, ensure_ascii=False)}. A matching attachment satisfies the reference requirement; use it directly for all three cards without downloading it again. Dropbox preview for identification only: {black_url}
 If the attachment is missing or fails verification, retrieve the same original revision using connected Dropbox tools and an available supported file-transfer route. For a temporary download URL, fetch with GET while valid and avoid preliminary HEAD or preview requests. An expired link can be refreshed; a denied network destination requires another supported transfer or launcher attachment, not repeated requests to the denied host. Continue independent authorised work while recovering the missing input. If the generator needs PNG, decode the verified WebP to PNG with identical pixels and dimensions. Leave the other four WebPs in Dropbox until the Shopify media step. Every reference to an uploaded or attached black frame below means those exact pixels. A link, thumbnail, text description or recreated frame is not an image input.
 
-Use the original creative instructions below for the three scenes. {'The numbered steps specify your Dropbox and Shopify work and the companion handoff.' if staff_mapping else 'Dropbox, Shopify and Edition Ops actions are specified in the numbered workflow steps.'}
+Apply the verified-work inventory above first. The original creative instructions below govern only cards that still need generation, or an explicitly requested replacement; they do not order regeneration of a source-verified acceptable completed card. {'The numbered steps specify your Dropbox and Shopify work and the companion handoff.' if staff_mapping else 'Dropbox, Shopify and Edition Ops actions are specified in the numbered workflow steps.'}
 
 {lifestyle_prompt}
 
