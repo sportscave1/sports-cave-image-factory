@@ -25,6 +25,40 @@ HEADERS = {'x-sports-cave-orders-version': '1.7.70', 'x-sports-cave-orders-lease
            'x-sports-cave-orders-products': '1'}
 
 
+@pytest.mark.parametrize('supported', [False, True])
+def test_original_retention_is_enforced_through_real_durable_artwork_delivery(waiting, monkeypatch, supported):
+    import prodigi_browser as browser
+    from test_prodigi_original_retention import asset, ASSET
+    db, provider, old, _ = waiting
+    saved = prep.read(1); saved.pop('browser'); saved['status'] = browser.WAITING; write(db, saved)
+    tasks = []
+    monkeypatch.setattr(api, 'desktop', lambda *a, **k: {'id':'fixture'})
+    monkeypatch.setattr(delivery, 'launch', lambda *args: tasks.append(args))
+    headers = {**HEADERS, 'x-sports-cave-orders-version':'1.7.75', 'x-sports-cave-orders-browser':'1'}
+    if supported: headers['x-sports-cave-orders-retained-original'] = '1'
+    assert delivery.poll(TOKEN, headers) is None
+    delivery.prepare(*tasks[-1])
+    assert state()['state'] == 'ready'
+    plan = delivery.poll(TOKEN, headers)
+    receipt = prep.read(1)['browser']
+    assert bool(plan.get('retain_original')) is supported
+    assert bool(receipt.get('retained_original_required')) is supported
+    assert delivery.poll(TOKEN, headers) == plan and plan['sha256'] == old['sha256']
+    if supported:
+        legacy = {k:v for k,v in headers.items() if k != 'x-sports-cave-orders-retained-original'}
+        assert delivery.poll(TOKEN, legacy) is None and state()['plan'] == plan
+        assert execution.acknowledge(dict(key=plan['key'], kind='artwork', token=plan['token'], action='accept',
+            worker_id='00000000-0000-4000-8000-000000000001', version='1.7.75', stage='received'))['status']=='accepted'
+        with pytest.raises(ValueError, match='not retained'):
+            browser.permit(plan['key'], plan['token'], plan['sha256'])
+        assert prep.read(1)['browser']['started'] is False
+        provider.asset = lambda _: asset(saved['snapshot'], plan['filename'])
+        monkeypatch.setattr(browser, 'verify_file', lambda *_: True)
+        assert browser.permit(plan['key'], plan['token'], plan['sha256'], asset_id=ASSET) == {'permitted':True}
+        assert prep.read(1)['browser']['retained_asset_id'] == ASSET
+    assert not provider.writes
+
+
 @pytest.mark.parametrize('supported',[False,True])
 def test_preserving_editor_capability_reaches_real_recovery_through_durable_queue(waiting,monkeypatch,supported):
     import prodigi_browser as browser
