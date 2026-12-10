@@ -111,7 +111,11 @@ def test_saved_retained_original_reconciles_actual_get_schema_without_another_sa
     assert len(provider.writes)==1
 
 
-def test_legacy_metadata_stop_recovers_read_only_without_repeating_save(waiting,monkeypatch):
+@pytest.mark.parametrize('stop_message',[
+    'Supplier original-file metadata differs from the archived JPG.',
+    'Changed sibling artwork has not passed its own Save verification.',
+    'Changed sibling product has not passed its own selection verification.'])
+def test_legacy_metadata_stop_recovers_read_only_without_repeating_save(waiting,monkeypatch,stop_message):
     db,provider,plan,_=waiting
     saved=prep.read(1);saved['status']='Browser uploading';saved['browser']['retained_original_required']=True;write(db,saved)
     saved['browser'].pop('client_error',None);write(db,saved)
@@ -122,7 +126,7 @@ def test_legacy_metadata_stop_recovers_read_only_without_repeating_save(waiting,
     provider.artwork('99','88',render_url(),'a'*32)
     original=browser.verify_original
     def legacy(*args,**kwargs):
-        raise ValueError('Supplier original-file metadata differs from the archived JPG.')
+        raise ValueError(stop_message)
     monkeypatch.setattr(browser,'verify_original',legacy)
     assert browser.finish(KEY,plan['token'],'save')['status']=='Needs review'
     assert prep.read(1)['browser']['started'] is True
