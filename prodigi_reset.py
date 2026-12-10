@@ -36,6 +36,7 @@ def reset_order(user,allocation_id):
     from inbox_companion import submission_guard
     submission_guard(old)
     receipt=old.get('browser') or {}
+    temporary_proof=None
     if receipt.get('started') and not receipt.get('verified'):
         # Readback only. Do not revoke a Save that might still be in flight.
         if old.get('status')=='Browser uploading':raise ValueError('An artwork Save is in progress. Wait for its result before Reset.')
@@ -47,7 +48,16 @@ def reset_order(user,allocation_id):
                 old=prep.read(aid)
                 if old.get('upload_recovery') or (old.get('missing_save_recovery') or {}).get('observed_at'):
                     return old  # Same authorised recovery; never discard its consumed receipt.
-            raise ValueError('The previous Save is uncertain. Its exact artwork must be verified before a full Reset.')
+            # A caller explicitly requested Reset. A saved temporary image whose
+            # original has expired cannot pass original-byte verification. Keep
+            # it unverified; authorise only replacement of this exact stable draft.
+            from prodigi_retained_original import expired_temporary_upload
+            provider,resolver,_,sandbox=browser.context(prep.PREFIX+str(aid))
+            if not sandbox:
+                snap,order,item=browser.checked(old,provider,resolver,False)
+                temporary_proof=expired_temporary_upload(old,snap,order,item)
+            if not temporary_proof:
+                raise ValueError('The previous Save is uncertain. Its exact artwork must be verified before a full Reset.')
     product=old.get('product_browser') or {}
     if product.get('started') and not product.get('verified'):
         if old.get('status')=='Selecting product':raise ValueError('Product selection is in progress. Wait for its result before Reset.')
@@ -87,7 +97,12 @@ def reset_order(user,allocation_id):
             item=prep.validate_order(order,snap,oid,iid,allow_unselected=True,binding=current.get('consolidation_binding'))
             if order.get('charges') or order.get('shipments') or any(h.get('status') in ('in_production','partially_shipped','shipped','completed') for h in order.get('statusHistory') or []):
                 raise ValueError('A charged or production order cannot be reset.')
+            if temporary_proof and (temporary_proof['source_sha256']!=snap['output']['sha256']
+                    or temporary_proof['assets_hash']!=prep.digest(item.get('assets') or [])
+                    or temporary_proof['business_hash']!=prep.digest(browser.business(order,iid))):
+                raise ValueError('The temporary supplier image or draft changed before its requested replacement.')
             authorisation=dict(order_id=oid,item_id=iid,before=browser.business(order,iid),assets=deepcopy(item.get('assets') or []))
+            if temporary_proof:authorisation['replacement_basis']=temporary_proof
         generation=str(uuid.uuid4())
         q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())',
             ('prodigi_reset_history:'+str(aid)+':'+generation,json.dumps(current)))

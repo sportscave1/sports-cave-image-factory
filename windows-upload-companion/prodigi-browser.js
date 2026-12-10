@@ -193,6 +193,7 @@ async function prodigiReadyOwnedPage(plan,tab,refresh,attempts){
 }
 
 function prodigiPlanValid(plan) {
+  if(plan?.retain_original!==undefined&&(plan.retain_original!==true||plan.environment!=='live'||plan.kind!==undefined))return false;
   if(plan?.lease_required!==undefined&&(plan.lease_required!==true||
     ![undefined,'product','qa'].includes(plan.kind)||plan.environment!=='live'))return false;
   const host=plan?.environment==='sandbox'?'sandbox-beta-dashboard.pwinty.com':
@@ -236,14 +237,14 @@ async function prodigiQAReceipt(plan,action,evidence=null,error='') {
   const response=await requestFetch(osOrigin+'/api/orders-companion/qa/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({key:plan.key,token:plan.token,evidence,...(error?{error}: {})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
   if(!response.ok)throw Error('The pinned QA receipt could not be verified.');return response.json();
 }
-async function prodigiReceipt(plan,action,stage='readback',error='',errorCode='') {
+async function prodigiReceipt(plan,action,stage='readback',error='',errorCode='',assetId='') {
   if(plan.kind==='qa')return prodigiQAReceipt(plan,action,null,error?('QA '+stage+': '+String(error)).slice(0,240):'Interrupted QA; recheck the saved order without repeating an upload.');
   const token=(await chrome.storage.local.get('staffQueueCredential')).staffQueueCredential;
   if(!token) throw Error('Desktop pairing is unavailable.');
   const requestFetch=action==='finish'&&!['merge-add','merge-hold'].includes(plan.kind)?prodigiReadFetch:fetch;
   const response=await requestFetch(osOrigin+'/api/orders-companion/browser/'+action,{
     method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-    body:JSON.stringify({key:plan.key,token:plan.token,...(action==='permit'?{sha256:plan.sha256}:{stage,...(error?{error:String(error).slice(0,240)}:{}),...(errorCode?{error_code:errorCode}:{})})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
+    body:JSON.stringify({key:plan.key,token:plan.token,...(action==='permit'?{sha256:plan.sha256,...(assetId?{asset_id:assetId}:{})}:{stage,...(error?{error:String(error).slice(0,240)}:{}),...(errorCode?{error_code:errorCode}:{})})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
   if(!response.ok) throw Error('The exact draft could not be verified.');
   return response.json();
 }
@@ -353,6 +354,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   }
   if(message?.type==='prodigi:permit') {
     if(message.sha256!==job.plan.sha256) {reply({error:true});return;}
-    prodigiReceipt(job.plan,'permit').then(reply,()=>reply({error:true}));return true;
+    if(job.plan.retain_original&&!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(message.asset_id||'')){reply({error:true});return;}
+    prodigiReceipt(job.plan,'permit','readback','','',job.plan.retain_original?message.asset_id:'').then(reply,()=>reply({error:true}));return true;
   }
 });

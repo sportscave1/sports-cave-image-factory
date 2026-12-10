@@ -44,6 +44,30 @@ async function prodigiFilePicker(getInput,openOptions,findUploadChoice,wait) {
   const choice=await wait(findUploadChoice);choice.click();
   return wait(getInput);
 }
+async function prodigiRetainOriginal(picker,wait,pin) {
+  let selected=false;
+  return wait(()=>{
+    pin();
+    const controls=prodigiControls(picker(),'[data-test="save-to-library-checkbox"][role="checkbox"]');
+    if(controls.length!==1)throw Error('The supplier original-retention control is unavailable. No artwork was saved.');
+    const control=controls[0];
+    if(control.getAttribute('aria-checked')==='true')return true;
+    if(control.disabled||selected) return null;
+    if(control.getAttribute('aria-checked')!=='false')throw Error('The supplier original-retention state is unknown. No artwork was saved.');
+    selected=true;control.click();
+    return null;
+  },15000);
+}
+function prodigiOriginalIdentity(tile) {
+  const match=tile.getAttribute('data-test')?.match(/^image-library-tile-([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/);
+  if(!match)throw Error('The uploaded JPG has no retained library identity. No artwork was saved.');
+  const images=Array.from(tile.querySelectorAll('img'));
+  if(!images.length||images.some(image=>{
+    try{const url=new URL(image.getAttribute('src'));return url.protocol!=='https:'||url.hostname!=='live-services.pwinty.com'||
+      url.username||url.password||url.pathname!==`/image-library/image/${match[1]}/thumbnail/small`;}catch{return true;}
+  }))throw Error('The uploaded JPG retained identity differs. No artwork was saved.');
+  return match[1];
+}
 async function prodigiReadyProductCard(scope,sku,colour,wait,pin) {
   return wait(()=>{
     pin(); // Identity changes are fatal, never treated as a loading control.
@@ -82,7 +106,7 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   }
   return tile.disabled?null:tile;
 }
-async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible) {
+async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible,remember) {
   let attempts=0,reopens=0,emptySince=null,lastSelectAt=null,authSince=null,busySince=null,imageSeen=false,uploading=false;
   const selectionError='Prodigi image selection did not finish after the verified library image became ready.';
   try{return await wait(()=>{
@@ -122,6 +146,7 @@ async function prodigiUploadedEditor(plan,editor,picker,wait,pin,text,visible) {
     // Retry only selection of the same exact image, with bounded spacing. No
     // additional file transfer or Save occurs here; every pass rechecks identity.
     if(image&&!uploading&&attempts<3&&(lastSelectAt===null||now-lastSelectAt>=5000)){
+      if(remember)remember(prodigiOriginalIdentity(image));
       image.click();attempts++;lastSelectAt=now;
     }
     if(attempts>=3&&now-lastSelectAt>=30000)throw Error(selectionError);
@@ -164,7 +189,7 @@ function prodigiIndefiniteHold(scope,text,visible) {
   return saysHeld&&!Array.from(scope.querySelectorAll('h1,h2,h3')).some(e=>visible(e)&&/until production/i.test(text(e)))&&
     !prodigiControls(scope,'button').some(e=>visible(e)&&text(e)==='Pause indefinitely');
 }
-if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExactRow,prodigiPinnedRow,prodigiControls,prodigiFilePicker,prodigiProductCard,prodigiReadyProductCard,prodigiLibraryImage,prodigiUploadedEditor,prodigiRemovePoint,prodigiResetControl,prodigiIndefiniteHold};
+if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExactRow,prodigiPinnedRow,prodigiControls,prodigiFilePicker,prodigiRetainOriginal,prodigiOriginalIdentity,prodigiProductCard,prodigiReadyProductCard,prodigiLibraryImage,prodigiUploadedEditor,prodigiRemovePoint,prodigiResetControl,prodigiIndefiniteHold};
 (() => {
   'use strict';
   if(typeof document==='undefined') return;
@@ -350,9 +375,10 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
       if(!text(editor).includes(plan.sku)) throw Error('Editor product differs.');
       button(editor,'Add image').click();
       stage='picker';reportStage(stage,plan);
-      let hash=plan.sha256;
+      let hash=plan.sha256,retainedAsset=plan.library_asset_id||null;
       if(!plan.library_asset_id){
       const input=await filePickerInput();
+      if(plan.retain_original)await prodigiRetainOriginal(()=>dialog('Select image'),wait,()=>locationMatches(plan));
       stage='transfer';reportStage(stage,plan);
       const parts=[];let received=0;
       while(received<plan.bytes) {
@@ -366,12 +392,17 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
       hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
       if(hash!==plan.sha256) throw Error('Pinned artwork checksum differs.');
       locationMatches(plan);
+      if(plan.retain_original)await prodigiRetainOriginal(()=>dialog('Select image'),wait,()=>locationMatches(plan));
       const transfer=new DataTransfer();transfer.items.add(file);input.files=transfer.files;
       input.dispatchEvent(new Event('change',{bubbles:true}));
       }
       stage='uploaded';reportStage(stage,plan);
       const loaded=await prodigiUploadedEditor(plan,()=>dialog('Image Editor'),()=>dialog('Select image'),wait,
-        ()=>locationMatches(plan),text,visible);
+        ()=>locationMatches(plan),text,visible,plan.retain_original?id=>{
+          if(retainedAsset&&retainedAsset!==id)throw Error('The retained original changed during selection.');
+          retainedAsset=id;
+        }:null);
+      if(plan.retain_original&&!retainedAsset)throw Error('The uploaded JPG has no retained library identity. No artwork was saved.');
       const compact=text(loaded).replace(/\s/g,'');
       if(!Array.isArray(plan.dimensions)||!compact.includes(plan.dimensions.join('x')+'px'))
         throw Error('Uploaded image dimensions differ from the numbered archive.');
@@ -391,7 +422,7 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
       button(fitted,'fit').click();
       await delay(500); // Let the editor commit its orientation/fit state before Save.
       stage='permit';reportStage(stage,plan);
-      const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:hash});
+      const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:hash,...(plan.retain_original?{asset_id:retainedAsset}:{})});
       if(permission?.permitted!==true) throw Error('The draft changed before Save.');
       locationMatches(plan);
       stage='save';reportStage(stage,plan);
