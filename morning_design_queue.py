@@ -549,7 +549,9 @@ def tick(token, events, capacity=1):
             waiting = cur.fetchone()
             if waiting:
                 try:
-                    prompt = _waiting_prompt(waiting)
+                    from design_delivery_upload import instructions, without_instructions
+                    prompt = _waiting_prompt(dict(waiting, prompt=without_instructions(waiting['prompt'])))
+                    prompt += instructions(dict(waiting, prompt=prompt))
                 except ValueError as error:
                     cur.execute('''UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now()
                         WHERE id=%s AND stage=0''', (str(error), waiting['id']))

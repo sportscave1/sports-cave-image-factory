@@ -20,10 +20,10 @@
   the original 04:45 daily and 08:00 Monday Sydney times; all other times remain.
 - The retired local browser publishers remain paused. Their intentional November
   replacement is cloud submission plus the durable hosted publisher.
-- Daily designs have continued entering the queue. All four December 9 jobs lack
+- At diagnosis, daily designs had continued entering the queue. All four December 9 jobs lacked
   file receipts and report failed master access in their source conversations.
   All four December 10 jobs have verified file receipts after recovery.
-- December 11 has one design: Jake Oettinger, job
+- At diagnosis, December 11 had one design: Jake Oettinger, job
   `7644d4fd-8aca-51de-ab35-521e4e244c48`. It stopped at Dropbox upload with
   `UNREGISTERED_FILE_REFERENCE`, then an object/string binding error. It has no
   verified Review PSD/JSON pair. The displayed recovery ZIP link did not yield
@@ -42,7 +42,13 @@ Existing cloud tasks only; no duplicates were created:
 - SEO `6b011973b3d08190af28d06510046585`: bounded publication readback before
   closeout, preserving accepted reports and avoiding duplicate submission.
 
-## Locally prepared app changes, not deployed
+## First release deployed
+
+User authorized commit, push and deployment on 11 December. PR #108 merged as
+`80a14f234c4172edf4df30fa5be1526380dbfd26`; canonical web deployment
+`dep-dcdh8jmtlv9c73eq6vf0` and worker deployment
+`dep-dcdh8jmtlv9c73eq71ig` are live. Live Sports status reports the new delivery
+health independently of publication status.
 
 - Sports publication status adds `design_delivery`: expected/delivered counts,
   pending/active work, missing/failed transfers, user deferrals/cancellations and
@@ -59,17 +65,55 @@ Existing cloud tasks only; no duplicates were created:
   registered recovery attachments instead of assuming typed links are downloads.
 - Regression workflow includes delivery health coverage.
 
-## Validation and remaining work
+## Original artwork recovery and transfer follow-up
+
+The four December 9 originals were recovered from their saved conversations
+using the revision-verified master archive already in project Sources. No
+completed artwork was regenerated. Hischier delivered through its runtime;
+de Minaur, Nabokov and Green/Idun required the existing Files chunk uploader
+after the external Dropbox adapter rejected registered files. Oettinger's
+original PSD was recovered from its registered Library archive and transferred
+unchanged (265,425,134 bytes; SHA-256
+`7f8a057e750caa2a1cfed47099b90cf999eb5acbcb4229cda57609d313c920a6`).
+All five PSD/JSON pairs have independently verified Dropbox identities and
+revisions. The normal queue scanner reconciled their deliveries automatically.
+Creative/source limitations remain in their original manual-review notes.
+
+Phar Lap's old edit was reconciled to the exact original PSD already published
+under product `10176601555251`, preserving its newer published revision and the
+original sidecar ownership. No product or ad was changed by this recovery.
+
+Skubal's original failed handoff occurred before prompt submission. Its one
+guarded retry was automatically claimed and submitted by the existing Companion.
+Research, generation and PSD assembly ran without manual intervention. The same
+external upload-contract failure then reproduced. Its completed original is
+preserved for testing the direct transfer; it has not been regenerated.
+
+`design_delivery_upload.py` adds a first-party route using the existing Files
+chunk manager. Newly claimed new-design jobs receive a 48-hour signed capability
+bound to their current output receipt. It can create one bounded PSD/JSON pair
+in Review only. It grants no listing, download, product update, publishing or
+queue-control access. Cancelled/deferred jobs, retired attempts, conflicting
+descriptors and mismatching existing files fail closed. Four-MiB uploads resume
+from acknowledged offsets; provider size/content-hash readback and the exact
+saved sidecar establish delivery. Existing-product edits/refreshes are excluded.
+Completed queue state remains owned by the ordinary receipt scanner.
+
+## Validation
 
 88 focused Python tests passed with disposable PGlite; 22 companion Node tests
 passed. Render topology validation and `git diff --check` passed. One existing
 Starlette/httpx deprecation warning is unrelated. No production credentials or
 customer records were used in those tests.
 
-Commit/push/deploy require fresh explicit authorization under AGENTS.md. After
-approval, release only these focused changes to the canonical existing app and
-worker, verify their exact deployed commit, check Sports `design_delivery` and
-the next morning's receipts. This improves detection and ingestion; it does not
-repair the external connector itself or establish that today's missing original
-artifact is downloadable. Recovery must preserve the existing conversation and
-original artwork, with no fresh generation or false completion receipt.
+The follow-up adds real chunk-manager tests against disposable PostgreSQL for
+capability expiry/tampering/revocation, receipt identity, original-file conflicts,
+resuming after lost HTTP outcomes, restarting a lost process session, idempotent
+receipt writes and HTTP body limits. The regression workflow includes this suite.
+
+Live status now reports December 11 expected=1, delivered=1, incomplete=0 and
+ready=true, with a recent Companion heartbeat. This proves today's recovered
+receipt arrived; the direct-transfer release still requires a live source-runtime
+upload before claiming that replacement path works end to end. The next actual
+overnight schedule has not yet occurred. Exact scheduling and bounded recovery
+improve reliability; external services and the paired desktop can still fail.
