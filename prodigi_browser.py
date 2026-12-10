@@ -642,6 +642,21 @@ def saved_readback_candidate(value):
     # Re-enter verification only: _finish still checks the entire source,
     # draft, placement, asset identity and bytes; no Save permit is issued.
     failure=value.get('last_failure') or {}
+    # Older retained-original readback incorrectly required sizeBytes in the
+    # asset GET response. Resume only its exact metadata stop with the original
+    # pre-Save identity and matching source/companion byte-verification proof.
+    # _finish independently checks fresh metadata and the full original again.
+    import re
+    from prodigi_retained_original import UUID
+    sha=(value.get('snapshot') or {}).get('output',{}).get('sha256')
+    if (not receipt.get('client_error') and receipt.get('retained_original_required') is True
+            and isinstance(receipt.get('retained_asset_id'),str) and re.fullmatch(UUID,receipt['retained_asset_id'])
+            and isinstance(sha,str) and re.fullmatch(r'[a-f0-9]{64}',sha)
+            and receipt.get('retained_original_sha256')==sha==receipt.get('companion_sha256')
+            and failure.get('error_type')=='ValueError' and failure.get('stage') in ('artwork.save','artwork.readback')
+            and failure.get('message')=='Supplier original-file metadata differs from the archived JPG. Browser stage: '
+                +failure['stage'].removeprefix('artwork.')+'.'):
+        return True
     # One read-only migration check for a legacy verifier that hashed a supplier
     # transform as though it were the original. A new-policy checksum failure
     # remains a hard stop; it never authorises another Save.
@@ -654,7 +669,6 @@ def saved_readback_candidate(value):
                 'The print image could not be bound to one original uploaded asset. Browser stage: save.',
                 'The print image could not be bound to one original uploaded asset. Browser stage: readback.'))):
         return True
-    import re
     paths=receipt.get('readback_changed_fields')
     return bool(isinstance(paths,list) and paths and all(isinstance(path,str) and
         re.fullmatch(r'items\[\d+\]\.(?:unitPrice|lineTotal|assets|sizing|sku|catalogueVariantId|catalogueProductId|attributes|name|productName)(?:[.\[].*)?',path) for path in paths))
