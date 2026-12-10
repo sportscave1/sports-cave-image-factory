@@ -531,6 +531,11 @@ async def review_edit_enqueue(request):
                 title, details.get('product_context') or 'Preserve the story in the original artwork.',
                 edit=dict(source=source, metadata=details))
             key = str(uuid5(NAMESPACE_URL, 'sports-cave-review-edit:' + source['id'] + ':' + source['rev'] + ':' + hashlib.sha256(prompt.encode()).hexdigest()))
+            prompt += ('\n\nEDIT QUEUE DELIVERY RECEIPT\n'
+                       f'Preserve the inherited morning_design_job_id. Also write review_edit_job_id="{key}", '
+                       f'review_edit_source_id="{source["id"]}", review_edit_source_revision="{source["rev"]}" '
+                       'in staging and canonical upload JSON. These identify this exact edit attempt, '
+                       'not a new product. Keep them through revision-checked replacement and readback.\n')
             from sports_sales_calendar import sydney_date
             with connect() as conn, conn.cursor() as cur:
                 cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')

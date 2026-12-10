@@ -373,6 +373,8 @@ def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json
                design_origin='designs_to_refresh', morning_design_job_id='original-job',
                dropbox_file_id=original['id'], dropbox_revision=original['rev'], dropbox_path=original['path_display'])
     revised = dict(old, design_title='New Title \u2013 Kobe Bryant Wall Art', design_story='Revised story',
+                   review_edit_job_id='c555a18d-6bfa-43d8-b86e-8ad8878f4b19',
+                   review_edit_source_id=original['id'], review_edit_source_revision=original['rev'],
                    review_status='needs_attention', review_notes='Source detail remains limited',
                    dropbox_file_id=staged['id'], dropbox_revision=staged['rev'], dropbox_path=staged['path_display'])
     if changed_target:
@@ -405,5 +407,24 @@ def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json
     assert old['existing_shopify_product_id'] == '123' and old['morning_design_job_id'] == 'original-job'
     assert old['design_origin'] == 'designs_to_refresh' and old['review_status'] == 'needs_attention'
     assert old['dropbox_revision'] == final['rev']
+    for field in ('review_edit_job_id', 'review_edit_source_id', 'review_edit_source_revision'):
+        assert old[field] == revised[field]
     assert staging_json['id'] not in current and staged['id'] not in current
     assert current[trial['id']] == trial
+
+
+@pytest.mark.parametrize('receipt', [
+    dict(review_edit_job_id='invalid'),
+    dict(review_edit_job_id='c555a18d-6bfa-43d8-b86e-8ad8878f4b19',
+         review_edit_source_id='id:another', review_edit_source_revision='wrong'),
+])
+def test_staged_edit_receipt_rejects_another_source_before_any_write(files, monkeypatch, receipt):
+    provider, original, _, staged, _, _ = files
+    record = dict(receipt, dropbox_file_id=staged['id'], dropbox_revision=staged['rev'],
+                  dropbox_path=staged['path_display'])
+    monkeypatch.setattr('design_review_replace.read_handoff_record',
+                        lambda _, source: (record, {}) if source['id'] == staged['id'] else None)
+    with pytest.raises(ValueError, match='staged edit receipt'):
+        apply(provider, original, '', staged['path_display'])
+    provider.api.upload_revision.assert_not_called()
+    provider.api.delete_path_recoverable.assert_not_called()

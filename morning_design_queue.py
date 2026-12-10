@@ -2,6 +2,8 @@
 import hashlib
 import logging
 import re
+from collections import OrderedDict
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
@@ -23,6 +25,28 @@ _verification_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='desig
 _verification_lock = Lock()
 _verification_future = None
 _verification_prompts = {}
+_sidecar_cache = OrderedDict()
+_sidecar_cache_lock = Lock()
+
+
+def _receipt_sidecar(provider, metadata):
+    """Reuse only content pinned by a fresh listing's complete file identity."""
+    from design_review_metadata import _read_sidecar
+    key = tuple(metadata.get(field) for field in ('id', 'rev', 'path_display', 'size'))
+    cacheable = all(key[:3]) and type(key[3]) is int and key[3] > 0
+    if cacheable:
+        with _sidecar_cache_lock:
+            if key in _sidecar_cache:
+                _sidecar_cache.move_to_end(key)
+                return deepcopy(_sidecar_cache[key])
+    result = _read_sidecar(provider, metadata)
+    if cacheable and all(result[1].get(field) == metadata.get(field)
+                         for field in ('id', 'rev', 'path_display', 'size')):
+        with _sidecar_cache_lock:
+            _sidecar_cache[key] = deepcopy(result)
+            while len(_sidecar_cache) > 256:
+                _sidecar_cache.popitem(last=False)
+    return result
 
 
 def poll_outputs(jobs):
@@ -339,12 +363,16 @@ def verify_outputs(jobs):
     """Read actual Dropbox metadata; chat text alone cannot mark a design complete."""
     from product_upload_services import Dropbox
     from design_review_page import _folder_entries, final_psd
-    from design_review_metadata import _read_sidecar, _handoff_details, handoff_paths
+    from design_review_metadata import _handoff_details, handoff_paths
     from psd_directory import REVIEW_METADATA_FOLDER, REVIEW_FOLDER
     if not jobs:
         return {}
     wanted = {_output_key(job): str(job['id']) for job in jobs if job.get('section') != 'edit'}
-    edits = {job['file_id']: job for job in jobs if job.get('section') == 'edit'}
+    edits, edit_ids = {}, {}
+    for job in jobs:
+        if job.get('section') == 'edit':
+            edits.setdefault(job['file_id'], []).append(job)
+            edit_ids[str(job['id'])] = job
     created = [job['created_at'] for job in jobs if isinstance(job.get('created_at'), datetime)]
     cutoff = min(created) - timedelta(minutes=5) if created else None
     provider, results, candidates = Dropbox(), {}, []
@@ -372,9 +400,22 @@ def verify_outputs(jobs):
             except ValueError:
                 pass
         try:
-            value, actual = _read_sidecar(provider, metadata)
+            value, actual = _receipt_sidecar(provider, metadata)
             key = value.get('morning_design_job_id')
-            edit = edits.get(value.get('dropbox_file_id'))
+            edit_candidates = edits.get(value.get('dropbox_file_id'), [])
+            edit_receipt = value.get('review_edit_job_id')
+            if edit_receipt:
+                edit = edit_ids.get(edit_receipt)
+                if (not edit or value.get('review_edit_source_id') != edit['file_id']
+                        or value.get('review_edit_source_revision') != edit['file_rev']
+                        or value.get('dropbox_file_id') != edit['file_id']):
+                    continue
+            elif len(edit_candidates) > 1:
+                # Never pick an arbitrary edit when old attempts share a PSD.
+                LOG.warning('design_receipt_ambiguous_edit count=%s', len(edit_candidates))
+                continue
+            else:
+                edit = edit_candidates[0] if edit_candidates else None
             if edit:
                 if value.get('dropbox_revision') == edit['file_rev']:
                     continue
@@ -431,7 +472,11 @@ def tick(token, events, capacity=1):
         if not cur.fetchone():
             raise PermissionError('Pair the existing Upload Companion first.')
         _release_delivered(cur)
-        cur.execute("SELECT * FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3 OR (stage=5 AND updated_at>now()-interval '1 day')")
+        cur.execute("""SELECT * FROM morning_design_jobs
+            WHERE stage BETWEEN 1 AND 3 OR
+              (stage=5 AND file_path='' AND message NOT LIKE 'Cancelled by user.%'
+               AND message NOT LIKE 'Moved to pending by user.%')
+            ORDER BY (stage BETWEEN 1 AND 3) DESC,updated_at DESC,id LIMIT 100""")
         active = cur.fetchall()
     # Provider calls are deliberately outside the claim transaction.
     try:

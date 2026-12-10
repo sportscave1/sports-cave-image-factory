@@ -167,6 +167,16 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                 product_id({'shopify_product_id': before.get('existing_shopify_product_id')}) !=
                 product_id({'shopify_product_id': after.get('existing_shopify_product_id')})):
             raise ValueError('The staged edit must preserve the original upload intent and exact Shopify target.')
+    edit_receipt = (staged_record or ({},))[0]
+    if edit_receipt.get('review_edit_job_id'):
+        from uuid import UUID
+        try:
+            UUID(edit_receipt['review_edit_job_id'])
+        except (ValueError, TypeError, AttributeError) as error:
+            raise ValueError('The staged edit receipt is invalid.') from error
+        if (edit_receipt.get('review_edit_source_id') != original['id']
+                or edit_receipt.get('review_edit_source_revision') != original['rev']):
+            raise ValueError('The staged edit receipt belongs to another source revision.')
     title = title.strip() or (str(staged_record[0].get('design_title') or '').strip()
                               if record and staged_record else '')
     review_notes = review_notes.strip()
@@ -233,6 +243,10 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                 data.update({key: staged_record[0][key] for key in
                              ('design_title', 'design_story', 'review_status', 'review_notes')
                              if key in staged_record[0]})
+                for field in ('review_edit_job_id', 'review_edit_source_id', 'review_edit_source_revision'):
+                    data.pop(field, None)
+                    if field in staged_record[0]:
+                        data[field] = staged_record[0][field]
             data.update(dropbox_file_id=final['id'], dropbox_revision=final['rev'],
                         dropbox_path=final['path_display'])
             if title:
