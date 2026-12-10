@@ -31,6 +31,8 @@ def reset_order(user,allocation_id):
     if old and old.get('merge_pending'):
         raise ValueError('This order is being consolidated. Review its merge receipt before any Reset; the original supplier order has been preserved.')
     if not old:return prep.request(user,aid)
+    if old.get('api_artwork') and old['api_artwork'].get('phase')!='verified':
+        raise ValueError('The API artwork operation must reconcile before Reset; its original order and checkpoint are retained.')
     if old.get('submission') or old.get('status') in ('Complete','Certificate pending','Submitted','Submitting','Submission uncertain'):
         raise ValueError('This order already has a submission intent. Reset cannot change submitted or production orders.')
     from inbox_companion import submission_guard

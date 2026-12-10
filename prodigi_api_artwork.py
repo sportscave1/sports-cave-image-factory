@@ -1,0 +1,249 @@
+"""Existing draft artwork only: no order creation, submission or payment.
+
+Injected durable checkpoints precede every supplier mutation. An uncertain
+response is reconciled against the same item and immutable original first.
+"""
+from copy import deepcopy
+from datetime import datetime, timezone, timedelta
+import re
+import uuid
+from urllib.parse import urlsplit
+
+import requests
+import prodigi_preparation as prep
+from prodigi_client import Client, ProdigiError, ReadUnavailable, identifier
+from prodigi_retained_original import UUID
+
+POLICY='existing-draft-original-v1'
+
+
+class Adapter:
+    """Small allowlist, separate from the legacy sandbox artwork gate."""
+    def __init__(self, client=None):
+        self.client=client or Client()
+
+    def order(self, order_id):return self.client.order(order_id)
+    def assets(self):return self.client.assets()
+    def asset(self, asset_id):return self.client.asset(asset_id)
+
+    def _write(self,path,body):
+        method='POST' if path=='/assets:ingest' else 'PATCH'
+        if not (path=='/assets:ingest' or re.fullmatch(r'/orders/[A-Za-z0-9-]{1,100}/items/[A-Za-z0-9-]{1,100}',path)):
+            raise ValueError('Only artwork ingestion and an existing draft item are supported.')
+        try:
+            response=self.client.transport.request(method,'https://api.prodigi.com/v5'+path,
+                headers={'X-API-Key':self.client.key,'Content-Type':'application/json'},
+                json=body,timeout=(5,90),allow_redirects=False)
+        except requests.RequestException:
+            raise ReadUnavailable('Artwork acknowledgement uncertain; verifying the same saved operation.') from None
+        if response.status_code not in (200,201):
+            error=ReadUnavailable('Supplier artwork request deferred.') if response.status_code in (429,500,502,503,504) else ProdigiError('Supplier artwork update rejected (HTTP '+str(response.status_code)+').')
+            raise error
+        data=response.json().get('data')
+        if not isinstance(data,dict):raise ReadUnavailable('Artwork response unavailable; verifying saved state.')
+        return data
+
+    def ingest(self,url,name):
+        if urlsplit(url).scheme!='https':raise ValueError('HTTPS artwork is required.')
+        return self._write('/assets:ingest',dict(url=url,name=name))
+
+    def attach(self,order_id,item_id,asset_id):
+        if not isinstance(asset_id,str) or not re.fullmatch(UUID,asset_id):raise ValueError('Canonical original asset required.')
+        return self._write('/orders/'+identifier(order_id)+'/items/'+identifier(item_id),
+            dict(sizing='fitPrintArea',assets=[dict(printArea='default',assetId=asset_id)]))
+
+
+def invariant(order):
+    from prodigi_browser import business
+    result=business(order,'')
+    for item in result['items']:
+        item.pop('assets',None);item.pop('sizing',None)
+    return result
+
+
+def unchanged(before,after):
+    from prodigi_reset import same_reset_business
+    return same_reset_business(invariant(before),invariant(after))
+
+
+def guard(value,provider,resolver):
+    from prodigi_browser import snapshot
+    from inbox_companion import submission_guard
+    if any(value.get(k) for k in ('submission','hidden','merge_pending','document_write_intent')):
+        raise ValueError('This order cannot accept artwork preparation.')
+    receipt=value.get('browser') or {}
+    if value.get('write_intent') and not value.get('api_artwork'):
+        raise ValueError('An existing artwork write must reconcile before API preparation.')
+    if receipt and not receipt.get('api_artwork'):
+        raise ValueError('An existing browser operation must finish before API artwork preparation.')
+    submission_guard(value)
+    snap=snapshot(value,resolver,False)
+    order=provider.order(value['order_id'])
+    if order.get('status')!='draft' or 'update' not in (order.get('allowedActions') or []):
+        raise ValueError('API artwork updates require an editable draft; existing supplier holds are preserved.')
+    item=prep.validate_order(order,snap,value['order_id'],value['item_id'],binding=value.get('consolidation_binding'))
+    if order.get('charges') or order.get('shipments'):
+        raise ValueError('Charged or shipped orders cannot accept artwork preparation.')
+    if any(e.get('status') in ('in_production','partially_shipped','shipped','completed') for e in order.get('statusHistory') or []):
+        raise ValueError('An order with production history cannot accept artwork preparation.')
+    return snap,order,item
+
+
+def authorised(value,snap,order,item):
+    from prodigi_browser import has_existing_artwork
+    from prodigi_initial_artwork import require_current
+    require_current(value,snap)
+    if not has_existing_artwork(item):return
+    proof=value.get('reset_authorisation') or {}
+    if not proof:
+        from prodigi_initial_artwork import current_permission,POLICY as INITIAL_POLICY
+        history=value.get('history') or [];assets=item.get('assets') or []
+        # The existing owner automation scope is per allocation, including a
+        # separately identified line in a multi-item Shopify import. Adopt only
+        # its first untouched admission; failures/old Saves cannot acquire it.
+        first=(value.get('browser_requested') is True and current_permission(value,snap)
+            and 1<=len(history)<=2 and history[0].get('event')=='requested'
+            and history[0].get('actor')==value.get('requester')
+            and all(e.get('event') in ('requested','existing_item_matched') for e in history)
+            and not any(value.get(k) for k in ('browser','write_intent','dashboard_qa','reset_generation','upload_recovery','consolidation_binding'))
+            and len(assets)==1 and assets[0].get('printArea')=='default'
+            and isinstance(assets[0].get('url'),str) and assets[0]['url'].startswith('https://'))
+        if first:
+            from prodigi_browser import business
+            generation=str(uuid.uuid4());value['reset_generation']=generation
+            proof=dict(policy=INITIAL_POLICY,generation=generation,order_id=str(order['id']),item_id=str(item['id']),
+                before=business(order,item['id']),assets=deepcopy(assets))
+            value['reset_authorisation']=proof
+    if not (proof.get('generation') and proof['generation']==value.get('reset_generation')
+            and not proof.get('used_at') and proof.get('order_id')==str(order['id'])
+            and proof.get('item_id')==str(item['id']) and proof.get('assets')==(item.get('assets') or [])
+            and unchanged(proof.get('before') or {},order)):
+        raise ValueError('Artwork replacement requires the unchanged owner-authorised draft.')
+
+
+def verify_asset(provider,asset_id,snap):
+    from prodigi_browser import verify_file
+    row=provider.asset(asset_id)
+    if row.get('status') in ('pending','uploading','processing'):
+        raise ReadUnavailable('Supplier original processing is pending; the same asset will be checked again.')
+    stream_dimensions=row.get('dimensions') is None
+    if (row.get('id')!=asset_id or row.get('status')!='ready' or row.get('mimeType')!='image/jpeg'
+            or not stream_dimensions and [(row.get('dimensions') or {}).get(k) for k in ('widthPx','heightPx')]!=snap['dimensions']
+            or 'sizeBytes' in row and row['sizeBytes']!=snap['output']['bytes']
+            or not isinstance(row.get('url'),str)):
+        raise ValueError('Retained API artwork does not match the exact archived numbered JPG.')
+    output={**snap['output'],'expected_dimensions':snap['dimensions']} if stream_dimensions else snap['output']
+    result=verify_file(row['url'],output)
+    if result is False:raise ReadUnavailable('The retained original is not yet downloadable; the same asset will be rechecked.')
+    if result is not True:raise ValueError('Retained original bytes were not verified.')
+    return row
+
+
+def verify_saved(provider,item,receipt,snap):
+    from prodigi_browser import verify_file
+    assets=item.get('assets') or []
+    if len(assets)!=1 or assets[0].get('printArea')!='default' or item.get('sizing')!='fitPrintArea':
+        return False
+    row=provider.asset(receipt['asset_id'])
+    # GET exposes a download wrapper while assetId can resolve to a separately
+    # signed storage link. Transport paths need not match: the canonical ID was
+    # pinned and its full original verified before PATCH. Independently hash
+    # the actual order URL against that same archived SHA, never a thumbnail.
+    def identity(url):
+        parsed=urlsplit(url or '')
+        if parsed.scheme!='https' or parsed.username or parsed.password or parsed.port not in (None,443):return None
+        if not ((parsed.hostname or '').endswith('.blob.core.windows.net') or parsed.hostname=='live-services.pwinty.com'):return None
+        return parsed.hostname,parsed.path
+    expected=identity(row.get('url'));actual=identity(assets[0].get('url'))
+    if not expected or not actual:return False
+    if row.get('id')!=receipt['asset_id'] or row.get('status')!='ready':return False
+    result=verify_file(assets[0]['url'],snap['output'])
+    if result is False:raise ReadUnavailable('The saved original is not yet downloadable; readback remains queued.')
+    if result is not True:
+        raise ValueError('Saved API artwork checksum differs from the archived JPG.')
+    return True
+
+
+def confirmed_absent(receipt,kind,fingerprint,persist,value):
+    """Two independent observations at least a minute apart, never a timeout."""
+    previous=receipt.get(kind+'_absent') or {};stamp=datetime.now(timezone.utc)
+    if previous.get('fingerprint')==fingerprint:
+        try:
+            if (stamp-datetime.fromisoformat(previous['at'])).total_seconds()>=60:
+                receipt.pop(kind+'_absent',None)
+                return True
+        except (KeyError,ValueError,TypeError):pass
+    else:
+        receipt[kind+'_absent']=dict(fingerprint=fingerprint,at=stamp.isoformat())
+        persist(value)
+    return False
+
+
+def run(value,provider,resolver,link,persist):
+    """One recoverable pass. persist must commit with source/lease CAS fencing."""
+    snap,order,item=guard(value,provider,resolver)
+    receipt=value.get('api_artwork')
+    if not receipt:
+        authorised(value,snap,order,item)
+        receipt=dict(policy=POLICY,phase='prepared',source_sha256=snap['output']['sha256'],
+            order_id=value['order_id'],item_id=value['item_id'],before=deepcopy(order),
+            target_assets=deepcopy(item.get('assets') or []),name='SC-API-'+str(value['allocation_id'])+'-'+snap['output']['sha256'][:24]+'-'+str(value.get('reset_generation','initial'))[:8],
+            attempts=0)
+        value['api_artwork']=receipt;persist(value)
+    if (receipt.get('policy')!=POLICY or receipt.get('source_sha256')!=snap['output']['sha256']
+            or receipt.get('order_id')!=value['order_id'] or receipt.get('item_id')!=value['item_id']
+            or not unchanged(receipt['before'],order)):
+        raise ValueError('The API artwork source or draft business details changed.')
+    if receipt.get('phase')=='verified':return value
+    if not receipt.get('asset_id'):
+        if receipt['phase']=='ingest_intent':
+            rows=[r for r in provider.assets() if r.get('name') in (receipt['name'],receipt['name']+'.jpg')]
+            if len(rows)>1:raise ValueError('Several API originals match this operation; review their identity.')
+            if not rows:
+                if not confirmed_absent(receipt,'ingest',prep.digest(item.get('assets') or []),persist,value):
+                    raise ReadUnavailable('Waiting to reconcile the previous original ingestion.')
+                receipt['phase']='prepared'
+            else:
+                receipt['asset_id']=rows[0]['id'];persist(value)
+        if not receipt.get('asset_id'):
+            url=link(snap)
+            if isinstance(url,tuple):url=url[0]
+            receipt.update(phase='ingest_intent',ingest_at=prep.now());persist(value)
+            row=provider.ingest(url,receipt['name'])
+            receipt['asset_id']=row['id'];persist(value)
+    verify_asset(provider,receipt['asset_id'],snap)
+    snap,order,item=guard(value,provider,resolver)
+    if not unchanged(receipt['before'],order):raise ValueError('The draft changed during original verification.')
+    if receipt['phase']=='patch_intent' and verify_saved(provider,item,receipt,snap):
+        return finish(value,order,item,snap,persist)
+    if item.get('assets',[])!=receipt['target_assets']:
+        raise ValueError('The target artwork changed outside this operation; no replacement was repeated.')
+    if receipt['phase']=='patch_intent':
+        # Repeating this identical assignment cannot create or submit an order.
+        # Only two stable reads of the original unchanged target permit it;
+        # changed/late desired artwork is reconciled above, never overwritten.
+        if not confirmed_absent(receipt,'patch',prep.digest(item.get('assets') or []),persist,value):
+            raise ReadUnavailable('Waiting for the original item update acknowledgement; no repeat update was sent.')
+    receipt.update(phase='patch_intent',patch_at=prep.now(),attempts=receipt.get('attempts',0)+1)
+    value.update(status='API artwork uploading',message='Attaching the verified original to the existing supplier item.')
+    persist(value)
+    provider.attach(value['order_id'],value['item_id'],receipt['asset_id'])
+    snap,latest,current=guard(value,provider,resolver)
+    if not unchanged(receipt['before'],latest):raise ValueError('The draft changed while attaching the artwork.')
+    if not verify_saved(provider,current,receipt,snap):
+        raise ReadUnavailable('Supplier artwork is still processing; saved state will be checked again.')
+    return finish(value,latest,current,snap,persist)
+
+
+def finish(value,order,item,snap,persist):
+    receipt=value['api_artwork'];receipt.update(phase='verified',verified_at=prep.now())
+    value.update(url_hash=prep.digest(item['assets'][0]['url']),write_intent=True)
+    value['browser']=dict(api_artwork=True,started=True,verified=True,full_image_fit_verified=True,
+        supplier_original_bytes_verified=True,original_sha256=snap['output']['sha256'],
+        original_asset_id=receipt['asset_id'],retained_asset_id=receipt['asset_id'],
+        retained_original_sha256=snap['output']['sha256'],verified_at=prep.now())
+    if value.get('reset_authorisation'):value['reset_authorisation']['used_at']=prep.now()
+    value.pop('last_failure',None)
+    value.update(status='Awaiting dashboard QA',message='API artwork saved and exact archived bytes verified. Existing order QA continues.')
+    persist(value)
+    return value

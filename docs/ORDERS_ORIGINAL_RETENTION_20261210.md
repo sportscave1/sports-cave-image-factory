@@ -62,6 +62,15 @@ The same rule applies to subsequent readback of a pinned original: a missing
 GET size requires a successful complete original read and cannot fall back to
 metadata-only verification. Existing saved artwork reconciles without replaying
 its already consumed Save.
+Saved receipts stopped by the older missing-size metadata check are eligible
+for backed-off read-only reconciliation only with their canonical retained UUID,
+pre-Save retained checksum, and companion checksum matching the archived source.
+Fresh readback still verifies the entire source, draft, placement and original
+bytes. This migration grants no additional Save or submission authority, and
+does not convert a checksum mismatch into an automatic retry.
+The same retained proof permits read-only recovery while a sibling's product or
+Save verification is pending, so a temporary dependency stop cannot strand an
+already saved item after the sibling completes. It grants no repeat Save.
 It rechecks source, draft and execution ownership after the download, then consumes the existing
 single-use permit. The pinned asset identity also removes repeated full-account
 library scans from that upload's later readbacks.

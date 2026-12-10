@@ -5,7 +5,7 @@ import re,hashlib,json
 from urllib.parse import urljoin
 
 ORIGIN='https://sports-cave-image-factory.onrender.com'
-ACTIVE={'Waiting for order','Queued','Uploading','Creating sandbox draft','Awaiting product selection','Awaiting browser upload','Selecting product','Browser uploading','Checking QA','Preparing JPG','Preparing certificate','Awaiting certificate browser','Certificate browser uploading','Awaiting dashboard QA','Checking dashboard QA','Submitting','Certificate pending','Submitted'}
+ACTIVE={'Waiting for order','Queued','Uploading','API artwork uploading','API artwork waiting','Creating sandbox draft','Awaiting product selection','Awaiting browser upload','Selecting product','Browser uploading','Checking QA','Preparing JPG','Preparing certificate','Awaiting certificate browser','Certificate browser uploading','Awaiting dashboard QA','Checking dashboard QA','Submitting','Certificate pending','Submitted'}
 ACTIVE.add('Separating numbered copies')
 
 

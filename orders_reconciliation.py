@@ -122,6 +122,8 @@ def execute(task, actor):
         recover_units()
         admit();advance();return commit_ready()
     if kind=='prepare':
+        from orders_api_artwork import tick as api_artwork_tick
+        if api_artwork_tick():return True
         from prodigi_preparation_api import _preparation_slots
         if _preparation_slots.acquire(blocking=False):
             try:return prep.tick(queued_only=not task['config'].get('idle',True))
@@ -159,6 +161,8 @@ def run_pass():
 
 
 def kick():
+    from orders_api_artwork import kick as kick_api_artwork
+    kick_api_artwork()
     if not _gate.acquire(blocking=False):return False
     def run():
         try:run_pass()

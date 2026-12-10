@@ -111,6 +111,53 @@ def test_saved_retained_original_reconciles_actual_get_schema_without_another_sa
     assert len(provider.writes)==1
 
 
+@pytest.mark.parametrize('stop_message',[
+    'Supplier original-file metadata differs from the archived JPG.',
+    'Changed sibling artwork has not passed its own Save verification.',
+    'Changed sibling product has not passed its own selection verification.'])
+def test_legacy_metadata_stop_recovers_read_only_without_repeating_save(waiting,monkeypatch,stop_message):
+    db,provider,plan,_=waiting
+    saved=prep.read(1);saved['status']='Browser uploading';saved['browser']['retained_original_required']=True;write(db,saved)
+    saved['browser'].pop('client_error',None);write(db,saved)
+    detail=asset(saved['snapshot'],plan['filename']);detail.pop('sizeBytes')
+    provider.asset=lambda _:deepcopy(detail)
+    provider.assets=lambda:pytest.fail('Pinned recovery must not scan the account library')
+    assert browser.permit(KEY,plan['token'],plan['sha256'],asset_id=ASSET)=={'permitted':True}
+    provider.artwork('99','88',render_url(),'a'*32)
+    original=browser.verify_original
+    def legacy(*args,**kwargs):
+        raise ValueError(stop_message)
+    monkeypatch.setattr(browser,'verify_original',legacy)
+    assert browser.finish(KEY,plan['token'],'save')['status']=='Needs review'
+    assert prep.read(1)['browser']['started'] is True
+    monkeypatch.setattr(browser,'verify_original',original)
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    receipt=prep.read(1)['browser']
+    assert receipt['verified'] and receipt['original_sha256']==plan['sha256']
+    assert receipt['original_asset_id']==ASSET and len(provider.writes)==1
+    with pytest.raises(ValueError,match='already'):browser.permit(KEY,plan['token'],plan['sha256'],asset_id=ASSET)
+
+
+@pytest.mark.parametrize('defect',[None,'asset','retention','source','companion','retained_sha','checksum','failure_type','client_error'])
+def test_legacy_metadata_recovery_requires_pinned_retained_checksum_proof(defect):
+    sha='a'*64
+    value=dict(status='Needs review',snapshot=dict(output=dict(sha256=sha)),
+        browser=dict(started=True,last_stage='save',retained_original_required=True,retained_asset_id=ASSET,
+            retained_original_sha256=sha,companion_sha256=sha),
+        last_failure=dict(stage='artwork.save',error_type='ValueError',
+            message='Supplier original-file metadata differs from the archived JPG. Browser stage: save.'))
+    receipt=value['browser']
+    if defect=='asset':receipt['retained_asset_id']='temporary-transform-id'
+    if defect=='retention':receipt['retained_original_required']=False
+    if defect=='source':value['snapshot']['output']['sha256']='b'*64
+    if defect=='companion':receipt['companion_sha256']='b'*64
+    if defect=='retained_sha':receipt['retained_original_sha256']='b'*64
+    if defect=='checksum':value['last_failure']['message']='Supplier artwork does not match the exact archived numbered JPG. Browser stage: save.'
+    if defect=='failure_type':value['last_failure']['error_type']='OtherError'
+    if defect=='client_error':receipt['client_error']='The Save control failed.'
+    assert browser.saved_readback_candidate(value) is (defect is None)
+
+
 def test_retained_original_is_rechecked_after_long_byte_verification(waiting, monkeypatch):
     db, provider, plan, _ = waiting
     saved = prep.read(1); saved.update(status='Browser uploading')

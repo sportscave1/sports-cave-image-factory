@@ -175,9 +175,15 @@ def verified_sibling_baseline(cur,value,order,target,provider,resolver):
         if (len(assets)!=1 or assets[0].get('printArea')!='default'
                 or receipt.get('original_sha256')!=snap['output']['sha256']):
             raise ValueError('Changed sibling artwork does not match its verified source.')
-        asset_id,_=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
-            receipt['filename'],snap['output'],snap['dimensions'],
-            **({'asset_id':receipt['retained_asset_id']} if receipt.get('retained_asset_id') else {}))
+        if receipt.get('api_artwork'):
+            from prodigi_api_artwork import verify_saved
+            if not verify_saved(provider,current,sibling.get('api_artwork') or {},snap):
+                raise ValueError('Changed sibling API artwork differs from its verified source.')
+            asset_id=receipt['original_asset_id']
+        else:
+            asset_id,_=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
+                receipt['filename'],snap['output'],snap['dimensions'],
+                **({'asset_id':receipt['retained_asset_id']} if receipt.get('retained_asset_id') else {}))
         if asset_id!=receipt.get('original_asset_id'):
             raise ValueError('Changed sibling artwork is a different supplier asset.')
         # Only the separately verified artwork/fit may advance. SKU, quantity,
@@ -227,6 +233,9 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
               updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
+            if key.startswith('prodigi_prepare:'):
+                from orders_api_artwork import routed
+                if routed(value,cur):continue
             from prodigi_units import pending_root,awaiting_units
             if pending_root(cur,value) or awaiting_units(cur,value):continue
             if key.startswith('prodigi_sandbox_test:'):
@@ -428,16 +437,27 @@ def verify_file(url,output):
     with response:
         if response.status_code==404:
             return False  # The asset API sometimes reports an unavailable raw-original URL.
+        if response.status_code in (429,500,502,503,504):
+            from prodigi_client import ReadUnavailable
+            raise ReadUnavailable('Supplier original download is temporarily unavailable; saved artwork will be rechecked.')
         if response.status_code!=200:
             raise ValueError('The supplier original artwork is not available for verification.')
-        total=0; digest=hashlib.sha256()
+        total=0; digest=hashlib.sha256();header=bytearray();actual_dimensions=None
         for block in response.iter_content(1024*1024):
             total+=len(block)
             if total>output['bytes']:
                 raise ValueError('Supplier artwork bytes differ from this numbered JPG.')
             digest.update(block)
+            if output.get('expected_dimensions') and actual_dimensions is None:
+                header.extend(block)
+                if len(header)>8*1024*1024:raise ValueError('The supplier JPEG header is too large to verify.')
+                from prodigi_jpeg_header import dimensions as jpeg_dimensions
+                actual_dimensions=jpeg_dimensions(header)
+                if actual_dimensions is not None:header.clear()
     if total!=output['bytes'] or digest.hexdigest()!=output['sha256']:
         raise ValueError('Supplier artwork does not match the exact archived numbered JPG.')
+    if output.get('expected_dimensions') and actual_dimensions!=output['expected_dimensions']:
+        raise ValueError('Supplier JPEG dimensions differ from the archived numbered JPG.')
     return True
 
 
@@ -642,6 +662,24 @@ def saved_readback_candidate(value):
     # Re-enter verification only: _finish still checks the entire source,
     # draft, placement, asset identity and bytes; no Save permit is issued.
     failure=value.get('last_failure') or {}
+    # Older retained-original readback incorrectly required sizeBytes in the
+    # asset GET response. Resume only its exact metadata stop with the original
+    # pre-Save identity and matching source/companion byte-verification proof.
+    # _finish independently checks fresh metadata and the full original again.
+    import re
+    from prodigi_retained_original import UUID
+    sha=(value.get('snapshot') or {}).get('output',{}).get('sha256')
+    if (not receipt.get('client_error') and receipt.get('retained_original_required') is True
+            and isinstance(receipt.get('retained_asset_id'),str) and re.fullmatch(UUID,receipt['retained_asset_id'])
+            and isinstance(sha,str) and re.fullmatch(r'[a-f0-9]{64}',sha)
+            and receipt.get('retained_original_sha256')==sha==receipt.get('companion_sha256')
+            and failure.get('error_type')=='ValueError' and failure.get('stage') in ('artwork.save','artwork.readback')
+            and failure.get('message') in tuple(message+' Browser stage: '
+                +failure['stage'].removeprefix('artwork.')+'.' for message in (
+                    'Supplier original-file metadata differs from the archived JPG.',
+                    'Changed sibling artwork has not passed its own Save verification.',
+                    'Changed sibling product has not passed its own selection verification.'))):
+        return True
     # One read-only migration check for a legacy verifier that hashed a supplier
     # transform as though it were the original. A new-policy checksum failure
     # remains a hard stop; it never authorises another Save.
@@ -654,7 +692,6 @@ def saved_readback_candidate(value):
                 'The print image could not be bound to one original uploaded asset. Browser stage: save.',
                 'The print image could not be bound to one original uploaded asset. Browser stage: readback.'))):
         return True
-    import re
     paths=receipt.get('readback_changed_fields')
     return bool(isinstance(paths,list) and paths and all(isinstance(path,str) and
         re.fullmatch(r'items\[\d+\]\.(?:unitPrice|lineTotal|assets|sizing|sku|catalogueVariantId|catalogueProductId|attributes|name|productName)(?:[.\[].*)?',path) for path in paths))
