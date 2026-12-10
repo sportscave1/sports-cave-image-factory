@@ -61,7 +61,7 @@ SQL="""WITH requested AS MATERIALIZED (SELECT unnest(%s::text[]) AS pid),
  proof.pixel_exact,proof.outside_exact,proof.bound,
  approval.approved,approval.hash_count,a.event AS checkpoint,a.created_at AS checkpoint_at,
  {receipts} AS receipts_valid,{observed} AS observed_source,to_jsonb(q)->'replacement' AS replacement,to_jsonb(q)->'reset_cancellation' AS reset_cancellation,
- repair.detail AS repair_detail {quality_select} {visual_select} {technical_select}
+ repair.detail AS repair_detail {quality_select} {visual_select} {technical_select} {intake_select}
  FROM requested w
  LEFT JOIN latest_repairs repair ON repair.product_gid=w.pid
  LEFT JOIN product_psd_mappings m ON m.shopify_product_gid=w.pid
@@ -235,6 +235,7 @@ def batch(connect, ids, *, writable=False, evidence=False):
     from auto_editions_quality import enabled as quality_enabled
     observed="jsonb_build_object('product_gid',w.pid,'file_id',i.file_id,'revision',i.metadata->>'rev','content_hash',i.metadata->>'content_hash')"
     from auto_editions_technical import enabled as technical_enabled
+    from product_upload_services import enabled as intake_enabled
     sql=SQL.format(repairs=SINGLE_REPAIR_SQL if len(ids)==1 else BATCH_REPAIR_SQL,
                    observed=f"CASE WHEN i.file_id IS NOT NULL THEN {observed} WHEN c.complete THEN jsonb_build_object('missing',true) END" if enabled() else 'NULL::jsonb',
                    inventory='LEFT JOIN auto_edition_source_inventory i ON i.file_id=m.dropbox_file_id LEFT JOIN auto_edition_discovery_cursor c ON c.id=1' if enabled() else '',
@@ -244,13 +245,9 @@ def batch(connect, ids, *, writable=False, evidence=False):
                    quality_select=', qc.assessment AS quality_assessment,qc.next_check_at>now() AS quality_fresh,prep.manifest AS quality_manifest' if quality_enabled() and not technical_enabled() else '',
                    quality_join='LEFT JOIN auto_edition_quality_checks qc ON qc.preparation_hash=q.preparation_hash AND qc.product_gid=w.pid' if quality_enabled() and not technical_enabled() else '',
                    visual_select=", CASE WHEN va.detail IS NULL THEN NULL ELSE jsonb_build_object('status',va.detail->'assessment'->>'status','reason',va.detail->'assessment'->>'reason') END AS visual_assessment,prep.manifest->'dimensions' AS visual_dimensions,prep.manifest->'colour_evidence' AS visual_colour,(SELECT l.approval FROM auto_edition_layouts l WHERE l.product_gid=w.pid AND l.preparation_hash=prep.hash AND l.variant_id='*' AND l.approval->>'method'='auto-editions-visual-v1') AS automatic_approval" if __import__('auto_editions_visual').enabled() and not technical_enabled() else '',
-                   visual_join="LEFT JOIN (SELECT DISTINCT ON(preparation_hash) preparation_hash,detail FROM auto_edition_setup_audit WHERE event='automatic_visual_assessment' ORDER BY preparation_hash,id DESC) va ON va.preparation_hash=prep.hash" if __import__('auto_editions_visual').enabled() and not technical_enabled() else '')
+                   visual_join="LEFT JOIN (SELECT DISTINCT ON(preparation_hash) preparation_hash,detail FROM auto_edition_setup_audit WHERE event='automatic_visual_assessment' ORDER BY preparation_hash,id DESC) va ON va.preparation_hash=prep.hash" if __import__('auto_editions_visual').enabled() and not technical_enabled() else '',
+                   intake_select=",prep.manifest AS intake_manifest,(SELECT l.approval FROM auto_edition_layouts l WHERE l.product_gid=w.pid AND l.variant_id='*' AND l.preparation_hash=prep.hash AND l.approval->>'method'='product-upload-technical-v1') AS intake_approval" if intake_enabled() and not technical_enabled() else '')
     start=time.perf_counter()
-    from product_upload_services import enabled as intake_enabled
-    # Technical projection returns before intake-only approval is considered.
-    # Do not transfer every patch manifest for that unused branch on each poll.
-    if intake_enabled() and not technical_enabled():
-        sql=sql.replace(' FROM requested w', ",prep.manifest AS intake_manifest,(SELECT l.approval FROM auto_edition_layouts l WHERE l.product_gid=w.pid AND l.variant_id='*' AND l.preparation_hash=prep.hash AND l.approval->>'method'='product-upload-technical-v1') AS intake_approval FROM requested w",1)
     with connect() as conn,conn.cursor() as cur:
         cur.execute(sql,(ids,));raw=cur.fetchall()
     groups={pid:[] for pid in ids}

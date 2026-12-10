@@ -127,9 +127,9 @@ def test_latest_repair_is_id_ordered_scoped_and_uncached(store):
 def test_intake_projection_retains_its_manifest_with_batched_repairs(store,monkeypatch):
     d,sql=store;register(store);tick(store,[asset()])
     monkeypatch.setenv('PRODUCT_UPLOAD_AUTOMATIC_ENABLED','true')
-    # The intake-only SQL projection shares the requested-products FROM anchor.
-    # Keep it valid when the technical-only path does not apply.
+    # Keep the intake-only projection valid for both detail and batch queries.
     assert status.batch(d.connect,[PID])['rows'][0]['status']=='Queued'
+    assert status.batch(d.connect,[PID,'gid://shopify/Product/988'])['rows'][0]['status']=='Queued'
 
 
 def test_connect_only_recovers_missing_checkpoint_without_remapping_or_approval(store):

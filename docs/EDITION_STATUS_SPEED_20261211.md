@@ -11,7 +11,7 @@ through its primary key. A lateral lookup bounds detail retrieval and avoids the
 planner scanning the complete detail history again. The single-product detail
 path retains its existing indexed lookup. Requested identities, output ordering,
 deduplication, missing rows and current repair-state updates retain their behavior.
-The intake-only manifest projection follows the new FROM anchor.
+The intake-only manifest uses an explicit SELECT field in both query paths.
 
 There is no migration, index, cache-freshness, provider, write, permission, queue,
 retention or UI change. Audit records remain necessary recovery/ownership evidence.
