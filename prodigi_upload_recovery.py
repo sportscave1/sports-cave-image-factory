@@ -14,6 +14,10 @@ import prodigi_stage as stages
 from orders_execution_errors import ACK_UNAVAILABLE_CODE, TRANSIENT_ACK_ERRORS, transient_artwork_ack
 
 ERRORS = {
+    'The supplier original-retention control is unavailable. No artwork was saved.',
+    'The supplier original-retention state is unknown. No artwork was saved.',
+    'The uploaded JPG has no retained library identity. No artwork was saved.',
+    'The uploaded JPG retained identity differs. No artwork was saved.',
     'The expected Prodigi control did not finish loading.',
     'Prodigi did not reach the expected upload state.',
     'Prodigi image library authentication expired before image selection.',

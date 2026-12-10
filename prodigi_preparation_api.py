@@ -149,7 +149,7 @@ async def _ready_handoff_inline(request, merge_supported):
     if browser is None and request.headers.get('x-sports-cave-orders-browser')=='1':
         recovery={'upload_recovery_supported':True} if request.headers.get('x-sports-cave-orders-upload-recovery')=='1' else {}
         if request.headers.get('x-sports-cave-orders-preserve-editor')=='1':recovery['preserve_editor_supported']=True
-        browser=await run_in_threadpool(claim,exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',reset_supported=request.headers.get('x-sports-cave-orders-reset')=='1',**recovery,**priority)
+        browser=await run_in_threadpool(claim,exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',reset_supported=request.headers.get('x-sports-cave-orders-reset')=='1',retained_upload_supported=request.headers.get('x-sports-cave-orders-retained-original')=='1',**recovery,**priority)
     if browser is None and request.headers.get('x-sports-cave-orders-products')=='1' and __import__('os').getenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','').lower()=='true':
         from prodigi_product_browser import claim as product_claim
         browser=await run_in_threadpool(product_claim,**priority)
@@ -243,11 +243,14 @@ async def browser_action(request):
             if len(raw)>512: raise ValueError('Orders receipt is too large.')
         body=json.loads(raw)
         is_permit=request.url.path.endswith('/permit')
-        if (not isinstance(body,dict) or (set(body)!={'key','token','sha256'} if is_permit else set(body) not in ({'key','token'},{'key','token','stage'},{'key','token','stage','error'},{'key','token','stage','error','error_code'})) or
+        if (not isinstance(body,dict) or (set(body) not in ({'key','token','sha256'},{'key','token','sha256','asset_id'}) if is_permit else set(body) not in ({'key','token'},{'key','token','stage'},{'key','token','stage','error'},{'key','token','stage','error','error_code'})) or
             not all(isinstance(v,str) for v in body.values()) or
             len(body.get('error',''))>240 or
             not re.fullmatch(r'[A-Za-z0-9_-]{43}',body['token'])):
             raise ValueError('Only an exact Orders handoff receipt is accepted.')
+        if 'asset_id' in body and (not re.fullmatch(r'prodigi_prepare:[1-9][0-9]*',body['key'])
+                or not re.fullmatch(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}',body['asset_id'])):
+            raise ValueError('Only the retained artwork original may accompany this Save permit.')
         if not is_permit and body.get('stage','readback') not in ('readback','download','open','signin','readiness','page','row','editor','reset-image','picker','transfer','uploaded','orientation','permit','save','product','product-search','product-select','product-readback','merge-hold','merge-hold-confirmed'):
             raise ValueError('Unknown browser stage.')
         if 'error_code' in body:
@@ -272,7 +275,7 @@ async def browser_action(request):
         stage=kind+('.permit' if is_permit else '.finish')
         extra={'error':body.get('error','')} if not body['key'].startswith('document:') else {}
         if 'error_code' in body:extra['error_code']=body['error_code']
-        result=await run_in_threadpool(permit,body['key'],body['token'],body['sha256']) if is_permit else await run_in_threadpool(finish,body['key'],body['token'],body.get('stage','readback'),**extra)
+        result=await run_in_threadpool(permit,body['key'],body['token'],body['sha256'],**({'asset_id':body['asset_id']} if 'asset_id' in body else {})) if is_permit else await run_in_threadpool(finish,body['key'],body['token'],body.get('stage','readback'),**extra)
         return JSONResponse(result,headers=HEADERS)
     except Exception as error:
         __import__('logging').getLogger(__name__).warning('Orders browser request stopped stage=%s kind=%s sqlstate=%s',stage,type(error).__name__,getattr(error,'sqlstate',''))

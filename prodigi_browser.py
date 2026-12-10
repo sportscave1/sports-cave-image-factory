@@ -176,7 +176,8 @@ def verified_sibling_baseline(cur,value,order,target,provider,resolver):
                 or receipt.get('original_sha256')!=snap['output']['sha256']):
             raise ValueError('Changed sibling artwork does not match its verified source.')
         asset_id,_=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
-            receipt['filename'],snap['output'],snap['dimensions'])
+            receipt['filename'],snap['output'],snap['dimensions'],
+            **({'asset_id':receipt['retained_asset_id']} if receipt.get('retained_asset_id') else {}))
         if asset_id!=receipt.get('original_asset_id'):
             raise ValueError('Changed sibling artwork is a different supplier asset.')
         # Only the separately verified artwork/fit may advance. SKU, quantity,
@@ -211,7 +212,7 @@ def has_existing_artwork(item):
 
 
 @stages.stale_result(None)
-def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False):
+def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False,retained_upload_supported=False):
     import os
     from prodigi_reset import RETRY_MESSAGES
     with stages.edit(LOCK) as cur:
@@ -301,6 +302,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,
                     before=business(order,item['id']),empty_slots=deepcopy(item.get('assets') or []), claimed_at=prep.now(), environment=provider.mode)
                 if reused_asset:value['browser']['library_asset_id']=reused_asset
+                if retained_upload_supported and not sandbox:value['browser']['retained_original_required']=True
                 if lease_supported:value['browser']['lease_required']=True
                 save(cur,key,value)
                 host = 'sandbox-beta-dashboard.pwinty.com' if sandbox else 'dashboard.prodigi.com'
@@ -309,6 +311,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     order_url=f'https://{host}/orders/{value["order_id"]}/detail',artwork_url=url,
                     sha256=snap['output']['sha256'],bytes=snap['output']['bytes'],dimensions=snap['dimensions'],
                     filename=filename,exact_item=exact_item_supported,
+                    **({'retain_original':True} if retained_upload_supported and not sandbox else {}),
                     **({'lease_required':True} if lease_supported else {}),
                     **({'fresh_empty_item':True} if recovery else {}),
                     **({'preserve_existing_editor':True} if recovery and recovery.get('preserve_existing_editor') else {}),
@@ -331,7 +334,7 @@ def authorised(cur,key,token):
     return value
 
 
-def permit(key,token,sha256):
+def permit(key,token,sha256,asset_id=None):
     provider,resolver,_,sandbox = context(key)
     with stages.edit(LOCK) as cur:
         value=authorised(cur,key,token)
@@ -361,6 +364,16 @@ def permit(key,token,sha256):
             from prodigi_upload_recovery import reusable_asset
             if reusable_asset(provider,browser['filename'],snap)!=browser['library_asset_id']:
                 raise ValueError('The recovered library JPG changed before Save.')
+        if browser.get('retained_original_required'):
+            from prodigi_retained_original import verify
+            retained=verify(provider,asset_id,browser['filename'],snap)
+            # Recheck after original-file I/O before consuming the Save permit.
+            latest_snap,latest_order,latest_item=checked(value,provider,resolver,sandbox)
+            if (latest_snap!=snap or business(latest_order,item['id'])!=business(order,item['id'])
+                    or latest_item.get('assets')!=item.get('assets') or latest_item.get('sizing')!=item.get('sizing')):
+                raise ValueError('The supplier order changed while verifying the retained original.')
+            require_execution(cur,key,'artwork',token,value)
+            browser.update(retained_asset_id=retained,retained_original_sha256=sha256)
         browser.update(started=True,save_permitted_at=prep.now(),companion_sha256=sha256)
         if value.get('reset_authorisation'):value['reset_authorisation']['used_at']=prep.now()
         save(cur,key,value)  # Commit before the browser is permitted to Save.
@@ -458,16 +471,19 @@ def verified_print_transform(provider,asset_id,source):
     return True
 
 
-def verify_original(provider,source,filename,output,dimensions):
+def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
     # v5 list responses may omit URLs. GET returns a fresh original-file link,
     # which need not have the dashboard source's hostname/path. Never equate a
     # filename or metadata match with proof of that source's identity.
     wanted=urlsplit(source)
     candidates=[];named=[]
-    for asset in provider.assets():
+    assets=[provider.asset(asset_id)] if asset_id else provider.assets()
+    for asset in assets:
+        if asset_id and asset.get('id')!=asset_id:
+            raise ValueError('Supplier retained-original identity changed during verification.')
         if asset.get('name') not in (filename,filename.removesuffix('.jpg')):
             continue
-        detail=provider.asset(asset['id']);actual=urlsplit(detail.get('url',''))
+        detail=asset if asset_id else provider.asset(asset['id']);actual=urlsplit(detail.get('url',''))
         if str(detail.get('id',asset['id']))!=str(asset['id']):
             raise ValueError('Supplier original-file identity changed during verification.')
         named.append((asset,detail))
@@ -935,7 +951,8 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
                 raise ValueError('Browser upload is not confirmed. No automatic retry will occur.')
             value['browser']['original_binding_policy']=ORIGINAL_BINDING_POLICY
             asset_id,raw_verified=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
-                value['browser']['filename'],snap['output'],snap['dimensions'])
+                value['browser']['filename'],snap['output'],snap['dimensions'],
+                **({'asset_id':value['browser']['retained_asset_id']} if value['browser'].get('retained_asset_id') else {}))
             # A second read catches concurrent edits during the byte download.
             _,latest,current=checked(value,provider,resolver,sandbox)
             if latest!=order:

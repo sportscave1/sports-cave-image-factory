@@ -41,6 +41,7 @@ async function ordersQueueTick() {
         'X-Sports-Cave-Orders-Version':typeof ordersRuntimeVersion==='function'?ordersRuntimeVersion():'1.7.48',
         'X-Sports-Cave-Orders-Upload-Recovery':'1',
         'X-Sports-Cave-Orders-Preserve-Editor':'1',
+        'X-Sports-Cave-Orders-Retained-Original':'1',
         'X-Sports-Cave-Orders-Lease':'1',
         ...(signinWaiting?{'X-Sports-Cave-Orders-Signin-Waiting':'1'}:{}),
         ...(typeof preferred==='string'&&/^[A-Za-z0-9-]{1,100}$/.test(preferred)?{'X-Sports-Cave-Orders-Continue':preferred}:{}),
