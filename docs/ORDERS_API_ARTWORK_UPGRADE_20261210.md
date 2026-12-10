@@ -34,8 +34,13 @@ response; routine successful operations use the pinned asset ID without scans.
 The original must be ready and match JPEG type, dimensions and complete archived
 bytes before attachment. The PATCH sends only the retained `assetId`, default
 print area and explicit `fitPrintArea`; it cannot crop or modify other items.
-Independent saved-order readback binds the original storage object and hashes the
-actual order image bytes. Source and business state are rechecked after downloads.
+Independent saved-order readback pins the retained original and hashes the actual
+order image bytes. Download wrappers and signed storage paths may differ; both
+files must match the archived checksum. API-ingested assets can omit dimensions
+even when ready. In that case the same complete-byte read parses the bounded JPEG
+header and checks its actual dimensions, without decoding print-sized pixels.
+Explicit conflicting metadata still blocks the update. Source and business state
+are rechecked after downloads.
 
 An uncertain item update is read back before any retry. A repeated identical
 assignment is permitted only after two independent observations, at least sixty
@@ -43,7 +48,8 @@ seconds apart, still prove the original unchanged target. It cannot create or
 submit another order. An external target change, source change, customer hold,
 charge, shipment, product or recipient change stops mutation.
 
-The existing durable reconciliation worker runs the API queue. Per-order leases
+The existing durable reconciliation worker dispatches an independent API queue,
+so slow legacy recovery scans cannot starve a ready API canary. Per-order leases
 serialize artwork mutations, renew during slow I/O, and expire after three
 minutes following a process crash. Every checkpoint uses compare-and-set and
 checks lease ownership in a short transaction; remote calls do not hold DB locks.

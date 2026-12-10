@@ -126,12 +126,14 @@ def verify_asset(provider,asset_id,snap):
     row=provider.asset(asset_id)
     if row.get('status') in ('pending','uploading','processing'):
         raise ReadUnavailable('Supplier original processing is pending; the same asset will be checked again.')
+    stream_dimensions=row.get('dimensions') is None
     if (row.get('id')!=asset_id or row.get('status')!='ready' or row.get('mimeType')!='image/jpeg'
-            or [(row.get('dimensions') or {}).get(k) for k in ('widthPx','heightPx')]!=snap['dimensions']
+            or not stream_dimensions and [(row.get('dimensions') or {}).get(k) for k in ('widthPx','heightPx')]!=snap['dimensions']
             or 'sizeBytes' in row and row['sizeBytes']!=snap['output']['bytes']
             or not isinstance(row.get('url'),str)):
         raise ValueError('Retained API artwork does not match the exact archived numbered JPG.')
-    result=verify_file(row['url'],snap['output'])
+    output={**snap['output'],'expected_dimensions':snap['dimensions']} if stream_dimensions else snap['output']
+    result=verify_file(row['url'],output)
     if result is False:raise ReadUnavailable('The retained original is not yet downloadable; the same asset will be rechecked.')
     if result is not True:raise ValueError('Retained original bytes were not verified.')
     return row

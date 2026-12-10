@@ -442,14 +442,22 @@ def verify_file(url,output):
             raise ReadUnavailable('Supplier original download is temporarily unavailable; saved artwork will be rechecked.')
         if response.status_code!=200:
             raise ValueError('The supplier original artwork is not available for verification.')
-        total=0; digest=hashlib.sha256()
+        total=0; digest=hashlib.sha256();header=bytearray();actual_dimensions=None
         for block in response.iter_content(1024*1024):
             total+=len(block)
             if total>output['bytes']:
                 raise ValueError('Supplier artwork bytes differ from this numbered JPG.')
             digest.update(block)
+            if output.get('expected_dimensions') and actual_dimensions is None:
+                header.extend(block)
+                if len(header)>8*1024*1024:raise ValueError('The supplier JPEG header is too large to verify.')
+                from prodigi_jpeg_header import dimensions as jpeg_dimensions
+                actual_dimensions=jpeg_dimensions(header)
+                if actual_dimensions is not None:header.clear()
     if total!=output['bytes'] or digest.hexdigest()!=output['sha256']:
         raise ValueError('Supplier artwork does not match the exact archived numbered JPG.')
+    if output.get('expected_dimensions') and actual_dimensions!=output['expected_dimensions']:
+        raise ValueError('Supplier JPEG dimensions differ from the archived numbered JPG.')
     return True
 
 
