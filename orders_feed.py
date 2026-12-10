@@ -9,13 +9,16 @@ import hashlib,json,re,threading,time
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 import prodigi_preparation as prep
+from concurrent.futures import Future
 
 _lock=threading.Lock()
 _builders=threading.BoundedSemaphore(2)
 _page_builders=threading.BoundedSemaphore(2)
 # A click must not be rejected by speculative/polling listing reads. The DB
-# pool remains unchanged; one bounded review may proceed independently.
-_review_builders=threading.BoundedSemaphore(1)
+# pool remains unchanged; bounded reviews may proceed independently.
+_review_builders=threading.BoundedSemaphore(2)
+_review_lock=threading.Lock()
+_review_pending={}
 _cache=OrderedDict()
 _building=set()
 _windows=OrderedDict()
@@ -145,13 +148,33 @@ class OrdersBusy(RuntimeError):
 
 
 def page_window(*args, **kwargs):
-    gate=_review_builders if kwargs.get('purpose')=='review' else _page_builders
-    if not gate.acquire(blocking=False):
-        raise OrdersBusy('Orders are busy. Retry shortly.')
+    if kwargs.get('purpose')!='review':
+        if not _page_builders.acquire(blocking=False):
+            raise OrdersBusy('Orders are busy. Retry shortly.')
+        try:return _read_page_window(*args, **kwargs)
+        finally:_page_builders.release()
+    # Share only identical reads that are currently running. This is never a
+    # status/permission cache: authentication precedes admission, the full actor
+    # and request are in the key, and completed/failed work is removed at once.
+    identity=signature([args,kwargs])
+    with _review_lock:
+        future=_review_pending.get(identity)
+        leader=future is None
+        if leader:
+            if not _review_builders.acquire(blocking=False):
+                raise OrdersBusy('Orders are busy. Retry shortly.')
+            future=Future();_review_pending[identity]=future
+    if not leader:return deepcopy(future.result())
     try:
-        return _read_page_window(*args, **kwargs)
+        result=_read_page_window(*args, **kwargs)
+        future.set_result(deepcopy(result))
+        return result
+    except BaseException as error:
+        future.set_exception(error)
+        raise
     finally:
-        gate.release()
+        with _review_lock:_review_pending.pop(identity,None)
+        _review_builders.release()
 
 
 
