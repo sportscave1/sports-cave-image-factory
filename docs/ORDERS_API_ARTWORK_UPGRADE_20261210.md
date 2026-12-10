@@ -1,0 +1,64 @@
+# Existing Shopify order API artwork upgrade
+
+The previous live adapter deliberately refused artwork PATCH operations pending
+imported-order acceptance. Routine uploads used the supplier image editor and
+then inferred the original through library metadata and rendered-image URLs.
+Temporary files, changing picker controls and sibling verification dependencies
+made that boundary fragile.
+
+## Scope and rollout
+
+`orders_api_artwork:v1` controls admission. The owner first selects an existing,
+unsubmitted Shopify allocation in Companion > Orders queue and starts a canary.
+Its normal explicit Reset preserves the supplier order/item, archived JPG and
+edition. Browser upload admission skips that allocation while the API worker
+prepares it. The canary must pass exact original-byte readback and existing
+dashboard QA before automatic admission enables for other eligible items.
+
+Existing browser operations finish through their original fences. API receipts
+never fall back to a browser Save. Framed certificates retain their specialised
+workflow. Product selection, shipping, branding, tax, whole-order QA, certificate
+delivery and authorised submission retain their existing paths and safeguards.
+
+The supplier adapter supports only artwork ingestion and PATCH of one existing
+item. It has no create-order, submit, resume, payment or cancellation operation.
+The supplier must report an editable draft without charges or production history.
+Existing artwork replacement requires an unchanged owner Reset authorisation.
+
+## Checkpoints and verification
+
+The operation pins allocation, order/item IDs, source SHA-256, prior target assets
+and business state. Separate committed phases precede original ingestion and
+item PATCH. Complete supplier-library reconciliation resolves a lost ingestion
+response; routine successful operations use the pinned asset ID without scans.
+The original must be ready and match JPEG type, dimensions and complete archived
+bytes before attachment. The PATCH sends only the retained `assetId`, default
+print area and explicit `fitPrintArea`; it cannot crop or modify other items.
+Independent saved-order readback binds the original storage object and hashes the
+actual order image bytes. Source and business state are rechecked after downloads.
+
+An uncertain item update is read back before any retry. A repeated identical
+assignment is permitted only after two independent observations, at least sixty
+seconds apart, still prove the original unchanged target. It cannot create or
+submit another order. An external target change, source change, customer hold,
+charge, shipment, product or recipient change stops mutation.
+
+The existing durable reconciliation worker runs the API queue. Per-order leases
+serialize artwork mutations, renew during slow I/O, and expire after three
+minutes following a process crash. Every checkpoint uses compare-and-set and
+checks lease ownership in a short transaction; remote calls do not hold DB locks.
+Transient failures remain queued with bounded exponential backoff. Reset and
+Prepare cannot discard an unresolved API receipt. Individual API images do not
+depend on sibling artwork verification; final whole-order QA still checks all.
+
+## Validation
+
+Offline tests cover acknowledged and lost ingestion/PATCH responses, process
+restart from committed state, requests that never reached the supplier, delayed
+library visibility, competing workers, a Reset during PATCH, changed source and
+business state, failed byte verification, and canary activation waiting for QA.
+They assert the same order/item identities and the absence of submission.
+The new suites are included in the existing Orders release gate.
+
+Real imported-order acceptance and rollout evidence must be recorded separately
+from synthetic tests. A queued canary is not proof of a successful API update.
