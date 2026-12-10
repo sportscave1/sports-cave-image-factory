@@ -438,7 +438,7 @@ def evaluate(value,snapshot,order,item,evidence,*,identity_verified,asset_resolv
     checks['final_check']=all(checks.values()) and not order.get('issues') and (prep.editable_order(order) or bool(value.get('consolidation_binding') and value.get('merge_pending') and order.get('status')=='paused'))
     labels={'product_option':'Product/SKU differs.','frame':'Frame colour differs.','size':'Size mapping differs.',
         'artwork_upload':'Exact saved design is not verified.','edition_number':'Allocated edition number is not verified.',
-        'sent_to_production':'Full-image fit/orientation is not verified.','image_quality':('Archived JPEG/native print resolution is not verified.' if (value.get('browser') or {}).get('api_artwork') else 'Prodigi image quality must show Excellent.'),
+        'sent_to_production':'Full-image fit/orientation is not verified.','image_quality':('Archived JPG encoding or final print resolution is not verified.' if (value.get('browser') or {}).get('api_artwork') else 'Prodigi image quality must show Excellent.'),
         'customer_address':'Customer shipping details differ from the saved Shopify order.',
         'shipping':'The cheapest quoted shipping (or required Express) is not selected.',
         'certificate':'No saved inserts are shown in Prodigi.',

@@ -27,6 +27,30 @@ def test_print_area_uses_real_supplier_dimensions_and_native_resolution():
         full.print_area({'printAreas':[{'name':'default'}]},[100,80])
 
 
+def test_api_preserves_final_jpg_policy_with_native_advisory(tmp_path,monkeypatch):
+    from PIL import Image,ImageCms
+    from types import SimpleNamespace
+    snap=source();snap['dimensions']=[600,420]
+    image=tmp_path/'print.jpg'
+    Image.new('RGB',(600,420)).save(image,quality=100,subsampling=0,dpi=(300,300),
+        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes())
+    job=dict(id=snap['job_id'],preparation_hash='fixture',number=snap['number'],total=snap['total'],manifest={'source_dimensions':[342,239]})
+    proofs=[dict(outside_number_exact=True),*[dict(number=n,pixel_exact=True) for n in (1,snap['total'])]]
+    monkeypatch.setattr('auto_editions_runtime.job_for',lambda _: (job,None))
+    monkeypatch.setattr('auto_editions_runtime.stores',lambda: (SimpleNamespace(read=lambda _:dict(proofs=proofs)),None))
+    monkeypatch.setattr('prodigi_artwork.fetch',lambda *_:image)
+    provider=SimpleNamespace(catalogue=lambda sku:dict(sku=sku,printAreas=[dict(name='default',widthMm=50.8,heightMm=35.56,recommendedDpi=300)]))
+    strict=full.approve_original(snap,provider)
+    assert not strict['print_ready'] and 'Native source resolution' in strict['blockers'][0]
+    production=full.approve_original(snap,provider,require_native=False)
+    assert production['print_ready'] and production['resolution_basis']=='final-print-jpg'
+    assert production['advisories'] and min(production['source_ppi'])<172
+    snap['dimensions']=[300,210]
+    Image.new('RGB',(300,210)).save(image,quality=100,subsampling=0,dpi=(300,300),
+        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes())
+    assert not full.approve_original(snap,provider,require_native=False)['print_ready']
+
+
 def test_send_checks_current_source_identity_without_reviewing_resolution(monkeypatch):
     snap=source();job={'id':snap['job_id'],'manifest':{'source_dimensions':[2835,2004]}}
     monkeypatch.setattr('auto_editions_runtime.job_for',lambda _: (job,None))
