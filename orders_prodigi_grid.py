@@ -84,7 +84,9 @@ def batch_status(ids,*,summary=False,read_connection=None):
                      WHERE k=ANY(ARRAY[__CHECK_KEYS__])),'{}'::jsonb),
                    'signin_wait',jsonb_build_object('state',value#>'{signin_wait,state}'),
                    'merge_pending',CASE WHEN coalesce(value->'merge_pending','null') NOT IN ('null','{}','false','[]','0','""') THEN true ELSE null END,
-                   'snapshot',jsonb_build_object('identity',jsonb_build_object('order_id',value#>'{snapshot,identity,order_id}')),
+                   'snapshot',jsonb_build_object('identity',jsonb_build_object('order_id',value#>'{snapshot,identity,order_id}'),
+                     'job_id',value#>'{snapshot,job_id}',
+                     'output',jsonb_build_object('sha256',value#>'{snapshot,output,sha256}')),
                    'browser',jsonb_build_object('started',value#>'{browser,started}','verified',value#>'{browser,verified}',
                      'last_stage',value#>'{browser,last_stage}','client_error',left(value#>>'{browser,client_error}',512),
                      'readback_changed_fields',CASE WHEN value#>'{browser,readback_changed_fields}'='[]' THEN '[]'::jsonb ELSE null END),
@@ -226,7 +228,9 @@ def review(saved,row,jpg,*,summary=False):
         message=('Artwork QA passed. '+reason+' This is a submission hold; Reset is not needed.') if hold_only else reason+' '+message
     elif inbox.get('label'):message=inbox['label']+' · '+message
     if summary:
-        return dict(status=state,message=str(message)[:512],customer_hold=customer_hold,has_error=stopped,
+        return dict(status=state,message=str(message)[:512],
+            preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '',
+            customer_hold=customer_hold,has_error=stopped,
             can_restart=stopped and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
             updated_at=latest_update(timestamps),order_url=supplier_link((saved or {}).get('order_id')),
             submission_enabled=(saved or {}).get('_submit_enabled'),

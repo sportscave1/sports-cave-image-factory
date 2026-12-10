@@ -58,19 +58,20 @@ def test_thumbnail_uses_exact_revision_and_closes_stream(monkeypatch):
     from unittest.mock import Mock
     from auto_editions_cloud import DropboxAssets,PreparationBlocked
     output={'file_id':'id:synthetic','revision':'abc','bytes':40000000}
-    actual={'id':'id:synthetic','rev':'abc'}
+    actual={'id':'id:synthetic','rev':'abc','size':40000000,
+        'path_display':'/Sportscave Team Folder/03_ASSETS/Auto Editions/Generated JPGs/synthetic.jpg'}
     stream=Mock();stream.iter_content.return_value=[b'small-thumbnail']
     client=Mock();client.files_get_thumbnail.return_value=(actual,stream)
     sdk=SimpleNamespace(files=SimpleNamespace(ThumbnailFormat=str,ThumbnailSize=str,ThumbnailMode=str))
     integration=SimpleNamespace(_dropbox_sdk=lambda:sdk,team_space_client=lambda _:client,_metadata_to_dict=lambda value:value)
     assets=DropboxAssets('synthetic',integration)
-    monkeypatch.setattr(assets,'verify_output',lambda _: {'id':'id:synthetic'})
+    monkeypatch.setattr(assets,'verify_output',lambda _:pytest.fail('Thumbnail metadata already verifies the archive'))
     assert assets.output_preview(output)==b'small-thumbnail'
     client.files_get_thumbnail.assert_called_once_with('id:synthetic',format='jpeg',size='w1024h768',mode='bestfit')
     client.files_download.assert_not_called()
     stream.close.assert_called_once()
     actual['rev']='changed'
-    with pytest.raises(PreparationBlocked,match='changed during preview'):assets.output_preview(output)
+    with pytest.raises(PreparationBlocked,match='unavailable or changed'):assets.output_preview(output)
     assert stream.close.call_count==2
 
 
@@ -79,19 +80,22 @@ def test_thumbnail_rejects_oversized_content_and_changed_archive(monkeypatch):
     from auto_editions_cloud import DropboxAssets,PreparationBlocked
     import dropbox_integration
     assets=DropboxAssets('synthetic',dropbox_integration)
-    output={'file_id':'id:synthetic','revision':'abc'}
+    output={'file_id':'id:synthetic','revision':'abc','bytes':40000000,'dropbox_content_hash':'expected'}
     stream=Mock();stream.iter_content.return_value=[b'x'*(4*1024*1024+1)]
-    client=Mock();client.files_get_thumbnail.return_value=({'id':'id:synthetic','rev':'abc'},stream)
+    metadata={'id':'id:synthetic','rev':'abc','size':40000000,'content_hash':'expected',
+        'path_display':'/Sportscave Team Folder/03_ASSETS/Auto Editions/Generated JPGs/synthetic.jpg'}
+    client=Mock();client.files_get_thumbnail.return_value=(metadata,stream)
     monkeypatch.setattr(assets,'verify_output',lambda _: {'id':'id:synthetic'})
     monkeypatch.setattr(dropbox_integration,'team_space_client',lambda _:client)
     monkeypatch.setattr(dropbox_integration,'_metadata_to_dict',lambda value:value)
     with pytest.raises(PreparationBlocked,match='transfer limit'):assets.output_preview(output)
     stream.close.assert_called_once()
-    def changed(_):raise PreparationBlocked('Archived revision changed')
-    monkeypatch.setattr(assets,'verify_output',changed)
-    client.reset_mock()
-    with pytest.raises(PreparationBlocked,match='Archived revision changed'):assets.output_preview(output)
-    client.files_get_thumbnail.assert_not_called()
+    for field,value in [('rev','changed'),('size',1),('content_hash','changed'),('path_display','/outside/synthetic.jpg')]:
+        original=metadata[field];metadata[field]=value
+        with pytest.raises(PreparationBlocked):assets.output_preview(output)
+        metadata[field]=original
+    assert stream.close.call_count==5
+
 
 
 def test_preview_route_never_downloads_original_and_rechecks_access(tmp_path,monkeypatch):

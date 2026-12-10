@@ -42,3 +42,19 @@ Thread synchronization tests prove all four independent reads overlap. Preview
 contracts reject changed revisions, oversized responses, revoked access and any
 attempt to transfer a print original for a thumbnail. Existing full-download,
 Orders, browser and topology regression suites are also run.
+
+
+## Cold artwork follow-up
+
+Live release c7267001 returned full QA in 1.95–2.46 seconds, but cold artwork
+added 3.80–4.35 seconds after QA. This did not meet the full-panel objective.
+The follow-up retains only the saved job ID and output digest in the existing
+compact summary projection, so clicking an edition starts its authenticated
+preview concurrently with the full QA request. It never loads unselected artwork.
+The same decoded image element survives full QA rendering on desktop and mobile.
+
+The thumbnail response itself includes the original file metadata. Its original
+ID, revision, size, content hash and approved root now pass the exact existing
+archive fence against that response, avoiding a redundant provider metadata call.
+Fresh account/allocation checks before and after the transfer remain unchanged.
+Warm cache requests still verify the archive; full-resolution downloads are unchanged.

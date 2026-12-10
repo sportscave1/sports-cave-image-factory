@@ -14,7 +14,7 @@ from orders_feed import signature
 
 
 @contextmanager
-def fixture(width):
+def fixture(width,with_preview=False):
     state=dict(hold_review=False,hold=False,pending=[],fail=False,expired=False,requests=[],scope='synthetic-account-session')
     errors=[];events=[]
     def result(body):
@@ -22,6 +22,7 @@ def fixture(width):
         for i in range(number*50+1,min(121,number*50+50)+1):
             fresh=row(i);fresh.update(details_loaded=False,pinned=False,psd='',jpg='')
             fresh['review']={k:v for k,v in fresh['review'].items() if k not in ('items','preview','proof_url')}
+            if with_preview:fresh['review']['preview']='/synthetic-proof/'+str(i)+'.png'
             rows.append(fresh)
         opened=body.get('opened','')
         if opened:
@@ -49,6 +50,10 @@ def fixture(width):
                 name=path.split('/')[-1].split('?')[0]
                 assert name in ('index.html','grid-core.js','repair.js','live.js','page-cache.js','paged.js')
                 route.fulfill(content_type='text/html' if name.endswith('html') else 'text/javascript',body=(ROOT/name).read_text(encoding='utf-8'))
+            elif path.startswith('/synthetic-proof/'):
+                import base64
+                state.setdefault('images',[]).append(path)
+                route.fulfill(content_type='image/png',body=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='))
             elif path=='/api/orders/counts':
                 route.fulfill(json=dict(orders=121,counts=dict(all=121,attention=0,progress=121,ready=0,complete=0)))
             elif path=='/api/orders/feed':
@@ -144,4 +149,24 @@ def test_review_facts_appear_before_slow_details_without_enabling_actions():
             route.fulfill(json=payload)
         state['pending'].clear()
         frame.wait_for_function("args.rows.find(r=>r.id==='allocation:1').details_loaded===true")
+        assert not errors
+
+
+@pytest.mark.parametrize('width',[1500,390])
+def test_selected_preview_loads_while_full_review_is_pending(width):
+    with fixture(width,with_preview=True) as (page,frame,state,args,send,errors):
+        assert not state.get('images'), 'Never preload the entire listing'
+        state['hold_review']=True
+        frame.locator('tr[data-unit-id="allocation:1"] .order-copy').click()
+        frame.wait_for_function("document.querySelector('.proof img')?.naturalWidth>0")
+        assert state['images']==['/synthetic-proof/1.png']
+        assert frame.evaluate("args.rows[0].details_loaded===false")
+        assert not frame.get_by_role('heading',name='Edition checklist',exact=True).count()
+        # The same decoded element survives the fresh QA response.
+        frame.evaluate("window.syntheticProof=document.querySelector('.proof img')")
+        for route,payload in state['pending']:route.fulfill(json=payload)
+        state['pending'].clear()
+        expect(frame.get_by_role('heading',name='Edition checklist',exact=True)).to_be_visible()
+        assert frame.evaluate("document.querySelector('.proof img')===syntheticProof&&syntheticProof.complete&&syntheticProof.naturalWidth>0")
+        assert state['images']==['/synthetic-proof/1.png']
         assert not errors
