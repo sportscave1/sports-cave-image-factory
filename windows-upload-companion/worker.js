@@ -168,9 +168,21 @@ async function health(receipt) {
 async function permit(message, sender) {
   const job = pending.get(message.id);
   if (!job || job.cancelled || sender.frameId !== 0 || sender.tab?.id !== job.tab ||
-      sender.url !== (job.chatUrl || job.project || project) || job.sending) {
+      job.sending) {
     return {ok:false};
   }
+  if (job.roomStage && job.chatUrl) {
+    // ChatGPT changes /project into /c/... without replacing the document.
+    // MessageSender.url can still name that document's original project URL,
+    // or the same conversation without its display slug. Authorise the exact
+    // owned tab at its current conversation, rather than rejecting its next turn.
+    const current=await chrome.tabs.get(job.tab).catch(()=>null);
+    const sameConversation=uploadChat.test(sender.url||'') &&
+      sender.url.split('/c/')[1]===job.chatUrl.split('/c/')[1];
+    if (!uploadChat.test(job.chatUrl) || current?.url!==job.chatUrl ||
+        (sender.url!==project && !sameConversation) || job.cancelled || job.sending)
+      return {ok:false};
+  } else if (sender.url !== (job.project || project)) return {ok:false};
   // Persist the send boundary before returning permission to click. No retry can
   // click again after an interrupted or unconfirmed send.
   if(job.roomStage && !await stagePermit(job))return {ok:false};

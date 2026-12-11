@@ -15,24 +15,26 @@ const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.we
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
-async function workerFixture(){
+async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,senderTab=10,senderFrame=0}={}){
   const records={staffQueueJob:{id:job,tab:4}},sent=[],opened=[],diagnostics=[];
-  let now=10000,lastIndex=0,generating=false,complete=false,foreign=false,failAfterPermit=false;
+  let now=10000,lastIndex=0,generating=false,complete=false,foreign=false,failAfterPermit=false,inPermit=false;
   const chrome={storage:{local:{get:async key=>({[key]:copy(records[key])}),
     set:async values=>Object.assign(records,copy(values))}},runtime:{id:'fixture',getManifest:()=>({version:'1.7.85'}),
     onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
     alarms:{get:async()=>null,create:async()=>{},onAlarm:{addListener(){}}},tabs:{
       create:async options=>{opened.push(options);return {id:10};},
-      get:async()=>({url:chat}),
+      get:async()=>({url:inPermit?permitTabUrl:tabUrl}),
       sendMessage:async (_tab,message)=>{
         if(message.type==='project:cancel')return {stopped:true};
         if(message.type==='project:ready')return {ready:true};
         if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,generating,
           complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
-          const approved=await context.permit({id:message.id},{frameId:0,tab:{id:10},
-            url:message.continuation?chat:opened[0].url});
-          assert.equal(approved.ok,true);
+          inPermit=Boolean(message.continuation);
+          const approved=await context.permit({id:message.id},{frameId:message.continuation?senderFrame:0,
+            tab:{id:message.continuation?senderTab:10},url:message.continuation?senderUrl:opened[0].url});
+          inPermit=false;
+          if(!approved.ok)return {sent:false,reason:'Submission not reserved'};
           const journal=records['uploadStages:'+receipt];
           assert.equal(journal.state,'sending','Send boundary is durable before click');
           lastIndex=message.stage.index;complete=false;
@@ -88,6 +90,37 @@ test('one owned chat receives three separate room stages, then existing ChatGPT 
   assert.equal(opened.length,1,'No extra chats');
   await f.start();
   assert.equal(sent.length,4,'Repeated source page start cannot replay anything');
+});
+
+test('later stages submit when the message sender retains the initial project URL',async()=>{
+  const project='https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/project';
+  const canonical=chat.replace('-sc-mockups-uploads','');
+  for(const senderUrl of [project,canonical]){
+    const f=await workerFixture({senderUrl});
+    for(let index=1;index<=3;index++){
+      f.setComplete(true);
+      await f.context.observeUploadStage(f.records.staffQueueJob);
+      f.advanceTime(2000);
+      await f.context.observeUploadStage(f.records.staffQueueJob);
+      await f.context.continueUploadStages(f.records.staffQueueJob,{version:1,index});
+      assert.equal(f.sent.length,index+1,'Each prepared stage reaches the same submission path');
+      assert.equal(f.records.uploadCompanionLast.state,'submitted');
+    }
+    assert.equal(f.opened.length,1);
+  }
+});
+
+test('stage submission stays bound to its current chat, exact tab, frame and unsent journal',async()=>{
+  const otherChat=chat.replace('0123456789ab','0123456789ff');
+  for(const options of [{senderUrl:otherChat},{senderUrl:'https://example.com/'},
+    {permitTabUrl:otherChat},{senderTab:11},{senderFrame:1}]){
+    const f=await workerFixture(options);
+    f.setComplete(true);await f.context.observeUploadStage(f.records.staffQueueJob);f.advanceTime(2000);
+    await f.context.observeUploadStage(f.records.staffQueueJob);
+    await f.context.continueUploadStages(f.records.staffQueueJob,{version:1,index:1});
+    assert.equal(f.sent.length,1,'A changed destination cannot submit the next prompt');
+    assert.equal(f.records['uploadStages:'+receipt].state,'attention');
+  }
 });
 
 test('lost send acknowledgement survives worker state and never resubmits the room',async()=>{
