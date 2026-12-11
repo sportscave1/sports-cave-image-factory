@@ -27,6 +27,23 @@ def submit(actor, revision='A'):
 CHAT = 'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/c/00000000-0000-0000-0000-000000000002'
 
 
+def test_temporary_tick_failure_is_retryable_and_logs_only_the_error_category(monkeypatch, caplog):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from companion_poll_transaction import PollBusy
+    def busy(*args):
+        raise PollBusy('synthetic private provider detail')
+    monkeypatch.setattr(queue, 'tick', busy)
+    app = Starlette(routes=[Route('/tick', queue.tick_route, methods=['POST'])])
+    with TestClient(app) as client:
+        response = client.post('/tick', json={}, headers={'Authorization':'Bearer '+'x'*43})
+    assert response.status_code == 503
+    assert response.headers['Retry-After'] == '1'
+    assert 'upload_poll_retry error_type=PollBusy' in caplog.text
+    assert 'synthetic private provider detail' not in caplog.text + response.text
+
+
 def test_chat_links_are_private_attempt_bound_and_do_not_fake_progress(store, monkeypatch):
     key = submit('owner')
     token = queue.pair({'id':'desktop'})
@@ -682,7 +699,7 @@ def test_upload_claims_survive_saturated_shared_poll_slots_and_report_real_polli
         cur.execute('UPDATE product_upload_desktop SET seen_at=now()')
     status = queue.list_jobs('staff')
     assert status['online'] and not status['upload_polling']
-    assert status['jobs'][0]['label'] == 'Upload connection needs recovery'
+    assert status['jobs'][0]['label'] == 'Upload connection retrying automatically'
     with connection(store), connection(store):
         claimed = queue.desktop_tick(token)
     assert str(claimed['id']) == str(key)

@@ -314,13 +314,6 @@
       node.focus();
       if (!destination() || document.activeElement !== node || node.innerText.trim()) return {sent:false};
       await fill(node, form, prompt, reference,destination,continuation,shopifyFiles,shopifyStage);
-      // Work turns long pastes into a document. Keep a small unique stage
-      // marker inline so a reload can reconcile the exact sent turn.
-      if(stage && attachments(formFor(input())).some(file=>file.getAttribute('aria-label')===pastedText) &&
-          !input().innerText.trim()){
-        input().focus();
-        document.execCommand('insertText',false,stage.marker);
-      }
       const promptText = normalize(prompt);
       const isWork = node.matches(workEditor) || continuation;
       const sendWait = isWork ? 120000 : 4500;
@@ -341,10 +334,21 @@
         const original=referenceControl(composer,reference);
         if(reference && !original)return waiting('verified reference image attachment');
         const files=allFiles.filter(file=>file!==original);
+        // Long pastes can become a document after fill() has returned, replacing
+        // or clearing the editor. Prepare the marker from the current composer
+        // throughout readiness, including the recheck after the send permit.
+        // Never paste the prompt again or overwrite nonempty user text.
+        if(isWork && stage && files.length===1 && files[0].getAttribute('aria-label')===pastedText &&
+            !editor.innerText.trim()){
+          editor.focus();
+          if(!cancelled && destination() && input()===editor && document.activeElement===editor)
+            document.execCommand('insertText',false,stage.marker);
+          return waiting('visible stage marker beside the pasted prompt attachment');
+        }
         if (!files.length && exactText(editor, promptText)) return {button, asAttachment:false};
         if (!files.length && editor.innerText.trim()) return waiting('exact queued prompt text (inline draft differs)');
         if (!isWork || (stage ? !exactText(editor,stage.marker) : editor.innerText.trim()) || files.length !== 1 ||
-          files[0].getAttribute('aria-label') !== pastedText) return waiting('one pasted prompt attachment and empty text editor');
+          files[0].getAttribute('aria-label') !== pastedText) return waiting('one pasted prompt attachment and its exact stage marker');
         // This invocation started with an empty composer and pasted the exact
         // supplied prompt. The single pasted-text control is its upload receipt;
         // its abbreviated preview is presentation, not a second content gate.
