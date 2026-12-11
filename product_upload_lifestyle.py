@@ -28,7 +28,7 @@ Generate each card as a separate, standalone image using a separate image-genera
 
 Do not wait for approval between cards. Do not ask whether to continue. Do not require the user to say “next” or send another message. Do not stop after acknowledging the files, preparing prompts or generating the first image.
 
-Use the ORIGINAL supplied framed product as the image reference for every call. Generate each complete mockup in one unified image-generation call, following the artwork-preservation and physical-realism requirements. Create three genuinely different rooms while respecting saved scene selections.
+Use the ORIGINAL supplied framed product as the image reference for every call. In the tool’s supported prompt field, supply a non-empty focused visual request for THIS card, combining its November 24 creative master, shared physical/realism requirements and its own saved room, wall and camera. Do not pass null, an empty prompt, another card’s room or a generic variation request. Never use a generated room as the reference. Generate each complete mockup in one unified image-generation call, following the artwork-preservation and physical-realism requirements. Create three genuinely different rooms while respecting saved scene selections.
 
 For image-loading failures, recover the original attachment before dispatching a generation. For a generation timeout or connection error, reconcile the same request without another generation call. Preserve completed cards and continue independent work. An explicit safety rejection is not a transient error: record its reason and request ID without guessing a cause or automatically retrying, rewording or switching tools to evade it. Continue only independent work that does not repeat the rejected content. Identify unfinished cards and the exact resume step honestly.
 
@@ -1432,7 +1432,7 @@ Read the entire prompt before generating any images. Review all requirements tog
 - Generate exactly THREE separate finished mockup images."""
 
 DISTINCT_ROOMS = """Each image must depict a clearly different room with its own architecture, furniture, materials, colour palette and lighting. Use distinct room layouts and furniture arrangements across the set. Do not reuse the same wall, furniture composition or room with minor restyling. A changed camera angle, crop or small decorative change does not count as a different room.
-Honour the resolved room subtype and camera angle in each image brief. Scene libraries below provide supporting options within those selections; they do not authorise choosing a different subtype or angle. Vary unspecified scene details within each saved room."""
+Honour the resolved room subtype and camera angle in each image brief. Scene libraries below provide supporting options within those selections; they do not authorise choosing a different subtype or angle. Vary unspecified scene details within each assigned category."""
 
 OUTPUT_MANIFEST = """DOWNLOADABLE OUTPUT MANIFEST
 After all three finished images are available, also provide a downloadable UTF-8 CSV named mockup-outputs.csv with the columns role,filename. Include exactly three rows, one each for Man Cave, Office and Living Room. Each filename must be the actual downloadable image filename for that role, including its extension. Keep random filenames unchanged and map them explicitly; never infer roles from file order or invent a missing output. If any image or CSV cannot be delivered, report which output is missing and do not claim completion."""
@@ -1440,18 +1440,21 @@ After all three finished images are available, also provide a downloadable UTF-8
 FINAL_CHECK = """FINAL CHECK — BEFORE GENERATION
 Before generating any image, check the complete plan against every detailed instruction:
 - Three separate finished images are planned.
-- Each uses its saved selected room, scene details and camera angle; delivery slot names do not prescribe another room.
+- Each uses its assigned room category and selected scene details and camera angle.
 - All three rooms are visibly distinct in architecture, layout, furniture arrangement, materials, colour palette and lighting.
 - Artwork fidelity, frame/glass realism, scale, dimensions, output requirements and every other detailed instruction are covered.
-If two scenes would look similar, revise their scene plans within their saved room selections before generating. Then follow the automatic three-image sequence above."""
+If two scenes would look similar, revise their scene plans within their assigned categories and saved selections before generating. Then follow the automatic three-image sequence above."""
 
 
 def selected_details(text, index):
     """Read the same resolved brief used below; never draw new selections at copy."""
-    from product_upload_scene_execution import selected_value
+    import mockup_product_prompts as scenes
+    scene = scenes.SCENE.search(text)
+    source = scene.group() if scene else text
     details = []
     for field in ('Selected room', 'Selected camera angle', 'Selected wall colour', 'Selected wall finish'):
-        value = selected_value(text, field) or f'As specified in Image {index} saved brief below'
+        found = re.search(r'^' + field + r':[^\S\n]*(.+)$', source, re.M)
+        value = found.group(1).strip() if found else f'As specified in Image {index} saved brief below'
         details.append(f'{field}: {value}')
     return '; '.join(details)
 
@@ -1464,39 +1467,32 @@ def compose(instructions, texts):
     # Keep standalone exports intact. Share only byte-identical rules in the
     # three-card handoff, preserving any per-card physical or scene overrides.
     from sports_cave_physical_realism import BLOCK
-    from product_upload_scene_execution import CALL_ISOLATION, execution_master, visual_brief, share_identical_defaults
-    import mockup_product_prompts as scenes
 
     texts = [individual_prompt(text).removeprefix(FINISHED_MOCKUPS + '\n\n') for text in texts]
-    shared = PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n')
-    texts, defaults = share_identical_defaults(texts, lambda text: upgrade_scene_quality(unified_instructions(text)))
-    if defaults:
-        shared += '\n\nSHARED UNCHANGED IMAGE-TEMPLATE REQUIREMENTS\n' + defaults
+    shared = ('SHARED REQUIREMENTS FOR ALL THREE IMAGE GENERATION CALLS\n'
+              'For each separate call, resolve the applicable creative master and shared requirements '
+              'into one focused visual brief for that card, together with the original product image. '
+              'Keep all resolved room, camera, artwork, glass, scale and realism requirements; '
+              'keep upload operations and recovery instructions outside the image-tool prompt.\n\n'
+              + PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n'))
     physical = [BLOCK.findall(text) for text in texts]
-    resolved_physical = ''
     if len(physical[0]) == 1 and all(blocks == physical[0] for blocks in physical):
         block = physical[0][0]
-        resolved_physical = block
-        texts = [text.replace(block, '', 1)
+        shared += '\n\nSHARED PHYSICAL SCALE AND FRAME REALISM\n' + block
+        texts = [text.replace(block, 'Include the full shared physical scale and frame realism block here.', 1)
                  for text in texts]
-    # A tool receives only the marked brief. Resolve visual requirements here,
-    # rather than asking the chat to reconstruct omitted shared blocks. Each
-    # request must stand alone when another room is already in image history.
-    texts = [text.replace('Apply the shared unchanged image-template requirements.', '') for text in texts]
     selections = [selected_details(text, index) for index, text in enumerate(texts, 1)]
     summary = READ_FIRST + '\n' + '\n'.join(
-        f'- Image {index} delivery slot: {label}. {selection}'
+        f'- Image {index}: {label}. {selection}'
         for index, (label, selection) in enumerate(zip(LABELS, selections), 1))
     summary += ('\n- ' + DISTINCT_ROOMS +
                 '\n- Preserve the supplied artwork, frame and all existing product-fidelity requirements.'
                 '\n- Generate each room and framed artwork together as one convincing photographic scene, including realistic glass, lighting, shadows, perspective and scale.'
                 '\n- Follow all detailed requirements below.')
     briefs = '\n\n'.join(
-        f'## IMAGE {index} — {label.upper()}\nDelivery slot: {label}\n{selection}\n'
+        f'## IMAGE {index} — {label.upper()}\nAssigned room category: {label}\n{selection}\n'
         'Use this image’s saved scene details below and the shared detailed requirements above. '
         'Keep its room layout and furniture arrangement visibly different from the other two images.\n\n'
-        + visual_brief(index, label, text, shared=resolved_physical,
-                       known_rooms=(*ROOMS[index - 1], *scenes.ROOMS[FILENAMES[index - 1]]))
+        f'Saved scene/composition/output requirements:\n{text}'
         for index, (label, text, selection) in enumerate(zip(LABELS, texts, selections), 1))
-    master = execution_master(instructions, INSTRUCTIONS, sequential_instructions)
-    return '\n\n'.join((summary, master, shared, CALL_ISOLATION, briefs, OUTPUT_MANIFEST, FINAL_CHECK))
+    return generation_rules('\n\n'.join((summary, sequential_instructions(instructions), shared, briefs, OUTPUT_MANIFEST, FINAL_CHECK)))

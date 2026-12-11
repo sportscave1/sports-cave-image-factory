@@ -1,5 +1,4 @@
 import unittest
-import re
 
 import mockup_product_prompts as scenes
 from product_upload_lifestyle import (
@@ -27,10 +26,7 @@ class ProductUploadMasterV6Tests(unittest.TestCase):
         self.assertIn(AUTOMATIC_START + '\n\n' + FINISHED_MOCKUPS + '\n\n', prompt)
         self.assertEqual(prompt.count(FINISHED_MOCKUPS), 1)
         self.assertNotIn('stop and wait', prompt)
-        blocks = re.findall(r'BEGIN IMAGE TOOL BRIEF \d+.*?END IMAGE TOOL BRIEF \d+', prompt, re.S)
-        self.assertEqual(len(blocks), 3)
-        for block in blocks:
-            self.assertIn('Selected camera angle: low three-quarter', block)
+        self.assertEqual(prompt.count('Selected camera angle: low three-quarter'), 9)
         self.assertTrue(INSTRUCTIONS.startswith(AUTOMATIC_START + '\n\n' + FINISHED_MOCKUPS))
         self.assertTrue(PER_IMAGE.startswith(FINISHED_MOCKUPS))
         self.assertNotIn('generate a blank room/frame scene and identify', prompt)
@@ -84,11 +80,10 @@ Do not regenerate already approved cards.'''
         self.assertTrue(INSTRUCTIONS.endswith('**END SPORTS CAVE ULTIMATE 3-MOCKUP MASTER V6**'))
         prompt = compose(INSTRUCTIONS, ['saved lounge', 'saved office', 'saved living room'])
         self.assertTrue(prompt.startswith(READ_FIRST))
-        self.assertIn('RESOLVED PRODUCT PAGE PRODUCTION BRIEF', prompt)
-        self.assertNotIn('# 7. CARD 1 — MAN CAVE SCENE LIBRARY', prompt)
+        self.assertIn(INSTRUCTIONS, prompt)
         shared = PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n')
         self.assertEqual(prompt.count(shared), 1)
-        self.assertIn('self-contained single-room request', prompt)
+        self.assertIn('into one focused visual brief for that card', prompt)
         for label, brief in zip(LABELS, ['saved lounge', 'saved office', 'saved living room']):
             self.assertIn(label, prompt)
             self.assertIn(brief, prompt)
@@ -155,7 +150,7 @@ Generate Card 1 and wait for approval.
                          'not guaranteed pixel-identical reproduction',
                          'natural frame bevel highlights', 'narrow contact shadows',
                          'noticeable but controlled window or room-light reflections',
-                         'without another image-generation call', '1024 × 1024'):
+                         'creative preference', '1024 × 1024'):
             assert required in text
     # Conversion is scoped to Product Upload: the shared source still has its old contract.
     assert 'immutable' in shared and 'source-preserving compositing' in shared
@@ -190,9 +185,9 @@ def test_summary_matches_resolved_briefs_without_drawing_again():
     assert opening.startswith(READ_FIRST)
     for index, (label, text) in enumerate(zip(LABELS, texts), 1):
         selected = selected_details(text, index)
-        assert f'- Image {index} delivery slot: {label}. {selected}' in opening
+        assert f'- Image {index}: {label}. {selected}' in opening
         brief = rest.split(f'## IMAGE {index} — {label.upper()}', 1)[1]
-        assert f'Delivery slot: {label}\n{selected}' in brief
+        assert f'Assigned room category: {label}\n{selected}' in brief
         assert scenes.SCENE.search(text).group() in brief
     assert prompt.endswith(FINAL_CHECK)
 
@@ -216,7 +211,7 @@ def test_saved_custom_details_and_long_tail_are_complete():
     assert 'Saved master: retain verified dimensions and frame.' in prompt
     for index, (label, text) in enumerate(zip(LABELS, texts), 1):
         assert text in prompt
-        assert f'- Image {index} delivery slot: {label}. Selected room: Authored {label} subtype; Selected camera angle: custom {index}' in prompt
+        assert f'- Image {index}: {label}. Selected room: Authored {label} subtype; Selected camera angle: custom {index}' in prompt
     assert prompt.endswith(FINAL_CHECK)
 
 
@@ -239,8 +234,8 @@ def test_combined_handoff_shares_only_identical_physical_requirements():
     scenes = [f'Saved room, lighting and camera for {label}.\n\n{block}' for label in LABELS]
     normalized = BLOCK.search(individual_prompt(scenes[0])).group()
     prompt = compose(INSTRUCTIONS, scenes)
-    assert prompt.count(normalized) == 3  # Full contract is resolved inside each separate tool brief.
-    assert 'Include the full shared physical scale and frame realism block here.' not in prompt
+    assert prompt.count(normalized) == 1
+    assert prompt.count('Include the full shared physical scale and frame realism block here.') == 3
     assert all(f'Saved room, lighting and camera for {label}.' in prompt for label in LABELS)
     assert all(normalized in individual_prompt(scene) for scene in scenes)
 
