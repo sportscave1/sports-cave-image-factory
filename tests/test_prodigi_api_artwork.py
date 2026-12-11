@@ -319,7 +319,7 @@ def test_explicit_item_rejection_retains_original_for_single_browser_save(prepar
         raise api.ItemUpdateRejected('Supplier artwork update rejected (HTTP 409).')
     supplier.attach=rejected
     api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
-    assert saved['status']=='Awaiting browser upload'
+    assert saved['status']==api.FALLBACK_WAITING
     assert saved['api_artwork']['phase']=='browser_fallback'
     assert saved['api_artwork']['browser_fallback']['asset_id']==ASSET
     assert supplier.writes==['ingest','rejected_patch'] and not saved.get('submission')

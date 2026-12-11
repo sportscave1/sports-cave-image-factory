@@ -158,6 +158,13 @@ The prior exact HTTP409 receipt can reconcile into it without repeating PATCH.
 Older companions never receive this new plan. No resume or order creation was
 added, and Prodigi's existing edit-window countdown is preserved.
 
+The live rollout exposed an older worker consuming the generic browser waiting
+status and issuing another rejected PATCH. The compatibility handoff now has a
+distinct `Awaiting API original attachment` queue state that older artwork
+workers cannot select. A previously proved fallback whose status was overwritten
+by that overlap can reconcile the same original after its explicit rejection;
+it does not receive permission for another API PATCH. SQL tests cover the overlap.
+
 Offline tests cover acknowledged and lost ingestion/PATCH responses, process
 restart from committed state, requests that never reached the supplier, delayed
 library visibility, competing workers, a Reset during PATCH, changed source and

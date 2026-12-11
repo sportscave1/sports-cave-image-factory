@@ -18,6 +18,7 @@ POLICY='existing-draft-original-v1'
 QUALITY_POLICY='api-final-print-quality-v2'
 QUALITY_EVIDENCE='Verified original'
 FALLBACK_POLICY='verified-api-original-browser-attach-v1'
+FALLBACK_WAITING='Awaiting API original attachment'
 
 
 class ItemUpdateRejected(ProdigiError):
@@ -285,7 +286,8 @@ def run(value,provider,resolver,link,persist):
     failure=value.get('last_failure') or {}
     legacy_rejection=(failure.get('code')=='api.artwork.ProdigiError'
         and failure.get('message')=='Supplier artwork update rejected (HTTP 409).')
-    if (receipt.get('phase')=='patch_intent' and receipt.get('attempts')==1
+    known_fallback=receipt.get('browser_fallback',{}).get('policy')==FALLBACK_POLICY
+    if (receipt.get('phase')=='patch_intent' and (receipt.get('attempts')==1 or known_fallback)
             and (receipt.get('item_update_rejected')==409 or legacy_rejection)):
         if legacy_rejection:
             receipt['item_update_rejected']=409;persist(value)
@@ -337,7 +339,8 @@ def prepare_browser_fallback(value,provider,resolver,persist):
     """Reuse one verified library original; no upload, resume or submission."""
     snap,order,item=guard(value,provider,resolver);receipt=value['api_artwork']
     if (order.get('status') not in ('paused','on_hold') or receipt.get('phase')!='patch_intent'
-            or receipt.get('attempts')!=1 or not unchanged(receipt['before'],order)):
+            or not (receipt.get('attempts')==1 or receipt.get('browser_fallback',{}).get('policy')==FALLBACK_POLICY)
+            or not unchanged(receipt['before'],order)):
         raise ValueError('Rejected artwork update cannot acquire browser attachment authority.')
     if (item.get('assets') or [])!=receipt['target_assets']:
         if stable_read(value,'saved',lambda:verify_saved(provider,item,receipt,snap),persist):
@@ -353,7 +356,9 @@ def prepare_browser_fallback(value,provider,resolver,persist):
     receipt.update(phase='browser_fallback',browser_fallback=dict(policy=FALLBACK_POLICY,
         asset_id=receipt['asset_id'],source_sha256=snap['output']['sha256'],at=prep.now(),reason='explicit_patch_409'))
     value.pop('last_failure',None)
-    value.update(status='Awaiting browser upload',message='Verified API original retained. Companion will attach it without uploading again.')
+    # This is deliberately not the legacy browser/API waiting status. Older
+    # deployed workers must not consume a new retained-original handoff.
+    value.update(status=FALLBACK_WAITING,message='Verified API original retained. Companion will attach it without uploading again.')
     persist(value);return value
 
 

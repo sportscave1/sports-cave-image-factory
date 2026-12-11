@@ -226,7 +226,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
         cur.execute('''SELECT key,value FROM app_settings WHERE
             (key LIKE 'prodigi_prepare:%%' OR key LIKE 'prodigi_sandbox_test:%%')
             AND (key LIKE 'prodigi_prepare:%%' OR %s)
-            AND (value->>'status'=%s OR (value->>'status'='Needs review'
+            AND (value->>'status'=%s OR value->>'status'='Awaiting API original attachment' OR (value->>'status'='Needs review'
                 AND value->>'message'=ANY(%s) AND value ? 'reset_authorisation'))
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,
@@ -252,6 +252,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             api_fallback=(value.get('api_artwork') or {}).get('browser_fallback')
+            if value.get('status')=='Awaiting API original attachment' and not api_fallback:continue
             if api_fallback and not (api_fallback_supported and retained_upload_supported and exact_item_supported):continue
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             if recovery and recovery.get('preserve_existing_editor') and not preserve_editor_supported:continue

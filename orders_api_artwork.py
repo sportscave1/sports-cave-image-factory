@@ -117,7 +117,8 @@ def tick():
                   AND value->>'message'='Supplier artwork update rejected (HTTP 409).'
                   AND value->'last_failure'->>'code'='api.artwork.ProdigiError'
                   AND value->'api_artwork'->>'phase'='patch_intent'
-                  AND value->'api_artwork'->>'attempts'='1')
+                  AND (value->'api_artwork'->>'attempts'='1'
+                       OR value->'api_artwork'->'browser_fallback'->>'policy'='verified-api-original-browser-attach-v1'))
               OR (value->>'status'='Needs review'
                   AND value->>'message'='API artwork updates require an editable draft; existing supplier holds are preserved.'
                   AND value->'last_failure'->>'code'='api.artwork.ValueError'
@@ -135,7 +136,10 @@ def tick():
                 OR (value->>'status'='Queued' AND value->>'allocation_id'=%s
                 AND COALESCE(value->>'order_id','')<>'' AND COALESCE(value->>'item_id','')<>''))
             AND NOT value ? 'browser' AND NOT COALESCE((value->>'write_intent')::boolean,false)
-            AND NOT COALESCE((value->'api_artwork') ? 'browser_fallback',false)
+            AND (NOT COALESCE((value->'api_artwork') ? 'browser_fallback',false)
+                 OR (value->>'status'='Needs review'
+                     AND value->>'message'='Supplier artwork update rejected (HTTP 409).'
+                     AND value->'api_artwork'->>'phase'='patch_intent'))
             AND COALESCE((value->'api_artwork'->>'retry_at')::timestamptz,'epoch')<=now()
             ORDER BY updated_at LIMIT 20""",(str(config.get('canary_allocation','')),))
         candidates=q.fetchall();chosen=None
