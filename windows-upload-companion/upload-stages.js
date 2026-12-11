@@ -86,9 +86,14 @@ async function continueUploadStages(local, status) {
     const result=await companionMessage(local.chatTab,{type:'project:send',id:stage.id,prompt:stage.prompt,
       continuation:true,chatUrl:record.chatUrl,stage:roomStage,
       reference:index<3?record.reference:undefined},{frameId:0});
+    if(!operation.cancelled && !staffStops.has(local.id))
+      await save(stage.id,result?.sent && operation.sending?'submitted':operation.sending?'uncertain':'failed',
+        result?.sent?'':result?.reason||'Check this stage in the existing ChatGPT conversation.');
     await stageSent(operation,Boolean(result?.sent && operation.sending));
     if (!result?.sent) await staffDiagnostic('room-submission-needs-attention',{room:index});
   } catch {
+    if(!operation.cancelled && !staffStops.has(local.id))
+      await save(stage.id,operation.sending?'uncertain':'failed','Check this stage in the existing ChatGPT conversation.');
     await stageSent(operation,false);
     await staffDiagnostic('room-submission-needs-attention',{room:index});
   } finally { clearInterval(keepAlive); pending.delete(stage.id); }

@@ -74,6 +74,8 @@ test('one owned chat receives three separate room stages, then existing ChatGPT 
     await context.continueUploadStages(local,{version:1,index:index+1});
     assert.equal(sent.length,index+2);
     const next=sent.at(-1);
+    assert.equal(records['upload:'+protocol.stages[index+1].id].state,'submitted');
+    assert.equal(records.uploadCompanionLast.state,'submitted');
     assert.equal(next.continuation,true);
     assert.equal(next.chatUrl,chat);
     assert.equal(next.prompt,protocol.stages[index+1].prompt);
@@ -95,6 +97,7 @@ test('lost send acknowledgement survives worker state and never resubmits the ro
   f.failAfterPermit();
   await f.context.continueUploadStages(local,{version:1,index:1});
   assert.equal(f.records['uploadStages:'+receipt].state,'uncertain');
+  assert.equal(f.records.uploadCompanionLast.state,'uncertain');
   await f.context.continueUploadStages(local,{version:1,index:1});
   await f.start();
   assert.equal(f.sent.length,2);
