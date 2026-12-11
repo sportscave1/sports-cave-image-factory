@@ -8,6 +8,18 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../windows-upl
 const {prodigiExactRow,prodigiControls,prodigiFilePicker}=require('../windows-upload-companion/prodigi-page.js');
 const {prodigiRemovePoint}=require('../windows-upload-companion/prodigi-page.js');
 const {prodigiResetControl}=require('../windows-upload-companion/prodigi-page.js');
+
+test('API original fallback allows one exact retained live library selection, never a new upload name',()=>{
+ const {context}=setup();const fallback={...plan,environment:'live',order_url:'https://dashboard.prodigi.com/orders/99/detail',
+   key:'prodigi_prepare:1',token:'a'.repeat(43),exact_item:true,replace_artwork:true,retain_original:true,
+   api_original_fallback:true,library_asset_id:'12345678-1234-4234-8234-123456789abc',filename:'SC-API-1-'+ 'a'.repeat(24)+'-12345678'};
+ context.plan=fallback;assert.equal(vm.runInContext('prodigiPlanValid(plan)',context),true);
+ for(const change of [{api_original_fallback:false},{library_asset_id:undefined},{retain_original:false},
+   {exact_item:false},{kind:'certificate'},{environment:'sandbox'},{key:'other'},{token:'invalid'},
+   {filename:'arbitrary.jpg'},{library_asset_id:'../other'}]){
+  context.plan={...fallback,...change};assert.equal(vm.runInContext('prodigiPlanValid(plan)',context),false);
+ }
+});
 const {prodigiReadyProductCard}=require('../windows-upload-companion/prodigi-page.js');
 
 test('after a slow permit, a replaced catalogue card and reset colour settle before one Select',async()=>{

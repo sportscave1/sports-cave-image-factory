@@ -193,6 +193,10 @@ async function prodigiReadyOwnedPage(plan,tab,refresh,attempts){
 }
 
 function prodigiPlanValid(plan) {
+  if(plan?.api_original_fallback!==undefined&&(plan.api_original_fallback!==true||plan.environment!=='live'||
+    plan.kind!==undefined||plan.exact_item!==true||plan.retain_original!==true||
+    !/^prodigi_prepare:\d+$/.test(plan.key)||!/^[A-Za-z0-9_-]{43}$/.test(plan.token)||
+    !/^[A-Za-z0-9-]{1,100}$/.test(plan.item_id)||!plan.library_asset_id))return false;
   if(plan?.api_quality_verified!==undefined&&(plan.api_quality_verified!==true||plan.kind!=='qa'||plan.environment!=='live'))return false;
   if(plan?.retain_original!==undefined&&(plan.retain_original!==true||plan.environment!=='live'||plan.kind!==undefined))return false;
   if(plan?.lease_required!==undefined&&(plan.lease_required!==true||
@@ -203,7 +207,7 @@ function prodigiPlanValid(plan) {
     plan.kind!==undefined||plan.exact_item!==true||plan.replace_artwork!==undefined||
     !/^prodigi_prepare:\d+$/.test(plan.key)||!/^[A-Za-z0-9_-]{43}$/.test(plan.token)||
     !/^[A-Za-z0-9-]{1,100}$/.test(plan.item_id)))return false;
-  if(plan?.library_asset_id!==undefined&&(plan.fresh_empty_item!==true||
+  if(plan?.library_asset_id!==undefined&&((plan.fresh_empty_item!==true&&plan.api_original_fallback!==true)||
     !/^[A-Za-z0-9-]{1,100}$/.test(plan.library_asset_id)))return false;
   if(plan?.preserve_existing_editor!==undefined&&(plan.preserve_existing_editor!==true||plan.fresh_empty_item!==true))return false;
   if(plan?.fresh_saved_order!==undefined && (plan.fresh_saved_order!==true || host!=='dashboard.prodigi.com' || plan.kind!=='qa'))return false;
@@ -229,7 +233,8 @@ function prodigiPlanValid(plan) {
     plan.order_url===`https://${host}/orders/${plan.order_id}/detail` &&
     (plan.kind==='certificate'?/^https:\/\/sports-cave-image-factory\.onrender\.com\/api\/prodigi-document\/[A-Za-z0-9_-]{43}$/:/^https:\/\/sports-cave-image-factory\.onrender\.com\/api\/prodigi-artwork\/[A-Za-z0-9_-]{43}$/).test(plan.artwork_url) &&
     /^[a-f0-9]{64}$/.test(plan.sha256) && Number.isSafeInteger(plan.bytes) && plan.bytes>0 && plan.bytes<=128*1024*1024 &&
-    (plan.kind==='certificate'?/^SC-\d+-certificate-[a-f0-9]{16}\.pdf$/:/^SC-\d+-[a-f0-9]{16}-[a-f0-9]{8}\.jpg$/).test(plan.filename) && typeof plan.reference==='string');
+    (plan.kind==='certificate'?/^SC-\d+-certificate-[a-f0-9]{16}\.pdf$/:plan.api_original_fallback?
+      /^SC-API-\d+-[a-f0-9]{24}-(?:[a-f0-9-]{8}|initial)$/:/^SC-\d+-[a-f0-9]{16}-[a-f0-9]{8}\.jpg$/).test(plan.filename) && typeof plan.reference==='string');
 }
 async function prodigiQAReceipt(plan,action,evidence=null,error='') {
   const token=(await chrome.storage.local.get('staffQueueCredential')).staffQueueCredential;

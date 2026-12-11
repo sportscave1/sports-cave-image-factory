@@ -33,15 +33,17 @@ def verify(provider, asset_id, filename, snapshot):
     if not isinstance(asset, dict) or asset.get('id') != asset_id:
         raise ValueError(MISSING)
     dimensions=asset.get('dimensions') or {}
+    stream_dimensions=asset.get('dimensions') is None and asset.get('status')=='ready'
     # GET /assets/{id} omits sizeBytes even though the library listing has it.
     # The complete original read independently enforces both its byte count
     # and SHA; absence of that optional metadata is not a failed verification.
     if (asset.get('name') not in (filename,filename.removesuffix('.jpg'))
             or asset.get('mimeType')!='image/jpeg'
-            or [dimensions.get('widthPx'),dimensions.get('heightPx')]!=snapshot['dimensions']
-            or ('sizeBytes' in asset and asset['sizeBytes']!=snapshot['output']['bytes'])
+            or not stream_dimensions and [dimensions.get('widthPx'),dimensions.get('heightPx')]!=snapshot['dimensions']
+            or (asset.get('sizeBytes') is not None and asset['sizeBytes']!=snapshot['output']['bytes'])
             or not isinstance(asset.get('url'),str) or not asset['url']
-            or verify_file(asset['url'],snapshot['output']) is not True):
+            or verify_file(asset['url'],{**snapshot['output'],'expected_dimensions':snapshot['dimensions']}
+                if stream_dimensions else snapshot['output']) is not True):
         raise ValueError(MISSING)
     return asset_id
 

@@ -45,8 +45,11 @@ Validation includes real temporary Git repositories for direct/transitive edits,
 deletions, renames, new dependencies, syntax errors and gate self-modification;
 browser fixtures for slow readiness, same-tab recovery, cancellation and single
 Send; synthetic PostgreSQL queue/save recovery and image-handoff contracts.
-Two unrelated pre-existing assertions (retired prompt prose and old fixed prices)
-were reproduced with the exact pre-change runtime and excluded from the focused
-recovery run. No live image, provider write, backlog restart or product publication
+Six unrelated pre-existing cases (retired prompt prose, old fixed prices, a
+case-sensitive publication phrase and an obsolete unchanged-receipt expectation
+after folder replacement) were reproduced with the exact pre-change runtime.
+The focused recovery and guard suites passed; wider-suite failures are retained
+as baseline findings, rather than reported as passing. No live image, provider
+write, backlog restart or product publication
 was performed as a test. The owner will supply a new queued product for the live
 generation canary.

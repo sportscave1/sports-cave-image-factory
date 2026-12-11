@@ -17,6 +17,11 @@ from prodigi_retained_original import UUID
 POLICY='existing-draft-original-v1'
 QUALITY_POLICY='api-final-print-quality-v2'
 QUALITY_EVIDENCE='Verified original'
+FALLBACK_POLICY='verified-api-original-browser-attach-v1'
+
+
+class ItemUpdateRejected(ProdigiError):
+    """An explicit HTTP409 is a rejected PATCH, never a lost acknowledgement."""
 
 
 def quality_matches(value,snap):
@@ -72,6 +77,8 @@ class Adapter:
         except requests.RequestException:
             raise ReadUnavailable('Artwork acknowledgement uncertain; verifying the same saved operation.') from None
         if response.status_code not in (200,201):
+            if method=='PATCH' and response.status_code==409:
+                raise ItemUpdateRejected('Supplier artwork update rejected (HTTP 409).')
             error=ReadUnavailable('Supplier artwork request deferred.') if response.status_code in (429,500,502,503,504) else ProdigiError('Supplier artwork update rejected (HTTP '+str(response.status_code)+').')
             if response.status_code==429:
                 from prodigi_client import read_retry_delay
@@ -181,8 +188,14 @@ def verify_asset(provider,asset_id,snap):
 def verify_saved(provider,item,receipt,snap):
     from prodigi_browser import verify_file
     assets=item.get('assets') or []
-    if len(assets)!=1 or assets[0].get('printArea')!='default' or item.get('sizing')!='fitPrintArea':
+    if len(assets)!=1 or assets[0].get('printArea')!='default':
         return False
+    if receipt.get('browser_fallback',{}).get('policy')==FALLBACK_POLICY:
+        from prodigi_browser import original_file,verify_original
+        asset_id,verified=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
+            receipt['name'],snap['output'],snap['dimensions'],asset_id=receipt['asset_id'])
+        return verified is True and asset_id==receipt['asset_id']
+    if item.get('sizing')!='fitPrintArea':return False
     row=provider.asset(receipt['asset_id'])
     # GET exposes a download wrapper while assetId can resolve to a separately
     # signed storage link. Transport paths need not match: the canonical ID was
@@ -267,6 +280,16 @@ def run(value,provider,resolver,link,persist):
             or not unchanged(receipt['before'],order)):
         raise ValueError('The API artwork source or draft business details changed.')
     if receipt.get('phase')=='verified':return value
+    # Older release recorded this exact explicit rejection without a typed
+    # status. Reconcile it read-only; never repeat that PATCH to discover it.
+    failure=value.get('last_failure') or {}
+    legacy_rejection=(failure.get('code')=='api.artwork.ProdigiError'
+        and failure.get('message')=='Supplier artwork update rejected (HTTP 409).')
+    if (receipt.get('phase')=='patch_intent' and receipt.get('attempts')==1
+            and (receipt.get('item_update_rejected')==409 or legacy_rejection)):
+        if legacy_rejection:
+            receipt['item_update_rejected']=409;persist(value)
+        return prepare_browser_fallback(value,provider,resolver,persist)
     if not receipt.get('asset_id'):
         if receipt['phase']=='ingest_intent':
             rows=[r for r in provider.assets() if r.get('name') in (receipt['name'],receipt['name']+'.jpg')]
@@ -299,12 +322,53 @@ def run(value,provider,resolver,link,persist):
     receipt.update(phase='patch_intent',patch_at=prep.now(),attempts=receipt.get('attempts',0)+1)
     value.update(status='API artwork uploading',message='Attaching the verified original to the existing supplier item.')
     persist(value)
-    provider.attach(value['order_id'],value['item_id'],receipt['asset_id'])
+    try:provider.attach(value['order_id'],value['item_id'],receipt['asset_id'])
+    except ItemUpdateRejected:
+        receipt['item_update_rejected']=409;persist(value)
+        return prepare_browser_fallback(value,provider,resolver,persist)
     snap,latest,current=guard(value,provider,resolver)
     if not unchanged(receipt['before'],latest):raise ValueError('The draft changed while attaching the artwork.')
     if not stable_read(value,'saved',lambda:verify_saved(provider,current,receipt,snap),persist):
         raise ReadUnavailable('Supplier artwork is still processing; saved state will be checked again.')
     return finish(value,latest,current,snap,persist)
+
+
+def prepare_browser_fallback(value,provider,resolver,persist):
+    """Reuse one verified library original; no upload, resume or submission."""
+    snap,order,item=guard(value,provider,resolver);receipt=value['api_artwork']
+    if (order.get('status') not in ('paused','on_hold') or receipt.get('phase')!='patch_intent'
+            or receipt.get('attempts')!=1 or not unchanged(receipt['before'],order)):
+        raise ValueError('Rejected artwork update cannot acquire browser attachment authority.')
+    if (item.get('assets') or [])!=receipt['target_assets']:
+        if stable_read(value,'saved',lambda:verify_saved(provider,item,receipt,snap),persist):
+            return finish(value,order,item,snap,persist)
+        raise ValueError('The rejected update target changed; no browser replacement was authorised.')
+    authorised(value,snap,order,item)
+    verify_asset(provider,receipt['asset_id'],snap)
+    # Recheck after the original download. The browser repeats the same checks
+    # at claim and before its single existing Save permit.
+    fresh,latest,target=guard(value,provider,resolver)
+    if fresh!=snap or latest!=order:
+        raise ReadUnavailable('The rejected update changed during readback; checking again.')
+    receipt.update(phase='browser_fallback',browser_fallback=dict(policy=FALLBACK_POLICY,
+        asset_id=receipt['asset_id'],source_sha256=snap['output']['sha256'],at=prep.now(),reason='explicit_patch_409'))
+    value.pop('last_failure',None)
+    value.update(status='Awaiting browser upload',message='Verified API original retained. Companion will attach it without uploading again.')
+    persist(value);return value
+
+
+def fallback_original(value,provider,snap,order,item):
+    receipt=value.get('api_artwork') or {};fallback=receipt.get('browser_fallback') or {}
+    if (fallback.get('policy')!=FALLBACK_POLICY or receipt.get('phase')!='browser_fallback'
+            or fallback.get('asset_id')!=receipt.get('asset_id')
+            or fallback.get('source_sha256')!=snap['output']['sha256']
+            or receipt.get('source_sha256')!=snap['output']['sha256']
+            or receipt.get('order_id')!=value['order_id'] or receipt.get('item_id')!=value['item_id']
+            or not unchanged(receipt['before'],order) or (item.get('assets') or [])!=receipt['target_assets']):
+        raise ValueError('Verified API original attachment changed; no Save was authorised.')
+    authorised(value,snap,order,item)
+    verify_asset(provider,receipt['asset_id'],snap)
+    return receipt['asset_id']
 
 
 def finish(value,order,item,snap,persist):

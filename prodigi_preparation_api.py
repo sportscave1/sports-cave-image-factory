@@ -151,6 +151,7 @@ async def _ready_handoff_inline(request, merge_supported):
         recovery={'upload_recovery_supported':True} if request.headers.get('x-sports-cave-orders-upload-recovery')=='1' else {}
         if request.headers.get('x-sports-cave-orders-preserve-editor')=='1':recovery['preserve_editor_supported']=True
         if request.headers.get('x-sports-cave-orders-retained-original')=='1':recovery['retained_upload_supported']=True
+        if request.headers.get('x-sports-cave-orders-api-original-fallback')=='1':recovery['api_fallback_supported']=True
         browser=await run_in_threadpool(claim,exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',reset_supported=request.headers.get('x-sports-cave-orders-reset')=='1',**recovery,**priority)
     if browser is None and request.headers.get('x-sports-cave-orders-products')=='1' and __import__('os').getenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','').lower()=='true':
         from prodigi_product_browser import claim as product_claim
