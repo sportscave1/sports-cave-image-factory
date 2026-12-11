@@ -19,8 +19,46 @@ from test_prodigi_product_browser import blank, saved
 from test_prodigi_browser import handoff, offline
 from test_prodigi_upload_recovery import waiting, write, KEY as ARTWORK_KEY
 import prodigi_product_browser as product
+from test_orders_api_artwork import ready as api_ready
 
 TOKEN = 't' * 43
+
+
+def test_every_inline_handoff_capability_is_preserved_by_durable_delivery():
+    import inspect,re
+    required=set(re.findall(r"['\"](x-sports-cave-orders-[a-z-]+)['\"]",inspect.getsource(api._ready_handoff_inline)))
+    assert required<=set(delivery.HEADERS)
+
+
+def test_api_original_fallback_reaches_single_save_through_real_durable_delivery(api_ready,monkeypatch):
+    import prodigi_api_artwork as artwork
+    import prodigi_browser as browser
+    import orders_api_artwork as worker
+    _,supplier=api_ready;supplier.mode='live'
+    supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    def rejected(*_):
+        supplier.writes.append('rejected_patch');raise artwork.ItemUpdateRejected('Rejected')
+    supplier.attach=rejected
+    assert worker.tick()
+    saved=prep.read(1);snap=saved['snapshot']
+    monkeypatch.setattr(browser,'context',lambda _:(supplier,lambda _:deepcopy(snap),lambda _:('https://fixture.invalid/source','a'*32),False))
+    monkeypatch.setattr(api,'desktop',lambda *a,**k:{'id':'fixture'})
+    tasks=[];monkeypatch.setattr(delivery,'launch',lambda *args:tasks.append(args))
+    headers={'x-sports-cave-orders-version':'1.7.82','x-sports-cave-orders-lease':'1',
+        'x-sports-cave-orders-browser':'1','x-sports-cave-orders-products':'1',
+        'x-sports-cave-orders-retained-original':'1','x-sports-cave-orders-api-original-fallback':'1'}
+    assert delivery.poll(TOKEN,headers) is None
+    delivery.prepare(*tasks[-1])
+    plan=delivery.poll(TOKEN,headers)
+    assert plan['api_original_fallback'] and plan['library_asset_id']==saved['api_artwork']['asset_id']
+    legacy={k:v for k,v in headers.items() if k!='x-sports-cave-orders-api-original-fallback'}
+    assert delivery.poll(TOKEN,legacy) is None
+    assert delivery.poll(TOKEN,headers)==plan
+    assert execution.acknowledge(dict(key=plan['key'],kind='artwork',token=plan['token'],action='accept',
+        worker_id='00000000-0000-4000-8000-000000000001',version='1.7.82',stage='received'))['status']=='accepted'
+    assert browser.permit(plan['key'],plan['token'],plan['sha256'],plan['library_asset_id'])=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(plan['key'],plan['token'],plan['sha256'],plan['library_asset_id'])
+    assert supplier.writes==['ingest','rejected_patch'] and not prep.read(1).get('submission')
 def test_api_quality_capability_survives_the_real_durable_qa_outbox(store,monkeypatch):
     from test_prodigi_api_quality import approved_api
     import prodigi_browser as browser

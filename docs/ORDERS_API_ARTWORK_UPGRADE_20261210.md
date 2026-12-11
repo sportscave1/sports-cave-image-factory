@@ -165,6 +165,12 @@ workers cannot select. A previously proved fallback whose status was overwritten
 by that overlap can reconcile the same original after its explicit rejection;
 it does not receive permission for another API PATCH. SQL tests cover the overlap.
 
+The new negotiated capability must also survive the durable handoff outbox's
+explicit header allowlist. A full poll/plan/deliver/acknowledge/permit test now
+checks this route, old-client isolation and one-use Save authority. A contract
+test requires every capability consumed by inline planning to be forwarded by
+the durable layer, preventing future silently dropped handoff features.
+
 Offline tests cover acknowledged and lost ingestion/PATCH responses, process
 restart from committed state, requests that never reached the supplier, delayed
 library visibility, competing workers, a Reset during PATCH, changed source and
