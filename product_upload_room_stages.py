@@ -81,13 +81,13 @@ def build(product, instructions, texts, *, reference, folder, files, conversion,
         stages.append(dict(id=identity, marker=marker, complete=completion, role=role, filename=filename,
                            prompt=marker + '\n' + body + '\nAfter the verified save, end with exactly this line:\n'
                            + completion + '\nEnd your response. The Companion sends the next stage.'))
-    shopify += ('\n\nIf the workflow pauses, explain the precise pending action and end with exactly one applicable status: '
-                'SC_UPLOAD_BLOCKED: DROPBOX, SC_UPLOAD_BLOCKED: SHOPIFY, SC_UPLOAD_BLOCKED: EDITION_SYNC, '
-                'SC_UPLOAD_BLOCKED: PSD_MOVE, SC_UPLOAD_BLOCKED: PSD_MAPPING, or SC_UPLOAD_BLOCKED: APPROVAL.')
+    from product_upload_shopify_transfer import prompt as local_transfer, STATUS
+    shopify = local_transfer(shopify)
+    shopify += '\n\n' + STATUS
     # This is the existing Shopify/Companion prompt, not a new application writer.
     identity = hashlib.sha256(shopify.encode()).hexdigest()
     marker = 'SC_UPLOAD_STAGE: ' + identity
-    stages.append(dict(id=identity, marker=marker, role='shopify', prompt=marker + '\n'
+    stages.append(dict(id=identity, marker=marker, role='shopify', shopify_files=True, prompt=marker + '\n'
                        'The three room images from this attempt are saved alongside the five core WebPs. '
                        'Do not generate any images. Verify the eight exact files below and execute the existing upload prompt.\n\n'
                        + shopify))

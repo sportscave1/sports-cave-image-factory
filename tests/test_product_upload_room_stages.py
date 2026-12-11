@@ -32,7 +32,7 @@ def handoff(monkeypatch, row=None, job=None):
     return result, output
 
 
-def test_room_turns_are_isolated_and_shopify_prompt_is_byte_for_byte_unchanged(monkeypatch):
+def test_room_turns_are_isolated_and_only_shopify_transfer_section_changes(monkeypatch):
     result, output = handoff(monkeypatch)
     protocol = result['room_stages']
     assert len(protocol['stages']) == 4
@@ -58,9 +58,13 @@ def test_room_turns_are_isolated_and_shopify_prompt_is_byte_for_byte_unchanged(m
     assert 'Make this unmistakably a bedroom' in protocol['stages'][2]['prompt']
     shopify = protocol['stages'][3]['prompt']
     existing = result['prompt'][result['prompt'].index('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER'):]
-    assert existing in shopify
-    assert shopify.split('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER', 1)[1].startswith(
-        existing.split('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER', 1)[1])
+    from product_upload_shopify_transfer import prompt
+    assert prompt(existing) in shopify
+    assert existing.split('3. RETRIEVAL AND SHOPIFY MEDIA TRANSFER',1)[0] in shopify
+    assert existing[existing.index('\n\n4. '):] in shopify
+    assert protocol['stages'][3]['shopify_files'] is True
+    assert 'upload_file' in shopify and 'actual attached local file path' in shopify
+    assert 'First reconcile Shopify files already confirmed' in shopify
     assert 'Do not generate any images.' in shopify
     assert result['staff_mapping']['ready_tag'] in shopify
     assert output['folder'] + '/WEBP' in shopify

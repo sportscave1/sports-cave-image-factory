@@ -10,6 +10,7 @@ let queue = Promise.resolve();
 importScripts('message-deadline.js');
 importScripts('staff-queue.js');
 importScripts('upload-stages.js');
+importScripts('upload-shopify.js');
 importScripts('design-delivery.js');
 importScripts('design-queue.js');
 importScripts('ad-queue.js');
@@ -171,7 +172,7 @@ async function permit(message, sender) {
       job.sending) {
     return {ok:false};
   }
-  if (job.roomStage && job.chatUrl) {
+  if ((job.roomStage || job.shopifyRecovery) && job.chatUrl) {
     // ChatGPT changes /project into /c/... without replacing the document.
     // MessageSender.url can still name that document's original project URL,
     // or the same conversation without its display slug. Authorise the exact
@@ -186,6 +187,7 @@ async function permit(message, sender) {
   // Persist the send boundary before returning permission to click. No retry can
   // click again after an interrupted or unconfirmed send.
   if(job.roomStage && !await stagePermit(job))return {ok:false};
+  if(job.shopifyRecovery && !await shopifyRecoveryPermit(job))return {ok:false};
   job.sending = true;
   await save(message.id, 'sending');
   return {ok:true};

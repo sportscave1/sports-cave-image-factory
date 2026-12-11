@@ -73,6 +73,9 @@ async function continueUploadStages(local, status) {
     marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (!observed?.owned || !observed.complete || observed.generating) return;
   const index=status.index, stage=record.protocol.stages[index];
+  // Saved files are fetched before changing the stage journal. A transient read
+  // can retry without replaying any image generation or uncertain Send.
+  const shopifyFiles=index===3&&stage.shopify_files?await savedShopifyFiles(local.id,stage.id):undefined;
   const roomStage={index,id:stage.id,marker:stage.marker,anchor:record.protocol.stages[0].marker,
     previousMarker:prior.marker,previousComplete:prior.complete};
   const operation={tab:local.chatTab,staffJob:local.id,receipt:local.receipt,reference:record.reference,
@@ -85,7 +88,7 @@ async function continueUploadStages(local, status) {
     if (staffStops.has(local.id)) return;
     const result=await companionMessage(local.chatTab,{type:'project:send',id:stage.id,prompt:stage.prompt,
       continuation:true,chatUrl:record.chatUrl,stage:roomStage,
-      reference:index<3?record.reference:undefined},{frameId:0});
+      reference:index<3?record.reference:undefined,shopifyFiles},{frameId:0});
     if(!operation.cancelled && !staffStops.has(local.id))
       await save(stage.id,result?.sent && operation.sending?'submitted':operation.sending?'uncertain':'failed',
         result?.sent?'':result?.reason||'Check this stage in the existing ChatGPT conversation.');

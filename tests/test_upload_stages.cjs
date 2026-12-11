@@ -15,7 +15,7 @@ const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.we
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
-async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,senderTab=10,senderFrame=0}={}){
+async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false}={}){
   const records={staffQueueJob:{id:job,tab:4}},sent=[],opened=[],diagnostics=[];
   let now=10000,lastIndex=0,generating=false,complete=false,foreign=false,failAfterPermit=false,inPermit=false;
   const chrome={storage:{local:{get:async key=>({[key]:copy(records[key])}),
@@ -48,9 +48,14 @@ async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,sen
     crypto:crypto.webcrypto,atob,Uint8Array,Date:{now:()=>now}});
   context.importScripts=file=>vm.runInContext(fs.readFileSync(path.join(dir,file),'utf8'),context);
   context.importScripts('worker.js');
+  if(attachFiles)context.savedShopifyFiles=async()=>{
+    if(downloadFailure)throw Error('Temporary saved-file read failed');
+    return Array.from({length:8},(_,index)=>({...reference,name:'saved-'+index+'.webp'}));
+  };
   const prompt='Run this Product Uploads workflow for fixture. https://www.dropbox.com/home/Fixture '+
     'STEP 5 — VERIFY EDITION OPS AND ATTACH THE ORIGINAL PSD';
-  const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:copy(protocol),senderTab:4});
+  const selected=copy(protocol);if(attachFiles)selected.stages[3].shopify_files=true;
+  const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:selected,senderTab:4});
   assert.equal((await start()).accepted,true);
   await vm.runInContext('queue',context);
   return {context,records,sent,opened,start,setComplete(value){complete=value;},setGenerating(value){generating=value;},
@@ -160,4 +165,24 @@ test('terminal records release large original/prompt data but retain the non-rep
   assert.equal(f.records['uploadStages:'+receipt].reference,undefined);
   await f.start();
   assert.equal(f.sent.length,1);
+});
+
+test('new uploads attach the eight saved files only after all three individual rooms finish',async()=>{
+  for(const downloadFailure of [false,true]){
+    const f=await workerFixture({attachFiles:true,downloadFailure});
+    for(let index=0;index<3;index++){
+      const local=f.records.staffQueueJob;
+      f.setComplete(true);await f.context.observeUploadStage(local);f.advanceTime(2000);
+      await f.context.observeUploadStage(local);
+      if(index===2&&downloadFailure){
+        await assert.rejects(f.context.continueUploadStages(local,{version:1,index:3}),/read failed/);
+        assert.equal(f.records['uploadStages:'+receipt].index,2);
+        assert.equal(f.records['uploadStages:'+receipt].state,'submitted');
+      }else await f.context.continueUploadStages(local,{version:1,index:index+1});
+    }
+    assert.equal(f.sent.length,downloadFailure?3:4);
+    assert.ok(f.sent.slice(0,3).every(message=>!message.shopifyFiles));
+    if(!downloadFailure)assert.equal(f.sent[3].shopifyFiles.length,8);
+    assert.equal(f.opened.length,1);
+  }
 });

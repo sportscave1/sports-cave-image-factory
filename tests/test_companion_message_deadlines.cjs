@@ -11,6 +11,15 @@ test('repair Send gets the full composer readiness window',async()=>{
  await vm.runInContext("companionMessage(1,{type:'project:ad-repair-send'},{frameId:0})",c);
  assert.deepEqual(delays,[180000]);
 });
+
+test('eight saved Shopify attachments have their own bounded Send deadline',async()=>{
+ const delays=[],cleared=[];
+ const c=vm.createContext({chrome:{tabs:{sendMessage:async()=>({sent:true})}},
+ setTimeout:(f,ms)=>{delays.push(ms);return 1;},clearTimeout:id=>cleared.push(id)});
+ vm.runInContext(helper,c);
+ await vm.runInContext("companionMessage(1,{type:'project:send',shopifyFiles:Array(8)},{frameId:0})",c);
+ assert.deepEqual(delays,[360000]);assert.deepEqual(cleared,[1]);
+});
 test('hung progress expires, clears its timer and permits the next read',async()=>{
  const timers=new Map();let id=0,resolve,hang=true;
  const c=vm.createContext({chrome:{tabs:{sendMessage:()=>hang?new Promise(r=>resolve=r):Promise.resolve({ok:true})}},

@@ -132,8 +132,10 @@
     sent:false,
     reason:'Could not verify one step below maximum thinking level in the ChatGPT project composer.',
   });
-  async function fill(node, form, prompt, reference, destination=inProject, continuation=false) {
-    const promptAttachments=()=>attachments(form).filter(file=>file!==referenceControl(form,reference));
+  async function fill(node, form, prompt, reference, destination=inProject, continuation=false, shopifyFiles) {
+    const promptAttachments=()=>attachments(form).filter(file=>file!==referenceControl(form,reference)&&
+      !(shopifyFiles&&shopifyControls(form,shopifyFiles).includes(file))&&
+      !(shopifyFiles&&file.getAttribute('aria-label')==='Remove app context attachment'));
     // Work turns long pastes into a text attachment, just like Ctrl+V.
     if (node.matches(workEditor) || continuation) {
       const data = new DataTransfer();
@@ -149,11 +151,12 @@
 
   const sentReference=(body,reference)=>!reference || Boolean(body &&
     (body.innerText?.includes(reference.name) || body.querySelector('img, [data-testid*="image-attachment"]')));
-  function submittedPrompt(prompt, sentAsAttachment, reference, stage) {
+  function submittedPrompt(prompt, sentAsAttachment, reference, stage, shopifyFiles) {
     if (!inProject() && !conversation.test(location.href)) return false;
     if(stage){
       const state=roomState(stage.marker,undefined,stage.anchor);
-      return state.owned && state.sent && sentReference(state.userBody,reference);
+      return state.owned && state.sent && sentReference(state.userBody,reference)&&(!shopifyFiles||
+        state.userBody?.querySelectorAll('img').length>=shopifyFiles.length);
     }
     const workTurns = Array.from(document.querySelectorAll('h4[data-conversation-role="user"]'));
     if (sentAsAttachment) {
@@ -200,6 +203,31 @@
       node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
     }
     return Boolean(await waitFor(()=>destination() && referenceControl(formFor(input()),reference),25000));
+  }
+  const shopifyAttachments=form=>attachments(form).filter(file=>file.getAttribute('aria-label')!=='Remove app context attachment');
+  function shopifyControls(form,files){
+    return shopifyAttachments(form).filter(control=>{
+      const name=(control.getAttribute('aria-label')||'').replace(/^Remove (?:file |image )?/,'').trim();
+      return files.some(file=>name===file.name||name.replace(/ ?\(\d+\)(?=\.webp$)/,'')===file.name);
+    });
+  }
+  async function attachShopifyFiles(node,form,files,destination){
+    if(!Array.isArray(files)||files.length!==8||new Set(files.map(file=>file.name)).size!==8||
+      files.reduce((size,file)=>size+file.size,0)>32*1024*1024)return false;
+    const data=new DataTransfer();
+    for(const file of files){
+      if(file.type!=='image/webp'||!file.name?.endsWith('.webp')||/[/\\]/.test(file.name)||
+          !Number.isInteger(file.size)||file.size<1||file.size>16*1024*1024||
+          typeof file.data!=='string'||file.data.length>24*1024*1024)return false;
+      const bytes=Uint8Array.from(atob(file.data),c=>c.charCodeAt(0));
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(bytes.length!==file.size||hash!==file.sha256||!destination())return false;
+      data.items.add(new File([bytes],file.name,{type:'image/webp'}));
+    }
+    const inputs=Array.from(form.querySelectorAll('input[type="file"]'));
+    if(inputs.length===1){inputs[0].files=data.files;inputs[0].dispatchEvent(new Event('change',{bubbles:true}));}
+    else{node.focus();node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));}
+    return Boolean(await waitFor(()=>destination()&&shopifyControls(formFor(input()),files).length===8,120000));
   }
   async function preserveRestoredDraft(id, node, form, freshUpload) {
     if (!node.innerText.trim()) return true;
@@ -250,10 +278,12 @@
     const body=replies.at(-1)?.body;
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     return {owned:true,sent:true,generating,complete:!generating &&
-      /^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'') && hasLine(body,complete),
-      chat_url:location.href,userBody:user.body};
+      (/^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY') && hasLine(body,complete),
+      responded:replies.length>0,chat_url:location.href,userBody:user.body};
   }
-  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage}) {
+  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles}) {
+    if(shopifyFiles&&(design||ad||!continuation||stage?.index!==3||reference))return {sent:false};
+    const controls=form=>shopifyFiles?shopifyAttachments(form):attachments(form);
     const destination=()=>continuation ? (!design && !ad && location.href===chatUrl &&
       roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor).complete) : inProject() && !existingTurn();
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};
@@ -261,14 +291,17 @@
     try {
       let node = await waitFor(() => destination() && input(), 7500);
       let form = formFor(node);
-      if (!node || !form || !destination() || attachments(form).length) return {sent:false,
+      if (!node || !form || !destination() || controls(form).length) return {sent:false,
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
       if (continuation ? node.innerText.trim() : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
         reason:'The restored draft could not be saved safely. It was left untouched.'};
       if (!continuation && !await setThinkingLevel()) return thinkingUnavailable();
       node = input();
       form = formFor(node);
-      if (!node || !form || !destination() || attachments(form).length || node.innerText.trim()) return {sent:false};
+      if (!node || !form || !destination() || controls(form).length || node.innerText.trim()) return {sent:false};
+
+      if(shopifyFiles&&!await attachShopifyFiles(node,form,shopifyFiles,destination))return {sent:false,
+        reason:'The eight saved WebPs could not be attached. No Shopify prompt was sent and no image was generated.'};
 
       if(!await attachReference(node,form,reference,destination))return {sent:false,
         reason:'ChatGPT could not attach the verified black-frame WebP. The prompt was not sent without its original.'};
@@ -277,7 +310,7 @@
 
       node.focus();
       if (!destination() || document.activeElement !== node || node.innerText.trim()) return {sent:false};
-      await fill(node, form, prompt, reference,destination,continuation);
+      await fill(node, form, prompt, reference,destination,continuation,shopifyFiles);
       // Work turns long pastes into a document. Keep a small unique stage
       // marker inline so a reload can reconcile the exact sent turn.
       if(stage && attachments(formFor(input())).some(file=>file.getAttribute('aria-label')===pastedText) &&
@@ -299,7 +332,9 @@
         const button = sendButton(composer);
         if (!button?.isConnected) return waiting('Send button inside the current composer');
         if (button.disabled || button.getAttribute('aria-disabled') === 'true') return waiting('enabled Send button');
-        const allFiles = attachments(composer);
+        const images=shopifyFiles?shopifyControls(composer,shopifyFiles):[];
+        if(shopifyFiles&&images.length!==8)return waiting('eight saved WebP attachments');
+        const allFiles = controls(composer).filter(file=>!images.includes(file));
         const original=referenceControl(composer,reference);
         if(reference && !original)return waiting('verified reference image attachment');
         const files=allFiles.filter(file=>file!==original);
@@ -326,7 +361,7 @@
         reason:'ChatGPT submission stopped after reserving Send: waiting for ' + waitingFor + '.'};
       const {button, asAttachment:sentAsAttachment} = current;
       button.click();
-      const accepted = await waitFor(() => submittedPrompt(prompt, sentAsAttachment,reference,stage), 30000);
+      const accepted = await waitFor(() => submittedPrompt(prompt, sentAsAttachment,reference,stage,shopifyFiles), 30000);
       if (accepted && prompt.includes('SC_UPLOAD_BLOCKED: REFERENCE')) watchStaffResponse();
       return {sent:Boolean(accepted)};
     } finally {
@@ -453,6 +488,17 @@
       const state=roomState(message.marker,message.complete,message.anchor);
       const {userBody,...safe}=state;
       reply(safe);
+      return;
+    }
+    if(message?.type==='project:shopify-ready'&&!design&&!ad&&conversation.test(location.href)){
+      const stage=message.stage,node=input();
+      // A pre-Send failure never creates a user turn. Resolve only a recorded,
+      // completed predecessor in this exact conversation; leave drafts untouched.
+      const markers=stage?.previousMarkers||[stage?.previousMarker];
+      const marker=Array.isArray(markers)&&markers.length<=32&&markers.find(value=>
+        roomState(value,'SC_UPLOAD_BLOCKED: SHOPIFY',stage?.anchor).complete);
+      reply({ready:Boolean(!cancelled&&marker&&node&&!node.innerText.trim()&&
+        !shopifyAttachments(formFor(node)).length),marker});
       return;
     }
     if (message?.type === 'project:ready') {

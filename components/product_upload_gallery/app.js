@@ -221,8 +221,8 @@
           if(handoff.room_stages){
             const companion=await companionRequest('health');
             const parts=String(companion?.version||'').split('.').map(Number);
-            if(parts.length!==3 || parts[0]<1 || (parts[0]===1 && (parts[1]<7 || (parts[1]===7 && parts[2]<85)))){
-              stage(95,'Update and reload Edge Companion to 1.7.85 for one room at a time. Saved images are retained; no prompt was sent.');
+            if(parts.length!==3 || parts[0]<1 || (parts[0]===1 && (parts[1]<7 || (parts[1]===7 && parts[2]<87)))){
+              stage(95,'Update and reload Edge Companion to 1.7.87 for saved Shopify file attachments. Saved images are retained; no prompt was sent.');
               return;
             }
           }
