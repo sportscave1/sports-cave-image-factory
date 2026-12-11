@@ -15,7 +15,7 @@ function fixture({token=true,status=200}={}){
   const ctx=vm.createContext({chrome,URL,AbortSignal,setTimeout,clearTimeout,Date:class extends Date{static now(){return now;}},
     fetch:async()=>{polls++;return {ok:status===200,status,json:async()=>({})};}});
   ctx.importScripts=filename=>{
-    if(['staff-queue.js','message-deadline.js'].includes(filename))
+    if(['staff-queue.js','message-deadline.js','upload-stages.js'].includes(filename))
       vm.runInContext(fs.readFileSync('windows-upload-companion/'+filename,'utf8'),ctx);
   };
   vm.runInContext(fs.readFileSync('windows-upload-companion/worker.js','utf8'),ctx);
