@@ -20,6 +20,7 @@ SQL = """WITH latest_repairs AS MATERIALIZED (
    to_jsonb(q)->'replacement'->>'stage' AS replacement_stage,
    to_jsonb(q)->'reset_cancellation'->>'stage' AS cancellation_stage,
    r.detail->>'state' AS repair_state,
+   r.detail AS repair_detail,
    r.detail->>'jpg_preparation_hash' AS jpg_preparation_hash
  FROM auto_edition_onboarding q LEFT JOIN latest_repairs r USING(product_gid)
  ORDER BY CASE WHEN status='Preparing' OR to_jsonb(q)->'replacement'->>'stage'='Preparing' THEN 0
@@ -46,6 +47,7 @@ SELECT summary.waiting,
 
 def snapshot(connect):
     from companion_read_connection import read_connection
+    from auto_editions_repair import superseded_by_ready
     try:
         with read_connection(connect) as conn, conn.cursor() as cur:
             cur.execute(SQL)
@@ -56,6 +58,10 @@ def snapshot(connect):
             if not row.get('product_gid'):
                 continue
             status = row['status']
+            repair_state=row.get('repair_state')
+            if superseded_by_ready(dict(status=status,preparation_hash=row.get('preparation_hash'),
+                    checkpoint_at=row.get('updated_at')),row.get('repair_detail')):
+                repair_state=None
             active = status == 'Preparing' or row.get('replacement_stage') == 'Preparing'
             waiting = status == 'Awaiting preparation' and row['priority'] > 0 or row.get('replacement_stage') == 'Queued'
             if row.get('cancellation_stage') in ('Cancelling', 'Confirmed'):
@@ -68,15 +74,15 @@ def snapshot(connect):
                     label = 'Recovering · preparation lease expired'
             elif status=='Blocked' and row.get('reason')=='Technical verification pending.':
                 state,label='running','Verifying preparation'
-            elif status=='Cloud Ready' and row.get('repair_state') in ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'):
+            elif status=='Cloud Ready' and repair_state in ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'):
                 state='waiting'
                 label='Generating order JPGs' if row.get('preparation_hash') and row.get('jpg_preparation_hash')==row['preparation_hash'] else 'Preparation ready · order JPGs queued'
-            elif row.get('repair_state') in ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'):
-                repair=row['repair_state']
+            elif repair_state in ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'):
+                repair=repair_state
                 state='running' if repair=='Codex repairing' else 'waiting'
                 label={'Queued':'Repair queued','Diagnosing':'Diagnosing repair','Waiting':'Repair in progress',
                     'Codex queued':'Queued for Companion repair','Codex repairing':'Companion repairing PSD'}[repair]
-            elif row.get('repair_state')=='Needs help':
+            elif repair_state=='Needs help':
                 state,label='failed','Repair needs attention'
             elif row.get('replacement_stage') == 'Discovering':
                 state, label = 'pending', 'Checking replacement source'
@@ -85,7 +91,7 @@ def snapshot(connect):
             elif waiting:
                 state, label = 'waiting', 'Queued for preparation'
             elif status == 'Cloud Ready':
-                state, label = 'complete', 'Preparation saved'
+                state, label = 'complete', 'Cloud Ready'
             elif status == 'Awaiting preparation':
                 state, label = 'pending', 'Deferred'
             else:

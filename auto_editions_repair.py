@@ -67,8 +67,27 @@ def request(connect,pid,actor,request_id,allocation_id=None):
         Queue.audit(cur,pid,actor,EVENT,detail)
     return detail
 
+def superseded_by_ready(view,detail):
+    """A later verified preparation supersedes an older failed PSD diagnosis.
+
+    Keep newer repair requests and failures of the current order JPGs visible.
+    Missing/invalid times never invent a resolved repair.
+    """
+    if (view.get('status') not in ('Cloud Ready','Production Ready') or not view.get('preparation_hash')
+            or not detail or detail.get('state')!='Needs help'):
+        return False
+    if detail.get('jpg_blocked') and detail.get('jpg_preparation_hash') in (None,view['preparation_hash']):
+        return False
+    def timestamp(value):
+        parsed=value if isinstance(value,datetime) else datetime.fromisoformat(str(value))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    try:return timestamp(view.get('checkpoint_at'))>timestamp(detail.get('changed_at'))
+    except (ValueError,TypeError,OverflowError):return False
+
+
 def display(view,detail,*,writable=False):
     detail={k:v for k,v in detail.items() if k!='handoff_token'} if detail else None
+    if superseded_by_ready(view,detail):return view
     if detail and detail.get('state') in ACTIVE:
         return {**view,'status':'Repairing','reason':detail.get('message') or 'Edition Companion is repairing this design.',
                 'actions':[],'repair':detail,'reset_allowed':False}

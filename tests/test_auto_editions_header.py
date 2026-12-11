@@ -43,7 +43,7 @@ def test_completed_checkpoint_and_deferred_are_not_running(store):
     queue, sql = store
     sql.execute("INSERT INTO auto_edition_onboarding(product_gid,file_id,status) VALUES(%s,'id:fixture','Cloud Ready')",(PID,))
     value = header.snapshot(queue.connect)
-    assert value['jobs'][0]['label'] == 'Preparation saved'
+    assert value['jobs'][0]['label'] == 'Cloud Ready'
     assert value['jobs'][0]['state'] == 'complete'
     sql.execute("UPDATE auto_edition_onboarding SET status='Awaiting preparation',priority=0")
     value = header.snapshot(queue.connect)
@@ -112,4 +112,4 @@ def test_latest_repair_uses_id_and_null_does_not_revive_old_state(store):
     sql.execute("INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail,created_at) VALUES(%s,'fixture','edition_repair_request','{}',now()-interval '1 day')", (PID,))
     value = header.snapshot(queue.connect)
     assert value['waiting'] == 0
-    assert value['jobs'][0]['label'] == 'Preparation saved'
+    assert value['jobs'][0]['label'] == 'Cloud Ready'

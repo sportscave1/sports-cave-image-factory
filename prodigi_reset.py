@@ -66,6 +66,9 @@ def reset_order(user,allocation_id):
         from prodigi_product_browser import recheck
         recheck(user,prep.PREFIX+str(aid),allow_expired_blank=True);old=prep.read(aid)
         if old.get('product_browser') and not old['product_browser'].get('verified'):
+            from prodigi_reset_product import retire_for_reset
+            if retire_for_reset(user,prep.PREFIX+str(aid)):old=prep.read(aid)
+        if old.get('product_browser') and not old['product_browser'].get('verified'):
             raise ValueError('The previous product selection is uncertain; it must be verified before Reset.')
     fresh,preparing=prep.preparation_snapshot(user,aid)
     from prodigi_submission import LOCK as submission_lock
