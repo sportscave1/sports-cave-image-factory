@@ -236,7 +236,7 @@ TRANSFORM='https://live-services.pwinty.com/image-library/transform/transform-fi
 ORIGINAL='https://live-services.pwinty.com/image-library/image/asset-id/original?access_token=synthetic'
 
 
-@pytest.mark.parametrize('defect',[None,'owner','id','url','pending','preview','duplicate','checksum','missing_original'])
+@pytest.mark.parametrize('defect',[None,'owner','id','url','pending','preview','duplicate','checksum','missing_original','empty_transform'])
 def test_real_dashboard_transform_recovers_only_with_owned_ready_transform_and_exact_original(waiting,monkeypatch,defect):
     db,p,plan,_=waiting
     value=prep.read(1);value.update(status='Browser uploading');value['browser'].pop('client_error',None);write(db,value)
@@ -250,6 +250,10 @@ def test_real_dashboard_transform_recovers_only_with_owned_ready_transform_and_e
     if defect=='pending':row['status']='pending'
     if defect=='preview':row['purpose']='preview'
     p.asset_transformations=lambda _:[row,row] if defect=='duplicate' else [row]
+    def pixels(url,**kw):
+        if defect=='empty_transform':raise client.ReadUnavailable('Production image has no pixels yet')
+        return dict(bytes=100,dimensions=kw.get('dimensions'))
+    monkeypatch.setattr('prodigi_print_transport.download',pixels)
     reads=[]
     def verify(url,output):
         reads.append(url)
@@ -273,6 +277,12 @@ def test_real_dashboard_transform_recovers_only_with_owned_ready_transform_and_e
     if defect=='checksum':
         saved.pop('saved_readback_retry_at',None)
         assert not browser.saved_readback_candidate(saved),'A new-policy checksum mismatch remains a hard stop'
+    if defect=='empty_transform':
+        saved.pop('saved_readback_retry_at',None);write(db,saved)
+        assert browser.saved_readback_candidate(saved)
+        monkeypatch.setattr('prodigi_print_transport.download',lambda *a,**kw:dict(bytes=100))
+        assert browser.recover_saved_uploads({'id':'owner'})==1
+        assert prep.read(1)['browser']['verified'] and len(p.writes)==1
 
 
 @pytest.mark.parametrize('source',[

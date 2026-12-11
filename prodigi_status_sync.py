@@ -32,10 +32,10 @@ def budget(q):
     q.execute("SET LOCAL statement_timeout='3s'")
 
 
-def save(value):
+def save(value,*,expected=None):
     with prep.connect() as c,c.cursor() as q:
         budget(q)
-        prep.save(q,value)
+        return prep.save(q,value,expected=expected)
 
 
 def external_item(value,order):
@@ -133,8 +133,34 @@ def refresh(value, order, persist, *, poll_interval=60):
         raise ValueError('Supplier tracking status is not recognised.')
     receipt=value['submission']
     receipt.update(supplier_status=state,checked_at=prep.now())
+    previous_issue=(value.get('supplier_sync') or {}).get('artwork_issue') or {}
     value['supplier_sync']={'checked_at':prep.now(),'status':state,
         'next_at':after(86400 if state in TERMINAL else max(300 if state in submission.FINALISED else 60,poll_interval))}
+    from prodigi_print_transport import reported_issue
+    targets=[i for i in order.get('items',[]) if str(i.get('id'))==str(value.get('item_id'))]
+    issue=reported_issue(order,targets[0]) if len(targets)==1 else ''
+    if issue:
+        value['supplier_sync']['artwork_issue']=dict(active=True,kind=issue,detected_at=prep.now(),
+            previous_status=previous_issue.get('previous_status',value['status']))
+        value.update(status='Needs review',message='Prodigi reports a production/artwork download issue on this submitted order. Submission and certificate are retained. Review the existing order; it will not be uploaded or submitted again automatically.')
+        persist(value);return
+    if previous_issue.get('active'):
+        # A disappearing issue flag is not proof that support attached the right
+        # edition. Auto-clear only the unchanged pinned source after a fresh GET.
+        value['supplier_sync']['artwork_issue']=previous_issue
+        if (len(targets)==1 and len(targets[0].get('assets') or [])==1
+                and prep.digest(targets[0]['assets'][0].get('url'))==value.get('url_hash')
+                and not value.get('supplier_artwork_recovery')):
+            from prodigi_print_transport import verify_item
+            verify_item(value,value['snapshot'],targets[0])
+            value.update(status=previous_issue.get('previous_status','Submitted'),
+                message='Supplier production issue cleared and the unchanged saved print image downloaded successfully. Original submission and certificate retained.')
+            value['supplier_sync']['artwork_issue'].update(active=False,resolved_at=prep.now())
+        persist(value);return
+    if value.get('supplier_artwork_recovery'):
+        value['supplier_sync']['artwork_issue']=dict(active=True,kind='awaiting_support_verification')
+        value.update(status='Needs review',message='Replacement artwork was sent to Prodigi support. Awaiting confirmed attachment and production readback; the original submission and certificate are retained.')
+        persist(value);return
     if value['status']=='Submitted' and state in {'cancelled','failed'}:
         value.update(status='Needs review',message='Prodigi reports '+state+'. Open the existing order for review.')
         persist(value)
@@ -160,13 +186,15 @@ def tick(limit=20):
         q.execute("""SELECT count(DISTINCT value->>'order_id') AS total FROM app_settings
           WHERE key LIKE 'prodigi_prepare:%%' AND value ? 'submission'
           AND NOT COALESCE((value->>'hidden')::boolean,false)
-          AND value->>'status' IN ('Submitted','Complete')
+          AND (value->>'status' IN ('Submitted','Complete') OR
+            (value->>'status'='Needs review' AND value#>>'{supplier_sync,artwork_issue,active}'='true'))
           AND COALESCE(value->'supplier_sync'->>'status','') NOT IN ('completed','cancelled','failed')""")
         poll_interval=max(60,int(q.fetchone()['total'])*9)
         q.execute("""SELECT key,value FROM app_settings
           WHERE key LIKE 'prodigi_prepare:%%' AND value ? 'submission'
           AND NOT COALESCE((value->>'hidden')::boolean,false)
-          AND value->>'status' IN ('Submitted','Complete')
+          AND (value->>'status' IN ('Submitted','Complete') OR
+            (value->>'status'='Needs review' AND value#>>'{supplier_sync,artwork_issue,active}'='true'))
           AND COALESCE(value->'supplier_sync'->>'status','') NOT IN ('completed','cancelled','failed')
           AND COALESCE((value->'supplier_sync'->>'next_at')::timestamptz,'epoch')<now()
           AND COALESCE((value->'submission'->>'lease_until')::timestamptz,'epoch')<now()
@@ -187,6 +215,7 @@ def tick(limit=20):
     with ThreadPoolExecutor(max_workers=4,thread_name_prefix='prodigi-read') as pool:
         for (oid,values),order in zip(groups.items(),pool.map(read,groups)):
             for value in values:
+                expected=deepcopy(value)
                 try:
                     if order is None:raise ValueError('Supplier status temporarily unavailable.')
                     refresh(value,order,lambda _:None,poll_interval=poll_interval)
@@ -196,7 +225,7 @@ def tick(limit=20):
                     value.setdefault('supplier_sync',{}).update(next_at=after(60),delayed=True)
                 finally:
                     value['submission']['lease_until']=prep.now()
-                    save(value)
+                    save(value,expected=expected)
     submission.kick()
     # A failed draft can be fulfilled outside the Companion. Discover that
     # without granting Save, submit, certificate or payment authority.

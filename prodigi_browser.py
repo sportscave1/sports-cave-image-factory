@@ -496,7 +496,7 @@ def verify_file(url,output):
     return True
 
 
-def verified_print_transform(provider,asset_id,source):
+def verified_print_transform(provider,asset_id,source,*,dimensions=None):
     """A dashboard transform is not the uploaded JPEG's original bytes.
 
     Bind the exact saved source through the official read-only transformation
@@ -523,6 +523,10 @@ def verified_print_transform(provider,asset_id,source):
             matches.append(row)
     if len(matches)!=1:
         raise ValueError('The print image could not be bound to one original uploaded asset.')
+    # A "ready" transformation record can still serve HTTP 204 with no pixels.
+    # Its owning original and its downloadable production image are separate proofs.
+    from prodigi_print_transport import download
+    download(source,dimensions=dimensions)
     return True
 
 
@@ -567,7 +571,7 @@ def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
     original_url=detail.get('url') or asset.get('url')
     if not original_url:
         raise ValueError('The supplier original artwork is not available for verification.')
-    transformed=byte_binding and verified_print_transform(provider,str(asset['id']),source)
+    transformed=byte_binding and verified_print_transform(provider,str(asset['id']),source,dimensions=dimensions)
     if byte_binding and not transformed and verify_file(source,output) is not True:
         import logging
         logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING source_unavailable embedded_asset_id=%s',

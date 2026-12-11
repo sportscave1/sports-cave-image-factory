@@ -49,7 +49,7 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
     age=(datetime.now(timezone.utc)-stamp).total_seconds()
     if not -30<=age<=300 or receipt['checked_at']<authorisation['changed_at']:
         raise StaleQA('Refreshing automatic QA before submission.')
-    snap,order,_=current(value,provider,resolver) if _order is None else current_for_order(value,_order,resolver)
+    snap,order,item=current(value,provider,resolver) if _order is None else current_for_order(value,_order,resolver)
     if str((snap.get('recipient') or {}).get('address',{}).get('countryCode','')).upper()=='US':
         from prodigi_dashboard_qa import TAX_POLICY
         if receipt.get('tax_policy')!=TAX_POLICY or receipt.get('tax_collected') is not True or order.get('usSalesTaxAlreadyCollected') is False:
@@ -57,6 +57,9 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
     pinned=pinned_order(order);pinned['shippingMethod']=order.get('shippingMethod')
     if prep.digest(pinned)!=receipt.get('validated_order_hash'):
         raise ValueError('The supplier order changed after QA. Recheck this exact order before submission.')
+    if (value.get('browser') or {}).get('api_artwork') or (value.get('browser') or {}).get('original_binding_policy'):
+        from prodigi_print_transport import verify_item
+        verify_item(value,snap,item)
     if order.get('status')=='draft' and 'submit' not in order.get('allowedActions',[]):
         raise ValueError('Prodigi does not allow this existing order to be submitted through the API. Open it for manual handling.')
     if whole_order and len(order.get('items',[]))>1:
@@ -65,7 +68,7 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
         if units is not None:units.extend(group)
         for unit in group:
             if unit['allocation_id']==value['allocation_id']:continue
-            if unit['status']!='Ready for manual payment' and not unit.get('submission'):
+            if unit['status'] not in ('Ready for manual payment','Awaiting production image') and not unit.get('submission'):
                 raise WaitingForItems('Waiting for every numbered item in this order to pass QA before submission.')
             checked(unit,provider,resolver,authorisation,whole_order=False,_order=order)
     elif units is not None:
@@ -216,7 +219,7 @@ def tick():
         # Once the blocker advances, checked() still requires fresh full QA.
         q.execute("""SELECT key,value FROM app_settings p WHERE key LIKE 'prodigi_prepare:%%'
           AND NOT COALESCE((value->>'hidden')::boolean,false) AND NOT value ? 'merge_pending' AND (
-           (value->>'status'='Ready for manual payment' AND %s AND NOT value ? 'submission'
+           (value->>'status' IN ('Ready for manual payment','Awaiting production image') AND %s AND NOT value ? 'submission'
             AND COALESCE((value->>'submit_check_after')::timestamptz,'epoch')<now()
             AND NOT EXISTS (SELECT 1 FROM app_settings blocked
               WHERE blocked.key LIKE 'prodigi_prepare:%%' AND blocked.key<>p.key
@@ -228,7 +231,7 @@ def tick():
            (value->>'status' IN ('Submitting','Submission uncertain','Certificate pending') AND
             (value->>'status'='Certificate pending' OR updated_at<now()-interval '30 seconds')
             AND COALESCE((value->'submission'->>'lease_until')::timestamptz,'epoch')<now()))
-          ORDER BY CASE value->>'status' WHEN 'Ready for manual payment' THEN 0
+          ORDER BY CASE value->>'status' WHEN 'Ready for manual payment' THEN 0 WHEN 'Awaiting production image' THEN 0
             WHEN 'Submitting' THEN 1 WHEN 'Submission uncertain' THEN 1
             WHEN 'Certificate pending' THEN 2 ELSE 3 END,updated_at
           LIMIT 1 FOR UPDATE SKIP LOCKED""",(bool(authorisation.get('enabled')),))
@@ -257,6 +260,10 @@ def tick():
                     value.update(message=str(problem),submit_check_after=(datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat())
                     prep.save(q,value)
                 elif isinstance(problem,StaleQA):refresh_qa(q,value)
+                elif isinstance(problem,__import__('prodigi_client').ReadUnavailable):
+                    value.update(status='Awaiting production image',message=str(problem),
+                        submit_check_after=(datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat())
+                    prep.save(q,value)
                 else:
                     value.update(status='Needs QA',message=str(problem));prep.save(q,value)
                 return
@@ -289,6 +296,9 @@ def _save(value):
         current=(q.fetchone() or {}).get('value') or {}
         before=current.get('submission') or {};incoming=value.get('submission') or {}
         if (not before or any(before.get(k)!=incoming.get(k) for k in ('intent_at','actor','claim_id'))
+                or current.get('supplier_artwork_recovery')!=value.get('supplier_artwork_recovery')
+                or current.get('supplier_sync',{}).get('artwork_issue',{}).get('active') is True
+                   and value.get('supplier_sync',{}).get('artwork_issue',{}).get('active') is not True
                 or any(current.get(k)!=value.get(k) for k in ('order_id','item_id','fingerprint','hidden'))
                 or before.get('confirmed') and not incoming.get('confirmed')
                 or before.get('finalised') and not incoming.get('finalised')

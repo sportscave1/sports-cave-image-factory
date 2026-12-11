@@ -85,7 +85,7 @@ def refresh_qa(cur,value):
     cur.execute("SELECT value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s", (value['order_id'],))
     for row in cur.fetchall():
         unit=row['value']
-        if unit.get('submission') or unit['status'] not in ('Ready for manual payment','Needs QA'):continue
+        if unit.get('submission') or unit['status'] not in ('Ready for manual payment','Awaiting production image','Needs QA'):continue
         unit.pop('dashboard_qa',None)
         unit.update(status='Checking QA',message='Refreshing QA for every numbered item before one order submission.')
         prep.save(cur,unit)
