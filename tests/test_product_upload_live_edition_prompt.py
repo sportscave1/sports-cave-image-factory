@@ -143,7 +143,9 @@ def test_automatic_handoff_keeps_creative_rules_and_uses_one_live_workflow(monke
     monkeypatch.setattr('prompt_store.get_prompt',
                         lambda _id, default, **kwargs: '\n'.join((default, *additions)))
     creative = 'Use the original scenes.\n  Keep their exact framing, lighting and room requirements.'
+    row['data']['staff_upload_restarts'] = [dict(reason='GENERATION', chat_url='https://chatgpt.com/c/old-attempt')]
     handoff = prepare(result, row, receipt, creative)
+    assert 'https://chatgpt.com/c/old-attempt' not in handoff['prompt']
     prompt = handoff['prompt']
 
     assert handoff['automatic']
@@ -152,15 +154,14 @@ def test_automatic_handoff_keeps_creative_rules_and_uses_one_live_workflow(monke
     assert 'as a file attachment alongside this prompt' in prompt
     assert 'A matching attachment satisfies the reference requirement' in prompt
     assert 'without downloading it again' in prompt
-    assert prompt.index('FIRST — INVENTORY VERIFIED WORK') < prompt.index('STEP 1')
-    assert 'original black-frame content hash and byte size against the pinned reference' in prompt
-    assert 'Generic or randomized default scene selections are not themselves a request to regenerate' in prompt
-    assert 'Explicit authored new-scene requirements still take precedence' in prompt
-    assert 'copy its original bytes into the exact existing reserved folder' in prompt
-    assert 'matching filename, alt text, product tag or gallery position alone is insufficient provenance' in prompt
+    assert 'FRESH IMAGES FIRST' in prompt
+    assert 'Every new upload attempt, including a restart, generates three NEW room images' in prompt
+    assert 'FIRST — INVENTORY VERIFIED WORK' not in prompt
+    assert 'SAME OPERATION — RESUME' not in prompt
+    assert 'Old images do not consume this attempt’s three slots' in prompt
     assert 'thumbnail to fit 1024 × 1024' in prompt
     assert 'valid larger native square render is accepted and resized here' in prompt
-    assert 'Preserve and reuse previously verified completed files on resume' in prompt
+    assert 'Leave earlier saved room images untouched' in prompt
     assert 'report the exact pending action and required approval' in prompt
     assert 'pause the affected step and any later steps' not in prompt
     assert 'retry the affected operation up to twice' in prompt

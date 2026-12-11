@@ -10,20 +10,24 @@ Marked image-tool briefs now contain each card's complete physical requirements
 instead of unresolved references to shared blocks outside the request. The
 compiled visual contract, selected room/camera/wall and authored requirements stay
 inside that single-room brief. The original image must be explicitly bound to
-each actual tool call, with outgoing inputs recorded. The three rendering slots,
+each actual tool call. The three rendering slots,
 existing unified generation workflow, approved creative settings, eight WebPs,
 Shopify publication and PSD mapping remain the same. No extra quality-correction
 renders are authorised. External image quality still needs the owner's queued
 canary; passing prompt tests does not prove correct image pixels.
 
-Restart rotates save/delivery tokens and fences old writers, while retaining
-durable save receipts and the reserved destination. Saved core exports are
-rechecked against provider metadata/hashes before reuse. Already-saved lifestyle
-images remain in that folder for the existing verified-work inventory. Previous
-chat links and errors travel with restart history; a new delivery token never
-resets a spent/unknown generation allowance. Existing accepted images and product
-identity must be reused. Missing checkpoint evidence stops another render rather
-than silently creating a replacement.
+Owner correction after the Atley canary: every new upload attempt, including a
+restart, now generates three fresh room images first. The previous inventory,
+old-checkpoint search and cross-attempt render budget caused the observed delay
+and are removed. Generation no longer waits for Dropbox/Shopify history checks.
+Original-reference binding, distinct saved room/wall/camera settings and the
+three-call limit within an attempt remain. Shopify identity is resolved later,
+at its upload step, to avoid duplicate listings.
+
+Restart rotates tokens and archives durable receipts in restart history. A new
+attempt reserves a fresh numbered output destination through the existing core
+export flow, leaving earlier files intact. Reconnects within a running attempt
+still must not replay an uncertain generation request.
 
 Automatic Speed publication now has a fail-closed Git-tree guard. Both base and
 candidate import graphs protect upload/design/Companion roots and transitive

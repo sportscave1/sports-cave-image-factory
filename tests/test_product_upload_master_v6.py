@@ -16,7 +16,7 @@ class ProductUploadMasterV6Tests(unittest.TestCase):
         self.assertEqual(sequential_instructions(migrated), migrated)
         self.assertIn('Saved office: oak desk.', migrated)
         for instruction in ('SC_UPLOAD_BLOCKED: MODERATION', 'at most two retries',
-                            'verify and reuse completed files', 'last verified stage',
+                            'Every new upload attempt generates three fresh rooms', 'last verified stage',
                             'verify their actual receipts', 'approval requirements'):
             self.assertIn(instruction, migrated)
 
