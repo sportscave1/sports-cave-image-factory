@@ -19,6 +19,7 @@ def test_companion_package_contains_every_runtime_dependency():
     from upload_companion_page import extension_package
     with ZipFile(BytesIO(extension_package())) as package:
         manifest=json.loads(package.read('manifest.json'))
+        assert manifest == json.loads((ROOT/'windows-upload-companion/manifest.json').read_text())
         assert tuple(map(int,manifest['version'].split('.')))>=(1,7,81)
         assert set(manifest['permissions'])=={'storage','alarms','downloads'}
         scripts={manifest['background']['service_worker']}

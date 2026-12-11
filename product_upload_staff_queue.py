@@ -7,6 +7,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from threading import BoundedSemaphore
+from copy import deepcopy
 
 LABELS = ('Waiting for desktop companion', 'Preparing the original PSD', 'Generating mockups',
           'Saving WebPs to Dropbox', 'Opening the ChatGPT project',
@@ -414,16 +415,25 @@ def _reset_attempt(cur, job, intake):
         data = dict(intake['data'])
         data.pop('staff_upload_cancelled', None)
         history = list(data.get('staff_upload_restarts') or [])
+        cur.execute('SELECT value FROM app_settings WHERE key=%s',
+                    (CHAT_KEY + str(job.get('dispatch_id') or job['id']),))
+        old_chat = cur.fetchone()
         history.append(dict(previous_dispatch=str(job.get('dispatch_id') or job['id']),
                             reason=job['message'], at=datetime.now(timezone.utc).isoformat(),
-                            retired_outputs=dict(mockup_saves=data.get('mockup_saves'),
-                                output=(data.get('upload_operation') or {}).get('output'))))
+                            chat_url=chat_url(old_chat['value']) if old_chat else '',
+                            retired_outputs=deepcopy(dict(mockup_saves=data.get('mockup_saves'),
+                                output=(data.get('upload_operation') or {}).get('output')))))
         data['staff_upload_restarts'] = history[-20:]
         data['staff_upload_attempt'] = str(attempt)
         data['staff_full_restart'] = str(attempt)
         from product_upload_source import invalidate
         invalidate({'data': data})
-        data.pop('mockup_saves', None)
+        # Export tokens still rotate to fence old in-flight writers. Durable
+        # saves remain available for hash/source verification and reuse in the
+        # same reserved folder; restarting is not permission to replace images.
+        for saved in (data.get('mockup_saves') or {}).values():
+            if isinstance(saved, dict) and saved.get('state') == 'Saving':
+                saved['state'] = 'Failed'  # Old save token has just been fenced.
         data.pop('server_artwork', None)
         data.update(state='Uploaded', reason='')
         data['design_review'] = dict(decision='approved', at=datetime.now(timezone.utc).isoformat())

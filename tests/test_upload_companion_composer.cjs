@@ -16,7 +16,7 @@ function fixture({work = true, asAttachment = false, attachmentReadyAfter = 0, i
   afterThinkingDelay = 0, afterPermitDelay = 0, acknowledge = true, attachmentPreview = false,
   invalidateAfterReopen = false, headerAvailable = true, duplicateSend = false,
   permitOK = true, cancelAfter = Infinity, afterPasteText = "", extraAfterPaste = false, renameReferenceAfterPaste = false,
-  richLinks = false, corruptLiteral = false} = {}) {
+  richLinks = false, corruptLiteral = false, signedOut = false} = {}) {
   const location = {href:ad ? 'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/project' : design ? 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/project' : project};
   const files = [...initialFiles];
   const sent = [];
@@ -103,6 +103,7 @@ function fixture({work = true, asAttachment = false, attachmentReadyAfter = 0, i
     activeElement:null,
     getElementById: () => expanded ? menu : null,
     querySelector(query) {
+      if (query.includes('login-button'))return signedOut ? {} : null;
       if (query.includes('stop-button'))return null;
       if (query.includes('data-message-author-role'))return current ? {} : null;
       if (query.startsWith('[role='))return work ? editor : null;
@@ -152,6 +153,13 @@ test('Work waits for the delayed upload, submits the full pasted-text attachment
   assert.deepEqual(browser.sent,[prompt]);
   assert.deepEqual(browser.thinking,[{selected:5, expanded:false}]);
   assert.equal(browser.permitted(),1);
+});
+
+test('a logged-out project with an editable preview is never ready to submit',async()=>{
+  const browser=fixture({signedOut:true});
+  const result=await browser.invoke({type:'project:ready'});
+  assert.equal(result.ready,false);assert.equal(result.state,'signed-out');
+  assert.equal(browser.sent.length,0);assert.equal(browser.permitted(),0);
 });
 
 test('Image plus pasted prompt submits once with split preview, type=button Send and an Escape-resistant model menu', async () => {

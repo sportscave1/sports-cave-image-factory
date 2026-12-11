@@ -79,6 +79,21 @@ def release(root, task_id, owner, base, evidence, push=False):
     paths = git.text('diff', '--name-only', base, head).splitlines()
     if not paths:
         raise Stop('No Speed changes selected.')
+    # Evaluate the trusted current-main guard, never a candidate-supplied copy.
+    # This also prevents a Speed candidate from disabling its own gate.
+    import types
+    guard = types.ModuleType('trusted_speed_workflow_guard')
+    try:
+        guard_source = git.run('show', base + ':scripts/speed_workflow_guard.py')
+    except Stop as error:
+        raise Stop('Current main lacks upload/Companion protection. Install the separately reviewed guard first.') from error
+    exec(compile(guard_source, 'current-main:speed_workflow_guard.py', 'exec'), guard.__dict__)
+    if guard.SPEED_TRAILER not in git.text('show', '-s', '--format=%B', head):
+        raise Stop('Automatic Speed commits require the exact trailer Speed-Optimisation: true for CI identification.')
+    try:
+        protection = guard.check(root, base, head)
+    except (ValueError, SyntaxError) as error:
+        raise Stop(str(error)) from error
     gate = json.loads(evidence.read_text(encoding='utf-8'))
     check_gate(gate, head, base, task_id)
     selected = {name: git.run('show', head + ':' + name) if (root / name).exists() else None for name in paths}
@@ -101,7 +116,8 @@ def release(root, task_id, owner, base, evidence, push=False):
     git.run('fetch', 'origin', 'refs/heads/main:refs/remotes/origin/main')
     if git.text('rev-parse', 'origin/main') != base:
         raise Stop('GitHub main advanced. Reconcile, retest and refresh exact preview evidence.')
-    receipt = {'commit': head, 'base': base, 'files': paths, 'validated': True, 'pushed': False}
+    receipt = {'commit': head, 'base': base, 'files': paths, 'validated': True, 'pushed': False,
+               'upload_companion_protection': protection}
     if push:
         git.run('push', 'origin', head + ':refs/heads/main')
         remote = git.text('ls-remote', 'origin', 'refs/heads/main').split()[0]

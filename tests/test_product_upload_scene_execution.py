@@ -24,7 +24,7 @@ def test_actual_default_handoff_retires_room_libraries_and_retains_selected_scen
     assert prompt.count(lifestyle.FINISHED_MOCKUPS) == 1
     for index, text in enumerate(texts, 1):
         assert lifestyle.selected_details(text, index) in prompt
-    assert len(prompt) < 65_000  # Previous actual default exceeded 95,000 characters.
+    assert len(prompt) < 75_000  # Complete per-role physical requirements; no unresolved tool placeholders.
     assert prompt == lifestyle.compose(lifestyle.INSTRUCTIONS, texts)
 
 
@@ -46,6 +46,30 @@ def test_each_image_call_is_scoped_to_its_own_room_and_original_reference():
     assert 'continue the next independent card' in prompt
     assert 'Native pixel dimensions alone are not a reason to regenerate' in prompt
     assert 'Never repeat an explicit moderation or safety rejection' in prompt
+
+
+def test_each_tool_brief_is_self_contained_without_unresolved_shared_placeholders():
+    from sports_cave_physical_realism import BLOCK
+    prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, actual_pack())
+    blocks = re.findall(r'BEGIN IMAGE TOOL BRIEF \d+.*?END IMAGE TOOL BRIEF \d+', prompt, re.S)
+    for block in blocks:
+        assert 'Create ONE standalone square' in block
+        assert 'Apply the shared unchanged image-template requirements.' not in block
+        assert 'Include the full shared physical scale and frame realism block here.' not in block
+        assert 'Dropbox' not in block and 'Shopify' not in block
+        assert len(BLOCK.findall(block)) <= 1
+
+
+def test_restart_keeps_the_same_budget_and_actual_prior_chat_not_just_missing_roles():
+    from product_upload_scene_execution import recovery_budget
+    assert recovery_budget({}) == ''
+    data = {'staff_upload_restarts': [dict(previous_dispatch='old',
+            reason='ChatGPT reported an upload failure: GENERATION',
+            chat_url='https://chatgpt.com/g/project/c/previous')], 'mockup_save_token': 'private-token'}
+    text = recovery_budget(data)
+    assert 'previous' in text and 'failed quality review' in text
+    assert 'A missing accepted file is not proof of an unused rendering slot' in text
+    assert 'private-token' not in text
 
 
 def test_pre_start_recovery_is_bounded_and_never_resets_a_started_generation():

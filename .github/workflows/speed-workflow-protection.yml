@@ -1,0 +1,35 @@
+name: Speed upload and Companion protection
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  protection:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Enforce current-main protection for automatic Speed changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BRANCH: ${{ github.head_ref }}
+        shell: bash
+        run: |
+          guard="$RUNNER_TEMP/trusted-speed-workflow-guard.py"
+          if git cat-file -e "$BASE:scripts/speed_workflow_guard.py" 2>/dev/null; then
+            git show "$BASE:scripts/speed_workflow_guard.py" > "$guard"
+          else
+            # First reviewed installation has no predecessor guard. Future
+            # runs always execute the base version, not the proposed version.
+            cp scripts/speed_workflow_guard.py "$guard"
+          fi
+          python "$guard" --base "$BASE" --head "$HEAD" --if-speed --branch "$BRANCH"
+      - name: Protection regression contracts
+        run: python -m unittest tests.test_speed_workflow_guard

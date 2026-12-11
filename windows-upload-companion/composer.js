@@ -412,11 +412,15 @@
       reply(projectProgress());
       return;
     }
-    if (!inProject()) return;
     if (message?.type === 'project:ready') {
-      reply({ready:Boolean(input() && formFor(input()) && !existingTurn())});
+      const signedOut = /\/auth\/(?:login|signin)(?:\/|\?|$)/.test(location.href) ||
+        Boolean(document.querySelector('a[href="/auth/login"], button[data-testid="login-button"]'));
+      const ready = Boolean(!signedOut && inProject() && input() && formFor(input()) && !existingTurn());
+      reply({ready, state: signedOut ? 'signed-out' : ready ? 'ready' :
+        existingTurn() ? 'existing-conversation' : 'loading'});
       return;
     }
+    if (!inProject()) return;
     if (message?.type !== 'project:send') return;
     send(message).then(reply, error => reply({sent:false, reason:'Companion submission error: ' + String(error?.message || error).slice(0,240)}));
     return true;

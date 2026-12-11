@@ -46,17 +46,29 @@ async function run(id, prompt, job) {
     if (job.staffJob) await rememberChatTab(job.staffJob, job.tab);
     if (job.designJob) await rememberDesignTab(job.designJob, job.tab);
     if (job.adJob) await rememberAdTab(job.adJob, job.tab);
-    const deadline = Date.now() + 18000;
-    let ready;
+    const opened = Date.now(), deadline = opened + 90000;
+    let ready, refreshed = false;
     do {
       try { ready = await companionMessage(job.tab, {type:'project:ready'}, {frameId:0}); }
       catch { /* Edge has not loaded the project content script yet. */ }
       if (job.cancelled) return;
       if (ready?.ready) break;
+      if (['signed-out', 'existing-conversation'].includes(ready?.state)) break;
+      // Only a proven pre-send, completed project page can be refreshed. Keep
+      // the same owned tab; never reload a conversation or an uncertain send.
+      if (!refreshed && !job.sending && Date.now() - opened >= 45000 && chrome.tabs.get) {
+        refreshed = true;
+        const owned = await chrome.tabs.get(job.tab).catch(() => null);
+        if (owned?.url === (job.project || project) && owned.status === 'complete' &&
+            !job.cancelled && !job.sending) await chrome.tabs.reload(job.tab);
+      }
       await delay(300);
     } while (Date.now() < deadline);
     if (!ready?.ready) {
-      await save(id, 'failed', 'Open the project in this Edge profile and make sure ChatGPT is signed in.');
+      const reason = ready?.state === 'signed-out' ? 'Sign in to ChatGPT in the paired Edge profile, then resume this upload.' :
+        ready?.state === 'existing-conversation' ? 'The upload project opened an existing conversation. Review that tab before resuming; no prompt was sent.' :
+        'ChatGPT project readiness timed out after 90 seconds. The same tab is retained; check loading or extension contact before resuming. No prompt was sent.';
+      await save(id, 'failed', reason);
       return;
     }
     if (job.cancelled) return;

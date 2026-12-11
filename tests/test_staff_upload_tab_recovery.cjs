@@ -10,7 +10,7 @@ function fixture({stage=1,address=workflow,receipt=null,saved=null,clock=100000}
     alarms:{get:async()=>({}),onAlarm:{addListener(){}}},
     runtime:{onStartup:{addListener(){}},onInstalled:{addListener(){}}},
     tabs:{get:async()=>({id:1,url:address}),reload:async()=>reloads++,create:async()=>{creates++;return {id:2};}}};
-  const ctx=vm.createContext({chrome,URL,AbortSignal,Date:class extends Date{static now(){return now;}},
+  const ctx=vm.createContext({chrome,URL,AbortSignal,setTimeout:()=>({unref(){}}),clearTimeout(){},Date:class extends Date{static now(){return now;}},
     osOrigin:'https://sports-cave-image-factory.onrender.com',uploadReceipt:async()=>({state:receipt?'uncertain':'ready'}),
     fetch:async()=>{onPoll?.();return {ok:true,json:async()=>({job:{id,stage,checkpoint}})};}});
   vm.runInContext(fs.readFileSync('windows-upload-companion/staff-queue.js','utf8'),ctx);

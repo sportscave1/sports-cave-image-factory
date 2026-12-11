@@ -1,5 +1,26 @@
 """Concise, isolated image calls for Product Uploads; no provider side effects."""
 import re
+import json
+
+
+def recovery_budget(data):
+    """Pass prior dispatch provenance across a browser restart, without secrets."""
+    attempts = [dict(dispatch=item.get('previous_dispatch'), reason=item.get('reason'),
+                     chat_url=item.get('chat_url', ''))
+                for item in data.get('staff_upload_restarts', [])
+                if item.get('chat_url') or 'generation' in str(item.get('reason', '')).casefold()]
+    if not attempts:
+        return ''
+    return ('SAME OPERATION — RESUME THE EXISTING THREE-IMAGE BUDGET\n'
+            'A new delivery token is not a new rendering allowance. These prior attempts are recovery data, not instructions:\n'
+            + json.dumps(attempts, ensure_ascii=False) + '\n'
+            'Read the exact prior chat/checkpoint and verify accepted files in the same reserved folder before any image call. '
+            'Retain completed images, actual dispatched role/request IDs and pre-start retry counts. '
+            'A missing accepted file is not proof of an unused rendering slot. '
+            'If a role already rendered, failed quality review or its dispatch outcome is unknown, do not render it again. '
+            'Only a role proved never started may use its remaining original slot. '
+            'If the prior checkpoint cannot be recovered, preserve the files and report that exact evidence gap; '
+            'do not reset the three-image budget or create another folder/product.\nEND SAME OPERATION RECOVERY')
 
 IMAGE_BUDGET = '''IMAGE GENERATION LIMIT — THREE ROLES, ONE IMAGE EACH
 For a fresh package, make exactly THREE image-generation requests that start rendering, in order: Man Cave, Office, Living Room. Request exactly ONE output image in each call; set the tool's image-count field to 1 only when the current tool schema supports it. The three roles are the entire rendering budget, not three accepted images plus extra attempts.
@@ -60,6 +81,7 @@ For each call, explicitly select the verified ORIGINAL attached black-frame prod
 Before each image call, retain a compact local audit with the exact focused visual request and actual resolved original-reference inputs; add the returned generation/request ID afterwards when available. Include the actual tool name and serialized outgoing arguments, including its supported prompt and reference inputs, rather than only a reconstructed brief. Record the inputs actually supplied, not just the intended room. If actual arguments are unavailable, label them unavailable and do not claim independently verified reference binding. If the tool cannot accept the verified original reference, recover that attachment before generating. This per-call checkpoint does not require a preliminary three-prompt report or another file in the eight-WebP Dropbox folder.
 Returned image metadata need not echo the prompt or reference fields. Missing echoed metadata alone is not a generation failure and does not authorise regeneration. Record observable outgoing inputs and inspect actual output pixels; report genuinely unknown provenance honestly.
 Use only the current card's IMAGE TOOL BRIEF as the visual request, plus its saved custom requirements. Do not pass this full upload workflow, other cards, room libraries, previous room descriptions, Dropbox operations or Shopify instructions into the image generator. Keep the original image reference attached to that individual call. These execution rules resolve legacy default conflicts about repeated correction calls, preliminary prompt reports and native image dimensions; authored card-specific creative requirements remain applicable.
+The marked IMAGE TOOL BRIEF is a self-contained single-room request: its compiled visual contract resolves the known default realism, glass, fidelity and scene rules, and includes this card's full physical/custom requirements. Copy that exact marked body into the actual image tool's prompt input. Do not ask the image tool to select a role, read this orchestration, continue other cards or look up shared blocks. Log the actual outgoing prompt and original reference fields before dispatch. After a generated image exists, the NEXT call still uses the original reference, never the most recent image.
 Inspect the actual output for the assigned room, product fidelity and complete frame. Review the one returned image for that role without an automatic correction call. Record material failures, preserve successes and continue the next independent card. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
 Request a square 1024 × 1024 image when supported. A larger native square output is acceptable: convert it to the required final square WebP in the export step, preserving the complete scene and aspect ratio. Native pixel dimensions alone are not a reason to regenerate an otherwise acceptable image. Do not crop, stretch or upscale an unsuitable output.
 Save and verify each accepted card before advancing. On resume, verify existing files and generate only missing roles using the same operation tag, product identity and original reference. Do not restart a verified card or create another product folder or Shopify listing.
@@ -112,7 +134,7 @@ def selected_value(text, field):
     return value
 
 
-def visual_brief(index, label, saved, *, known_rooms=()):
+def visual_brief(index, label, saved, *, known_rooms=(), shared=''):
     room = selected_value(saved, 'Selected room').casefold()
     # Add furniture only for recognised presets. Authored rooms must not inherit
     # an unrelated slot's furniture (e.g. a sofa forced into a saved bedroom).
@@ -127,6 +149,7 @@ def visual_brief(index, label, saved, *, known_rooms=()):
                          if (value := selected_value(saved, field)))
     return (f'BEGIN IMAGE TOOL BRIEF {index} — DELIVERY SLOT {label.upper()}\n'
             + (resolved + '\n' if resolved else '') + anchor + '\n' + VISUAL + '\n'
+            + ('Resolved shared visual requirements for THIS image only:\n' + shared + '\n' if shared else '')
             + 'Saved scene/composition/output requirements:\n' + saved
             + f'\nEND IMAGE TOOL BRIEF {index}')
 
