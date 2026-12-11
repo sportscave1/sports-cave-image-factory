@@ -1468,21 +1468,21 @@ def compose(instructions, texts):
     import mockup_product_prompts as scenes
 
     texts = [individual_prompt(text).removeprefix(FINISHED_MOCKUPS + '\n\n') for text in texts]
-    shared = ('SHARED REQUIREMENTS FOR ALL THREE IMAGE GENERATION CALLS\n'
-              'For each separate call, resolve the applicable creative master and shared requirements '
-              'into one focused visual brief for that card, together with the original product image. '
-              'Keep all resolved room, camera, artwork, glass, scale and realism requirements; '
-              'keep upload operations and recovery instructions outside the image-tool prompt.\n\n'
-              + PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n'))
+    shared = PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n')
     texts, defaults = share_identical_defaults(texts, lambda text: upgrade_scene_quality(unified_instructions(text)))
     if defaults:
         shared += '\n\nSHARED UNCHANGED IMAGE-TEMPLATE REQUIREMENTS\n' + defaults
     physical = [BLOCK.findall(text) for text in texts]
+    resolved_physical = ''
     if len(physical[0]) == 1 and all(blocks == physical[0] for blocks in physical):
         block = physical[0][0]
-        shared += '\n\nSHARED PHYSICAL SCALE AND FRAME REALISM\n' + block
-        texts = [text.replace(block, 'Include the full shared physical scale and frame realism block here.', 1)
+        resolved_physical = block
+        texts = [text.replace(block, '', 1)
                  for text in texts]
+    # A tool receives only the marked brief. Resolve visual requirements here,
+    # rather than asking the chat to reconstruct omitted shared blocks. Each
+    # request must stand alone when another room is already in image history.
+    texts = [text.replace('Apply the shared unchanged image-template requirements.', '') for text in texts]
     selections = [selected_details(text, index) for index, text in enumerate(texts, 1)]
     summary = READ_FIRST + '\n' + '\n'.join(
         f'- Image {index} delivery slot: {label}. {selection}'
@@ -1495,7 +1495,8 @@ def compose(instructions, texts):
         f'## IMAGE {index} — {label.upper()}\nDelivery slot: {label}\n{selection}\n'
         'Use this image’s saved scene details below and the shared detailed requirements above. '
         'Keep its room layout and furniture arrangement visibly different from the other two images.\n\n'
-        + visual_brief(index, label, text, known_rooms=(*ROOMS[index - 1], *scenes.ROOMS[FILENAMES[index - 1]]))
+        + visual_brief(index, label, text, shared=resolved_physical,
+                       known_rooms=(*ROOMS[index - 1], *scenes.ROOMS[FILENAMES[index - 1]]))
         for index, (label, text, selection) in enumerate(zip(LABELS, texts, selections), 1))
     master = execution_master(instructions, INSTRUCTIONS, sequential_instructions)
     return '\n\n'.join((summary, master, shared, CALL_ISOLATION, briefs, OUTPUT_MANIFEST, FINAL_CHECK))

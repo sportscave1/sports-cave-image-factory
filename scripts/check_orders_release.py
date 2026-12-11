@@ -33,6 +33,7 @@ PYTHON += ['test_prodigi_saved_readback_incident.py','test_prodigi_rate_reads.py
 PYTHON += ['test_prodigi_recipient_recovery.py','test_orders_review_reads.py']
 PYTHON += ['test_prodigi_original_retention.py']
 NODE += ['test_prodigi_original_retention.cjs']
+NODE += ['test_upload_project_readiness.cjs']
 
 
 def python_groups(files,workers):

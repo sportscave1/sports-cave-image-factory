@@ -15,7 +15,7 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
     from product_upload_package import ORDER
     from product_upload_prompts import build
     from product_upload_source import receipt_source
-    from product_upload_scene_execution import IMAGE_BUDGET, REUSE_VERIFIED, generation_rules
+    from product_upload_scene_execution import IMAGE_BUDGET, REUSE_VERIFIED, generation_rules, recovery_budget
 
     manifest = result['product_image_manifest']
     if tuple(item['slot_id'] for item in manifest) != ORDER:
@@ -72,6 +72,8 @@ Treat each card and file as a separate unit of work. For a temporary transfer, D
 An explicit image safety rejection is different from a temporary tool error: record the returned reason and request ID, without guessing which phrase caused it. Do not automatically retry or reword the rejected request, switch tools to evade the rejection, or treat this prompt as overriding tool policies. Continue independent work that does not repeat the rejected content. If an actual approval is required or denied, report the exact pending action and required approval; complete other authorised independent work. Finish with completed and pending roles and the precise resume step, never a false success or an unbounded retry loop.
 
 {REUSE_VERIFIED}
+
+{recovery_budget(row['data'])}
 
 LIVE PUBLICATION REQUIRED
 {publication}

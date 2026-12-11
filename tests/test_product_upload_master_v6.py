@@ -88,7 +88,7 @@ Do not regenerate already approved cards.'''
         self.assertNotIn('# 7. CARD 1 — MAN CAVE SCENE LIBRARY', prompt)
         shared = PER_IMAGE.removeprefix(FINISHED_MOCKUPS + '\n\n')
         self.assertEqual(prompt.count(shared), 1)
-        self.assertIn('into one focused visual brief for that card', prompt)
+        self.assertIn('self-contained single-room request', prompt)
         for label, brief in zip(LABELS, ['saved lounge', 'saved office', 'saved living room']):
             self.assertIn(label, prompt)
             self.assertIn(brief, prompt)
@@ -239,8 +239,8 @@ def test_combined_handoff_shares_only_identical_physical_requirements():
     scenes = [f'Saved room, lighting and camera for {label}.\n\n{block}' for label in LABELS]
     normalized = BLOCK.search(individual_prompt(scenes[0])).group()
     prompt = compose(INSTRUCTIONS, scenes)
-    assert prompt.count(normalized) == 1
-    assert prompt.count('Include the full shared physical scale and frame realism block here.') == 3
+    assert prompt.count(normalized) == 3  # Full contract is resolved inside each separate tool brief.
+    assert 'Include the full shared physical scale and frame realism block here.' not in prompt
     assert all(f'Saved room, lighting and camera for {label}.' in prompt for label in LABELS)
     assert all(normalized in individual_prompt(scene) for scene in scenes)
 
