@@ -909,6 +909,13 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
             except (KeyError,TypeError,ValueError):pass
         if ((value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False
             or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
+        if page_supported and (stalled or receipt.get('client_error') in (
+                'The supplier browser response was interrupted. Verify the saved order before continuing.',
+                'The uploaded image did not become available in the Prodigi picker.',
+                'Prodigi image selection did not finish after the verified library image became ready.')):
+            from prodigi_api_artwork import recover_unused_fallback
+            if recover_unused_fallback(value,provider,resolver):
+                save(q,key,value);return True
         rate_wait=(page_supported and receipt.get('last_stage')=='permit'
                    and value.get('message','').startswith('Prodigi returned HTTP 429;')
                    and value.get('api_rate_recoveries',0)<1)

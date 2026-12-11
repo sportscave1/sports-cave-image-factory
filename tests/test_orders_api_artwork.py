@@ -10,6 +10,7 @@ from test_prodigi_browser import handoff,offline
 from test_prodigi_preparation import store
 from test_auto_editions_jobs import database
 from test_prodigi_api_artwork import Supplier
+from test_prodigi_preparation import snapshot
 
 
 @pytest.fixture
@@ -46,7 +47,8 @@ def test_durable_worker_recovers_lost_response_without_duplicate_item_updates(re
 
 
 @pytest.mark.parametrize('replace',[False,True])
-def test_api_rejection_hands_existing_original_to_capable_browser_without_upload(ready,monkeypatch,replace):
+@pytest.mark.parametrize('restarted',[False,True])
+def test_api_rejection_hands_existing_original_to_capable_browser_without_upload(ready,monkeypatch,replace,restarted):
     import prodigi_browser as browser
     from test_prodigi_browser import render_url
     db,supplier=ready;supplier.mode='live'
@@ -66,10 +68,21 @@ def test_api_rejection_hands_existing_original_to_capable_browser_without_upload
     monkeypatch.setattr(browser,'context',lambda _:(supplier,lambda _:deepcopy(snap),lambda _:('https://fixture.invalid/source','a'*32),False))
     assert not worker.routed(saved) and worker.tick() is False
     assert browser.claim(exact_item_supported=True,retained_upload_supported=True) is None
-    plan=browser.claim(exact_item_supported=True,reset_supported=True,retained_upload_supported=True,api_fallback_supported=True)
+    options=dict(exact_item_supported=True,reset_supported=True,retained_upload_supported=True,api_fallback_supported=True)
+    plan=browser.claim(**options)
     assert bool(plan.get('replace_artwork')) is replace
     assert plan['api_original_fallback'] and plan['library_asset_id']==saved['api_artwork']['asset_id']
     assert plan['filename']==saved['api_artwork']['name']
+    if restarted:
+        original_plan=deepcopy(plan)
+        unstarted=prep.read(1);unstarted['browser']['lease_required']=True;write(db,unstarted)
+        browser.finish(KEY,plan['token'],'open','The supplier browser response was interrupted. Verify the saved order before continuing.')
+        assert browser._recover_ready_editor({},KEY,page_supported=True)
+        recovered=prep.read(1)
+        assert recovered['status']==api.FALLBACK_WAITING and recovered['api_attachment_recoveries']==1
+        with pytest.raises((ValueError,PermissionError)):browser.permit(KEY,original_plan['token'],plan['sha256'],plan['library_asset_id'])
+        plan=browser.claim(**options)
+        assert plan['token']!=original_plan['token'] and plan['library_asset_id']==original_plan['library_asset_id']
     assert browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'])=={'permitted':True}
     with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'])
     supplier.data['items'][0]['assets']=[dict(printArea='default',url=render_url(image=supplier.original['url']))]
@@ -78,6 +91,23 @@ def test_api_rejection_hands_existing_original_to_capable_browser_without_upload
     assert result['browser'].get('verified') and result['browser'].get('api_artwork'),result['message']
     assert result['api_artwork']['phase']=='verified'
     assert supplier.writes==['ingest','rejected_patch'] and not result.get('submission')
+
+
+@pytest.mark.parametrize('change',['started','submission','hidden','write_intent','limit','business','asset'])
+def test_unused_api_attachment_recovery_preserves_changed_or_consumed_receipts(monkeypatch,change):
+    import prodigi_browser as browser
+    original=order=Supplier().data
+    v=dict(status='Needs review',api_artwork=dict(phase='browser_fallback'),browser=dict(
+        started=False,lease_required=True,before=browser.business(order,'88'),library_asset_id='exact'))
+    if change=='started':v['browser']['started']=True
+    elif change in ('submission','hidden','write_intent'):v[change]=True
+    elif change=='limit':v['api_attachment_recoveries']=3
+    elif change=='business':original=deepcopy(order);original['shippingMethod']='Express'
+    before=deepcopy(v)
+    monkeypatch.setattr(browser,'checked',lambda *_:(snapshot(),original,original['items'][0]))
+    monkeypatch.setattr(api,'fallback_original',lambda *_:'changed' if change=='asset' else 'exact')
+    assert not api.recover_unused_fallback(v,None,None)
+    assert v==before
 
 
 @pytest.mark.parametrize('older_worker_overlap',[False,True])

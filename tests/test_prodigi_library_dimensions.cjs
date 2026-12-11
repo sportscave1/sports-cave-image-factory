@@ -43,3 +43,16 @@ test('matching dimensions do not bypass unique image identity, caption or disabl
  const unrelated=fixture();unrelated.caption.textContent='Other numbered artwork';assert.equal(unrelated.read(),null);
  const disabled=fixture();disabled.tile.disabled=true;assert.equal(disabled.read(),null);
 });
+
+test('only API-proved exact retained originals accept the dashboard unknown sentinel',()=>{
+ const h=fixture({labels:['-1x-1px']});
+ assert.throws(h.read,/dimensions differ/);
+ h.plan.api_original_fallback=true;assert.equal(h.read(),h.tile);
+ const wrong=fixture({labels:['-1x-1px'],asset:'other-id'});wrong.plan.api_original_fallback=true;
+ assert.throws(wrong.read,/identity differs/);
+ const noId=fixture({labels:['-1x-1px']});noId.plan.api_original_fallback=true;delete noId.plan.library_asset_id;
+ assert.throws(noId.read,/dimensions differ/);
+ for(const labels of [['0x0px'],['-1x8016px'],['11340x8017px'],['-1x-1px','11340x8016px']]){
+   const bad=fixture({labels});bad.plan.api_original_fallback=true;assert.throws(bad.read,/dimensions differ/);
+ }
+});
