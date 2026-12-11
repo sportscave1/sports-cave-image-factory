@@ -15,7 +15,7 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
     from product_upload_package import ORDER
     from product_upload_prompts import build
     from product_upload_source import receipt_source
-    from product_upload_scene_execution import CREATIVE_FEEDBACK
+    from product_upload_scene_execution import IMAGE_BUDGET, CREATIVE_FEEDBACK, generation_rules
 
     manifest = result['product_image_manifest']
     if tuple(item['slot_id'] for item in manifest) != ORDER:
@@ -59,10 +59,11 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
                    'If the exact target is unavailable, report the unfinished update without creating another product.'
                    if stored_mode(selected, metadata) == 'UPDATE' else
                    'Resolve the existing-product recovery branch in Step 4 before any create call. For a verified new design only, use ACTIVE from the first Shopify create call and publish to Online Store. Reuse the exact product identified by the operation tag or by the verified linked ID for a refresh. If that same product already exists as a draft from an earlier attempt, activate and publish it. If a publication capability is unavailable, report the specific unfinished action and retain completed work.')
-    # Owner restored the September 24 three-room creative workflow. Saved V6
-    # masters and randomized room selectors must not leak into this handoff.
-    from product_upload_september24 import compose as september24_prompt
-    lifestyle_prompt = september24_prompt()
+    # November24 master and composition are supplied by Product Uploads.
+    # Keep later execution constraints outside its creative scene instructions.
+    lifestyle_prompt = generation_rules(lifestyle_prompt)
+    if IMAGE_BUDGET not in lifestyle_prompt:
+        lifestyle_prompt = IMAGE_BUDGET + '\n\n' + lifestyle_prompt
     combined = f"""Run this Product Uploads workflow for {json.dumps(result['product_name'], ensure_ascii=False)} in order.
 
 WORKFLOW SCOPE
@@ -86,7 +87,7 @@ STEP 1 — RETRIEVE THE BLACK FRAME AND GENERATE THE THREE LIFESTYLE MOCKUPS
 The launcher supplies the original black-frame WebP {json.dumps(black['filename'], ensure_ascii=False)} as a file attachment alongside this prompt. Use that attachment directly for all three image calls. Reference metadata for transfer identification if needed: {black['size_bytes']} bytes, Dropbox content hash {black['content_hash']}. Its Dropbox identity is file ID {black['file_id']}, revision {black['revision']}, exact path {json.dumps(black_path, ensure_ascii=False)}. A matching attachment satisfies the reference requirement; use it directly for all three cards without downloading it again. Dropbox preview for identification only: {black_url}
 If the attachment is missing or cannot be decoded, retrieve the same original revision using connected Dropbox tools and an available supported file-transfer route. For a temporary download URL, fetch with GET while valid and avoid preliminary HEAD or preview requests. An expired link can be refreshed; a denied network destination requires another supported transfer or launcher attachment, not repeated requests to the denied host. Continue independent authorised work while recovering the missing input. If the generator needs PNG, decode the verified WebP to PNG with identical pixels and dimensions. Leave the other four WebPs in Dropbox until the Shopify media step. Every reference to an uploaded or attached black frame below means those exact pixels. A link, thumbnail, text description or recreated frame is not an image input.
 
-Generate all three NEW images using the restored September 24 prompts below: Man Cave, Office and Living Room. Vary wall colour, room and camera as those individual briefs request. {'The numbered steps specify your Dropbox and Shopify work and the companion handoff.' if staff_mapping else 'Dropbox, Shopify and Edition Ops actions are specified in the numbered workflow steps.'}
+Use the restored November 24 creative master and three individual scene briefs below. Generate Man Cave, Office and Living Room as separate images, with their own room, wall, camera and lighting instructions. {'The numbered steps specify your Dropbox and Shopify work and the companion handoff.' if staff_mapping else 'Dropbox, Shopify and Edition Ops actions are specified in the numbered workflow steps.'}
 
 {lifestyle_prompt}
 

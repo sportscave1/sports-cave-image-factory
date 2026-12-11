@@ -1,7 +1,7 @@
-Latest owner correction: automatic upload creative prompts are restored to the
-September 24 baseline; creative differences are advisory. See
-[the restoration record](UPLOAD_PROMPT_RESTORE_20261211.md). Earlier details below
-are history where superseded by that record.
+Latest owner correction: restore the November 24 creative master and composition.
+September was a mistaken date and that replacement has been reversed. See
+[the November restoration record](UPLOAD_PROMPT_RESTORE_NOVEMBER24_20261211.md).
+Earlier details below are history where superseded by that record.
 
 # Upload recovery and automatic Speed protection
 
