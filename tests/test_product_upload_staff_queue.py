@@ -713,6 +713,59 @@ def test_upload_claims_survive_saturated_shared_poll_slots_and_report_real_polli
     assert waiting['label'] == 'Queue paused'
 
 
+def test_other_queue_heartbeat_lock_does_not_block_upload_claims_or_pause(store, monkeypatch):
+    """Inject the observed desktop-row collision; other SQL runs in PostgreSQL."""
+    first, second = submit('owner', 'lock-first'), submit('owner', 'lock-next')
+    token = queue.pair({'id': 'desktop'})
+    with store() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE product_upload_desktop SET seen_at=now()-interval '60 seconds'")
+        cur.execute('SELECT seen_at FROM product_upload_desktop')
+        before = cur.fetchone()['seen_at']
+    skipped = []
+
+    class BlockedCursor:
+        def __init__(self, cursor): self.actual = cursor
+        def __enter__(self): return self
+        def __exit__(self, *args): return self.actual.__exit__(*args)
+        def __getattr__(self, name): return getattr(self.actual, name)
+        def execute(self, sql, args=()):
+            if 'product_upload_desktop' in sql and 'SKIP LOCKED' in sql:
+                # An unrelated transaction owns the row: the nonblocking pulse
+                # updates zero rows while authentication remains a normal read.
+                skipped.append(True)
+                return
+            if ('UPDATE product_upload_desktop' in sql or
+                    ('product_upload_desktop' in sql and 'FOR UPDATE' in sql)):
+                raise RuntimeError('55P03: shared desktop row is held by another queue')
+            return self.actual.execute(sql, args)
+
+    class BlockedConnection:
+        def __enter__(self):
+            self.actual = store()
+            self.actual.__enter__()
+            return self
+        def __exit__(self, *args): return self.actual.__exit__(*args)
+        def cursor(self): return BlockedCursor(self.actual.cursor())
+
+    monkeypatch.setattr(queue, 'connect', BlockedConnection)
+    assert queue.desktop_tick(token)['id'] == first
+    assert queue.desktop_tick(token)['id'] == first  # Existing claim is reused.
+    assert queue.settings(False) == {'enabled': False}
+    queue.advance(first, 'desktop', 7, 'Fixture terminal state')
+    assert queue.desktop_tick(token) is None
+    assert queue.settings(True) == {'enabled': True}
+    assert queue.desktop_tick(token)['id'] == second
+    with pytest.raises(PermissionError):
+        queue.desktop_tick('wrong-token')
+    assert len(skipped) == 4
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT seen_at FROM product_upload_desktop')
+        assert cur.fetchone()['seen_at'] == before
+        cur.execute('SELECT count(*)::int AS active FROM product_upload_staff_jobs WHERE stage BETWEEN 1 AND 5')
+        assert cur.fetchone()['active'] == 1
+    assert queue.list_jobs('owner')['upload_polling'] is True
+
+
 def test_publish_now_resumes_paused_uploads_and_claims_exact_request_once(store, monkeypatch):
     monkeypatch.setattr(queue, 'can_control_queues', lambda user: user['id'] == 'admin')
     token = queue.pair({'id': 'desktop'})
