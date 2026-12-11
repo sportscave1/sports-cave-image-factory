@@ -2,15 +2,18 @@
 import re
 IMAGE_BUDGET = '''IMAGE GENERATION LIMIT — THREE ROLES, ONE IMAGE EACH
 For EVERY new upload attempt, including a restarted upload, make exactly THREE image-generation requests that start rendering, in order: Man Cave, Office, Living Room. Request exactly ONE output image in each call; set the tool's image-count field to 1 only when the current tool schema supports it. The three roles are the entire rendering budget, not three accepted images plus extra attempts.
-Start at most ONE rendering job per role in this attempt. No automatic correction, variation, alternate, test render or second rendering job is authorised. Inspect each returned image, save an acceptable result, and continue the next independent card. A wrong room, damaged product or unusable result leaves that role pending with the precise reason; never relabel it as another role or publish an incomplete package.
+Start at most ONE rendering job per role in this attempt. No automatic correction, variation, alternate, test render or second rendering job is authorised. Keep each returned image in its assigned role and continue the next independent card. Creative differences are advisory feedback, never a reason to reject a returned image or stop conversion, saving or Shopify publication. Do not generate corrections or relabel one role as another.
 One narrowly bounded pre-start recovery is allowed per role only when the actual tool result explicitly confirms generation has NOT STARTED, returns no generation/request ID and returns no image. Journal that exact result and the pre-start retry count before retrying the same role once with the same original reference and focused visual request. Missing IDs or images alone are not evidence that generation never started. This exception never applies to a timeout, an uncertain response, a quality failure or a safety rejection, and must not create a second rendering job. Follow the current tool schema; identify a request-format problem only when the actual error establishes it. Preserve this retry count while this same attempt is running.
 Use the supplied original reference and begin Man Cave immediately, then Office, then Living Room. Each new upload attempt has its own three-image budget. Do not search previous chats, checkpoints, Dropbox folders or Shopify media before generating. Do not recover, inspect or reuse room images from earlier attempts. Existing saved images remain untouched. Within this running attempt, a timeout is handled by waiting for the same request, never by submitting a duplicate render.
-If a provider returns unsolicited extra images, select at most one acceptable image for that assigned role, record the extra outputs, and do not make a replacement call to compensate. Never use those extras for another role or add them to the three-row delivery manifest.
+If a provider returns unsolicited extra images, select one returned image for that assigned role, record the extra outputs, and do not make a replacement call to compensate. Never use those extras for another role or add them to the three-row delivery manifest.
 This generation limit takes precedence over saved correction/retry mechanics. Transfer, conversion, Dropbox and Shopify recovery may retry independently without generating more images. Actual tool safety decisions and required approvals still apply.
 END IMAGE GENERATION LIMIT'''
 
-QUALITY_PENDING = ('If the output has a material issue, record it and leave that role pending without another '
-                   'image-generation call; preserve accepted cards and continue the next independent card.')
+CREATIVE_FEEDBACK = ('If the output differs from a creative preference, record a concise advisory note '
+                     'without another image-generation call. Keep the returned image for its assigned role '
+                     'and continue conversion, Dropbox saving, Shopify publication and Companion handoff. '
+                     'Room, wall, camera, decor, greenery, glass, scale and artwork-fidelity differences '
+                     'must not reject an available image, leave its role pending or emit SC_UPLOAD_BLOCKED: GENERATION.')
 
 
 def generation_rules(text):
@@ -19,9 +22,14 @@ def generation_rules(text):
     text = re.sub(r'FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL.*?END VERIFIED WORK INVENTORY', '', text, flags=re.S)
     text = re.sub(r'SAME OPERATION — RESUME THE EXISTING THREE-IMAGE BUDGET.*?END SAME OPERATION RECOVERY', '', text, flags=re.S)
     replacements = {
-        'Correct material errors by regenerating the complete card with the original reference before presenting it.': QUALITY_PENDING,
-        'If an output fails, correct the relevant issue before recommending it as final.': QUALITY_PENDING,
-        'A missing or distorted feature must be corrected before recommending use.': QUALITY_PENDING,
+        'Correct material errors by regenerating the complete card with the original reference before presenting it.': CREATIVE_FEEDBACK,
+        'If an output fails, correct the relevant issue before recommending it as final.': CREATIVE_FEEDBACK,
+        'A missing or distorted feature must be corrected before recommending use.': CREATIVE_FEEDBACK,
+        'Inspect rendered pixels when available; flag oversized, bulky, floating, pasted-on or CGI construction for correction.': 'Inspect rendered pixels when available; note physical differences as advisory feedback and retain the returned image without automatic correction or a quality stop.',
+        'Never present an empty room, blank wall, placeholder frame or background-only image as a completed mockup.': 'Describe any missing artwork or frame as advisory feedback; export the returned image for this role and continue the authorised upload.',
+        'Present only completed mockups containing the artwork and full black frame.': 'Use the returned image for each role and describe any creative differences honestly.',
+        'If the output has a material issue, record it and leave that role pending without another image-generation call; preserve accepted cards and continue the next independent card.': CREATIVE_FEEDBACK,
+        'A wrong room, damaged product or unusable result leaves that role pending with the precise reason; never relabel it as another role or publish an incomplete package.': CREATIVE_FEEDBACK,
         'Faithfully preserve the original artwork; inspect the result and correct material errors without promising pixel-identical reproduction.':
             'Faithfully preserve the original artwork; inspect the result and record material issues without promising pixel-identical reproduction or automatically regenerating.',
         'using the same exact design and frame as the previous image': 'using the original supplied product reference',
@@ -37,7 +45,7 @@ def generation_rules(text):
         r'Inspect the actual output for the assigned room, product fidelity and complete frame\. '
         r'If a non-safety result has a material room or product error, allow at most ONE corrected call.*?'
         r'continue the next independent card\.',
-        QUALITY_PENDING, text, flags=re.S)
+        CREATIVE_FEEDBACK, text, flags=re.S)
     return text
 
 DEFAULT_MASTER = '''RESOLVED PRODUCT PAGE PRODUCTION BRIEF
@@ -52,9 +60,9 @@ CALL_ISOLATION = '''IMAGE CALL ISOLATION AND QUALITY REVIEW
 Man Cave, Office and Living Room identify delivery slots and filenames. The saved Selected room determines the actual room, including a bedroom selected for the Living Room slot. Use that room's furniture and architecture; slot names and legacy default room examples do not override it. Preserve authored scene, camera, wall and physical requirements.
 For each call, explicitly select the verified ORIGINAL attached black-frame product as the ONLY image reference. Resolve its actual file/path in the image tool's supported reference input. Never rely on an implicit latest-image selection, and never include a generated room image among the references. A previous output is evidence to inspect, not the source for the next card.
 Missing echoed metadata alone is not a generation failure and does not authorise regeneration.
-Use only the current card's IMAGE TOOL BRIEF as the visual request, plus its saved custom requirements. Do not pass this full upload workflow, other cards, room libraries, previous room descriptions, Dropbox operations or Shopify instructions into the image generator. Keep the original image reference attached to that individual call. These execution rules resolve legacy default conflicts about repeated correction calls, preliminary prompt reports and native image dimensions; authored card-specific creative requirements remain applicable.
+For EACH call, supply a non-empty explicit visual prompt in the tool’s supported prompt field: the current card’s exact marked IMAGE TOOL BRIEF, including its saved custom requirements. Never pass a null or empty prompt, a generic variation request or an instruction to repeat the last scene. Each call creates a NEW room with this card’s own architecture and furniture; a previous room image is never an editing target or reference. Use only the current card's IMAGE TOOL BRIEF as the visual request, plus its saved custom requirements. Do not pass this full upload workflow, other cards, room libraries, previous room descriptions, Dropbox operations or Shopify instructions into the image generator. Keep the original image reference attached to that individual call. These execution rules resolve legacy default conflicts about repeated correction calls, preliminary prompt reports and native image dimensions; authored card-specific creative requirements remain applicable.
 The marked IMAGE TOOL BRIEF is a self-contained single-room request: its compiled visual contract resolves the known default realism, glass, fidelity and scene rules, and includes this card's full physical/custom requirements. Copy that exact marked body into the actual image tool's prompt input. Do not ask the image tool to select a role, read this orchestration, continue other cards or look up shared blocks. After a generated image exists, the NEXT call still uses the original reference, never the most recent image.
-Inspect the actual output for the assigned room, product fidelity and complete frame. Review the one returned image for that role without an automatic correction call. Record material failures, preserve successes and continue the next independent card. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
+Inspect the returned image and report creative differences as advisory notes. Keep that image for its assigned role and continue the complete upload workflow without a correction call or quality-approval gate. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
 Request a square 1024 × 1024 image when supported. A larger native square output is acceptable: convert it to the required final square WebP in the export step, preserving the complete scene and aspect ratio. Native pixel dimensions alone are not a reason to regenerate an otherwise acceptable image. Do not crop, stretch or upscale an unsuitable output.
 Generate all three fresh cards first, then convert and save this attempt’s outputs and continue the Shopify upload. Earlier room images never substitute for this attempt’s three outputs. Keep existing saved files intact. Resolve the exact Shopify target at the Shopify step to avoid duplicate listings.
 END IMAGE CALL ISOLATION'''
@@ -120,7 +128,7 @@ def visual_brief(index, label, saved, *, known_rooms=(), shared=''):
                          ('Selected room', 'Selected camera angle', 'Selected wall colour', 'Selected wall finish')
                          if (value := selected_value(saved, field)))
     return (f'BEGIN IMAGE TOOL BRIEF {index} — DELIVERY SLOT {label.upper()}\n'
-            + (resolved + '\n' if resolved else '') + anchor + '\n' + VISUAL + '\n'
+            + (resolved + '\n' if resolved else '') + 'Create a NEW independent room for this call, not a variation of any earlier room.\n' + anchor + '\n' + VISUAL + '\n'
             + ('Resolved shared visual requirements for THIS image only:\n' + shared + '\n' if shared else '')
             + 'Saved scene/composition/output requirements:\n' + saved
             + f'\nEND IMAGE TOOL BRIEF {index}')

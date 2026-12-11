@@ -206,3 +206,33 @@ def test_saved_retired_inventory_is_removed_without_losing_custom_room():
     migrated = generation_rules(saved)
     assert 'Authored room: oak study, blue walls.' in migrated
     assert 'old checkpoint' not in migrated and 'Do not render again' not in migrated
+
+
+def test_creative_differences_are_advisory_and_do_not_reject_returned_images():
+    from product_upload_scene_execution import CREATIVE_FEEDBACK, generation_rules
+    prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, actual_pack())
+    assert CREATIVE_FEEDBACK in prompt
+    assert 'continue the complete upload workflow without a correction call or quality-approval gate' in prompt
+    assert 'A wrong room, damaged product or unusable result leaves that role pending' not in prompt
+    assert 'record it and leave that role pending' not in prompt
+    assert 'flag oversized, bulky, floating, pasted-on or CGI construction for correction' not in prompt
+    assert 'No automatic correction, variation, alternate, test render' in prompt
+    assert 'actual tool result explicitly confirms generation has NOT STARTED' in prompt
+    assert 'Never repeat an explicit moderation or safety rejection' in prompt
+    old = ('Selected room: Office\nKeep my blue walls.\n'
+           'If the output has a material issue, record it and leave that role pending without another '
+           'image-generation call; preserve accepted cards and continue the next independent card.')
+    migrated = generation_rules(old)
+    assert 'Keep my blue walls.' in migrated and CREATIVE_FEEDBACK in migrated
+    assert 'record it and leave that role pending' not in migrated
+
+
+def test_each_call_has_an_explicit_nonempty_prompt_and_independent_original_reference():
+    prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, actual_pack())
+    assert 'For EACH call, supply a non-empty explicit visual prompt' in prompt
+    assert 'Never pass a null or empty prompt' in prompt
+    assert 'a previous room image is never an editing target or reference' in prompt
+    blocks = re.findall(r'BEGIN IMAGE TOOL BRIEF \d+.*?END IMAGE TOOL BRIEF \d+', prompt, re.S)
+    assert len(blocks) == 3
+    for block in blocks:
+        assert 'Create a NEW independent room for this call, not a variation of any earlier room' in block
