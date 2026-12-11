@@ -75,6 +75,12 @@ class ProtectionChecks(unittest.TestCase):
         self.write('scripts/speed_workflow_guard.py', '# disable all checks\n')
         self.blocked('speed_workflow_guard.py')
 
+    def test_shared_component_and_style_changes_fail_closed(self):
+        self.write('components/shared-controls/index.html', '<button>Changed action</button>')
+        self.write('layout.css', 'button {display:none}')
+        with self.assertRaisesRegex(ValueError, 'layout.css'):
+            check(self.root, self.base, self.commit())
+
     def test_syntax_error_in_reachable_module_fails_closed(self):
         self.write('transport.py', 'this is invalid Python!')
         with self.assertRaises(SyntaxError):
