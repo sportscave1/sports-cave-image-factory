@@ -118,6 +118,29 @@ def test_owner_recheck_retains_the_original_unresolved_operation(ready,monkeypat
     assert {k:v for k,v in current['api_artwork'].items() if k!='retry_at'}==saved['api_artwork']
 
 
+@pytest.mark.parametrize('blocked',[None,'hold','unknown_checkpoint','other_error','submission'])
+def test_draft_only_preflight_failure_recovers_once_without_discarding_intents(ready,blocked):
+    db,supplier=ready
+    supplier.data.update(status='paused',allowedActions=['update','resume'])
+    saved=prep.read(1)
+    saved.update(status='Needs review',message='API artwork updates require an editable draft; existing supplier holds are preserved.',
+        api_artwork=dict(recoveries=1,retry_at='2020-01-01T00:00:00+00:00'),
+        last_failure=dict(code='api.artwork.ValueError'))
+    if blocked=='hold':supplier.data['issues']=[{'code':'payment_required'}]
+    if blocked=='unknown_checkpoint':saved['api_artwork']['asset_id']='unknown'
+    if blocked=='other_error':saved['message']='Different safety block'
+    if blocked=='submission':saved['submission']={'intent_at':'synthetic'}
+    write(db,saved)
+    assert worker.tick() is (blocked is None)
+    current=prep.read(1)
+    if blocked is None:
+        assert current['api_artwork']['phase']=='verified'
+        assert current['api_artwork']['edit_window_recovery_policy']=='shared-editable-order-v1'
+        assert supplier.writes==['ingest','patch']
+    else:assert supplier.writes==[]
+    assert worker.tick() is False
+
+
 def test_known_prepatch_original_mismatch_automatically_reads_the_same_asset(ready):
     db,supplier=ready;supplier.lost='ingest'
     assert worker.tick() is False

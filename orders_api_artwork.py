@@ -112,6 +112,11 @@ def tick():
         q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
             AND (value->>'status'='Awaiting browser upload'
+              OR (value->>'status'='Needs review'
+                  AND value->>'message'='API artwork updates require an editable draft; existing supplier holds are preserved.'
+                  AND value->'last_failure'->>'code'='api.artwork.ValueError'
+                  AND NOT value->'api_artwork' ? 'phase'
+                  AND ((value->'api_artwork') - 'recoveries' - 'retry_at')='{}'::jsonb)
               OR (value->>'status'='Needs review' AND NOT value ? 'browser' AND NOT value ? 'api_artwork' AND value ? 'reset_authorisation')
               OR value->>'status' IN ('API artwork uploading','API artwork waiting')
                 OR (value->>'status'='Needs review'
@@ -142,7 +147,10 @@ def tick():
                 (lease_key,json.dumps(lease)))
             expected=deepcopy(value)
             if value.get('status')=='Needs review' and value.get('api_artwork'):
-                value['api_artwork']['original_read_recovery_policy']='same-asset-read-v1'
+                if value['api_artwork'].get('phase'):
+                    value['api_artwork']['original_read_recovery_policy']='same-asset-read-v1'
+                else:
+                    value['api_artwork']['edit_window_recovery_policy']='shared-editable-order-v1'
             value.update(status='API artwork uploading',message='Preparing the retained original through the supplier API.')
             if not prep.save(q,value,expected=expected):continue
             chosen=(row['key'],value,lease_key,owner);break
