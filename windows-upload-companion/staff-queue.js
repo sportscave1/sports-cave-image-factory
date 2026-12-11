@@ -235,6 +235,8 @@ async function staffQueueTick() {
     if(local?.shopifyResume)event.shopify_resume=local.shopifyResume;
     const roomCheckpoint=observing ? await observeUploadStage(local) : null;
     if(roomCheckpoint)event.room_stage=roomCheckpoint;
+    else if(observing&&local?.shopifyResume&&progress?.shopifyStageSubmitted)
+      event.room_stage={id:local.shopifyResume,index:3,submitted:true};
     phase = 'transport';
     const response = await fetch(osOrigin + '/api/staff-product-uploads/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
@@ -251,7 +253,7 @@ async function staffQueueTick() {
     if (job?.id && staffStops.has(job.id)) return;
     if (stop?.id && stop.id === local?.id && !await stopStaffJob(local)) return;
     if(job?.id && local?.id && job.id!==local.id)await retireUploadStages(local);
-    if(job?.id===local?.id && job.stage===5 && job.room_stage)
+    if(job?.id && job.id===local?.id && job.stage===5 && job.room_stage)
       await continueUploadStages(local,job.room_stage);
     if (!job || !queueId.test(job.id) || job.stage >= 5) return;
     const url = new URL('/', osOrigin);

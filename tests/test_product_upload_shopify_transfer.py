@@ -85,7 +85,7 @@ def test_bad_download_never_reaches_composer_and_closes_response(change):
 
 
 def failed_shopify(env, monkeypatch):
-    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch)
+    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch, legacy=True)
     store, sql, provider = env
     for index, stage in enumerate(result['room_stages']['stages'][:3]):
         meta = next(x['metadata'] for x in output['files'] if x['metadata']['name'] == stage['filename'])
@@ -112,7 +112,7 @@ def test_resume_retains_images_chat_dispatch_and_instructs_reuse_of_ready_files(
     assert expected == before
     assert recovery['chat_url'] == CHAT
     assert recovery['anchor'] == before['staff_mapping']['room_stages']['protocol']['stages'][0]['marker']
-    assert 'reuse the confirmed READY Shopify files' in recovery['prompt']
+    assert 'reuse confirmed READY Shopify files' in recovery['prompt']
     assert 'retain the two files already confirmed READY' in recovery['prompt']
     assert 'Generate no images.' in recovery['prompt']
     assert len(payload(token, job, recovery['id'])['files']) == 8

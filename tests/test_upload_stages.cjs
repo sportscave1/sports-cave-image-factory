@@ -15,7 +15,7 @@ const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.we
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
-async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false}={}){
+async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
   const records={staffQueueJob:{id:job,tab:4}},sent=[],opened=[],diagnostics=[];
   let now=10000,lastIndex=0,generating=false,complete=false,foreign=false,failAfterPermit=false,inPermit=false;
   const chrome={storage:{local:{get:async key=>({[key]:copy(records[key])}),
@@ -28,7 +28,7 @@ async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,sen
         if(message.type==='project:cancel')return {stopped:true};
         if(message.type==='project:ready')return {ready:true};
         if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,generating,
-          complete:complete && message.marker===protocol.stages[lastIndex].marker};
+          image:complete,complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
           inPermit=Boolean(message.continuation);
           const approved=await context.permit({id:message.id},{frameId:message.continuation?senderFrame:0,
@@ -55,6 +55,12 @@ async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,sen
   const prompt='Run this Product Uploads workflow for fixture. https://www.dropbox.com/home/Fixture '+
     'STEP 5 — VERIFY EDITION OPS AND ATTACH THE ORIGINAL PSD';
   const selected=copy(protocol);if(attachFiles)selected.stages[3].shopify_files=true;
+  if(version===2){
+    selected.version=2;
+    for(const stage of selected.stages.slice(0,3))stage.complete='SC_ROOM_GENERATED: '+stage.id;
+    selected.stages[3].text_only=true;
+    context.savedShopifyFiles=async()=>{throw Error('Text-only fourth prompt must never fetch attachments');};
+  }
   const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:selected,senderTab:4});
   assert.equal((await start()).accepted,true);
   await vm.runInContext('queue',context);
@@ -185,4 +191,31 @@ test('new uploads attach the eight saved files only after all three individual r
     if(!downloadFailure)assert.equal(f.sent[3].shopifyFiles.length,8);
     assert.equal(f.opened.length,1);
   }
+});
+
+test('v2 sends exactly three individual generation turns followed by one text-only final workflow',async()=>{
+  const f=await workerFixture({version:2});
+  for(let index=0;index<3;index++){
+    const local=f.records.staffQueueJob;
+    await f.context.continueUploadStages(local,{version:2,index:index+1});
+    assert.equal(f.sent.length,index+1,'Cannot send the next prompt before its image returns');
+    f.setComplete(true);await f.context.observeUploadStage(local);f.advanceTime(2000);
+    const evidence=await f.context.observeUploadStage(local);
+    assert.deepEqual(copy(evidence),{id:protocol.stages[index].id,index,complete:true,image:true});
+    await f.context.continueUploadStages(local,{version:1,index:index+1});
+    assert.equal(f.sent.length,index+1,'A stale protocol version cannot advance the new run');
+    await f.context.continueUploadStages(local,{version:2,index:index+1});
+    await f.context.continueUploadStages(local,{version:2,index:index+1});
+    assert.equal(f.sent.length,index+2,'No duplicated next prompt');
+  }
+  assert.equal(f.opened.length,1);
+  assert.ok(f.sent.slice(0,3).every(message=>message.reference?.name===reference.name&&!message.shopifyFiles));
+  assert.equal(f.sent[3].stage.index,3);
+  assert.equal(f.sent[3].reference,undefined);
+  assert.equal(f.sent[3].shopifyFiles,undefined);
+  assert.equal(f.sent[3].chatUrl,chat);
+  const local=f.records.staffQueueJob;
+  f.foreign(true);assert.equal(await f.context.observeUploadStage(local),null);
+  f.foreign(false);
+  assert.deepEqual(copy(await f.context.observeUploadStage(local)),{id:protocol.stages[3].id,index:3,submitted:true});
 });

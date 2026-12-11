@@ -102,6 +102,8 @@ def payload(token, key, stage_id, role=None, *, provider=None):
         raise ValueError('This upload is no longer accepting Shopify attachments.')
     row, saved = handoff_snapshot(queue.connect, job)
     state = saved.get('room_stages') or {}
+    if (state.get('protocol') or {}).get('version') == 2:
+        raise ValueError('This fourth prompt is text-only; no image attachments are requested.')
     stage = (state.get('protocol', {}).get('stages') or [{}])[-1]
     resume = saved.get('shopify_resume') or {}
     if stage_id != (resume or stage).get('id') or not re.fullmatch(r'[a-f0-9]{64}', str(stage_id)):
@@ -154,29 +156,42 @@ def resume(key, user, expected):
                 or saved.get('source', {}).get('rev') != job['source_rev']
                 or saved.get('mode') != intake['mode'] or not saved.get('ready_tag')):
             raise ValueError('The saved package belongs to a different upload.')
-        manifest(saved)
+        state = saved.get('room_stages') or {}
+        protocol = state.get('protocol') or {}
+        text_only = protocol.get('version') == 2
+        if text_only:
+            completed = state.get('completed') or []
+            if len(protocol.get('stages') or []) != 4 or len(completed) != 3 or any(
+                item.get('id') != stage['id'] or item.get('generated') is not True
+                for item, stage in zip(completed, protocol['stages'][:3])
+            ):
+                raise ValueError('All three generated originals must remain in the existing chat before resuming.')
+        else:
+            manifest(saved)
         cur.execute('SELECT value FROM app_settings WHERE key=%s', (queue.CHAT_KEY + attempt,))
         link = cur.fetchone()
         chat = queue.chat_url(link['value'] if link else '')
         if not chat:
             raise ValueError('The existing upload chat is unavailable. No new chat or generation was started.')
-        protocol = saved['room_stages']['protocol']
         previous = saved.get('shopify_resume') or protocol['stages'][3]
         predecessors = list(dict.fromkeys([previous['marker'],
             *(previous.get('previous_markers') or []), protocol['stages'][3]['marker']]))[:32]
-        body = prompt(protocol['stages'][3]['prompt'])
+        body = protocol['stages'][3]['prompt'] if text_only else prompt(protocol['stages'][3]['prompt'])
         identity = hashlib.sha256((body + str(uuid4())).encode()).hexdigest()
         marker = 'SC_UPLOAD_STAGE: ' + identity
         body = body.split('\n', 1)[1]
         saved['shopify_resume'] = dict(id=identity, marker=marker, chat_url=chat,
             anchor=protocol['stages'][0]['marker'], previous_marker=previous['marker'],
             previous_markers=predecessors,
-            prompt=marker + '\nResume ONLY the Shopify transfer and existing publication workflow. '
-                   'Preserve all eight saved images and reuse the confirmed READY Shopify files from this chat. '
+            text_only=text_only,
+            prompt=marker + '\nResume only the remaining workflow using this conversation’s existing originals. '
+                   'Preserve every completed Dropbox save and reuse confirmed READY Shopify files from this chat. '
                    'Generate no images.\n\n' + body)
         cur.execute('UPDATE product_upload_intakes SET data=%s::jsonb,updated_at=now() WHERE id=%s',
                     (json.dumps(data), job['intake_id']))
-        cur.execute("UPDATE product_upload_staff_jobs SET stage=5,message='Resuming Shopify transfer from eight saved images',updated_at=now() WHERE id=%s RETURNING *", (key,))
+        message = ('Resuming fourth prompt · Dropbox saves and Shopify upload' if text_only
+                   else 'Resuming Shopify transfer from eight saved images')
+        cur.execute('UPDATE product_upload_staff_jobs SET stage=5,message=%s,updated_at=now() WHERE id=%s RETURNING *', (message, key))
         result = queue.public(cur.fetchone())
     queue._HEADER_DISPLAYS.invalidate_matching(lambda _: True)
     return result

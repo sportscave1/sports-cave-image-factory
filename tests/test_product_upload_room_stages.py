@@ -12,7 +12,7 @@ from tests.test_product_upload_package import saved_row
 from tests.test_product_upload_staff_mapping import database, env, setup, ADMIN
 
 
-def handoff(monkeypatch, row=None, job=None):
+def handoff(monkeypatch, row=None, job=None, *, custom=False):
     row = deepcopy(row or saved_row())
     row['mode'] = 'LIVE'
     row['data']['name'] = 'Synthetic artwork'
@@ -26,15 +26,18 @@ def handoff(monkeypatch, row=None, job=None):
              '\nSelected camera angle: Straight on\nKeep my custom bronze lamp.'
              for room, colour in zip(('Whiskey lounge / gentleman’s retreat', 'Executive office', 'Minimal bedroom'),
                                     ('charcoal', 'ivory', 'sand'))]
-    monkeypatch.setattr('prompt_store.get_prompt', lambda key, default, **kw: default)
+    monkeypatch.setattr('prompt_store.get_prompt', lambda key, default, **kw:
+                        default + ('\nKEEP_CUSTOM_SAVED_COMMERCIAL_INSTRUCTIONS' if custom else ''))
     result = prepare(result, row, receipt, 'Legacy complete three-room brief',
                      staff_job=str(job or uuid4()), room_specs=(INSTRUCTIONS + '\nKeep custom 92 cm width.', texts))
     return result, output
 
 
-def test_room_turns_are_isolated_and_only_shopify_transfer_section_changes(monkeypatch):
-    result, output = handoff(monkeypatch)
+@pytest.mark.parametrize('custom', [False, True])
+def test_three_generation_only_turns_then_complete_unchanged_text_only_finish(monkeypatch, custom):
+    result, output = handoff(monkeypatch, custom=custom)
     protocol = result['room_stages']
+    assert protocol['version'] == 2
     assert len(protocol['stages']) == 4
     assert [x['role'] for x in protocol['stages']] == ['man-cave', 'office', 'living-room', 'shopify']
     for index, stage in enumerate(protocol['stages'][:3]):
@@ -42,11 +45,12 @@ def test_room_turns_are_isolated_and_only_shopify_transfer_section_changes(monke
         assert 'ONE image-generation call for this room only' in text
         assert 'output-count field, set it to 1' in text
         assert 'original black-frame attachment supplied with THIS message' in text
-        assert 'automatically continue to another room or Shopify' in text
-        assert 'no quality gate' not in text  # Advisory wording is explicit below.
-        assert 'without a quality gate or replacement render' in text
+        assert 'Do not convert, save to Dropbox, upload to Shopify or automatically continue' in text
+        assert 'Creative differences are advisory' in text
         assert 'Keep my custom bronze lamp.' in text and 'Keep custom 92 cm width.' in text
-        assert 'lossless WebP, method 1' in text
+        assert 'lossless WebP, method 1' not in text
+        assert 'SAVE THIS ONE RESULT' not in text
+        assert stage['complete'] == 'SC_ROOM_GENERATED: ' + stage['id']
         assert stage['filename'] == stage['role'] + '.webp'
         assert text.count('Selected room:') == 2  # Resolved header plus this saved card.
         assert 'GENERATE ALL THREE' not in text and 'Immediately continue to Card 2' not in text
@@ -57,14 +61,15 @@ def test_room_turns_are_isolated_and_only_shopify_transfer_section_changes(monke
         assert text.endswith('The Companion sends the next stage.')
     assert 'Make this unmistakably a bedroom' in protocol['stages'][2]['prompt']
     shopify = protocol['stages'][3]['prompt']
-    existing = result['prompt'][result['prompt'].index('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER'):]
-    from product_upload_shopify_transfer import prompt
-    assert prompt(existing) in shopify
-    assert existing.split('3. RETRIEVAL AND SHOPIFY MEDIA TRANSFER',1)[0] in shopify
-    assert existing[existing.index('\n\n4. '):] in shopify
-    assert protocol['stages'][3]['shopify_files'] is True
-    assert 'upload_file' in shopify and 'actual attached local file path' in shopify
-    assert 'First reconcile Shopify files already confirmed' in shopify
+    start = 'STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE'
+    existing = result['prompt'][result['prompt'].index(start):]
+    assert shopify[shopify.index(start):] == existing  # Exact complete suffix, no rewriting or omissions.
+    if custom:
+        assert 'KEEP_CUSTOM_SAVED_COMMERCIAL_INSTRUCTIONS' in shopify
+    assert protocol['stages'][3]['text_only'] is True
+    assert 'shopify_files' not in protocol['stages'][3]
+    assert 'Companion supplies all eight' not in shopify
+    assert 'filename explicitly set to the exact manifest filename' in shopify  # Original transfer section retained.
     assert 'Do not generate any images.' in shopify
     assert result['staff_mapping']['ready_tag'] in shopify
     assert output['folder'] + '/WEBP' in shopify
@@ -81,7 +86,7 @@ def test_saved_workflow_blocks_are_removed_not_layered_over_creative_customisati
     assert 'Keep cobalt walls.' in creative_text('Keep cobalt walls. Continue automatically to Card 2.')
 
 
-def setup_staged(env, monkeypatch):
+def setup_staged(env, monkeypatch, *, legacy=False):
     import product_upload_staff_queue as queue
     import product_upload_services as services
     import product_upload_staff_mapping as mapping
@@ -100,6 +105,16 @@ def setup_staged(env, monkeypatch):
     queue.advance(job, ADMIN['id'], 1, intake=key)
     row = store.read(key, ADMIN['id'])
     result, output = handoff(monkeypatch, row, job)
+    if legacy:
+        protocol = result['room_stages']
+        protocol['version'] = 1
+        for stage in protocol['stages'][:3]:
+            stage['complete'] = 'SC_ROOM_SAVED: ' + stage['id']
+        from product_upload_shopify_transfer import prompt
+        stage = protocol['stages'][3]
+        stage['prompt'] = stage['marker'] + '\n' + prompt(result['prompt'][result['prompt'].index('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER'):])
+        stage.pop('text_only')
+        stage['shopify_files'] = True
     assert mapping.arm(store.connect, key, ADMIN['id'], result['staff_mapping'])
     assert arm(store.connect, key, ADMIN['id'], result['staff_mapping'], result['room_stages']) == result['room_stages']
     for item in output['files']:
@@ -113,7 +128,7 @@ def setup_staged(env, monkeypatch):
 
 
 def test_exact_current_room_saves_advance_once_then_chatgpt_shopify_verification_resumes(env, monkeypatch):
-    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch)
+    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch, legacy=True)
     store, sql, provider = env
     originals = deepcopy(provider.files)
     stages = result['room_stages']['stages']
@@ -162,6 +177,70 @@ def test_uncertain_send_and_cancellation_preserve_completed_work_without_advance
     assert queue.tick(token, event).get('stop', {}).get('id') == job
     assert store.read(key, ADMIN['id'])['data']['staff_mapping']['room_stages']['completed'] == []
     assert provider.files == before
+
+
+def test_generated_images_advance_without_dropbox_reads_then_fourth_prompt_owns_all_saves(env, monkeypatch):
+    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch)
+    store, sql, provider = env
+    before = deepcopy(provider.files)
+    metadata = Mock(side_effect=AssertionError('No room is saved or inspected before the fourth message'))
+    provider.metadata_if_present = metadata
+    stages = result['room_stages']['stages']
+    def tick(index, **extra):
+        return queue.tick(token, dict(id=job, state='submitted', room_stage=dict(
+            id=stages[index]['id'], index=index, complete=True, **extra)))['job']['room_stage']
+    assert tick(2, image=True)['index'] == 0
+    assert tick(0)['index'] == 0
+    assert tick(0, image=False)['index'] == 0
+    for index, stage in enumerate(stages[:3]):
+        assert tick(index, image=True) == dict(version=2, index=index + 1)
+        saved = store.read(key, ADMIN['id'])['data']['staff_mapping']['room_stages']['completed']
+        assert len(saved) == index + 1
+        assert saved[-1] == dict(id=stage['id'], role=stage['role'], filename=stage['filename'], generated=True)
+        assert tick(index, image=True)['index'] == index + 1
+        if index < 2: verify.assert_not_called()
+    assert provider.files == before
+    metadata.assert_not_called()
+    verify.assert_not_called()  # No Shopify preflight before message four is actually submitted.
+    status = queue.tick(token, dict(id=job, state='submitted', room_stage=dict(
+        id=stages[0]['id'], index=3, submitted=True)))['job']['room_stage']
+    assert status['finish_submitted'] is False
+    verify.assert_not_called()
+    status = queue.tick(token, dict(id=job, state='submitted', room_stage=dict(
+        id=stages[3]['id'], index=3, submitted=True)))['job']['room_stage']
+    assert status['finish_submitted'] is True
+    verify.assert_called_once()
+    from product_upload_shopify_transfer import payload
+    with pytest.raises(ValueError, match='text-only'):
+        payload(token, job, stages[3]['id'])
+
+
+def test_fourth_prompt_recovery_stays_text_only_and_preserves_its_original_body(env, monkeypatch):
+    import json
+    from product_upload_shopify_transfer import resume
+    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch)
+    store, sql, provider = env
+    stages = result['room_stages']['stages']
+    for index, stage in enumerate(stages[:3]):
+        queue.tick(token, dict(id=job, state='submitted', room_stage=dict(
+            id=stage['id'], index=index, complete=True, image=True)))
+    chat = 'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b-sc-mockups-uploads/c/01234567-0123-0123-0123-0123456789ab'
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)', (queue.CHAT_KEY + job, json.dumps(chat)))
+    queue.advance(job, ADMIN['id'], 7, 'ChatGPT reported an upload failure: SHOPIFY')
+    sql.execute('SELECT updated_at FROM product_upload_staff_jobs WHERE id=%s', (job,))
+    before = deepcopy(store.read(key, ADMIN['id'])['data'])
+    resume(job, ADMIN, sql.fetchone()['updated_at'].isoformat())
+    after = store.read(key, ADMIN['id'])['data']
+    recovery = after['staff_mapping'].pop('shopify_resume')
+    assert after == before
+    assert recovery['text_only'] is True and recovery['chat_url'] == chat
+    assert 'Companion supplies all eight' not in recovery['prompt']
+    assert 'Generate no images.' in recovery['prompt']
+    start = 'STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE'
+    assert recovery['prompt'][recovery['prompt'].index(start):] == result['prompt'][result['prompt'].index(start):]
+    polled = queue.tick(token, dict(id=job, state='submitted', shopify_resume=recovery['id'],
+        room_stage=dict(id=recovery['id'], index=3, submitted=True)))
+    assert polled['job']['room_stage']['finish_submitted'] is True
 
 
 def test_legacy_dispatched_upload_keeps_its_existing_protocol(env, monkeypatch):

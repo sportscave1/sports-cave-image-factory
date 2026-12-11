@@ -26,6 +26,7 @@ test('worker restart restores a missing alarm without starting an upload; concur
   const f=fixture();await flush();assert.equal(f.created(),1);assert.equal(f.polls(),0);
   f.loseAlarm();await f.run('Promise.all([wakeStaffQueue(),wakeStaffQueue()])');await flush();
   assert.equal(f.created(),2);assert.equal(f.polls(),1);
+  assert.equal(f.values.staffQueueDiagnostic.state,'connected','An empty idle response is normal, not a retry warning');
   await f.run('wakeStaffQueue()');await flush();assert.equal(f.polls(),1);
   f.advance();await f.run('wakeStaffQueue()');await flush();assert.equal(f.polls(),2);
 });

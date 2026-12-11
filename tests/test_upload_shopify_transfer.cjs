@@ -87,3 +87,13 @@ test('old failed assistant response is ignored until the new recovery turn has i
   f.setOwned(true);
   assert.equal((await f.context.shopifyRecoveryProgress(local,old)).blocked,true);
 });
+
+test('v2 fourth-prompt recovery reuses the same chat and sends no image attachments',async()=>{
+  const f=fixture({fetchFail:true}),job=copy(resumed);
+  job.shopify_resume.text_only=true;
+  await f.context.continueShopifyRecovery(job,null);
+  assert.equal(f.sent.length,1);assert.equal(f.opened.length,0);
+  assert.equal(f.sent[0].reference,undefined);assert.equal(f.sent[0].shopifyFiles,undefined);
+  assert.equal(f.sent[0].chatUrl,chat);
+  assert.equal(f.requests.length,1,'Only the cancellation checkpoint, no file-transfer requests');
+});
