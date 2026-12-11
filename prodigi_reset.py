@@ -167,7 +167,7 @@ def same_reset_business(before,current):
     if [i.get('id') for i in old]!=[i.get('id') for i in new]:return False
     def quote_pair(item):
         keys=('unitPrice','lineTotal')
-        if all(k not in item for k in keys):return ''
+        if all(item.get(k) is None for k in keys):return ''
         # Reuse the bounded diagnostics' strict money validation. An absent
         # synthetic baseline makes both actual quote fields appear as changes.
         changes=browser.price_differences({'items':[{'id':item['id']}]},{'items':[item]})

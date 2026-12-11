@@ -107,6 +107,9 @@ def tick():
     if not prep.enabled():return False
     activate_after_proof()
     with prep.connect() as conn,conn.cursor() as q:
+        # Product claims commit under this lock too. Reserve/check both sides
+        # atomically; do not select a sibling while API verification is pending.
+        q.execute('SELECT pg_advisory_xact_lock(%s)',(__import__('prodigi_browser').LOCK,))
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
         config=setting(q)
         if not (config.get('enabled') or config.get('canary_allocation')):return False
@@ -126,6 +129,10 @@ def tick():
                   AND ((value->'api_artwork') - 'recoveries' - 'retry_at')='{}'::jsonb)
               OR (value->>'status'='Needs review' AND NOT value ? 'browser' AND NOT value ? 'api_artwork' AND value ? 'reset_authorisation')
               OR value->>'status' IN ('API artwork uploading','API artwork waiting')
+                OR (value->>'status'='Needs review'
+                  AND value->>'message'='The API artwork source or draft business details changed.'
+                  AND value->'api_artwork'->>'policy'='existing-draft-original-v1'
+                  AND value->'api_artwork'->>'phase' IN ('prepared','ingest_intent','patch_intent'))
                 OR (value->>'status'='Needs review'
                   AND value->>'message' IN ('Supplier artwork does not match the exact archived numbered JPG.','Supplier artwork bytes differ from this numbered JPG.')
                   AND value->'api_artwork'->>'policy'='existing-draft-original-v1'
@@ -149,6 +156,11 @@ def tick():
             if pending_root(q,value) or awaiting_units(q,value):continue
             if not (config.get('enabled') or config.get('canary_allocation')==value['allocation_id'] or value.get('api_artwork')):continue
             if value.get('snapshot',{}).get('source_kind')=='framed_certificate':continue
+            q.execute("""SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+                AND key<>%s AND value->>'order_id'=%s AND value ? 'product_browser'
+                AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
+                AND NOT COALESCE((value->>'hidden')::boolean,false) LIMIT 1""",(row['key'],str(value['order_id'])))
+            if q.fetchone():continue
             lease_key='orders_api_artwork_lease:'+str(value['order_id'])
             q.execute('SELECT value FROM app_settings WHERE key=%s',(lease_key,));lease=q.fetchone()
             if lease and datetime.fromisoformat(lease['value']['until'])>datetime.now(timezone.utc):continue
@@ -158,7 +170,9 @@ def tick():
                 (lease_key,json.dumps(lease)))
             expected=deepcopy(value)
             if value.get('status')=='Needs review' and value.get('api_artwork'):
-                if value['api_artwork'].get('phase'):
+                if value.get('message')=='The API artwork source or draft business details changed.':
+                    value['api_artwork']['business_recovery_policy']='verified-sibling-products-v1'
+                elif value['api_artwork'].get('phase'):
                     value['api_artwork']['original_read_recovery_policy']='same-asset-read-v1'
                 else:
                     value['api_artwork']['edit_window_recovery_policy']='shared-editable-order-v1'

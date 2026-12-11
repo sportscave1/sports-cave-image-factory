@@ -277,9 +277,10 @@ def run(value,provider,resolver,link,persist):
             attempts=0)
         value['api_artwork']=receipt;persist(value)
     if (receipt.get('policy')!=POLICY or receipt.get('source_sha256')!=snap['output']['sha256']
-            or receipt.get('order_id')!=value['order_id'] or receipt.get('item_id')!=value['item_id']
-            or not unchanged(receipt['before'],order)):
-        raise ValueError('The API artwork source or draft business details changed.')
+            or receipt.get('order_id')!=value['order_id'] or receipt.get('item_id')!=value['item_id']):
+        raise ValueError('The API artwork checkpoint source or target identity changed.')
+    from prodigi_api_siblings import reconcile
+    reconcile(value,snap,order,item,resolver,persist)
     if receipt.get('phase')=='verified':return value
     # Older release recorded this exact explicit rejection without a typed
     # status. Reconcile it read-only; never repeat that PATCH to discover it.
@@ -310,7 +311,7 @@ def run(value,provider,resolver,link,persist):
             receipt['asset_id']=row['id'];persist(value)
     stable_read(value,'original',lambda:verify_asset(provider,receipt['asset_id'],snap),persist)
     snap,order,item=guard(value,provider,resolver)
-    if not unchanged(receipt['before'],order):raise ValueError('The draft changed during original verification.')
+    reconcile(value,snap,order,item,resolver,persist)
     if receipt['phase']=='patch_intent' and stable_read(value,'saved',lambda:verify_saved(provider,item,receipt,snap),persist):
         return finish(value,order,item,snap,persist)
     if item.get('assets',[])!=receipt['target_assets']:
@@ -329,7 +330,7 @@ def run(value,provider,resolver,link,persist):
         receipt['item_update_rejected']=409;persist(value)
         return prepare_browser_fallback(value,provider,resolver,persist)
     snap,latest,current=guard(value,provider,resolver)
-    if not unchanged(receipt['before'],latest):raise ValueError('The draft changed while attaching the artwork.')
+    reconcile(value,snap,latest,current,resolver,persist)
     if not stable_read(value,'saved',lambda:verify_saved(provider,current,receipt,snap),persist):
         raise ReadUnavailable('Supplier artwork is still processing; saved state will be checked again.')
     return finish(value,latest,current,snap,persist)

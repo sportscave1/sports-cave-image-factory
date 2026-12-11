@@ -79,6 +79,17 @@ def claim(*,preferred_order='',lease_supported=False):
                     value.update(status='Queued', message='Product already selected; verifying artwork preparation.')
                     browser.save(cur, key, value)
                     continue
+                # Stage records these reads and repeats them under browser.LOCK
+                # before committing a claim. API admission takes that same lock.
+                # An original settling between retries still owns this lane.
+                cur.execute("""SELECT key,value FROM app_settings WHERE
+                  (key=%s AND (value->>'until')::timestamptz>now()) OR
+                  (key LIKE 'prodigi_prepare:%%' AND key<>%s AND value->>'order_id'=%s
+                   AND value->'api_artwork'->>'policy'='existing-draft-original-v1'
+                   AND value->'api_artwork'->>'phase' IN ('prepared','ingest_intent','patch_intent','browser_fallback')
+                   AND NOT COALESCE((value->>'hidden')::boolean,false))""",
+                    ('orders_api_artwork_lease:'+str(value['order_id']),key,str(value['order_id'])))
+                if cur.fetchall():continue
                 cur.execute("SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND key<>%s AND value->>'order_id'=%s AND value ? 'product_browser' AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false) LIMIT 1", (key,value['order_id']))
                 if cur.fetchone(): continue # Serialize selection within a multi-item order.
                 mapping = snap['mapping']
