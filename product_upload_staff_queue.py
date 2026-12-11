@@ -28,6 +28,12 @@ CANCEL_KEY = 'staff_upload_cancel:'
 CHAT_URL = re.compile(r'https://chatgpt\.com/g/g-p-6a387a17627081918e1700ec2783a12b(?:-sc-mockups-uploads)?/c/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
 
 
+def _lock_upload_queue(cur):
+    # Upload claims/pause/restarts serialize with each other, independently of
+    # Design/Ads transactions that also use the shared desktop heartbeat row.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext('product-upload-queue-claims-v1'))")
+
+
 def chat_url(value):
     return value if isinstance(value, str) and CHAT_URL.fullmatch(value) else ''
 
@@ -100,6 +106,7 @@ def enqueue(user, source, title, sport, *, ad_country=None, start=False):
     replaced = False
     with connect() as conn, conn.cursor() as cur:
         # Serialize explicit replacement with desktop claims and queue controls.
+        _lock_upload_queue(cur)
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
         cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',
                     ('staff-upload:' + source['id'] + ':' + source['rev'],))
@@ -283,6 +290,7 @@ def _finish_cancel(key, user, expected, attempt=None, *, _deleting=False):
     administrator = can_control_queues(user) or (_deleting and can_delete_files(user))
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SET LOCAL lock_timeout = '100ms'")
+        _lock_upload_queue(cur)
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
         cur.execute('SELECT intake_id FROM product_upload_staff_jobs WHERE id=%s', (key,))
         selected = cur.fetchone()
@@ -363,6 +371,7 @@ def restart(key, user, expected):
         reconciled = reconciled_version(connect, delivery(before))
     with connect() as conn, conn.cursor() as cur:
         # Match claim locking and intake -> job ordering used by mapping.
+        _lock_upload_queue(cur)
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
         cur.execute('SELECT intake_id FROM product_upload_staff_jobs WHERE id=%s', (key,))
         selected = cur.fetchone()
@@ -480,9 +489,8 @@ def settings(enabled=None):
     """Persist new-upload starts; never interrupt an already claimed upload."""
     with connect() as conn, conn.cursor() as cur:
         if enabled is not None:
-            # Use the same lock as desktop_tick so pause and next-job claims
-            # have a definite order across all server processes.
-            cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
+            # Match desktop_tick without locking another queue's heartbeat.
+            _lock_upload_queue(cur)
             cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
                 ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()''',
                 (CONTROL_KEY, 'true' if enabled else 'false'))
@@ -523,15 +531,17 @@ def can_control_queues(user):
 
 
 def desktop_tick(token):
-    # Updating the singleton row serializes claims even across server processes.
-    from companion_poll_transaction import connection
+    from companion_poll_transaction import connection, authenticate_and_touch
     with connection(connect, slots=_UPLOAD_POLL_SLOTS) as conn, conn.cursor() as cur:
-        cur.execute("SET LOCAL lock_timeout = '100ms'")
-        cur.execute('''UPDATE product_upload_desktop SET seen_at=now()
-            WHERE singleton AND token_hash=%s RETURNING actor_id''', (digest(token),))
-        device = cur.fetchone()
-        if not device:
-            raise PermissionError('Pair this Edge profile in Companion → Companion Queues.')
+        # Always authenticate; pace the heartbeat and skip its row when another
+        # queue owns it. A heartbeat collision must not prevent an upload poll.
+        device = authenticate_and_touch(cur, digest(token))
+    if not device:
+        raise PermissionError('Pair this Edge profile in Companion → Companion Queues.')
+    # Release the shared heartbeat before doing any claim or job bookkeeping.
+    # Keep one admitted database transaction at a time for this queue.
+    with connection(connect, slots=_UPLOAD_POLL_SLOTS) as conn, conn.cursor() as cur:
+        _lock_upload_queue(cur)
         cur.execute('''UPDATE product_upload_staff_jobs SET stage=7,message=%s,updated_at=now()
             WHERE (stage BETWEEN 1 AND 5 OR stage=0) AND EXISTS(SELECT 1 FROM app_settings
             WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
