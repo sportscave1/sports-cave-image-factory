@@ -144,13 +144,9 @@ Open Add / Attach PSD for the exact Edition Ops product and select the verified 
         reference = combined.split('STEP 1 — RETRIEVE THE BLACK FRAME AND GENERATE THE THREE LIFESTYLE MOCKUPS\n', 1)[1].split(
             '\n\nUse the restored November 24', 1)[0]
         reference = reference.replace('all three image calls', 'this image call').replace('all three cards', 'this room')
-        conversion = combined.split('STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE\n', 1)[1].split(
-            '\n\nSTEP 3', 1)[0]
-        conversion = conversion.replace('Use only the three room outputs generated in this attempt.',
-                                        'Use only this room output generated in this turn.')
         staged['room_stages'] = room_stages(result['product_name'], room_specs[0], room_specs[1],
-            reference=reference, folder=core['folder_path'], files=files, conversion=conversion,
-            shopify=combined[combined.index('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER'):])
+            reference=reference, files=files,
+            finish=combined[combined.index('STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE'):])
     return dict(project=PROJECT, prompt=combined,
                 companion_id=reference_id if receipt.get('recreated_folder') else companion_id,
                 reference_companion_id=reference_id,

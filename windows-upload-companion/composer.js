@@ -132,10 +132,10 @@
     sent:false,
     reason:'Could not verify one step below maximum thinking level in the ChatGPT project composer.',
   });
-  async function fill(node, form, prompt, reference, destination=inProject, continuation=false, shopifyFiles) {
+  async function fill(node, form, prompt, reference, destination=inProject, continuation=false, shopifyFiles, shopifyStage=false) {
     const promptAttachments=()=>attachments(form).filter(file=>file!==referenceControl(form,reference)&&
       !(shopifyFiles&&shopifyControls(form,shopifyFiles).includes(file))&&
-      !(shopifyFiles&&file.getAttribute('aria-label')==='Remove app context attachment'));
+      !(shopifyStage&&file.getAttribute('aria-label')==='Remove app context attachment'));
     // Work turns long pastes into a text attachment, just like Ctrl+V.
     if (node.matches(workEditor) || continuation) {
       const data = new DataTransfer();
@@ -276,14 +276,17 @@
         turns.indexOf(first)>turns.indexOf(user))return {owned:false};
     const replies=turns.slice(turns.indexOf(user)+1).filter(turn=>turn.role==='assistant');
     const body=replies.at(-1)?.body;
+    const image=replies.some(turn=>Boolean(turn.body?.querySelector('img')));
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     return {owned:true,sent:true,generating,complete:!generating &&
-      (/^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY') && hasLine(body,complete),
-      responded:replies.length>0,chat_url:location.href,userBody:user.body};
+      (/^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY'||
+        (/^SC_ROOM_GENERATED: [a-f0-9]{64}$/.test(complete||'')&&image)) && hasLine(body,complete),
+      image,responded:replies.length>0,chat_url:location.href,userBody:user.body};
   }
   async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles}) {
     if(shopifyFiles&&(design||ad||!continuation||stage?.index!==3||reference))return {sent:false};
-    const controls=form=>shopifyFiles?shopifyAttachments(form):attachments(form);
+    const shopifyStage=!design&&!ad&&continuation&&stage?.index===3;
+    const controls=form=>shopifyStage?shopifyAttachments(form):attachments(form);
     const destination=()=>continuation ? (!design && !ad && location.href===chatUrl &&
       roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor).complete) : inProject() && !existingTurn();
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};
@@ -310,7 +313,7 @@
 
       node.focus();
       if (!destination() || document.activeElement !== node || node.innerText.trim()) return {sent:false};
-      await fill(node, form, prompt, reference,destination,continuation,shopifyFiles);
+      await fill(node, form, prompt, reference,destination,continuation,shopifyFiles,shopifyStage);
       // Work turns long pastes into a document. Keep a small unique stage
       // marker inline so a reload can reconcile the exact sent turn.
       if(stage && attachments(formFor(input())).some(file=>file.getAttribute('aria-label')===pastedText) &&

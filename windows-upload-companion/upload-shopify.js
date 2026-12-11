@@ -41,7 +41,7 @@ async function shopifyRecoveryProgress(local,progress){
   const state=await companionMessage(local.chatTab,{type:'project:room-state',marker:local.shopifyMarker,
     anchor:local.shopifyAnchor},{frameId:0}).catch(()=>null);
   // The old blocked assistant response remains visible until the new reply starts.
-  return state?.owned&&state.responded?progress:undefined;
+  return state?.owned&&state.responded?{...progress,shopifyStageSubmitted:state.sent===true}:undefined;
 }
 async function continueShopifyRecovery(job,local){
   const resume=job.shopify_resume;
@@ -72,7 +72,7 @@ async function continueShopifyRecovery(job,local){
   await staffWrite(staffJobKey,current);
   await save(resume.id,'preparing');
   // Fetching saved bytes can retry; the Send reservation below cannot replay.
-  const files=await savedShopifyFiles(job.id,resume.id);
+  const files=resume.text_only?undefined:await savedShopifyFiles(job.id,resume.id);
   if(staffStops.has(job.id))return;
   await chrome.storage.local.set({[key]:{job:job.id,state:'opening'}});
   await save(resume.id,'opening');

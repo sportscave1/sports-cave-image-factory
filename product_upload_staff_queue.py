@@ -200,7 +200,7 @@ def public(row):
     stage = row['stage']
     label, percent = LABELS[stage], PERCENT[stage]
     if stage == 5 and (' · one room at a time' in row['message'] or
-                       row['message'].startswith('Three rooms saved ·')):
+                       row['message'].startswith(('Three rooms saved ·', 'Three rooms generated ·'))):
         label = row['message']
     if stage == 5 and row['storefront']:
         label, percent = 'Shopify published · Upload Companion handling PSD', 96
@@ -816,9 +816,12 @@ def tick(token, event):
             elif (room_status is not None and room_status['index'] == 3
                   and room_event and room_event.get('index') == 2
                   and ' · one room at a time' in job.get('message', '')):
-                advance(key, actor, 5, 'Three rooms saved · ChatGPT is running the existing Shopify upload',
+                detail = ('Three rooms generated · ChatGPT is converting, saving and running the existing Shopify upload'
+                          if room_status['version'] == 2 else 'Three rooms saved · ChatGPT is running the existing Shopify upload')
+                advance(key, actor, 5, detail,
                         storefront=job.get('storefront', ''), allowed=[5])
-            if room_status is None or room_status['index'] >= 3:
+            if room_status is None or (room_status['index'] >= 3 and
+                    (room_status['version'] == 1 or room_status.get('finish_submitted'))):
                 verify(job)
         except Exception:
             LOG.warning('Desktop upload verification could not read live state', exc_info=True)

@@ -6,12 +6,12 @@ const first='SC_UPLOAD_STAGE: '+'a'.repeat(64),next='SC_UPLOAD_STAGE: '+'b'.repe
 const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
-function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false}={}){
-  const turns=[],files=[],sent=[];
+function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false,returnedImage=true}={}){
+  const turns=[],files=[],sent=[],attached=[];
   let listener,now=0,permits=0;
   const location={href:chat};
   const turn=(role,text)=>({getAttribute:()=>role,nextElementSibling:{innerText:text,
-    querySelector:selector=>selector.includes('img')?{}:null,
+    querySelector:selector=>selector.includes('img')&&(role!=='assistant'||returnedImage)?{}:null,
     querySelectorAll:()=>Array(8).fill({})}});
   // The original image and old generated-image strip can appear anywhere; only
   // the latest owned turn and its saved-file marker control advancement.
@@ -27,7 +27,7 @@ function fixture({asAttachment=false,draft='',intervene=false,generating=false,a
   const editor={innerText:draft,matches:()=>false,closest:()=>form,focus(){document.activeElement=this;},
     dispatchEvent(event){
       if(event.clipboardData.image){
-        for(const item of event.clipboardData.files)files.push({getAttribute:()=> 'Remove '+item.name.replace('.webp','(2).webp'),parentElement:{textContent:''}});
+        for(const item of event.clipboardData.files){attached.push(item.name);files.push({getAttribute:()=> 'Remove '+item.name.replace('.webp','(2).webp'),parentElement:{textContent:''}});}
       }else if(asAttachment){
         files.push({getAttribute:()=> 'Remove pasted text attachment'});
       }else this.innerText=event.clipboardData.value;
@@ -52,7 +52,7 @@ function fixture({asAttachment=false,draft='',intervene=false,generating=false,a
   const stage={id:'b'.repeat(64),index:1,marker:next,anchor:first,previousMarker:first,previousComplete:done};
   const send=()=>invoke({type:'project:send',id:stage.id,stage,continuation:true,chatUrl:chat,
     prompt:next+'\nCreate one office image only.',reference});
-  return {send,invoke,sent,files,turns,editor,permits:()=>permits,location};
+  return {send,invoke,sent,files,turns,editor,attached,permits:()=>permits,location};
 }
 test('continuation pastes and sends one room in the same chat using its original attachment',async()=>{
   for(const asAttachment of [false,true]){
@@ -133,4 +133,27 @@ test('a previous pre-Send failure can resume from the actual failed turn without
   assert.equal(status.ready,true);assert.equal(status.marker,first);
   f.turns.push({getAttribute:()=> 'user',nextElementSibling:{innerText:'Manual intervening work'}});
   assert.equal((await f.invoke({type:'project:shopify-ready',stage})).ready,false);
+});
+
+test('generated completion requires an actual assistant image, not a marker or the original user attachment',async()=>{
+  const generated='SC_ROOM_GENERATED: '+'a'.repeat(64);
+  for(const returnedImage of [false,true]){
+    const f=fixture({returnedImage,assistantMarker:generated});
+    const state=await f.invoke({type:'project:room-state',marker:first,anchor:first,complete:generated});
+    assert.equal(state.owned,true);assert.equal(state.complete,returnedImage);assert.equal(state.image,returnedImage);
+  }
+});
+
+test('fourth prompt submits full text without any image attachment, including long pasted text and app Context',async()=>{
+  const generated='SC_ROOM_GENERATED: '+'a'.repeat(64);
+  for(const asAttachment of [false,true]){
+    const f=fixture({asAttachment,appContext:true,assistantMarker:generated});
+    const message={...recoveryMessage(undefined),prompt:next+'\nSTEP 2 — convert originals\nSTEP 3 — save Dropbox\nSTEP 4 — existing Shopify prompt',
+      stage:{...recoveryMessage(undefined).stage,previousComplete:generated}};
+    assert.equal((await f.invoke(message)).sent,true);
+    assert.equal(f.sent.length,1);assert.equal(f.permits(),1);
+    assert.equal(f.attached.length,0,'Fourth message must attach zero images');
+    assert.equal((await f.invoke(message)).sent,false);
+    assert.equal(f.sent.length,1);
+  }
 });
