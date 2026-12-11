@@ -31,7 +31,7 @@ function execute(strategy,options={}){
   const rendering=()=>d._merged!==null?d._merged:(d.layers[0].visible?d.layers[0].textItem.contents:'');
   d.duplicate=(label,mergedOnly)=>{if(label==='edition-patch')stats.duplicate++;const copy=doc(label,rendering());context.app.documents.push(copy);context.app.activeDocument=copy;return copy;};
   d.crop=box=>{d._region=box.map(v=>v.as('px'));d.width=unit(d._region[2]-d._region[0]);d.height=unit(d._region[3]-d._region[1]);};
-  d.mergeVisibleLayers=()=>{stats.merge++;d._merged=rendering();d.layers=[];};
+  d.mergeVisibleLayers=()=>{stats.merge++;if(stats.merge===(options.mergeFailureAt||1)&&options.mergeFailure)throw Error(options.mergeFailure);d._merged=rendering();d.layers=[];};
   Object.defineProperty(d,'activeHistoryState',{get:()=>({text:d.layers[0].textItem.contents}),set:value=>{
    stats.restore++;if(options.restoreFailure)throw Error('synthetic_restore_failure');d._merged=null;d._region=null;d.width=unit(200);d.height=unit(120);d.layers=[layer(d,'number','TEXT',[130,95,170,105],value.text),layer(d,'plaque','PIXEL',[100,80,195,119],'')];if(options.autoRename)d.layers[0].name=value.text;if(options.restoreIdentityChanged)d.layers[0].id+=10;
   }});
@@ -59,6 +59,23 @@ assert.equal(baseline.stats.open,1);assert.equal(candidate.stats.open,1);assert.
 assert.equal(candidate.stats.merge,100);assert.equal(candidate.stats.restore,100);assert.equal(candidate.stats.text,200);assert.equal(baseline.stats.text,200);
 assert.deepEqual([...candidate.saved],[...baseline.saved]);assert.equal(candidate.saved.size,105);assert.equal(candidate.remaining,1);
 const status=JSON.parse(candidate.files.get('C:/output/native-status.json'));assert(status.completed&&status.owned_document_closed);assert.equal(status.timings.number_samples.length,100);
+const mergeRefusal='General Photoshop error: The command "Merge Visible" is not currently available.';
+for(const mergeFailureAt of [1,37]){
+ const fallback=execute('history_merged_crop',{mergeFailure:mergeRefusal,mergeFailureAt});
+ assert.equal(fallback.error,null);assert.equal(fallback.result,'AUTO_EDITIONS_PREPARED:100');
+ assert.deepEqual([...fallback.saved],[...baseline.saved]);assert.equal(fallback.remaining,1);
+ assert.equal(fallback.stats.merge,mergeFailureAt);assert.equal(fallback.stats.duplicate,101-mergeFailureAt);
+ const receipt=JSON.parse(fallback.files.get('C:/output/native-status.json'));
+ assert(receipt.completed&&receipt.owned_document_closed);
+ assert.equal(receipt.timings.export_fallback,'merge_visible_unavailable');
+}
+const failedRestore=execute('history_merged_crop',{mergeFailure:mergeRefusal,restoreIdentityChanged:true});
+assert.match(failedRestore.error.message,/preparation_history_restore_failed/);assert.equal(failedRestore.stats.duplicate,0);
+const unrelatedMerge=execute('history_merged_crop',{mergeFailure:'Disk full'});
+assert.match(unrelatedMerge.error.message,/Disk full/);assert.equal(unrelatedMerge.stats.duplicate,0);
+const failedFallback=execute('history_merged_crop',{mergeFailure:mergeRefusal,exportFailure:true});
+assert.match(failedFallback.error.message,/synthetic_export_failure/);assert.equal(failedFallback.remaining,1);
+assert(!failedFallback.files.has('C:/output/preparation.json'));
 for(const strategy of ['duplicate_merged','history_merged_crop']){
  const failure=execute(strategy,{exportFailure:true});assert(failure.error);assert.equal(failure.remaining,1);assert(!failure.files.has('C:/output/preparation.json'));
  const state=JSON.parse(failure.files.get('C:/output/native-status.json'));assert(!state.completed&&state.owned_document_closed);

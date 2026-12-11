@@ -238,28 +238,40 @@ var SCAutoEditionsPreparation = (function () {
                 throw Error("number_region_requires_review");
             layer.visible = false; timed("master_export_ms",function(){savePNG(doc, "master.png");}); layer.visible = true;
             timings.master_preparation_ms = new Date().getTime()-tick; tick = new Date().getTime();
+            function duplicatePatch(number) {
+                var patch = timed("patch_duplicate_ms",function(){return doc.duplicate("edition-patch", true);});
+                try {
+                    crop(patch);
+                    timed("patch_save_ms",function(){savePNG(patch, "number-" + number + ".png");});
+                } finally { timed("patch_close_ms",function(){patch.close(SaveOptions.DONOTSAVECHANGES);}); app.activeDocument = doc; }
+            }
+            function crop(d) { timed("patch_crop_ms",function(){d.crop([UnitValue(region[0],"px"),UnitValue(region[1],"px"),UnitValue(region[2],"px"),UnitValue(region[3],"px")]);}); }
             for (var number = 1; number <= total; number++) {
                 var numberStarted = new Date().getTime();
                 replace(number);
                 if (number === 1 || number === r.reference_number || number === total)
                     timed("reference_export_ms",function(){savePNG(doc, "reference-" + number + ".png");});
-                function crop(d) { timed("patch_crop_ms",function(){d.crop([UnitValue(region[0],"px"),UnitValue(region[1],"px"),UnitValue(region[2],"px"),UnitValue(region[3],"px")]);}); }
                 if (strategy === "duplicate_merged") {
-                    var patch = timed("patch_duplicate_ms",function(){return doc.duplicate("edition-patch", true);});
-                    try {
-                        crop(patch);
-                        timed("patch_save_ms",function(){savePNG(patch, "number-" + number + ".png");});
-                    } finally { timed("patch_close_ms",function(){patch.close(SaveOptions.DONOTSAVECHANGES);}); app.activeDocument = doc; }
+                    duplicatePatch(number);
                 } else {
                     // Merge the FULL composite before cropping,
                     // then restore the exact layered history state. Cropping a
                     // layered document directly can change canvas-relative FX.
                     // Every patch must match the legacy output in native trials.
-                    var anchor = doc.activeHistoryState, numberLayerId = layer.id;
+                    var anchor = doc.activeHistoryState, numberLayerId = layer.id, mergeUnavailable = false;
                     try {
-                        timed("patch_merge_ms",function(){doc.mergeVisibleLayers();});
-                        crop(doc);
-                        timed("patch_save_ms",function(){savePNG(doc, "number-" + number + ".png");});
+                        try { timed("patch_merge_ms",function(){doc.mergeVisibleLayers();}); }
+                        catch (mergeError) {
+                            // Some valid PSDs cannot use this Photoshop command.
+                            // Only this known refusal admits the released export
+                            // method; all other errors still stop preparation.
+                            if (!/Merge Visible[\s\S]*not currently available/i.test(String(mergeError))) throw mergeError;
+                            mergeUnavailable = true;
+                        }
+                        if (!mergeUnavailable) {
+                            crop(doc);
+                            timed("patch_save_ms",function(){savePNG(doc, "number-" + number + ".png");});
+                        }
                     } finally {
                         timed("history_restore_ms",function(){doc.activeHistoryState = anchor;});
                         // Photoshop can rename an uncustomised text layer when
@@ -273,6 +285,13 @@ var SCAutoEditionsPreparation = (function () {
                         layer = restored[0];
                         if (canvasPixels(doc.width) !== w || canvasPixels(doc.height) !== h)
                             throw Error("preparation_history_restore_failed");
+                    }
+                    if (mergeUnavailable) {
+                        // Fall back only AFTER exact layered-state restoration.
+                        // Keep this strategy for the rest of this package.
+                        strategy = "duplicate_merged";
+                        timings.export_fallback = "merge_visible_unavailable";
+                        duplicatePatch(number);
                     }
                 }
                 timings.number_samples.push({number:number,total_ms:new Date().getTime()-numberStarted});
