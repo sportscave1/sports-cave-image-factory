@@ -90,7 +90,11 @@ def claim(*,preferred_order='',lease_supported=False):
                    AND NOT COALESCE((value->>'hidden')::boolean,false))""",
                     ('orders_api_artwork_lease:'+str(value['order_id']),key,str(value['order_id'])))
                 if cur.fetchall():continue
-                cur.execute("SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND key<>%s AND value->>'order_id'=%s AND value ? 'product_browser' AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false) LIMIT 1", (key,value['order_id']))
+                cur.execute("""SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+                    AND key<>%s AND value->>'order_id'=%s
+                    AND ((value ? 'product_browser' AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false))
+                      OR (value->>'status'='Checking dashboard QA' AND NOT COALESCE((value->'dashboard_qa'->>'verified')::boolean,false)))
+                    LIMIT 1""", (key,value['order_id']))
                 if cur.fetchone(): continue # Serialize selection within a multi-item order.
                 mapping = snap['mapping']
                 import os_pages

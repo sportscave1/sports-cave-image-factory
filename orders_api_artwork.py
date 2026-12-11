@@ -161,6 +161,11 @@ def tick():
                 AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
                 AND NOT COALESCE((value->>'hidden')::boolean,false) LIMIT 1""",(row['key'],str(value['order_id'])))
             if q.fetchone():continue
+            q.execute("""SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+                AND value->>'order_id'=%s AND value->>'status'='Checking dashboard QA'
+                AND NOT COALESCE((value->'dashboard_qa'->>'verified')::boolean,false)
+                AND NOT COALESCE((value->>'hidden')::boolean,false) LIMIT 1""",(str(value['order_id']),))
+            if q.fetchone():continue
             lease_key='orders_api_artwork_lease:'+str(value['order_id'])
             q.execute('SELECT value FROM app_settings WHERE key=%s',(lease_key,));lease=q.fetchone()
             if lease and datetime.fromisoformat(lease['value']['until'])>datetime.now(timezone.utc):continue

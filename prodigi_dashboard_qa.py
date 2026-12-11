@@ -286,6 +286,16 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
             from prodigi_units import pending_root,awaiting_units
             if pending_root(q,value) or awaiting_units(q,value):continue
             if value.get('dashboard_qa'):continue
+            # QA pins the whole draft, including sibling artwork. Observe both
+            # the active API lease and pending checkpoints under the shared lock.
+            q.execute("""SELECT key,value FROM app_settings WHERE
+                (key=%s AND (value->>'until')::timestamptz>now()) OR
+                (key LIKE 'prodigi_prepare:%%' AND value->>'order_id'=%s
+                 AND NOT COALESCE((value->>'hidden')::boolean,false)
+                 AND (value->'api_artwork'->>'phase' IN ('prepared','ingest_intent','patch_intent','browser_fallback')
+                   OR (value ? 'product_browser' AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false))))""",
+                ('orders_api_artwork_lease:'+str(value['order_id']),str(value['order_id'])))
+            if q.fetchall():continue
             provider,resolver,_,_=browser.context(key)
             resolver=stages.resolver_once(resolver)
             try:
