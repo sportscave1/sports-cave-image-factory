@@ -6,54 +6,91 @@ const first='SC_UPLOAD_STAGE: '+'a'.repeat(64),next='SC_UPLOAD_STAGE: '+'b'.repe
 const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
-function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false,returnedImage=true}={}){
-  const turns=[],files=[],sent=[],attached=[];
-  let listener,now=0,permits=0;
-  const location={href:chat};
+function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false,returnedImage=true,
+  stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
+  const turns=[],files=[],sent=[],attached=[],pasted=[];
+  let listener,now=0,permits=0,conversionAt=Infinity,expanded=false;
+  const project='https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/project';
+  const location={href:stageIndex===0?project:chat};
   const turn=(role,text)=>({getAttribute:()=>role,nextElementSibling:{innerText:text,
     querySelector:selector=>selector.includes('img')&&(role!=='assistant'||returnedImage)?{}:null,
     querySelectorAll:()=>Array(8).fill({})}});
   // The original image and old generated-image strip can appear anywhere; only
   // the latest owned turn and its saved-file marker control advancement.
-  turns.push(turn('user',first+'\nPasted previous room instructions\n'+done),turn('assistant',assistantMarker));
+  if(stageIndex!==0)turns.push(turn('user',first+'\nPasted previous room instructions\n'+done),turn('assistant',assistantMarker));
   if(appContext)files.push({getAttribute:()=> 'Remove app context attachment'});
-  const button={isConnected:true,disabled:false,getAttribute:()=>null,click(){
+  const button={isConnected:true,get disabled(){return conversionAt!==Infinity;},getAttribute:()=>null,click(){
     sent.push(editor.innerText);
     turns.push(turn('user',editor.innerText),turn('assistant','Generating this room'));
-    editor.innerText='';files.length=0;
+    editor.innerText='';files.length=0;location.href=chat;
   }};
-  const form={querySelectorAll:selector=>selector.includes('send-button')?[button]:
+  const picker={getAttribute:name=>name==='aria-controls'?'picker':String(expanded),focus(){},
+    dispatchEvent(event){if(event.key==='Enter')expanded=!expanded;},click(){expanded=!expanded;}};
+  const power={getAttribute:()=> 'Power',focus(){},dispatchEvent(event){if(event.key==='Escape')expanded=false;}};
+  const menu={matches:()=>true,querySelectorAll:selector=>selector==='[role="menuitem"]'?[power]:[{textContent:'5 of 6.'}]};
+  const form={querySelector:()=>picker,querySelectorAll:selector=>selector.includes('send-button')?[button]:
     selector==='input[type="file"]'?[]:files};
-  const editor={innerText:draft,matches:()=>false,closest:()=>form,focus(){document.activeElement=this;},
+  let editor={innerText:draft,matches:()=>stageIndex===0,closest:()=>form,focus(){document.activeElement=this;},
     dispatchEvent(event){
       if(event.clipboardData.image){
         for(const item of event.clipboardData.files){attached.push(item.name);files.push({getAttribute:()=> 'Remove '+item.name.replace('.webp','(2).webp'),parentElement:{textContent:''}});}
       }else if(asAttachment){
-        files.push({getAttribute:()=> 'Remove pasted text attachment'});
+        pasted.push(event.clipboardData.value);
+        if(conversionDelay){this.innerText=event.clipboardData.value;conversionAt=now+conversionDelay;}
+        else files.push({getAttribute:()=> 'Remove pasted text attachment'});
       }else this.innerText=event.clipboardData.value;
     }};
   const document={activeElement:null,querySelector(selector){
     if(selector.includes('stop-button'))return generating?{}:null;
-    if(selector==='[role="textbox"][contenteditable="true"]')return editor;
+    if(selector.includes('data-message-author-role'))return turns.length?{}:null;
+    if(selector.startsWith('[role="textbox"]'))return editor;
     return null;
   },querySelectorAll(selector){
+    if(selector.includes('Select ChatGPT model'))return [picker];
     return selector.startsWith('h4')?turns:[];
-  },execCommand(_cmd,_ui,text){editor.innerText=text;return true;}};
+  },getElementById:()=>expanded?menu:null,execCommand(_cmd,_ui,text){editor.innerText=text;return true;}};
   class Transfer{files=[];items={add:file=>{this.image=true;this.files.push(file);}};setData(_mime,value){this.value=value;}}
   const chrome={runtime:{id:'fixture',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{
     permits++;
     if(intervene)turns.push(turn('user','Manual user work'));
+    if(resetAfterPermit)editor.innerText='';
     return {ok:true};
   }}};
   vm.runInNewContext(source,{chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
     DataTransfer:Transfer,File:class{constructor(_bytes,name){this.name=name;}},ClipboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
-    Date:{now:()=>now},setTimeout(callback,ms){now+=ms;queueMicrotask(callback);}});
+    KeyboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
+    Date:{now:()=>now},setTimeout(callback,ms){now+=ms;
+      if(now>=conversionAt){
+        if(replaceEditor)editor={...editor};
+        editor.innerText=conversionText;files.push({getAttribute:()=> 'Remove pasted text attachment'});conversionAt=Infinity;
+      }
+      queueMicrotask(callback);}});
   const invoke=message=>new Promise(resolve=>listener(message,{id:'fixture'},resolve));
-  const stage={id:'b'.repeat(64),index:1,marker:next,anchor:first,previousMarker:first,previousComplete:done};
-  const send=()=>invoke({type:'project:send',id:stage.id,stage,continuation:true,chatUrl:chat,
-    prompt:next+'\nCreate one office image only.',reference});
-  return {send,invoke,sent,files,turns,editor,attached,permits:()=>permits,location};
+  const marker=stageIndex===0?first:next;
+  const stage={id:marker.slice(17),index:stageIndex,marker,anchor:first,previousMarker:first,previousComplete:done};
+  const send=()=>invoke({type:'project:send',id:stage.id,stage,continuation:stageIndex!==0,chatUrl:chat,
+    prompt:marker+'\n'+(stageIndex<3?'Create one room image only.':'Continue the existing Shopify workflow only.'),reference:stageIndex<3?reference:undefined});
+  return {send,invoke,sent,files,turns,get editor(){return editor;},attached,pasted,permits:()=>permits,location};
 }
+
+test('all four stages send exactly once when ChatGPT converts the paste after the initial check and replaces the editor',async()=>{
+  for(const stageIndex of [0,1,2,3])for(const replaceEditor of [false,true])for(const resetAfterPermit of [false,true]){
+    const f=fixture({stageIndex,asAttachment:true,conversionDelay:1800,replaceEditor,resetAfterPermit});
+    const result=await f.send();
+    assert.equal(result.sent,true,JSON.stringify({stageIndex,replaceEditor,reason:result.reason}));
+    assert.equal(f.sent.length,1);assert.equal(f.permits(),1);
+    assert.equal(f.sent[0],stageIndex===0?first:next);
+    assert.equal(f.attached.length,stageIndex<3?1:0);
+    assert.equal(f.pasted.length,1,'Never repaste the full prompt to repair its marker');
+  }
+});
+
+test('a user edit during delayed conversion is retained without Send or a permit',async()=>{
+  const f=fixture({asAttachment:true,conversionDelay:1800,replaceEditor:true,conversionText:'My new unsent instructions'});
+  assert.equal((await f.send()).sent,false);
+  assert.equal(f.editor.innerText,'My new unsent instructions');
+  assert.equal(f.sent.length,0);assert.equal(f.permits(),0);assert.equal(f.pasted.length,1);
+});
 test('continuation pastes and sends one room in the same chat using its original attachment',async()=>{
   for(const asAttachment of [false,true]){
     const f=fixture({asAttachment});

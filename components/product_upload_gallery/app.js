@@ -221,7 +221,7 @@
           if(handoff.room_stages){
             const companion=await companionRequest('health');
             const parts=String(companion?.version||'').split('.').map(Number);
-            const required=handoff.room_stages.version===2?88:87;
+            const required=handoff.room_stages.version===2?89:87;
             if(parts.length!==3 || parts[0]<1 || (parts[0]===1 && (parts[1]<7 || (parts[1]===7 && parts[2]<required)))){
               stage(95,'Update and reload Edge Companion to 1.7.'+required+' for this staged upload. Saved images are retained; no prompt was sent.');
               return;

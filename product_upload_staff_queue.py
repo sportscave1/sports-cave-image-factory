@@ -192,7 +192,7 @@ def list_jobs(actor=None, *, display_only=False):
         if job['stage'] == 0:
             job['label'] = ('Queue paused' if not enabled else
                             'Queued · waiting for upload slot' if polling else
-                            'Upload connection needs recovery' if online else LABELS[0])
+                            'Upload connection retrying automatically' if online else LABELS[0])
     return dict(jobs=jobs, online=online, upload_polling=polling)
 
 
@@ -892,7 +892,15 @@ async def tick_route(request):
         result = await run_in_threadpool(tick, authorization[7:], event)
         return JSONResponse(result, headers=HEADERS)
     except Exception as error:
-        return failure(error)
+        response = failure(error)
+        if response.status_code == 503:
+            # Record the retry category without credentials, request contents or
+            # provider exception messages. Temporary pressure retains the job.
+            import logging
+            logging.getLogger(__name__).warning('upload_poll_retry error_type=%s sqlstate=%s',
+                                               type(error).__name__, getattr(error, 'sqlstate', None))
+            response.headers['Retry-After'] = '1'
+        return response
 
 
 async def ad_tick_route(request):

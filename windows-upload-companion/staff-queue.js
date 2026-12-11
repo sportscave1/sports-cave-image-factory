@@ -25,6 +25,7 @@ let staffWakeRunning = false;
 let staffWakeAt = 0;
 let staffFastTimer = null;
 let staffTickAgain = false;
+let staffTransportRetries = 0;
 const staffStops = new Set();
 const staffCancelChecks = new Map();
 
@@ -45,6 +46,13 @@ async function wakeStaffQueue(immediate = false) {
 async function staffDiagnostic(state, extra = {}) {
   // Store categories only: never credentials, prompts, provider URLs or errors.
   await staffWrite('staffQueueDiagnostic', {state, time:Date.now(), ...extra});
+}
+
+function staffRetryDelay(response) {
+  staffTransportRetries=Math.min(staffTransportRetries+1,5);
+  const hint=Number(response?.headers?.get?.('Retry-After'));
+  const backoff=Math.min(15000,1000*2**(staffTransportRetries-1));
+  return hint>0 && Number.isFinite(hint) ? Math.max(backoff,Math.min(60000,hint*1000)) : backoff;
 }
 
 async function pairStaffQueue(token) {
@@ -196,6 +204,7 @@ async function staffQueueTick() {
   if (staffFastTimer !== null) {clearTimeout(staffFastTimer); staffFastTimer = null;}
   staffTickRunning = true;
   let phase = 'checkpoint';
+  let retryDelay = null;
   try {
     const token = await staffRead(staffDeviceKey);
     if (!token) return;
@@ -243,9 +252,13 @@ async function staffQueueTick() {
       body:JSON.stringify(event), credentials:'omit', signal:AbortSignal.timeout(20000),
     });
     if (!response.ok) {
-      await staffDiagnostic(response.status === 401 || response.status === 403 ? 'pairing-required' : 'server-retry', {status:response.status});
+      if(response.status===408 || response.status===429 || response.status>=500)retryDelay=staffRetryDelay(response);
+      else staffTransportRetries=0;
+      await staffDiagnostic(response.status === 401 || response.status === 403 ? 'pairing-required' : 'server-retry',
+        {status:response.status,...(retryDelay!==null?{retry_in_ms:retryDelay}:{})});
       return;
     }
+    staffTransportRetries=0;
     phase = 'response';
     const {job, stop} = await response.json();
     await staffDiagnostic('connected');
@@ -273,14 +286,17 @@ async function staffQueueTick() {
     await staffWrite(staffJobKey, {id:job.id, tab:tab.id});
   } catch {
     // Browser startup and connectivity failures are retried by the next alarm.
-    await staffDiagnostic(phase + '-retry').catch(() => {});
+    if(phase==='transport')retryDelay=staffRetryDelay();
+    await staffDiagnostic(phase + '-retry',retryDelay!==null?{retry_in_ms:retryDelay}:{}).catch(() => {});
   } finally {
     staffTickRunning = false;
     // Advance active preparation without waiting for the 30-second MV3 alarm.
     // Idle workers still sleep; the durable alarm survives worker suspension.
     const current = await staffRead(staffJobKey).catch(() => null);
-    if ((current?.id || staffTickAgain) && staffFastTimer === null) {
-      const wait = staffTickAgain ? 0 : current.stopRequested ? 500 : 5000;
+    // A queued item may not have a local job yet. Retry temporary transport
+    // failures promptly even while idle; keep the same job, receipt and permits.
+    if ((current?.id || staffTickAgain || retryDelay!==null) && staffFastTimer === null) {
+      const wait = staffTickAgain ? 0 : current?.stopRequested ? 500 : retryDelay ?? 5000;
       staffTickAgain = false;
       staffFastTimer = setTimeout(() => {staffFastTimer = null; void staffQueueTick();}, wait);
       staffFastTimer?.unref?.();

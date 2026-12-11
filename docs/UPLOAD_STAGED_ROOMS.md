@@ -32,8 +32,19 @@ The original three generated images stay in the conversation. A fourth-stage
 retry uses the same body and originals without any image generation.
 
 Already-dispatched version 1 uploads retain their original controller and saved
-receipts. New protocol messages require Companion 1.7.88, preventing an older
+receipts. New protocol messages require Companion 1.7.89, preventing an older
 extension from silently falling back to a combined generation prompt.
+
+Companion 1.7.89 prepares the inline stage marker when the pasted document is
+actually ready, including after an editor replacement or Send reservation. It
+does not paste the full prompt again or click Send twice. This fixes an upload
+waiting with its reference and pasted document attached but its editor empty.
+
+Temporary upload-poll HTTP 408/429/5xx and network failures retry with bounded
+backoff, including before a local job is assigned. A successful response restores
+normal polling; authentication failures require pairing instead. Receipts,
+stage journals, saved images and conversations are retained. Server 503 responses
+provide Retry-After and log only the exception category and SQLSTATE for diagnosis.
 
 ## SC Mockups/Uploads project instructions
 
