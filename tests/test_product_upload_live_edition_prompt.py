@@ -150,11 +150,19 @@ def test_automatic_handoff_keeps_creative_rules_and_uses_one_live_workflow(monke
 
     assert handoff['automatic']
     assert 'Unverified print bleed' not in prompt
-    assert creative in prompt
+    assert creative not in prompt
+    assert 'SEPTEMBER 24 THREE-ROOM WORKFLOW' in prompt
+    assert 'premium office setting' in prompt
+    assert 'premium living room setting' in prompt
+    assert 'Selected room: Minimal bedroom' not in prompt
     assert 'as a file attachment alongside this prompt' in prompt
     assert 'A matching attachment satisfies the reference requirement' in prompt
     assert 'without downloading it again' in prompt
     assert 'FRESH IMAGES FIRST' in prompt
+    assert 'CREATIVE FEEDBACK — CONTINUE THE UPLOAD' in prompt
+    assert 'Do not call them missing, rejected or unapproved because of creative differences' in prompt
+    assert 'then continue Shopify' in prompt
+    assert 'quality-approval gate' not in prompt or 'without a correction call or quality-approval gate' in prompt
     assert 'Every new upload attempt, including a restart, generates three NEW room images' in prompt
     assert 'FIRST — INVENTORY VERIFIED WORK' not in prompt
     assert 'SAME OPERATION — RESUME' not in prompt

@@ -1,3 +1,8 @@
+Latest owner correction: automatic upload creative prompts are restored to the
+September 24 baseline; creative differences are advisory. See
+[the restoration record](UPLOAD_PROMPT_RESTORE_20261211.md). Earlier details below
+are history where superseded by that record.
+
 # Upload recovery and automatic Speed protection
 
 Slow ChatGPT project loading previously exhausted an 18-second readiness window

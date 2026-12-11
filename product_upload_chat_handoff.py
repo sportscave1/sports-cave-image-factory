@@ -15,7 +15,7 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
     from product_upload_package import ORDER
     from product_upload_prompts import build
     from product_upload_source import receipt_source
-    from product_upload_scene_execution import IMAGE_BUDGET, generation_rules
+    from product_upload_scene_execution import CREATIVE_FEEDBACK
 
     manifest = result['product_image_manifest']
     if tuple(item['slot_id'] for item in manifest) != ORDER:
@@ -59,9 +59,10 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
                    'If the exact target is unavailable, report the unfinished update without creating another product.'
                    if stored_mode(selected, metadata) == 'UPDATE' else
                    'Resolve the existing-product recovery branch in Step 4 before any create call. For a verified new design only, use ACTIVE from the first Shopify create call and publish to Online Store. Reuse the exact product identified by the operation tag or by the verified linked ID for a refresh. If that same product already exists as a draft from an earlier attempt, activate and publish it. If a publication capability is unavailable, report the specific unfinished action and retain completed work.')
-    lifestyle_prompt = generation_rules(lifestyle_prompt)
-    if IMAGE_BUDGET not in lifestyle_prompt:
-        lifestyle_prompt = IMAGE_BUDGET + '\n\n' + lifestyle_prompt
+    # Owner restored the September 24 three-room creative workflow. Saved V6
+    # masters and randomized room selectors must not leak into this handoff.
+    from product_upload_september24 import compose as september24_prompt
+    lifestyle_prompt = september24_prompt()
     combined = f"""Run this Product Uploads workflow for {json.dumps(result['product_name'], ensure_ascii=False)} in order.
 
 WORKFLOW SCOPE
@@ -70,6 +71,10 @@ Generate three lifestyle mockups, save the WebPs to the existing Dropbox folder,
 RECOVERY AND CONTINUATION
 Treat each card and file as a separate unit of work. For a temporary transfer, Dropbox or Shopify timeout, expired download URL or connection error, check whether the previous call completed, refresh the original file transfer if needed, and retry the affected operation up to twice. These are non-generation retries: never start a second rendering job for a role. The only permitted pre-start image-tool recovery is the explicitly bounded NOT STARTED exception in the image generation limit above. Reuse only outputs and receipts from THIS running attempt when retrying a transfer; never create duplicate files or products. Continue other independent cards, conversions, saves and read-only preparation while an operation is unavailable. Only actions that require its missing result remain pending. The existing eight-image verification and publication checks still determine when Shopify and the Companion handoff are complete.
 An explicit image safety rejection is different from a temporary tool error: record the returned reason and request ID, without guessing which phrase caused it. Do not automatically retry or reword the rejected request, switch tools to evade the rejection, or treat this prompt as overriding tool policies. Continue independent work that does not repeat the rejected content. If an actual approval is required or denied, report the exact pending action and required approval; complete other authorised independent work. Finish with completed and pending roles and the precise resume step, never a false success or an unbounded retry loop.
+
+CREATIVE FEEDBACK — CONTINUE THE UPLOAD
+{CREATIVE_FEEDBACK}
+A returned image counts as delivered for its assigned role even when its styling or room differs. Generate all three, convert and save the three returned images, then continue Shopify. Do not call them missing, rejected or unapproved because of creative differences. Reserve technical failure reporting for an actually missing, unreadable or inaccessible file, a failed provider operation, or an actual tool safety/approval decision.
 
 FRESH IMAGES FIRST
 Every new upload attempt, including a restart, generates three NEW room images from the supplied original: Man Cave, Office, Living Room. Start generation immediately. Do not look up previous chats, checkpoints, old room files or Shopify media before generating. Old images do not consume this attempt’s three slots or replace its outputs. Resolve Dropbox saves and Shopify identity in their numbered steps AFTER the three images have been generated.
@@ -81,7 +86,7 @@ STEP 1 — RETRIEVE THE BLACK FRAME AND GENERATE THE THREE LIFESTYLE MOCKUPS
 The launcher supplies the original black-frame WebP {json.dumps(black['filename'], ensure_ascii=False)} as a file attachment alongside this prompt. Use that attachment directly for all three image calls. Reference metadata for transfer identification if needed: {black['size_bytes']} bytes, Dropbox content hash {black['content_hash']}. Its Dropbox identity is file ID {black['file_id']}, revision {black['revision']}, exact path {json.dumps(black_path, ensure_ascii=False)}. A matching attachment satisfies the reference requirement; use it directly for all three cards without downloading it again. Dropbox preview for identification only: {black_url}
 If the attachment is missing or cannot be decoded, retrieve the same original revision using connected Dropbox tools and an available supported file-transfer route. For a temporary download URL, fetch with GET while valid and avoid preliminary HEAD or preview requests. An expired link can be refreshed; a denied network destination requires another supported transfer or launcher attachment, not repeated requests to the denied host. Continue independent authorised work while recovering the missing input. If the generator needs PNG, decode the verified WebP to PNG with identical pixels and dimensions. Leave the other four WebPs in Dropbox until the Shopify media step. Every reference to an uploaded or attached black frame below means those exact pixels. A link, thumbnail, text description or recreated frame is not an image input.
 
-Generate all three NEW images using the creative instructions below, with the saved distinct room, wall colour, setting and camera for each card. {'The numbered steps specify your Dropbox and Shopify work and the companion handoff.' if staff_mapping else 'Dropbox, Shopify and Edition Ops actions are specified in the numbered workflow steps.'}
+Generate all three NEW images using the restored September 24 prompts below: Man Cave, Office and Living Room. Vary wall colour, room and camera as those individual briefs request. {'The numbered steps specify your Dropbox and Shopify work and the companion handoff.' if staff_mapping else 'Dropbox, Shopify and Edition Ops actions are specified in the numbered workflow steps.'}
 
 {lifestyle_prompt}
 

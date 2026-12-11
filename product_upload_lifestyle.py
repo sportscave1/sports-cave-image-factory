@@ -2,7 +2,7 @@
 import hashlib
 import random
 import re
-from product_upload_scene_execution import IMAGE_BUDGET, generation_rules
+from product_upload_scene_execution import IMAGE_BUDGET, CREATIVE_FEEDBACK, generation_rules
 
 PROMPT_ID = 'lifestyle::product-upload-master-v6'
 ROOMS = (
@@ -16,7 +16,7 @@ WALL_FINISHES = ('matte painted plaster', 'subtle mineral limewash', 'painted re
 FILENAMES = ('01-man-cave-prompt.txt', '02-office-prompt.txt', '03-living-room-prompt.txt')
 
 AUTOMATIC_START = '''AUTOMATIC START — GENERATE ALL THREE IN SEQUENCE
-''' + IMAGE_BUDGET + '''
+''' + IMAGE_BUDGET + '\n\nCREATIVE FEEDBACK — CONTINUE THE UPLOAD\n' + CREATIVE_FEEDBACK + '''
 When this prompt and a product image are supplied, immediately execute the complete mockup workflow.
 
 Prepare three independent scene prompts, then generate:
