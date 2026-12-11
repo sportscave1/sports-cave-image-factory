@@ -80,7 +80,8 @@ def test_api_rejection_hands_existing_original_to_capable_browser_without_upload
     assert supplier.writes==['ingest','rejected_patch'] and not result.get('submission')
 
 
-def test_previously_recorded_explicit_409_reconciles_without_repeating_patch(ready):
+@pytest.mark.parametrize('older_worker_overlap',[False,True])
+def test_previously_recorded_explicit_409_reconciles_without_repeating_patch(ready,older_worker_overlap):
     db,supplier=ready;supplier.data.update(status='on_hold',allowedActions=['update','resume'])
     def rejected(*_):
         supplier.writes.append('rejected_patch');raise api.ProdigiError('Supplier artwork update rejected (HTTP 409).')
@@ -88,8 +89,14 @@ def test_previously_recorded_explicit_409_reconciles_without_repeating_patch(rea
     assert not worker.tick()
     assert prep.read(1)['status']=='Needs review'
     saved=prep.read(1);saved['api_artwork']['retry_at']='2020-01-01T00:00:00+00:00';write(db,saved)
+    if older_worker_overlap:
+        saved['api_artwork'].update(attempts=2,browser_fallback=dict(policy=api.FALLBACK_POLICY,
+            asset_id=saved['api_artwork']['asset_id'],source_sha256=saved['api_artwork']['source_sha256']))
+        write(db,saved)
     assert worker.tick()
     assert prep.read(1)['api_artwork']['phase']=='browser_fallback'
+    assert prep.read(1)['status']==api.FALLBACK_WAITING
+    assert api.FALLBACK_WAITING not in ('Awaiting browser upload','API artwork waiting','API artwork uploading','Needs review')
     assert supplier.writes==['ingest','rejected_patch']
 def test_second_worker_cannot_update_an_order_during_the_first_lease(ready):
     _,supplier=ready;attach=supplier.attach
