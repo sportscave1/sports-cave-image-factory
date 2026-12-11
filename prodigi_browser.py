@@ -312,7 +312,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     raise ValueError('Identical supplier rows cannot be distinguished in the browser; review manually.')
                 url, _ = link(snap)
                 token = secrets.token_urlsafe(32)
-                value.update(status='Browser uploading',message='Companion is uploading artwork. Payment and production remain manual.')
+                value.update(status='Browser uploading',message=('Companion is attaching the verified library original without uploading another file.'
+                    if api_fallback else 'Companion is uploading artwork. Payment and production remain manual.'))
                 filename=f'SC-{value["allocation_id"]}-{snap["job_id"][:16]}-{prep.digest(token)[:8]}.jpg'
                 if reused_asset:filename=value['api_artwork']['name'] if api_fallback else recovery['filename']
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,
@@ -908,6 +909,13 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
             except (KeyError,TypeError,ValueError):pass
         if ((value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False
             or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
+        if page_supported and (stalled or receipt.get('client_error') in (
+                'The supplier browser response was interrupted. Verify the saved order before continuing.',
+                'The uploaded image did not become available in the Prodigi picker.',
+                'Prodigi image selection did not finish after the verified library image became ready.')):
+            from prodigi_api_artwork import recover_unused_fallback
+            if recover_unused_fallback(value,provider,resolver):
+                save(q,key,value);return True
         rate_wait=(page_supported and receipt.get('last_stage')=='permit'
                    and value.get('message','').startswith('Prodigi returned HTTP 429;')
                    and value.get('api_rate_recoveries',0)<1)

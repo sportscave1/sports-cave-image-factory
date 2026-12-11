@@ -284,20 +284,33 @@ def verify_preparation_pixels(manifest, root, number):
 
 
 @serial_render
-def render_jpg(manifest, root, number, destination):
+def render_jpg(manifest, root, number, destination, *, output_dimensions=None):
     """Worker primitive. Caller must enforce auth/allocation/approval on each job."""
     destination = Path(destination)
     timings={}
+    target=output_dimensions or manifest['dimensions']
+    if output_dimensions is not None:
+        from auto_editions_preparation_geometry import proportional_dimensions
+        dimensions(target)
+        if (target!=proportional_dimensions(manifest['dimensions'],target[0])
+                or any(a<b for a,b in zip(target,manifest['dimensions']))
+                or target[0]*target[1]>WORKER_MAX_PIXELS):
+            raise ValueError('Final JPG requires bounded proportional enlargement only.')
     with closing(compose(manifest, root, number,timings=timings)) as image:
         expected_profile=image.info.get('icc_profile',b'')
         started=time.monotonic()
-        image.save(destination, format='JPEG', quality=100, subsampling=0,
-                   icc_profile=image.info.get('icc_profile', b''), dpi=(300, 300))
+        from PIL import Image
+        export=image.resize(tuple(target),Image.Resampling.LANCZOS) if target!=manifest['dimensions'] else image
+        try:
+            export.save(destination, format='JPEG', quality=100, subsampling=0,
+                       icc_profile=expected_profile, dpi=(300, 300))
+        finally:
+            if export is not image:export.close()
         timings['jpg_encode_ms']=round((time.monotonic()-started)*1000,3)
     started=time.monotonic()
     from PIL import Image, ImageCms
     with Image.open(destination) as verified:
-        if verified.format != 'JPEG' or list(verified.size) != manifest['dimensions']:
+        if verified.format != 'JPEG' or list(verified.size) != target:
             raise ValueError('Encoded JPG geometry changed.')
         verified.load()
         profile = verified.info.get('icc_profile', b'')
@@ -306,7 +319,7 @@ def render_jpg(manifest, root, number, destination):
         profile_name = ImageCms.getProfileName(ImageCms.ImageCmsProfile(io.BytesIO(profile))).strip() if profile else 'Unspecified'
     digest=file_hash(destination)
     timings['jpg_integrity_ms']=round((time.monotonic()-started)*1000,3)
-    return {'sha256': digest, 'dimensions': manifest['dimensions'],'render_timings':timings,
+    return {'sha256': digest, 'dimensions': target,'render_timings':timings,
             'ppi_metadata': [300, 300], 'colour_profile': profile_name,
             'icc_sha256': hashlib.sha256(profile).hexdigest() if profile else None,
             'edition_number': number, 'edition_total': manifest['edition_total'],

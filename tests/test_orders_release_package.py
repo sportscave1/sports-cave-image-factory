@@ -11,6 +11,7 @@ def test_downloaded_release_contains_every_declared_runtime_script(monkeypatch):
         manifest=json.loads(package.read('manifest.json'))
         expected = Path(__file__).resolve().parents[1]/'windows-upload-companion/manifest.json'
         assert manifest == json.loads(expected.read_text())
+        assert tuple(map(int, manifest['version'].split('.'))) >= (1, 7, 83)
         assert "'X-Sports-Cave-Orders-Preserve-Editor':'1'" in package.read('orders-queue.js').decode()
         assert "'X-Sports-Cave-Orders-API-Quality':'1'" in package.read('orders-queue.js').decode()
         assert 'Verified original' in package.read('prodigi-dashboard-qa.js').decode()

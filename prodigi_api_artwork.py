@@ -376,6 +376,27 @@ def fallback_original(value,provider,snap,order,item):
     return receipt['asset_id']
 
 
+def recover_unused_fallback(value,provider,resolver):
+    """Retire an interrupted unused attachment token, never a permitted Save."""
+    from prodigi_browser import checked,business
+    browser=value.get('browser') or {}
+    if (browser.get('started') is not False or not browser.get('lease_required')
+            or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))
+            or (value.get('api_artwork') or {}).get('phase')!='browser_fallback'
+            or value.get('api_attachment_recoveries',0)>=3):return False
+    snap,order,item=checked(value,provider,resolver,False)
+    if business(order,item['id'])!=browser.get('before'):return False
+    asset=fallback_original(value,provider,snap,order,item)
+    if asset!=browser.get('library_asset_id'):return False
+    value.setdefault('browser_history',[]).append(dict(
+        **{k:browser.get(k) for k in ('claimed_at','filename','started','last_stage')},
+        reason='unused_api_attachment_interrupted'))
+    value.pop('browser');value.pop('last_failure',None)
+    value['api_attachment_recoveries']=value.get('api_attachment_recoveries',0)+1
+    value.update(status=FALLBACK_WAITING,message='Retrying selection of the same verified API original; no upload or Save was repeated.')
+    return True
+
+
 def finish(value,order,item,snap,persist):
     receipt=value['api_artwork'];receipt.update(phase='verified',verified_at=prep.now())
     value.update(url_hash=prep.digest(item['assets'][0]['url']),write_intent=True)

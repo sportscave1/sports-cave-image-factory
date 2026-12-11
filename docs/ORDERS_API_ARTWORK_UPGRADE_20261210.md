@@ -30,8 +30,10 @@ Ambiguous matches, changed sources, customer holds and auth/configuration errors
 still stop safely. Both preflight and API upload backoff honour a longer supplier
 `Retry-After`, preventing retries from ignoring a rate-limit cooldown.
 
-Existing browser operations finish through their original fences. API receipts
-never fall back to a browser Save. Framed certificates retain their specialised
+Existing browser operations finish through their original fences. Only an
+explicit rejected item PATCH may enter the verified-original compatibility
+attachment described below; uncertain writes never acquire another Save.
+Framed certificates retain their specialised
 workflow. Product selection, shipping, branding, tax, whole-order QA, certificate
 delivery and authorised submission retain their existing paths and safeguards.
 
@@ -53,7 +55,8 @@ the earlier stricter cached result. Older companions cannot claim these API QA p
 
 The supplier adapter supports only artwork ingestion and PATCH of one existing
 item. It has no create-order, submit, resume, payment or cancellation operation.
-The supplier must report an editable draft without charges or production history.
+The supplier must report an editable draft or supported unpaid edit window,
+without charges or production history.
 Existing artwork replacement requires an unchanged owner Reset authorisation.
 
 ## Checkpoints and verification
@@ -170,6 +173,46 @@ explicit header allowlist. A full poll/plan/deliver/acknowledge/permit test now
 checks this route, old-client isolation and one-use Save authority. A contract
 test requires every capability consumed by inline planning to be forwarded by
 the durable layer, preventing future silently dropped handoff features.
+
+Final QA then found SC3717's legacy numbered export was7016x4961 for A1, about
+212PPI, despite the original Shopify product preview being14032x9922. Saved
+artwork and an existing paused supplier order were therefore insufficient to
+claim successful numbered-print QA; the tax stage had not yet run.
+
+Future unsubmitted orders now bind a proportional final-export profile into a
+new immutable job identity when the approved composite is below the configured
+SKU raster requirements. The same existing lossless master/number patch is
+composed first, then enlarged with Lanczos before the existing JPEG100/4:4:4,
+ICC and300DPI encoding. The master, original proofs and previous archives remain
+unchanged. Native resolution remains an explicit advisory; no extra source
+detail or supplier approval is claimed. Certified outputs are not resized.
+Submitted/fulfilled legacy job identities are preserved; already-admitted new
+exports retain their own identity through completion.
+
+Only the exact verified, unsubmitted low-resolution QA failure can queue this
+same-master correction. A source, allocation, edition or other quality change
+cannot enter it. After the new export is Ready, the existing fully guarded Reset
+archives old receipts and authorises replacement on the same supplier item.
+It cannot discard uncertain Saves, charges, production or submission intent.
+The final quality and saved-tax-declaration checks remain mandatory.
+
+The corrected SC3717 export was Ready at11340x8018. Its first supplier original
+read at01:37:40UTC returned HTTP200 image/jpeg with Content-Length0, against the
+44814834-byte archive. The same asset matched full size and SHA256 on the next
+read at01:38:46UTC; no ingestion was repeated. This proves temporary empty
+readback for this observation, not the cause of every historical checksum error.
+
+Companion1.7.83 addresses another supplier representation: an API-ingested
+original can remain labelled -1x-1px in the dashboard library despite successful
+full-byte/JPEG verification. Only a negotiated API-original fallback with its
+exact retained image ID may select that explicit placeholder. Wrong positive
+dimensions, mixed/duplicate metadata, wrong IDs and ordinary uploads stay blocked.
+The loaded editor must independently show the correct archive dimensions before
+the server's single Save permit; saved original and transform QA remain required.
+An interrupted pre-permit attachment can retire only an unused token after fresh
+unchanged-business/source/asset verification, at most three times. It reuses the
+same API asset and preserves every ingestion/PATCH receipt. Permitted Saves,
+submission, changed business state and changed assets cannot enter that recovery.
 
 Offline tests cover acknowledged and lost ingestion/PATCH responses, process
 restart from committed state, requests that never reached the supplier, delayed

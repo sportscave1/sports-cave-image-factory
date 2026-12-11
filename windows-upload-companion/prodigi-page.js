@@ -100,10 +100,16 @@ function prodigiLibraryImage(scope,plan,text,visible) {
   // in digits must never become part of the width. Read whole metadata labels
   // independently; an absent label is still loading, a real mismatch is fatal.
   const dimensions=Array.from(tile.querySelectorAll('span')).map(e=>
-    text(e).trim().match(/^(\d+)\s*[x\u00d7]\s*(\d+)\s*px$/)).filter(Boolean);
+    text(e).trim().match(/^(-?\d+)\s*[x\u00d7]\s*(-?\d+)\s*px$/)).filter(Boolean);
   if(!dimensions.length)return null;
+  // API originals can be byte/JPEG verified while the dashboard still exposes
+  // its explicit unknown-dimensions sentinel. Only the server's API fallback
+  // may select that exact retained ID; editor dimensions and Save readback
+  // remain mandatory. Positive conflicting dimensions are never ignored.
+  const unknown=plan.api_original_fallback===true&&!!plan.library_asset_id&&
+    dimensions.length===1&&Number(dimensions[0][1])===-1&&Number(dimensions[0][2])===-1;
   if(!Array.isArray(plan.dimensions)||plan.dimensions.length!==2||dimensions.length!==1||
-      Number(dimensions[0][1])!==plan.dimensions[0]||Number(dimensions[0][2])!==plan.dimensions[1])
+      !unknown&&(Number(dimensions[0][1])!==plan.dimensions[0]||Number(dimensions[0][2])!==plan.dimensions[1]))
     throw Error('The uploaded library image dimensions differ.');
   if(plan.library_asset_id){
     const images=Array.from(tile.querySelectorAll('img'));

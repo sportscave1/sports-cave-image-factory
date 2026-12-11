@@ -346,6 +346,8 @@ def execute(job, assets, *, max_pixels=ae.WORKER_MAX_PIXELS):
         raise PreparationBlocked('Queued job identity changed.',code='source_changed')
     if job['number'] != job['identity']['number'] or job['total'] != manifest['edition_total']:
         raise PreparationBlocked('Queued edition changed.')
+    from auto_editions_final_export import validate as validate_export
+    export=validate_export(job)
     with tempfile.TemporaryDirectory(prefix='sc-edition-') as folder:
         root = Path(folder)
         step=time.monotonic()
@@ -358,7 +360,9 @@ def execute(job, assets, *, max_pixels=ae.WORKER_MAX_PIXELS):
         timings['prepared_assets_ms']=round((time.monotonic()-step)*1000)
         path=root/'output.jpg'
         step=time.monotonic()
-        rendered=ae.render_jpg(manifest,root,job['number'],path)
+        rendered=ae.render_jpg(manifest,root,job['number'],path,
+            **({'output_dimensions':export['dimensions']} if export else {}))
+        if export:rendered['final_export']=export
         if job.get('production'):
             from auto_editions_quality import verify_output,current_certificate,standards
             check=job['production']
@@ -383,6 +387,9 @@ def execute(job, assets, *, max_pixels=ae.WORKER_MAX_PIXELS):
         timings.update(rendered.pop('render_timings',{}))
     from auto_editions_print import describe
     print_spec=describe(job.get('archive_labels',{}).get('variant_title',''),manifest)
+    if export:
+        print_spec.update(output_dimensions=export['dimensions'],final_export=export,
+            effective_ppi=[round(p*25.4/mm,2) for p,mm in zip(export['dimensions'],export['physical_mm'])])
     if job.get('production'):
         print_spec=dict(print_status='Production Ready',**job['production']['evidence'])
     timings['worker_total_ms']=round((time.monotonic()-started)*1000)

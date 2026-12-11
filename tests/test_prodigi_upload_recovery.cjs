@@ -55,7 +55,7 @@ test('lost finish acknowledgement retains the exact Save completion and retries 
  assert(sent.every(body=>JSON.stringify(body.evidence)===JSON.stringify(pending.ordersCompletion.evidence)));
  assert(sent.every(body=>body.key===pending.key&&body.token===pending.token));
 });
-for(const ignoredClicks of [0,1])test('full recovered page flow Saves once with no file transfer, ignored selections: '+ignoredClicks,async()=>{
+for(const [ignoredClicks,unknownDimensions] of [[0,false],[1,false],[0,true]])test('full recovered page flow Saves once with no file transfer: '+JSON.stringify({ignoredClicks,unknownDimensions}),async()=>{
  let listener,editorOpen=false,pickerOpen=false,loaded=false,permits=0,saves=0,selects=0,clock=0;
  const node=textContent=>({textContent,isConnected:true,getClientRects:()=>[{}],getAttribute:()=>null});
  const button=(name,click)=>({...node(name),disabled:false,click});
@@ -63,7 +63,7 @@ for(const ignoredClicks of [0,1])test('full recovered page flow Saves once with 
   fit=button('fit',()=>{}),save=button('Save',()=>{saves++;editorOpen=false;});
  const caption=node(plan.filename.replace('.jpg',''));
  const image={...tile(),...node(caption.textContent+' 4200x5940px jpg'),querySelector:()=>caption,
-  querySelectorAll:s=>s==='span'?[node('4200x5940px'),node('jpg')]:[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/asset-id/thumbnail/small'}],
+  querySelectorAll:s=>s==='span'?[node(unknownDimensions?'-1x-1px':'4200x5940px'),node('jpg')]:[{getAttribute:()=> 'https://live-services.pwinty.com/image-library/image/asset-id/thumbnail/small'}],
   click(){selects++;if(selects<=ignoredClicks)return;loaded=true;pickerOpen=false;}};
  const editor={...node('GLOBAL-CFP-A2'),get textContent(){return 'GLOBAL-CFP-A2 '+(loaded?'Uploaded image: 4200x5940px':'');},
   querySelectorAll:s=>s==='h1,h2'?[node('Image Editor')]:s==='button'?[add,fit,save]:[]};
@@ -74,7 +74,7 @@ for(const ignoredClicks of [0,1])test('full recovered page flow Saves once with 
  const ctx=vm.createContext({document,URL,Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},location:{href:'https://dashboard.prodigi.com/orders/99/detail',pathname:'/orders/99/detail'},
   chrome:{runtime:{id:'paired',onMessage:{addListener:f=>listener=f},sendMessage:async m=>{assert.equal(m.type,'prodigi:permit');permits++;return{permitted:true};}}}});
  vm.runInContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-page.js'),'utf8'),ctx);
- const result=await new Promise(resolve=>listener({type:'prodigi:upload',plan:{...plan,sha256:'a'.repeat(64),environment:'live',order_url:ctx.location.href,
+ const result=await new Promise(resolve=>listener({type:'prodigi:upload',plan:{...plan,...(unknownDimensions?{api_original_fallback:true}:{}),sha256:'a'.repeat(64),environment:'live',order_url:ctx.location.href,
   order_id:'99',reference:'fixture',item_id:'88',exact_item:true,sku:'GLOBAL-CFP-A2',colour:''}},{id:'paired'},resolve));
  assert.equal(result.saved,true);assert.equal(selects,ignoredClicks+1);assert.equal(permits,1);assert.equal(saves,1);
 });
