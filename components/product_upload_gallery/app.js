@@ -171,7 +171,9 @@
     async function watchSubmission(receipt,attempts=26){
       const result=await companionRequest('health',{receipt});
       if(signal.aborted || !result?.version)return;
-      if(result.state==='submitted')stage(100,'ChatGPT accepted the full upload prompt in SC Mockups/Uploads.');
+      if(result.state==='submitted')stage(100,handoff.room_stages
+        ? 'ChatGPT accepted the first room. Companion will send each next stage in this same chat.'
+        : 'ChatGPT accepted the full upload prompt in SC Mockups/Uploads.');
       else if(result.state==='failed' || result.state==='uncertain'){
         if(autoKey && result.state==='failed'){try{sessionStorage.removeItem(autoKey);}catch{}}
         stage(95,result.reason || 'ChatGPT submission needs attention.');
@@ -189,7 +191,7 @@
       try{
         if(automatic && !parent.document.hasFocus())return false;
         const clipboard=automatic ? parent.navigator.clipboard : navigator.clipboard;
-        await clipboard.writeText(handoff.prompt);
+        await clipboard.writeText(handoff.room_stages?.stages[0]?.prompt || handoff.prompt);
         return true;
       }catch{return false;}
     }
@@ -216,7 +218,15 @@
             if(previous?.state==='submitted' && previous.time>0 && previous.time<savedAt)receipt=reference;
           }
           const referenceFilePayload=await referenceFile(handoff.reference,version);
-          const payload={receipt,prompt:handoff.prompt,staffJob:handoff.staff_job,reference:referenceFilePayload};
+          if(handoff.room_stages){
+            const companion=await companionRequest('health');
+            const parts=String(companion?.version||'').split('.').map(Number);
+            if(parts.length!==3 || parts[0]<1 || (parts[0]===1 && (parts[1]<7 || (parts[1]===7 && parts[2]<85)))){
+              stage(95,'Update and reload Edge Companion to 1.7.85 for one room at a time. Saved images are retained; no prompt was sent.');
+              return;
+            }
+          }
+          const payload={receipt,prompt:handoff.prompt,staffJob:handoff.staff_job,reference:referenceFilePayload,roomStages:handoff.room_stages};
           let result=await companionRequest('start',payload,2200);
           if(automatic && !signal.aborted && !result)result=await companionRequest('start',payload,2200);
           if(result?.accepted && !result.busy)markDispatched();
@@ -227,7 +237,9 @@
               stage(100,'Upload sent to the Edge companion. Opening SC Mockups/Uploads.');
               void copying.then(copied=>{
                 if(copied && !signal.aborted && status.textContent.startsWith('Upload sent')){
-                  stage(100,'Full upload prompt copied. Edge Companion is opening SC Mockups/Uploads.');
+                  stage(100,handoff.room_stages
+                    ? 'First room prompt copied. Companion is opening SC Mockups/Uploads.'
+                    : 'Full upload prompt copied. Edge Companion is opening SC Mockups/Uploads.');
                 }
               });
               if(result.version)void watchSubmission(receipt);

@@ -199,6 +199,9 @@ def list_jobs(actor=None, *, display_only=False):
 def public(row):
     stage = row['stage']
     label, percent = LABELS[stage], PERCENT[stage]
+    if stage == 5 and (' · one room at a time' in row['message'] or
+                       row['message'].startswith('Three rooms saved ·')):
+        label = row['message']
     if stage == 5 and row['storefront']:
         label, percent = 'Shopify published · Upload Companion handling PSD', 96
     cancelled = stage == 7 and row['message'].startswith(CANCELLED)
@@ -795,9 +798,24 @@ def tick(token, event):
                     stage = 5
             except Exception:
                 LOG.warning('Could not reconcile the unconfirmed upload receipt', exc_info=True)
+    room_status = None
     if stage == 5:
         try:
-            verify(job)
+            from product_upload_room_stages import checkpoint
+            room_event = event.get('room_stage') if str(key) == event.get('id') else None
+            room_event = room_event if isinstance(room_event, dict) else None
+            room_status = checkpoint(connect, job, room_event)
+            if room_status is not None and room_status['index'] < 3:
+                label = room_status.get('pending') or (
+                    f"ChatGPT · {('Man Cave', 'Office', 'Living Room')[room_status['index']]} · one room at a time")
+                advance(key, actor, 5, label, storefront=job.get('storefront', ''), allowed=[5])
+            elif (room_status is not None and room_status['index'] == 3
+                  and room_event and room_event.get('index') == 2
+                  and ' · one room at a time' in job.get('message', '')):
+                advance(key, actor, 5, 'Three rooms saved · ChatGPT is running the existing Shopify upload',
+                        storefront=job.get('storefront', ''), allowed=[5])
+            if room_status is None or room_status['index'] >= 3:
+                verify(job)
         except Exception:
             LOG.warning('Desktop upload verification could not read live state', exc_info=True)
             with connect() as conn, conn.cursor() as cur:
@@ -844,7 +862,8 @@ def tick(token, event):
                 allowed=[stage])
         return {'stop': {'id': str(key)}}
     return dict(stop, job=dict(id=str(key), stage=current['stage'],
-                              checkpoint=current['updated_at'].isoformat()))
+                              checkpoint=current['updated_at'].isoformat(),
+                              **({'room_stage':room_status} if room_status is not None else {})))
 
 
 async def tick_route(request):

@@ -1,0 +1,127 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const {test}=require('node:test');
+const crypto=require('node:crypto');
+const dir=path.join(__dirname,'../windows-upload-companion');
+const chat='https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b-sc-mockups-uploads/c/01234567-0123-0123-0123-0123456789ab';
+const job='01234567-0123-0123-0123-0123456789ac';
+const receipt='e'.repeat(64);
+const protocol={version:1,stages:['man-cave','office','living-room','shopify'].map((role,index)=>{
+  const id='abcd'[index].repeat(64),marker='SC_UPLOAD_STAGE: '+id;
+  return {id,marker,role,filename:role+'.webp',complete:'SC_ROOM_SAVED: '+id,
+    prompt:marker+'\nOnly '+role+' for this stage.'};
+})};
+const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.webp',type:'image/webp',
+  size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
+
+async function workerFixture(){
+  const records={staffQueueJob:{id:job,tab:4}},sent=[],opened=[],diagnostics=[];
+  let now=10000,lastIndex=0,generating=false,complete=false,foreign=false,failAfterPermit=false;
+  const chrome={storage:{local:{get:async key=>({[key]:copy(records[key])}),
+    set:async values=>Object.assign(records,copy(values))}},runtime:{id:'fixture',getManifest:()=>({version:'1.7.85'}),
+    onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
+    alarms:{get:async()=>null,create:async()=>{},onAlarm:{addListener(){}}},tabs:{
+      create:async options=>{opened.push(options);return {id:10};},
+      get:async()=>({url:chat}),
+      sendMessage:async (_tab,message)=>{
+        if(message.type==='project:cancel')return {stopped:true};
+        if(message.type==='project:ready')return {ready:true};
+        if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,generating,
+          complete:complete && message.marker===protocol.stages[lastIndex].marker};
+        if(message.type==='project:send'){
+          const approved=await context.permit({id:message.id},{frameId:0,tab:{id:10},
+            url:message.continuation?chat:opened[0].url});
+          assert.equal(approved.ok,true);
+          const journal=records['uploadStages:'+receipt];
+          assert.equal(journal.state,'sending','Send boundary is durable before click');
+          lastIndex=message.stage.index;complete=false;
+          sent.push(copy(message));
+          if(failAfterPermit)throw Error('Lost acknowledgement');
+          return {sent:true};
+        }
+        throw Error('Unexpected message '+message.type);
+      }}};
+  const context=vm.createContext({chrome,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,
+    crypto:crypto.webcrypto,atob,Uint8Array,Date:{now:()=>now}});
+  context.importScripts=file=>vm.runInContext(fs.readFileSync(path.join(dir,file),'utf8'),context);
+  context.importScripts('worker.js');
+  const prompt='Run this Product Uploads workflow for fixture. https://www.dropbox.com/home/Fixture '+
+    'STEP 5 — VERIFY EDITION OPS AND ATTACH THE ORIGINAL PSD';
+  const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:copy(protocol),senderTab:4});
+  assert.equal((await start()).accepted,true);
+  await vm.runInContext('queue',context);
+  return {context,records,sent,opened,start,setComplete(value){complete=value;},setGenerating(value){generating=value;},
+    foreign(value){foreign=value;},failAfterPermit(){failAfterPermit=true;},advanceTime(ms){now+=ms;}};
+}
+
+test('one owned chat receives three separate room stages, then existing ChatGPT upload stage',async()=>{
+  const f=await workerFixture(),{context,records,sent,opened}=f;
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].prompt,protocol.stages[0].prompt);
+  assert.equal(records['uploadStages:'+receipt].state,'submitted');
+  for(let index=0;index<3;index++){
+    const local=records.staffQueueJob;
+    f.setGenerating(true);
+    assert.equal(await context.observeUploadStage(local),null);
+    await context.continueUploadStages(local,{version:1,index});
+    assert.equal(sent.length,index+1);
+    f.setGenerating(false);f.setComplete(true);
+    assert.equal(await context.observeUploadStage(local),null);
+    f.advanceTime(2000);
+    const evidence=await context.observeUploadStage(local);
+    assert.deepEqual(copy(evidence),{id:protocol.stages[index].id,index,complete:true});
+    await context.continueUploadStages(local,{version:1,index:index+1});
+    assert.equal(sent.length,index+2);
+    const next=sent.at(-1);
+    assert.equal(next.continuation,true);
+    assert.equal(next.chatUrl,chat);
+    assert.equal(next.prompt,protocol.stages[index+1].prompt);
+    if(index<2)assert.deepEqual(next.reference,reference);
+    else assert.equal(next.reference,undefined);
+    // Replayed polls cannot send a stage twice.
+    await context.continueUploadStages(local,{version:1,index:index+1});
+    assert.equal(sent.length,index+2);
+  }
+  assert.equal(opened.length,1,'No extra chats');
+  await f.start();
+  assert.equal(sent.length,4,'Repeated source page start cannot replay anything');
+});
+
+test('lost send acknowledgement survives worker state and never resubmits the room',async()=>{
+  const f=await workerFixture(),local=f.records.staffQueueJob;
+  f.setComplete(true);await f.context.observeUploadStage(local);f.advanceTime(2000);
+  await f.context.observeUploadStage(local);
+  f.failAfterPermit();
+  await f.context.continueUploadStages(local,{version:1,index:1});
+  assert.equal(f.records['uploadStages:'+receipt].state,'uncertain');
+  await f.context.continueUploadStages(local,{version:1,index:1});
+  await f.start();
+  assert.equal(f.sent.length,2);
+  f.foreign(true);
+  const evidence=await f.context.observeUploadStage(local);
+  assert.equal(evidence.complete,false);
+  assert.equal(evidence.state,'uncertain');
+});
+
+test('intervening user work, cancellation and wrong stage cannot advance or open another chat',async()=>{
+  for(const mode of ['user','cancel','jump']){
+    const f=await workerFixture(),local=f.records.staffQueueJob;
+    f.setComplete(true);await f.context.observeUploadStage(local);f.advanceTime(2000);
+    await f.context.observeUploadStage(local);
+    if(mode==='user')f.foreign(true);
+    if(mode==='cancel')await f.context.stopStaffJob({...local,chatUrl:chat});
+    await f.context.continueUploadStages(local,{version:1,index:mode==='jump'?3:1});
+    assert.equal(f.sent.length,1);
+    assert.equal(f.opened.length,1);
+  }
+});
+
+test('terminal records release large original/prompt data but retain the non-replay journal',async()=>{
+  const f=await workerFixture();
+  await f.context.retireUploadStages(f.records.staffQueueJob);
+  assert.equal(f.records['uploadStages:'+receipt].retired,true);
+  assert.equal(f.records['uploadStages:'+receipt].reference,undefined);
+  await f.start();
+  assert.equal(f.sent.length,1);
+});

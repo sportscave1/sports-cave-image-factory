@@ -283,13 +283,21 @@ def render_outputs(app,result,row,user,name):
             if warnings:
                 raise ValueError('Saved prompt storage is unavailable. Refresh Product Uploads to retry the handoff.')
             handoff=prepare(result,row,core_receipt,prompt,
-                            staff_job=staff_job if core_receipt.get('generation_receipt') else None)
+                            staff_job=staff_job if core_receipt.get('generation_receipt') else None,
+                            room_specs=(instructions,texts))
             mapping = handoff.pop('staff_mapping', None)
             if mapping:
                 from product_upload_staff_mapping import arm
                 from product_upload_api import connect
                 if not arm(connect, str(row['id']), user['id'], mapping):
                     handoff=prepare(result,row,core_receipt,prompt)
+                elif handoff.get('room_stages'):
+                    from product_upload_room_stages import arm as arm_rooms
+                    protocol=arm_rooms(connect,str(row['id']),user['id'],mapping,handoff['room_stages'])
+                    if protocol:
+                        handoff['room_stages']=protocol
+                    else:
+                        handoff.pop('room_stages',None)
             from product_upload_reference import attachment
             handoff['reference'] = attachment(result, row, core_receipt)
         except ValueError as error:

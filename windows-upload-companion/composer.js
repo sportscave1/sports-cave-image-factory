@@ -28,7 +28,8 @@
   let cancelled = false;
   const inProject = () => location.href === project;
   const workEditor = ad ? '[role="textbox"][contenteditable="true"][aria-label="New chat in Sports Cave Meta Ads"]' : design ? '[role="textbox"][contenteditable="true"][aria-label^="New chat in "]' : '[role="textbox"][contenteditable="true"][aria-label="New chat in SC Mockups/Uploads"]';
-  const input = () => document.querySelector(workEditor) || document.querySelector('#prompt-textarea[contenteditable="true"]');
+  const input = () => document.querySelector(workEditor) || document.querySelector('#prompt-textarea[contenteditable="true"]') ||
+    (conversation.test(location.href) ? document.querySelector('[role="textbox"][contenteditable="true"]') : null);
   const formFor = node => node?.closest('form');
   const sendButton = form => {
     const buttons = Array.from(form?.querySelectorAll('button[data-testid="send-button"], button[aria-label="Send"]') || []);
@@ -131,25 +132,29 @@
     sent:false,
     reason:'Could not verify one step below maximum thinking level in the ChatGPT project composer.',
   });
-  async function fill(node, form, prompt, reference) {
+  async function fill(node, form, prompt, reference, destination=inProject, continuation=false) {
     const promptAttachments=()=>attachments(form).filter(file=>file!==referenceControl(form,reference));
     // Work turns long pastes into a text attachment, just like Ctrl+V.
-    if (node.matches(workEditor)) {
+    if (node.matches(workEditor) || continuation) {
       const data = new DataTransfer();
       data.setData('text/plain', prompt);
       node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
       const pasted = await waitFor(() => node.innerText.trim() || promptAttachments().length, 1200);
       if (pasted) return;
     }
-    if (inProject() && document.activeElement === node && !node.innerText.trim() && !promptAttachments().length) {
+    if (destination() && document.activeElement === node && !node.innerText.trim() && !promptAttachments().length) {
       document.execCommand('insertText', false, prompt);
     }
   }
 
   const sentReference=(body,reference)=>!reference || Boolean(body &&
     (body.innerText?.includes(reference.name) || body.querySelector('img, [data-testid*="image-attachment"]')));
-  function submittedPrompt(prompt, sentAsAttachment, reference) {
+  function submittedPrompt(prompt, sentAsAttachment, reference, stage) {
     if (!inProject() && !conversation.test(location.href)) return false;
+    if(stage){
+      const state=roomState(stage.marker,undefined,stage.anchor);
+      return state.owned && state.sent && sentReference(state.userBody,reference);
+    }
     const workTurns = Array.from(document.querySelectorAll('h4[data-conversation-role="user"]'));
     if (sentAsAttachment) {
       return conversation.test(location.href) && workTurns.length === 1 &&
@@ -176,7 +181,7 @@
     return sameName(displayed) || sameName(file.parentElement?.textContent?.trim() || '') ||
       label==='Remove image' || label==='Remove file' ? file : null;
   }
-  async function attachReference(node,form,reference){
+  async function attachReference(node,form,reference,destination=()=>inProject() && !existingTurn()){
     if(!reference)return true;
     if(reference.type!=='image/webp' || !reference.name?.endsWith('.webp') || /[/\\]/.test(reference.name) ||
        !Number.isInteger(reference.size) || reference.size<1 || reference.size>16*1024*1024 ||
@@ -194,7 +199,7 @@
       node.focus();
       node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
     }
-    return Boolean(await waitFor(()=>inProject() && !existingTurn() && referenceControl(formFor(input()),reference),25000));
+    return Boolean(await waitFor(()=>destination() && referenceControl(formFor(input()),reference),25000));
   }
   async function preserveRestoredDraft(id, node, form, freshUpload) {
     if (!node.innerText.trim()) return true;
@@ -225,39 +230,71 @@
     return Boolean(await waitFor(()=>inProject() && !existingTurn() && input() &&
       !input().innerText.trim() && !attachments(formFor(input())).length,1500));
   }
-  async function send({id, prompt, freshUpload=false, reference}) {
-    if (!inProject() || busy || typeof prompt !== 'string') return {sent:false};
+  function roomState(marker,complete,anchor) {
+    if(design || ad || !conversation.test(location.href) ||
+        !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(marker||'') ||
+        !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(anchor||''))return {owned:false};
+    const work=Array.from(document.querySelectorAll('h4[data-conversation-role]'));
+    const turns=work.length?work.map(node=>({role:node.getAttribute('data-conversation-role'),body:node.nextElementSibling})):
+      Array.from(document.querySelectorAll('[data-message-author-role]'),
+        node=>({role:node.getAttribute('data-message-author-role'),body:node}));
+    const text=body=>(body?.innerText||'').replace(/[*`]/g,'');
+    const hasLine=(body,line)=>text(body).split('\n').some(value=>value.trim()===line);
+    const users=turns.filter(turn=>turn.role==='user');
+    const first=users.find(turn=>hasLine(turn.body,anchor));
+    const current=users.filter(turn=>hasLine(turn.body,marker));
+    const user=current[0];
+    if(!first || current.length!==1 || users.at(-1)!==user ||
+        turns.indexOf(first)>turns.indexOf(user))return {owned:false};
+    const replies=turns.slice(turns.indexOf(user)+1).filter(turn=>turn.role==='assistant');
+    const body=replies.at(-1)?.body;
+    const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
+    return {owned:true,sent:true,generating,complete:!generating &&
+      /^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'') && hasLine(body,complete),
+      chat_url:location.href,userBody:user.body};
+  }
+  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage}) {
+    const destination=()=>continuation ? (!design && !ad && location.href===chatUrl &&
+      roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor).complete) : inProject() && !existingTurn();
+    if (!destination() || busy || typeof prompt !== 'string') return {sent:false};
     busy = true;
     try {
-      let node = await waitFor(() => inProject() && input(), 7500);
+      let node = await waitFor(() => destination() && input(), 7500);
       let form = formFor(node);
-      if (!node || !form || existingTurn() || attachments(form).length) return {sent:false,
+      if (!node || !form || !destination() || attachments(form).length) return {sent:false,
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
-      if (!await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
+      if (continuation ? node.innerText.trim() : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
         reason:'The restored draft could not be saved safely. It was left untouched.'};
-      if (!await setThinkingLevel()) return thinkingUnavailable();
+      if (!continuation && !await setThinkingLevel()) return thinkingUnavailable();
       node = input();
       form = formFor(node);
-      if (!node || !form || existingTurn() || attachments(form).length || node.innerText.trim()) return {sent:false};
+      if (!node || !form || !destination() || attachments(form).length || node.innerText.trim()) return {sent:false};
 
-      if(!await attachReference(node,form,reference))return {sent:false,
+      if(!await attachReference(node,form,reference,destination))return {sent:false,
         reason:'ChatGPT could not attach the verified black-frame WebP. The prompt was not sent without its original.'};
       node=input();form=formFor(node);
-      if(!node || !form || existingTurn())return {sent:false};
+      if(!node || !form || !destination())return {sent:false};
 
       node.focus();
-      if (!inProject() || document.activeElement !== node || node.innerText.trim()) return {sent:false};
-      await fill(node, form, prompt, reference);
+      if (!destination() || document.activeElement !== node || node.innerText.trim()) return {sent:false};
+      await fill(node, form, prompt, reference,destination,continuation);
+      // Work turns long pastes into a document. Keep a small unique stage
+      // marker inline so a reload can reconcile the exact sent turn.
+      if(stage && attachments(formFor(input())).some(file=>file.getAttribute('aria-label')===pastedText) &&
+          !input().innerText.trim()){
+        input().focus();
+        document.execCommand('insertText',false,stage.marker);
+      }
       const promptText = normalize(prompt);
-      const isWork = node.matches(workEditor);
+      const isWork = node.matches(workEditor) || continuation;
       const sendWait = isWork ? 120000 : 4500;
       let waitingFor = 'prepared composer';
       const waiting = reason => {waitingFor = reason; return null;};
       const ready = () => {
-        if (cancelled || !inProject() || existingTurn()) return waiting('unchanged new-chat destination');
+        if (cancelled || !destination()) return waiting('unchanged owned-chat destination');
         // Work can replace the composer while it uploads a pasted attachment.
         const editor = input();
-        if (!editor || editor.matches(workEditor) !== isWork) return waiting('project text editor');
+        if (!editor || (!continuation && editor.matches(workEditor) !== isWork)) return waiting('project text editor');
         const composer = formFor(editor);
         const button = sendButton(composer);
         if (!button?.isConnected) return waiting('Send button inside the current composer');
@@ -268,7 +305,7 @@
         const files=allFiles.filter(file=>file!==original);
         if (!files.length && exactText(editor, promptText)) return {button, asAttachment:false};
         if (!files.length && editor.innerText.trim()) return waiting('exact queued prompt text (inline draft differs)');
-        if (!isWork || editor.innerText.trim() || files.length !== 1 ||
+        if (!isWork || (stage ? !exactText(editor,stage.marker) : editor.innerText.trim()) || files.length !== 1 ||
           files[0].getAttribute('aria-label') !== pastedText) return waiting('one pasted prompt attachment and empty text editor');
         // This invocation started with an empty composer and pasted the exact
         // supplied prompt. The single pasted-text control is its upload receipt;
@@ -289,7 +326,7 @@
         reason:'ChatGPT submission stopped after reserving Send: waiting for ' + waitingFor + '.'};
       const {button, asAttachment:sentAsAttachment} = current;
       button.click();
-      const accepted = await waitFor(() => submittedPrompt(prompt, sentAsAttachment,reference), 30000);
+      const accepted = await waitFor(() => submittedPrompt(prompt, sentAsAttachment,reference,stage), 30000);
       if (accepted && prompt.includes('SC_UPLOAD_BLOCKED: REFERENCE')) watchStaffResponse();
       return {sent:Boolean(accepted)};
     } finally {
@@ -412,6 +449,12 @@
       reply(projectProgress());
       return;
     }
+    if(message?.type==='project:room-state' && conversation.test(location.href)){
+      const state=roomState(message.marker,message.complete,message.anchor);
+      const {userBody,...safe}=state;
+      reply(safe);
+      return;
+    }
     if (message?.type === 'project:ready') {
       const signedOut = /\/auth\/(?:login|signin)(?:\/|\?|$)/.test(location.href) ||
         Boolean(document.querySelector('a[href="/auth/login"], button[data-testid="login-button"]'));
@@ -420,7 +463,7 @@
         existingTurn() ? 'existing-conversation' : 'loading'});
       return;
     }
-    if (!inProject()) return;
+    if (!inProject() && !(message?.continuation && conversation.test(location.href))) return;
     if (message?.type !== 'project:send') return;
     send(message).then(reply, error => reply({sent:false, reason:'Companion submission error: ' + String(error?.message || error).slice(0,240)}));
     return true;

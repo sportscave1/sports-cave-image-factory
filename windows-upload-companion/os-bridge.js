@@ -18,7 +18,7 @@
     try {
       result = await chrome.runtime.sendMessage({
         type: 'os:' + message.action, receipt: message.receipt, prompt: message.prompt,
-        staffJob: message.staffJob, token: message.token, reference:message.reference,
+        staffJob: message.staffJob, token: message.token, reference:message.reference, roomStages:message.roomStages,
       });
     } catch { return; }
     window.postMessage({channel, direction: 'response', id: message.id, result}, location.origin);
