@@ -271,7 +271,7 @@ def enqueue(value,provider,resolver,persist,*,verified_order=None):
         # A final fresh whole-order batch remains required before any submission.
         pass
     value.pop('last_failure',None)
-    value.update(status=WAITING,message='Checking branding inserts, Excellent quality, shipping and customer details before the configured submission step.')
+    value.update(status=WAITING,message='Artwork saved; final print quality, inserts, shipping, applicable tax declaration and customer checks must pass before fulfilment confirmation.')
     persist(value)
     return value
 
