@@ -1733,9 +1733,10 @@
     };
     const summaryReset = root.querySelector("#sc-os-staff-upload-reset");
     const bindRestart = (button, item) => {
+      if(button===summaryReset)button.setAttribute('aria-label', item?.shopify_resumable ? 'Resume Shopify transfer' : 'Restart failed upload');
       button.hidden = item?.stage !== 7 || item?.restartable === false;
       button.disabled = pendingRestarts.has(item?.id);
-      button.title = item?.detail?.startsWith('Destination conflict:')
+      button.title = item?.shopify_resumable ? 'Resume Shopify using the saved images; generate nothing' : item?.detail?.startsWith('Destination conflict:')
         ? 'Retry the saved PSD mapping; retain the published image package'
         : 'Restart from the original PSD and regenerate mockups';
       button.onclick = async event => {
@@ -1746,12 +1747,13 @@
         button.disabled = true;
         const scope = state.config.uploadScope;
         try {
-          const response = await parentWindow.fetch("/api/staff-product-uploads/restart", {
+          const response = await parentWindow.fetch(item.shopify_resumable ? "/api/staff-product-uploads/shopify-resume" : "/api/staff-product-uploads/restart", {
             method:"POST", credentials:"same-origin", signal:listenerController.signal,
             headers:{"Content-Type":"application/json"},
             body:JSON.stringify({id:item.id, updated_at:item.updated_at}),
           });
-          if (!response.ok) throw new Error("Restart failed");
+          const outcome = await response.json();
+          if (!response.ok) throw new Error(outcome.error || "Resume failed");
           if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
           requestedUploadId = item.id;
           uploadHint('sc-upload-queue-changed');
@@ -1760,7 +1762,7 @@
         } catch (_error) {
           if (!listenerController.signal.aborted && scope === state.config.uploadScope) {
             showUploadNotice({id:`restart-${item.id}-${item.updated_at}`, kind:"error",
-              text:"Could not restart this upload. Refresh its status and try again."});
+              text:_error.message || "Could not resume this upload. Refresh its status and try again."});
           }
         } finally {
           pendingRestarts.delete(item.id);
@@ -2002,9 +2004,9 @@
             const reset = doc.createElement("button");
             reset.type = "button";
             reset.className = "sc-os-upload-reset";
-            reset.textContent = "↻";
+            reset.textContent = item.shopify_resumable ? "Resume Shopify" : "↻";
             reset.title = "Restart from the original PSD and regenerate mockups";
-            reset.setAttribute("aria-label", "Restart upload: " + item.title);
+            reset.setAttribute("aria-label", (item.shopify_resumable ? "Resume Shopify transfer: " : "Restart upload: ") + item.title);
             bindRestart(reset, item);
             entry.append(reset);
           }

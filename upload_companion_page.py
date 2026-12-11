@@ -9,7 +9,7 @@ def extension_package():
     source = Path(__file__).parent / 'windows-upload-companion'
     archive = BytesIO()
     with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as bundle:
-        for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'upload-stages.js', 'design-queue.js', 'design-delivery.js', 'design-artifacts.js', 'design-library.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'orders-queue.js', 'orders-progress.js', 'orders-execution.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
+        for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'upload-stages.js', 'upload-shopify.js', 'design-queue.js', 'design-delivery.js', 'design-artifacts.js', 'design-library.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'orders-queue.js', 'orders-progress.js', 'orders-execution.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
             bundle.write(source / filename, filename)
     return archive.getvalue()
 
@@ -75,9 +75,11 @@ def _jobs(jobs, *, designs, paused=False, user=None):
                     if job.get('chat_url'):
                         st.link_button('See chat', job['chat_url'])
                 with action:
-                    if st.button('', icon=':material/restart_alt:', key='cq-upload-reset-'+job['id'],
-                                 help='Restart from the original PSD and regenerate mockups', disabled=user is None):
+                    if st.button('Resume Shopify' if job.get('shopify_resumable') else '', icon=':material/restart_alt:', key='cq-upload-reset-'+job['id'],
+                                 help='Resume Shopify using saved images' if job.get('shopify_resumable') else 'Restart from the original PSD and regenerate mockups', disabled=user is None):
                         from product_upload_staff_queue import restart
+                        if job.get('shopify_resumable'):
+                            from product_upload_shopify_transfer import resume as restart
                         try:
                             restart(job['id'], user, job['updated_at'])
                             invalidate_display()

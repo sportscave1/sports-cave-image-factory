@@ -214,7 +214,8 @@ def public(row):
                 chat_url=chat_url(row.get('chat_url')),
                 percent=percent, detail=row['message'], storefront=row['storefront'],
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
-                cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled)
+                cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
+                shopify_resumable=bool(stage == 7 and row.get('intake_id') and 'SHOPIFY' in row['message'].upper()))
 
 
 def cancel(key, user, expected, attempt=None, *, _deleting=False):
@@ -742,7 +743,10 @@ async def restart_route(request):
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError('Choose a failed upload to restart.')
-        action = cancel if request.url.path.endswith('/cancel') else restart
+        if request.url.path.endswith('/shopify-resume'):
+            from product_upload_shopify_transfer import resume as action
+        else:
+            action = cancel if request.url.path.endswith('/cancel') else restart
         args = (body.get('id'), user, body.get('updated_at'))
         result = await run_in_threadpool(action, *args, **({'attempt': body.get('dispatch_id')} if action is cancel else {}))
         return JSONResponse({'job': result}, headers=HEADERS)
@@ -835,8 +839,12 @@ def tick(token, event):
     ))
     if str(key) == event.get('id') and current['stage'] == 4 and event.get('state') == 'uncertain':
         advance(key, actor, 4, 'ChatGPT handoff unconfirmed · check the existing conversation; no duplicate prompt will be sent.', allowed=[4])
+    from product_upload_shopify_transfer import recovery_status
+    recovery = recovery_status(current) if current['stage'] == 5 and room_status is not None and room_status['index'] >= 3 else None
     browser_failure = (str(key) == event.get('id') and current['stage'] >= 4
                        and not observation_only and event.get('state') in ('failed', 'blocked'))
+    if recovery and event.get('shopify_resume') != recovery['id']:
+        browser_failure = False  # The earlier response cannot fail an explicitly resumed transfer.
     if browser_failure and current['stage'] == 5 and current.get('intake_id'):
         with connect() as conn, conn.cursor() as cur:
             cur.execute('SELECT data FROM product_upload_intakes WHERE id=%s', (current['intake_id'],))
@@ -863,7 +871,8 @@ def tick(token, event):
         return {'stop': {'id': str(key)}}
     return dict(stop, job=dict(id=str(key), stage=current['stage'],
                               checkpoint=current['updated_at'].isoformat(),
-                              **({'room_stage':room_status} if room_status is not None else {})))
+                              **({'room_stage':room_status} if room_status is not None else {}),
+                              **({'shopify_resume':recovery} if recovery else {})))
 
 
 async def tick_route(request):
@@ -888,6 +897,11 @@ async def ad_tick_route(request):
     return await tick_route(request)
 
 
+async def shopify_file_route(request):
+    from product_upload_shopify_transfer import file_route
+    return await file_route(request)
+
+
 async def ad_file_route(request):
     from ads_companion_transfer import file_route
     return await file_route(request)
@@ -904,6 +918,8 @@ async def ad_quick_add_route(request):
 
 
 ROUTES = (
+    ('/api/staff-product-uploads/shopify-file', shopify_file_route, ('POST',)),
+    ('/api/staff-product-uploads/shopify-resume', restart_route, ('POST',)),
     ('/api/staff-product-uploads/ad-control', ad_control_route, ('POST',)),
     ('/api/staff-product-uploads/ad-quick-add', ad_quick_add_route, ('GET','POST')),
     ('/api/staff-product-uploads/ad-file', ad_file_route, ('POST',)),

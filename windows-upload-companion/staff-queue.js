@@ -221,7 +221,8 @@ async function staffQueueTick() {
     }
     // Send can succeed while its receipt times out (notably pasted-text files).
     // Keep observing that exact owned chat; never resend an uncertain prompt.
-    const failure = progress?.blocked ? progress.reason : local?.blocked;
+    if(local?.shopifyResume)progress=await shopifyRecoveryProgress(local,progress);
+    const failure = progress?.blocked ? progress.reason : local?.shopifyResume ? undefined : local?.blocked;
     const observedResponse = progress?.finished || progress?.generating;
     if (report.state === 'uncertain' && observedResponse && !failure) {
       await save(local.receipt, 'submitted');
@@ -231,6 +232,7 @@ async function staffQueueTick() {
       ? {id:local.id, state:'blocked', reason:failure}
       : {id:local?.id, state:report.state, reason:report.reason};
     event.chat_url = progress?.chat_url || local?.chatUrl;
+    if(local?.shopifyResume)event.shopify_resume=local.shopifyResume;
     const roomCheckpoint=observing ? await observeUploadStage(local) : null;
     if(roomCheckpoint)event.room_stage=roomCheckpoint;
     phase = 'transport';
@@ -245,6 +247,7 @@ async function staffQueueTick() {
     phase = 'response';
     const {job, stop} = await response.json();
     await staffDiagnostic('connected');
+    if(job?.shopify_resume&&job.stage===5){await continueShopifyRecovery(job,local);return;}
     if (job?.id && staffStops.has(job.id)) return;
     if (stop?.id && stop.id === local?.id && !await stopStaffJob(local)) return;
     if(job?.id && local?.id && job.id!==local.id)await retireUploadStages(local);

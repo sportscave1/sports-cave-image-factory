@@ -6,15 +6,17 @@ const first='SC_UPLOAD_STAGE: '+'a'.repeat(64),next='SC_UPLOAD_STAGE: '+'b'.repe
 const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
-function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done}={}){
+function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false}={}){
   const turns=[],files=[],sent=[];
   let listener,now=0,permits=0;
   const location={href:chat};
   const turn=(role,text)=>({getAttribute:()=>role,nextElementSibling:{innerText:text,
-    querySelector:selector=>selector.includes('img')?{}:null}});
+    querySelector:selector=>selector.includes('img')?{}:null,
+    querySelectorAll:()=>Array(8).fill({})}});
   // The original image and old generated-image strip can appear anywhere; only
   // the latest owned turn and its saved-file marker control advancement.
   turns.push(turn('user',first+'\nPasted previous room instructions\n'+done),turn('assistant',assistantMarker));
+  if(appContext)files.push({getAttribute:()=> 'Remove app context attachment'});
   const button={isConnected:true,disabled:false,getAttribute:()=>null,click(){
     sent.push(editor.innerText);
     turns.push(turn('user',editor.innerText),turn('assistant','Generating this room'));
@@ -25,7 +27,7 @@ function fixture({asAttachment=false,draft='',intervene=false,generating=false,a
   const editor={innerText:draft,matches:()=>false,closest:()=>form,focus(){document.activeElement=this;},
     dispatchEvent(event){
       if(event.clipboardData.image){
-        files.push({getAttribute:()=> 'Remove original(2).webp',parentElement:{textContent:''}});
+        for(const item of event.clipboardData.files)files.push({getAttribute:()=> 'Remove '+item.name.replace('.webp','(2).webp'),parentElement:{textContent:''}});
       }else if(asAttachment){
         files.push({getAttribute:()=> 'Remove pasted text attachment'});
       }else this.innerText=event.clipboardData.value;
@@ -37,14 +39,14 @@ function fixture({asAttachment=false,draft='',intervene=false,generating=false,a
   },querySelectorAll(selector){
     return selector.startsWith('h4')?turns:[];
   },execCommand(_cmd,_ui,text){editor.innerText=text;return true;}};
-  class Transfer{items={add:()=>{this.image=true;}};setData(_mime,value){this.value=value;}}
+  class Transfer{files=[];items={add:file=>{this.image=true;this.files.push(file);}};setData(_mime,value){this.value=value;}}
   const chrome={runtime:{id:'fixture',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{
     permits++;
     if(intervene)turns.push(turn('user','Manual user work'));
     return {ok:true};
   }}};
   vm.runInNewContext(source,{chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
-    DataTransfer:Transfer,File:class{},ClipboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
+    DataTransfer:Transfer,File:class{constructor(_bytes,name){this.name=name;}},ClipboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     Date:{now:()=>now},setTimeout(callback,ms){now+=ms;queueMicrotask(callback);}});
   const invoke=message=>new Promise(resolve=>listener(message,{id:'fixture'},resolve));
   const stage={id:'b'.repeat(64),index:1,marker:next,anchor:first,previousMarker:first,previousComplete:done};
@@ -87,4 +89,48 @@ test('finished save must be the final owned assistant response after the exact s
   assert.equal((await f.invoke({type:'project:room-state',marker:first,anchor:first,complete:done})).complete,true);
   f.turns.push({getAttribute:()=> 'assistant',nextElementSibling:{innerText:'Save remains pending'}});
   assert.equal((await f.invoke({type:'project:room-state',marker:first,anchor:first,complete:done})).complete,false);
+});
+
+const batch=()=>['black-frame','man-cave','office','living-room','size-guide','oak-frame','white-frame','unframed']
+  .map(role=>({...reference,name:role+'.webp'}));
+const recoveryMessage=files=>({type:'project:send',id:'b'.repeat(64),continuation:true,chatUrl:chat,
+  stage:{index:3,id:'b'.repeat(64),marker:next,anchor:first,previousMarker:first,previousComplete:'SC_UPLOAD_BLOCKED: SHOPIFY'},
+  prompt:next+'\nResume only Shopify. Generate nothing.',shopifyFiles:files});
+
+test('Shopify recovery attaches eight original files and sends once with Context and pasted prompt',async()=>{
+  for(const asAttachment of [false,true]){
+    const f=fixture({asAttachment,appContext:true,assistantMarker:'SC_UPLOAD_BLOCKED: SHOPIFY'});
+    const message=recoveryMessage(batch());
+    assert.equal((await f.invoke({type:'project:shopify-ready',stage:message.stage})).ready,true);
+    assert.equal((await f.invoke(message)).sent,true);
+    assert.equal(f.sent.length,1);
+    assert.equal(f.permits(),1);
+    assert.equal((await f.invoke(message)).sent,false,'Cannot replay after the new user turn');
+    assert.equal(f.sent.length,1);
+  }
+});
+
+test('Shopify recovery rejects corrupt files, incomplete batch, foreign work and unsent drafts',async()=>{
+  for(const mode of ['hash','missing','draft','foreign','existing-attachment']){
+    const f=fixture({draft:mode==='draft'?'Keep my unsent draft':'',assistantMarker:'SC_UPLOAD_BLOCKED: SHOPIFY'});
+    const files=batch();
+    if(mode==='hash')files[7].sha256='0'.repeat(64);
+    if(mode==='missing')files.pop();
+    if(mode==='foreign')f.turns.push({getAttribute:()=> 'user',nextElementSibling:{innerText:'Manual work'}});
+    if(mode==='existing-attachment')f.files.push({getAttribute:()=> 'Remove my-file.webp'});
+    assert.equal((await f.invoke(recoveryMessage(files))).sent,false);
+    assert.equal(f.sent.length,0);assert.equal(f.permits(),0);
+    if(mode==='draft')assert.equal(f.editor.innerText,'Keep my unsent draft');
+    if(mode==='hash'||mode==='missing')assert.equal(f.files.length,0,'Verify all bytes before touching the composer');
+  }
+});
+
+test('a previous pre-Send failure can resume from the actual failed turn without accepting foreign work',async()=>{
+  const f=fixture({assistantMarker:'SC_UPLOAD_BLOCKED: SHOPIFY'});
+  const stage={anchor:first,previousMarker:'SC_UPLOAD_STAGE: '+'c'.repeat(64),
+    previousMarkers:['SC_UPLOAD_STAGE: '+'c'.repeat(64),first]};
+  const status=await f.invoke({type:'project:shopify-ready',stage});
+  assert.equal(status.ready,true);assert.equal(status.marker,first);
+  f.turns.push({getAttribute:()=> 'user',nextElementSibling:{innerText:'Manual intervening work'}});
+  assert.equal((await f.invoke({type:'project:shopify-ready',stage})).ready,false);
 });
