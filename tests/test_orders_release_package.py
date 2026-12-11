@@ -8,7 +8,7 @@ def test_downloaded_release_contains_every_declared_runtime_script(monkeypatch):
     from upload_companion_page import extension_package
     with ZipFile(BytesIO(extension_package())) as package:
         manifest=json.loads(package.read('manifest.json'))
-        assert manifest['version']=='1.7.81'
+        assert manifest['version']=='1.7.82'
         assert "'X-Sports-Cave-Orders-Preserve-Editor':'1'" in package.read('orders-queue.js').decode()
         assert "'X-Sports-Cave-Orders-API-Quality':'1'" in package.read('orders-queue.js').decode()
         assert 'Verified original' in package.read('prodigi-dashboard-qa.js').decode()

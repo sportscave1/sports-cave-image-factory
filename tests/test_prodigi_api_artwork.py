@@ -308,3 +308,68 @@ def test_transport_never_blindly_retries_writes(status):
     assert len(calls)==1
     assert calls[0][0][0]=='PATCH' and calls[0][0][1].endswith('/orders/99/items/88')
     assert calls[0][1]['json']==dict(sizing='fitPrintArea',assets=[dict(printArea='default',assetId=ASSET)])
+
+
+@pytest.mark.parametrize('state',['paused','on_hold'])
+def test_explicit_item_rejection_retains_original_for_single_browser_save(prepared,state):
+    saved,supplier,_,persist=prepared
+    supplier.data.update(status=state,allowedActions=['update','resume'])
+    def rejected(*_):
+        supplier.writes.append('rejected_patch')
+        raise api.ItemUpdateRejected('Supplier artwork update rejected (HTTP 409).')
+    supplier.attach=rejected
+    api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert saved['status']=='Awaiting browser upload'
+    assert saved['api_artwork']['phase']=='browser_fallback'
+    assert saved['api_artwork']['browser_fallback']['asset_id']==ASSET
+    assert supplier.writes==['ingest','rejected_patch'] and not saved.get('submission')
+
+
+@pytest.mark.parametrize('error',[api.ReadUnavailable('Lost response'),api.ProdigiError('HTTP 401'),api.ProdigiError('HTTP 400')])
+def test_uncertain_or_unrelated_api_errors_never_acquire_browser_fallback(prepared,error):
+    saved,supplier,_,persist=prepared
+    supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    def rejected(*_):raise error
+    supplier.attach=rejected
+    with pytest.raises(type(error)):
+        api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert not saved['api_artwork'].get('browser_fallback')
+
+
+@pytest.mark.parametrize('block',['production','issue','target','source'])
+def test_rejected_patch_with_changed_business_or_source_never_falls_back(prepared,block):
+    saved,supplier,_,persist=prepared;snap=snapshot()
+    supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    def rejected(*_):
+        if block=='production':supplier.data['status']='in_production'
+        if block=='issue':supplier.data['issues']=[{'code':'payment_required'}]
+        if block=='target':supplier.data['items'][0]['assets']=[dict(printArea='default',url='https://untrusted.invalid/other')]
+        if block=='source':snap['output']['sha256']='b'*64
+        raise api.ItemUpdateRejected('Rejected')
+    supplier.attach=rejected
+    with pytest.raises(ValueError):api.run(saved,supplier,lambda _:deepcopy(snap),lambda _:'https://archive.example/a',persist)
+    assert not saved['api_artwork'].get('browser_fallback') and not saved.get('browser')
+
+
+def test_only_explicit_item_patch_conflict_is_classified_as_fallback_candidate():
+    adapter=api.Adapter(SimpleNamespace(transport=SimpleNamespace(request=lambda *a,**k:SimpleNamespace(status_code=409)),key='synthetic'))
+    with pytest.raises(api.ItemUpdateRejected):adapter.attach('99','88',ASSET)
+    with pytest.raises(api.ProdigiError) as error:adapter.ingest('https://archive.example/a','synthetic')
+    assert not isinstance(error.value,api.ItemUpdateRejected)
+
+
+def test_rejected_patch_remains_read_only_when_fallback_readback_is_interrupted(prepared,monkeypatch):
+    saved,supplier,_,persist=prepared
+    supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    def rejected(*_):
+        supplier.writes.append('rejected_patch');raise api.ItemUpdateRejected('Rejected')
+    supplier.attach=rejected
+    original=api.prepare_browser_fallback
+    monkeypatch.setattr(api,'prepare_browser_fallback',lambda *_:(_ for _ in ()).throw(api.ReadUnavailable('Read interrupted')))
+    with pytest.raises(api.ReadUnavailable):api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert saved['api_artwork']['item_update_rejected']==409
+    saved['last_failure']={'code':'api.artwork.ReadUnavailable','message':'Read interrupted'}
+    monkeypatch.setattr(api,'prepare_browser_fallback',original)
+    api.run(saved,supplier,lambda _:snapshot(),lambda _:pytest.fail('No new upload'),persist)
+    assert saved['api_artwork']['phase']=='browser_fallback'
+    assert supplier.writes==['ingest','rejected_patch']

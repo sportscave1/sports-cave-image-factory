@@ -45,6 +45,52 @@ def test_durable_worker_recovers_lost_response_without_duplicate_item_updates(re
     assert not worker.tick() and supplier.writes==['ingest','patch']
 
 
+@pytest.mark.parametrize('replace',[False,True])
+def test_api_rejection_hands_existing_original_to_capable_browser_without_upload(ready,monkeypatch,replace):
+    import prodigi_browser as browser
+    from test_prodigi_browser import render_url
+    db,supplier=ready;supplier.mode='live'
+    supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    if replace:
+        supplier.data['items'][0]['assets']=[dict(printArea='default',url='https://synthetic.example/shopify-preview')]
+        saved=prep.read(1);saved['reset_generation']='owner-reset'
+        saved['reset_authorisation']=dict(generation='owner-reset',order_id='99',item_id='88',
+            before=browser.business(supplier.data,'88'),assets=deepcopy(supplier.data['items'][0]['assets']))
+        write(db,saved)
+    def rejected(*_):
+        supplier.writes.append('rejected_patch');raise api.ItemUpdateRejected('Rejected')
+    supplier.attach=rejected
+    assert worker.tick()
+    saved=prep.read(1);snap=saved['snapshot']
+    supplier.original.update(url='https://live-services.pwinty.com/synthetic-original',dimensions=None,sizeBytes=None)
+    monkeypatch.setattr(browser,'context',lambda _:(supplier,lambda _:deepcopy(snap),lambda _:('https://fixture.invalid/source','a'*32),False))
+    assert not worker.routed(saved) and worker.tick() is False
+    assert browser.claim(exact_item_supported=True,retained_upload_supported=True) is None
+    plan=browser.claim(exact_item_supported=True,reset_supported=True,retained_upload_supported=True,api_fallback_supported=True)
+    assert bool(plan.get('replace_artwork')) is replace
+    assert plan['api_original_fallback'] and plan['library_asset_id']==saved['api_artwork']['asset_id']
+    assert plan['filename']==saved['api_artwork']['name']
+    assert browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'])=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'])
+    supplier.data['items'][0]['assets']=[dict(printArea='default',url=render_url(image=supplier.original['url']))]
+    browser.finish(KEY,plan['token'])
+    result=prep.read(1)
+    assert result['browser'].get('verified') and result['browser'].get('api_artwork'),result['message']
+    assert result['api_artwork']['phase']=='verified'
+    assert supplier.writes==['ingest','rejected_patch'] and not result.get('submission')
+
+
+def test_previously_recorded_explicit_409_reconciles_without_repeating_patch(ready):
+    db,supplier=ready;supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    def rejected(*_):
+        supplier.writes.append('rejected_patch');raise api.ProdigiError('Supplier artwork update rejected (HTTP 409).')
+    supplier.attach=rejected
+    assert not worker.tick()
+    assert prep.read(1)['status']=='Needs review'
+    saved=prep.read(1);saved['api_artwork']['retry_at']='2020-01-01T00:00:00+00:00';write(db,saved)
+    assert worker.tick()
+    assert prep.read(1)['api_artwork']['phase']=='browser_fallback'
+    assert supplier.writes==['ingest','rejected_patch']
 def test_second_worker_cannot_update_an_order_during_the_first_lease(ready):
     _,supplier=ready;attach=supplier.attach
     def overlap(*args):

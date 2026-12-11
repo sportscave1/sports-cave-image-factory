@@ -219,7 +219,7 @@ def has_existing_artwork(item):
 
 
 @stages.stale_result(None)
-def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False,retained_upload_supported=False):
+def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False,retained_upload_supported=False,api_fallback_supported=False):
     import os
     from prodigi_reset import RETRY_MESSAGES
     with stages.edit(LOCK) as cur:
@@ -251,6 +251,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 continue  # An uncertain upload is never automatically repeated.
             if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
+            api_fallback=(value.get('api_artwork') or {}).get('browser_fallback')
+            if api_fallback and not (api_fallback_supported and retained_upload_supported and exact_item_supported):continue
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             if recovery and recovery.get('preserve_existing_editor') and not preserve_editor_supported:continue
             try:
@@ -280,6 +282,9 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                         or (item.get('assets') or [])!=recovery.get('empty_slots')):
                     raise ValueError('The empty upload recovery draft changed; review this same order.')
                 reused_asset=None
+                if api_fallback:
+                    from prodigi_api_artwork import fallback_original
+                    reused_asset=fallback_original(value,provider,snap,order,item)
                 if recovery and recovery.get('asset_id'):
                     from prodigi_upload_recovery import reusable_asset
                     reused_asset=reusable_asset(provider,recovery['filename'],snap)
@@ -308,10 +313,11 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 token = secrets.token_urlsafe(32)
                 value.update(status='Browser uploading',message='Companion is uploading artwork. Payment and production remain manual.')
                 filename=f'SC-{value["allocation_id"]}-{snap["job_id"][:16]}-{prep.digest(token)[:8]}.jpg'
-                if reused_asset:filename=recovery['filename']
+                if reused_asset:filename=value['api_artwork']['name'] if api_fallback else recovery['filename']
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,
                     before=business(order,item['id']),empty_slots=deepcopy(item.get('assets') or []), claimed_at=prep.now(), environment=provider.mode)
                 if reused_asset:value['browser']['library_asset_id']=reused_asset
+                if api_fallback:value['browser']['api_original_fallback']=True
                 if retained_upload_supported and not sandbox:value['browser']['retained_original_required']=True
                 if lease_supported:value['browser']['lease_required']=True
                 save(cur,key,value)
@@ -326,6 +332,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     **({'fresh_empty_item':True} if recovery else {}),
                     **({'preserve_existing_editor':True} if recovery and recovery.get('preserve_existing_editor') else {}),
                     **({'library_asset_id':reused_asset} if reused_asset else {}),
+                    **({'api_original_fallback':True} if api_fallback else {}),
                     **({'selected_empty_product':True} if not sandbox and exact_item_supported and not replace
                        and (value.get('product_browser',{}).get('verified') is True or reset_empty) else {}),
                     **({'replace_artwork':True} if replace else {}))
@@ -371,8 +378,13 @@ def permit(key,token,sha256,asset_id=None):
                 or business(order,item['id'])!=browser['before']):
             raise ValueError('The supplier order changed before Save.')
         if browser.get('library_asset_id'):
-            from prodigi_upload_recovery import reusable_asset
-            if reusable_asset(provider,browser['filename'],snap)!=browser['library_asset_id']:
+            if browser.get('api_original_fallback'):
+                from prodigi_api_artwork import fallback_original
+                retained=fallback_original(value,provider,snap,order,item)
+            else:
+                from prodigi_upload_recovery import reusable_asset
+                retained=reusable_asset(provider,browser['filename'],snap)
+            if retained!=browser['library_asset_id']:
                 raise ValueError('The recovered library JPG changed before Save.')
         if browser.get('retained_original_required'):
             from prodigi_retained_original import verify
@@ -543,11 +555,12 @@ def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
     asset,detail=candidates[0]
     # A pinned GET omits the listing's sizeBytes field. Its complete original
     # stream must prove the count and SHA; legacy list metadata stays required.
-    stream_size=asset_id is not None and 'sizeBytes' not in asset
+    stream_size=asset_id is not None and asset.get('sizeBytes') is None
     if (not stream_size and asset.get('sizeBytes')!=output['bytes']) or asset.get('mimeType')!='image/jpeg':
         raise ValueError('Supplier original-file metadata differs from the archived JPG.')
     dims=asset.get('dimensions') or {}
-    if [dims.get('widthPx'),dims.get('heightPx')]!=dimensions:
+    stream_dimensions=asset_id is not None and asset.get('dimensions') is None and asset.get('status')=='ready'
+    if not stream_dimensions and [dims.get('widthPx'),dims.get('heightPx')]!=dimensions:
         raise ValueError('Supplier uploaded-image dimensions differ from the archived JPG.')
     original_url=detail.get('url') or asset.get('url')
     if not original_url:
@@ -558,7 +571,7 @@ def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
         logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING source_unavailable embedded_asset_id=%s',
             str(asset['id']) in wanted.path.split('/'))
         raise ValueError('The print image could not be bound to one original uploaded asset.')
-    raw_verified=bool(verify_file(original_url,output))
+    raw_verified=bool(verify_file(original_url,{**output,'expected_dimensions':dimensions} if stream_dimensions else output))
     if (byte_binding or stream_size) and not raw_verified:
         raise ValueError('The print image could not be bound to one original uploaded asset.')
     return str(asset['id']),raw_verified
@@ -1033,6 +1046,14 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
             value['browser'].update(verified=True,verified_at=prep.now(),
                 original_sha256=snap['output']['sha256'],original_asset_id=asset_id,
                 supplier_original_bytes_verified=raw_verified,full_image_fit_verified=True)
+            if value['browser'].get('api_original_fallback'):
+                from prodigi_api_artwork import FALLBACK_POLICY
+                receipt=value['api_artwork']
+                if (receipt.get('browser_fallback',{}).get('policy')!=FALLBACK_POLICY
+                        or asset_id!=receipt.get('asset_id') or not raw_verified):
+                    raise ValueError('Browser attachment differs from the verified API original.')
+                receipt.update(phase='verified',verified_at=prep.now())
+                value['browser']['api_artwork']=True
             value.pop('last_failure',None)
             from prodigi_full_qa import enabled,live_enabled
             if enabled() and (sandbox or live_enabled()):
