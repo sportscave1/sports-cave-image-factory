@@ -118,6 +118,29 @@ depend on sibling artwork verification; final whole-order QA still checks all.
 
 ## Validation
 
+### 11 December: imported order in an edit window
+
+SC3717 stopped before ingestion because API preflight required `draft` even
+though admission and dashboard QA already accepted unpaid editable pause windows.
+The supplier dashboard showed Paused and an active six-hour edit countdown.
+API preparation now uses the same existing editable-state gate as admission,
+including its action, issues, charges, shipments and all production-history
+checks. It rechecks that gate after ingestion and again after attachment.
+No resume, create or replacement-order operation was added. The initial safe
+status/actions decision is retained with its policy in the API checkpoint.
+
+A guard failure previously saved backoff counters before creating an API intent.
+Those counters could be mistaken for an existing checkpoint on retry. Only the
+known scheduler-only keys may now initialise an operation; any partial identity
+or unknown checkpoint remains blocked. A narrow one-time recovery identifies the
+old draft-only error and no-intent shape. All identity, source and owner-authority
+checks run again before any supplier write. Other failures are not re-admitted.
+
+Offline coverage includes paused/resumable imports, genuine holds, expiry into
+production between reads, production history, charges, shipments, unknown
+checkpoints and the durable worker's one-time recovery. Live completion evidence
+must be checked separately after deployment.
+
 Offline tests cover acknowledged and lost ingestion/PATCH responses, process
 restart from committed state, requests that never reached the supplier, delayed
 library visibility, competing workers, a Reset during PATCH, changed source and

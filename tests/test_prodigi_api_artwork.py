@@ -68,6 +68,45 @@ def test_same_existing_order_completes_after_process_restart_without_repeated_wr
     assert any(x['api_artwork']['phase']=='patch_intent' and not x.get('browser') for x in checkpoints)
 
 
+@pytest.mark.parametrize('state,actions',[('draft',['update']),('paused',['update','resume']),('paused',['resume']),('on_hold',['update','resume'])])
+def test_existing_unpaid_edit_window_uses_the_same_gate_as_admission(prepared,state,actions):
+    saved,supplier,_,persist=prepared
+    supplier.data.update(status=state,allowedActions=actions)
+    saved['api_artwork']={'recoveries':1,'retry_at':'2020-01-01T00:00:00+00:00'}
+    api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert saved['api_artwork']['phase']=='verified' and saved['api_artwork']['recoveries']==1
+    assert saved['api_artwork']['editable_state']['status']==state
+    assert saved['api_artwork']['editable_state']['actions']==actions
+    assert supplier.writes==['ingest','patch'] and not saved.get('submission')
+
+
+@pytest.mark.parametrize('block,after_ingest',[(block,after) for block in
+    ['production','history','issues','charges','shipments','no_actions','real_hold','incomplete_receipt']
+    for after in [False,True] if not (after and block=='incomplete_receipt')])
+def test_edit_window_fix_preserves_supplier_and_checkpoint_blocks(prepared,block,after_ingest):
+    saved,supplier,_,persist=prepared
+    supplier.data.update(status='paused',allowedActions=['update','resume'])
+    def change():
+        if block=='production':supplier.data['status']='in_production'
+        if block=='history':supplier.data['statusHistory']=[{'fromStatus':'in_production','toStatus':'paused'}]
+        if block=='issues':supplier.data['issues']=[{'code':'payment_required'}]
+        if block=='charges':supplier.data['charges']=[{'amount':'1'}]
+        if block=='shipments':supplier.data['shipments']=[{'id':'shipment'}]
+        if block=='no_actions':supplier.data['allowedActions']=[]
+        if block=='real_hold':supplier.data.update(status='on_hold',allowedActions=['update'])
+        if block=='incomplete_receipt':saved['api_artwork']={'asset_id':ASSET}
+    if after_ingest:
+        ingest=supplier.ingest
+        def altered(*args):
+            result=ingest(*args);change();return result
+        supplier.ingest=altered
+    else:change()
+    with pytest.raises(ValueError):
+        api.run(saved,supplier,lambda _:snapshot(),lambda _:'https://archive.example/a',persist)
+    assert supplier.writes==(['ingest'] if after_ingest else [])
+    assert not saved.get('browser') and not saved.get('submission')
+
+
 @pytest.mark.parametrize('changed',['source','recipient','sku','quantity','charges','submitted','target','checksum'])
 def test_changes_after_an_uncertain_update_never_authorise_another_write(prepared,monkeypatch,changed):
     saved,supplier,checkpoints,persist=prepared;supplier.lost='patch'

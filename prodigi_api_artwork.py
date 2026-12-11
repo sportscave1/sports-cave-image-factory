@@ -117,8 +117,9 @@ def guard(value,provider,resolver):
     submission_guard(value)
     snap=snapshot(value,resolver,False)
     order=provider.order(value['order_id'])
-    if order.get('status')!='draft' or 'update' not in (order.get('allowedActions') or []):
-        raise ValueError('API artwork updates require an editable draft; existing supplier holds are preserved.')
+    # The Shopify importer uses the merchant pause window as well as drafts.
+    # Use the same unpaid/editable/issue/history gate as admission and final QA;
+    # a draft-only check strands otherwise authorised imported orders.
     item=prep.validate_order(order,snap,value['order_id'],value['item_id'],binding=value.get('consolidation_binding'))
     if order.get('charges') or order.get('shipments'):
         raise ValueError('Charged or shipped orders cannot accept artwork preparation.')
@@ -245,10 +246,19 @@ def run(value,provider,resolver,link,persist):
     """One recoverable pass. persist must commit with source/lease CAS fencing."""
     snap,order,item=guard(value,provider,resolver)
     receipt=value.get('api_artwork')
+    if receipt and not receipt.get('phase'):
+        # A failed guard may have saved scheduler backoff before any API intent.
+        # Those counters are not an artwork checkpoint. Never adopt an unknown
+        # or partially populated receipt as a fresh operation.
+        if set(receipt)-{'recoveries','retry_at','edit_window_recovery_policy'}:
+            raise ValueError('Incomplete API artwork checkpoint requires reconciliation.')
+        receipt=None
     if not receipt:
         authorised(value,snap,order,item)
-        receipt=dict(policy=POLICY,phase='prepared',source_sha256=snap['output']['sha256'],
+        receipt=dict(value.get('api_artwork') or {},policy=POLICY,phase='prepared',source_sha256=snap['output']['sha256'],
             order_id=value['order_id'],item_id=value['item_id'],before=deepcopy(order),
+            editable_state=dict(status=order.get('status'),actions=list(order.get('allowedActions') or []),
+                policy='shared-editable-order-v1',checked_at=prep.now()),
             target_assets=deepcopy(item.get('assets') or []),name='SC-API-'+str(value['allocation_id'])+'-'+snap['output']['sha256'][:24]+'-'+str(value.get('reset_generation','initial'))[:8],
             attempts=0)
         value['api_artwork']=receipt;persist(value)
