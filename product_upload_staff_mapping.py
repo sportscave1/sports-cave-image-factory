@@ -19,6 +19,9 @@ def package(job, row, receipt, planned, originals):
 
 
 def require_job(cur, key, row, *, stages):
+    from product_upload_staff_queue import cancellation_requested
+    if cancellation_requested(cur, key):
+        raise ValueError('This upload was cancelled. Restart it explicitly before continuing.')
     source = row['data']['source']
     cur.execute('''SELECT stage FROM product_upload_staff_jobs WHERE COALESCE(dispatch_id,id)=%s AND intake_id=%s
         AND worker_actor=%s AND source_id=%s AND source_rev=%s AND stage=ANY(%s::smallint[])

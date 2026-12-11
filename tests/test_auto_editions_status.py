@@ -97,6 +97,41 @@ def test_duplicate_product_identity_and_missing_database_are_unavailable(store):
     assert values[PID]['status']=='Unavailable'
 
 
+def test_latest_repair_is_id_ordered_scoped_and_uncached(store):
+    d,sql=store;register(store);tick(store,[asset()])
+    other='gid://shopify/Product/988'
+    # Repair requests use monotonic journal identity, not checkpoint time.
+    sql.execute("""INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail,created_at)
+        VALUES(%s,'synthetic-admin','edition_repair_request',%s::jsonb,now()+interval '1 day')""",
+        (PID,json.dumps({'state':'Queued','request_id':'older'})))
+    sql.execute("""INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail)
+        VALUES(%s,'synthetic-admin','edition_repair_request',%s::jsonb) RETURNING id""",
+        (PID,json.dumps({'state':'Waiting','request_id':'newer'})))
+    latest=sql.fetchone()['id']
+    sql.execute("""INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail)
+        VALUES(%s,'synthetic-admin','edition_repair_request',%s::jsonb)""",
+        (other,json.dumps({'state':'Queued','request_id':'other'})))
+    value=status.batch(d.connect,[PID,PID],writable=True)
+    assert len(value['rows'])==1 and value['query_count']==1
+    assert value['rows'][0]['repair']['request_id']=='newer'
+    paired=status.batch(d.connect,[other,PID])['rows']
+    assert [row['product_gid'] for row in paired]==[other,PID]
+    assert [row['repair']['request_id'] for row in paired]==['other','newer']
+    sql.execute("UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s",
+        (json.dumps({'state':'Needs help','request_id':'updated'}),latest))
+    assert status.batch(d.connect,[PID])['rows'][0]['repair']['request_id']=='updated'
+    sql.execute('DELETE FROM auto_edition_onboarding_audit WHERE product_gid=%s',(PID,))
+    assert 'repair' not in status.batch(d.connect,[PID])['rows'][0]
+
+
+def test_intake_projection_retains_its_manifest_with_batched_repairs(store,monkeypatch):
+    d,sql=store;register(store);tick(store,[asset()])
+    monkeypatch.setenv('PRODUCT_UPLOAD_AUTOMATIC_ENABLED','true')
+    # Keep the intake-only projection valid for both detail and batch queries.
+    assert status.batch(d.connect,[PID])['rows'][0]['status']=='Queued'
+    assert status.batch(d.connect,[PID,'gid://shopify/Product/988'])['rows'][0]['status']=='Queued'
+
+
 def test_connect_only_recovers_missing_checkpoint_without_remapping_or_approval(store):
     d,sql=store
     sql.execute("INSERT INTO product_psd_mappings VALUES(%s,'id:original',%s,'','manual','admin',now(),now())",(PID,asset()['path_display']))

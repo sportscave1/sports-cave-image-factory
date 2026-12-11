@@ -105,6 +105,17 @@ def discover(cur):
                     continue
                 insert_suggestion(cur, edition['date'], section, item)
 
+def reconcile_published():
+    """Ingest accepted briefs while the desktop is offline; never claim or resubmit."""
+    from companion_poll_transaction import connection
+    with connection(connect) as conn, conn.cursor() as cur:
+        cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
+        if cur.fetchone() is None:
+            return False
+        discover(cur)
+    return True
+
+
 def _job_prompt(key, title, recommendation, *, primary_market=""):
     from home_morning_brief_actions import _prompt
     return _prompt(title, recommendation, primary_market=primary_market) + (
@@ -538,7 +549,9 @@ def tick(token, events, capacity=1):
             waiting = cur.fetchone()
             if waiting:
                 try:
-                    prompt = _waiting_prompt(waiting)
+                    from design_delivery_upload import instructions, without_instructions
+                    prompt = _waiting_prompt(dict(waiting, prompt=without_instructions(waiting['prompt'])))
+                    prompt += instructions(dict(waiting, prompt=prompt))
                 except ValueError as error:
                     cur.execute('''UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now()
                         WHERE id=%s AND stage=0''', (str(error), waiting['id']))
@@ -548,9 +561,11 @@ def tick(token, events, capacity=1):
                     occupied.add(slot)
         cur.execute('SELECT * FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3 ORDER BY slot')
         jobs = cur.fetchall()
+        from design_delivery_upload import pending_deliveries
+        deliveries = pending_deliveries(cur) if enabled else []
     from home_morning_brief_actions import PROJECT_URL
     return dict(enabled=enabled, jobs=[dict(id=str(r['id']), stage=r['stage'], kind=r['section'], project=PROJECT_URL,
-        prompt=r['prompt'], receipt=_receipt(r)) for r in jobs], capacity=1)
+        prompt=r['prompt'], receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
 
 
 async def tick_route(request):
@@ -565,6 +580,10 @@ async def tick_route(request):
         if not isinstance(body, dict):
             raise ValueError('Invalid design report.')
         result = await run_in_threadpool(tick, authorization[7:], body.get('events', []), body.get('capacity', 1))
+        version = body.get('version', '')
+        if body.get('library_transfer') is True and isinstance(version, str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
+            from design_delivery_upload import companion_seen
+            await run_in_threadpool(companion_seen, version)
         return JSONResponse(result, headers=HEADERS)
     except Exception as error:
         return failure(error)

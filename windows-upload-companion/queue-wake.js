@@ -21,6 +21,23 @@ document.addEventListener('sc-design-edit-queued',()=>{
   wakeDesignQueue();
 });
 
+document.addEventListener('sc-upload-cancelled', event => {
+  const id = event.detail?.dispatch_id;
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id || '')) return;
+  try {
+    const runtime = globalThis.chrome?.runtime;
+    if (runtime?.id && typeof runtime.sendMessage === 'function')
+      void runtime.sendMessage({type:'os:cancel-upload', id})?.catch(() => {});
+  } catch { /* The durable alarm retries after an extension reload. */ }
+});
+document.addEventListener('sc-upload-queue-changed', () => {
+  try {
+    const runtime = globalThis.chrome?.runtime;
+    if (runtime?.id && typeof runtime.sendMessage === 'function')
+      void runtime.sendMessage({type:'os:wake-uploads', immediate:true})?.catch(() => {});
+  } catch { /* The durable alarm remains available. */ }
+});
+
 // Upload recovery must work from any OS page, even when the Upload queue tab
 // has never been opened. This is a wake hint, never a prompt or restart request.
 (() => {

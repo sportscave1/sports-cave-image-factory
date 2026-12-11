@@ -39,7 +39,7 @@
   const STYLE_ID = "sports-cave-os-top-bar-styles";
   const ROOT_ID = "sports-cave-os-top-bar";
   const LOADER_ID = "sports-cave-navigation-loader";
-  const CONTROLLER_VERSION = "companion-header-v13-review-arrivals";
+  const CONTROLLER_VERSION = "companion-header-v14-upload-controls";
   const TEMPORARY_TOAST_MS = 3000;
   let incomingNavigationEpoch = Number(config.navigationEpoch || 0);
   const liveNavigationEpoch = Number(
@@ -1674,15 +1674,30 @@
     let lastStaffStatus = "";
     const pendingRestarts = new Set();
     const pendingCancels = new Set();
+    const confirmedUploads = new Map();
+    const uploadRows = new Map();
+    const hintedUploadStops = new Set();
+    let staffSnapshot = null;
+    const uploadHint = (name, detail) => {
+      doc.dispatchEvent?.(new parentWindow.CustomEvent(name, {detail}));
+    };
+    const hintUploadStop = item => {
+      const dispatch = item.dispatch_id || item.id;
+      if (hintedUploadStops.has(dispatch)) return;
+      hintedUploadStops.add(dispatch);
+      uploadHint('sc-upload-cancelled', {dispatch_id:dispatch});
+    };
     const bindCancel = (button, item) => {
       button.disabled = pendingCancels.has(item.id);
+      button.textContent = button.disabled ? 'Cancelling…' : 'Cancel';
       button.onclick = async event => {
         event?.preventDefault(); event?.stopPropagation();
         if (pendingCancels.has(item.id)) return;
         pendingCancels.add(item.id); button.disabled = true; button.textContent = 'Cancelling…';
         const scope = state.config.uploadScope;
+        if (staffSnapshot?.scope === scope) {lastStaffStatus = ''; renderStaffStatus(staffSnapshot.status);}
         try {
-          const response = await parentWindow.fetch('/api/staff-product-uploads/cancel', {
+          const response = await companionFetch('/api/staff-product-uploads/cancel', {
             method:'POST', credentials:'same-origin', signal:listenerController.signal,
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({id:item.id, updated_at:item.updated_at, dispatch_id:item.dispatch_id}),
@@ -1692,15 +1707,27 @@
             throw new Error(result.error || 'Could not cancel this upload. Refresh its status and try again.');
           }
           if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
+          const result = await response.json();
+          if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
           requestedUploadId = item.id;
+          if (result.job?.id === item.id && result.job.cancelled) {
+            confirmedUploads.set(item.id, {scope, job:result.job});
+            pendingCancels.delete(item.id);
+            lastStaffStatus = '';
+            if (staffSnapshot?.scope === scope) renderStaffStatus(staffSnapshot.status);
+            hintUploadStop(item);
+          }
           lastStaffStatus = '';
-          await refreshStaffProgress(false);
+          void refreshStaffProgress(false);
         } catch (error) {
           if (!listenerController.signal.aborted && scope === state.config.uploadScope) {
             showUploadNotice({id:`cancel-${item.id}-${item.updated_at}`,kind:'error',text:error.message});
           }
         } finally {
           pendingCancels.delete(item.id); button.disabled = false; button.textContent = 'Cancel';
+          if (!listenerController.signal.aborted && scope === state.config.uploadScope && staffSnapshot?.scope === scope) {
+            lastStaffStatus = ''; renderStaffStatus(staffSnapshot.status);
+          }
         }
       };
     };
@@ -1727,6 +1754,7 @@
           if (!response.ok) throw new Error("Restart failed");
           if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
           requestedUploadId = item.id;
+          uploadHint('sc-upload-queue-changed');
           lastStaffStatus = "";
           await refreshStaffProgress(false);
         } catch (_error) {
@@ -1816,6 +1844,7 @@
           const control = await response.json();
           if (!listenerController.signal.aborted && scope === state.config.uploadScope && queues[queue]) {
             queues[queue].enabled = control.enabled;
+            if (queue === 'upload' && control.enabled) uploadHint('sc-upload-queue-changed');
           }
         } catch (_error) {
           if (!listenerController.signal.aborted && scope === state.config.uploadScope
@@ -1875,6 +1904,7 @@
       uploadInteraction = interaction;
       requestedUploadId = notice.job_id;
       pendingUploadReveal = true;
+      uploadHint('sc-upload-queue-changed');
       staffProgress.hidden = false;
       root.querySelector('#sc-os-upload-card').hidden = false;
       companionStatus.hidden = false;
@@ -1893,36 +1923,19 @@
       if (!doc.hidden && state.config.staffUploadProgress) void refreshStaffProgress();
     }, listenerOptions);
     let staffValidator = null;
-    const readStaffProgress = async () => {
-      const scope = state.config.uploadScope;
-      const revision = queueRevision;
-      if (!state.config.staffUploadProgress) {staffProgressStarted = false; return;}
-      const controller = new parentWindow.AbortController();
-      const abort = () => controller.abort();
-      listenerController.signal.addEventListener('abort', abort, {once:true});
-      const timeout = parentWindow.setTimeout(abort, 8000);
-      try {
-        const statusUrl = "/api/staff-product-uploads/status?display=1" + (requestedUploadId ? "&job_id=" + encodeURIComponent(requestedUploadId) : "");
-        const validatorKey = JSON.stringify([scope,state.config.revision,statusUrl]);
-        const validator = lastStaffStatus && staffValidator?.key === validatorKey ? staffValidator : null;
-        const response = await parentWindow.fetch(statusUrl, {
-          credentials:"same-origin", cache:"no-store", signal:controller.signal,
-          headers:validator ? {'If-None-Match':validator.tag} : {},
+    const renderStaffStatus = (status, revision = queueRevision) => {
+        staffSnapshot = {scope:state.config.uploadScope, status};
+        const jobs = (status.jobs || []).map(item => {
+          const confirmed = confirmedUploads.get(item.id);
+          if (!confirmed || confirmed.scope !== state.config.uploadScope) return item;
+          if (item.stage === 6 || (item.dispatch_id || item.id) !== (confirmed.job.dispatch_id || confirmed.job.id)) {
+            confirmedUploads.delete(item.id);
+            return item;
+          }
+          return {...item, ...confirmed.job, chat_url:confirmed.job.chat_url || item.chat_url};
         });
-        if (listenerController.signal.aborted) return;
-        if (response.status === 304) {
-          if (scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
-          if (!validator) throw new Error('Status unavailable');
-          staffFailures = 0;
-          return; // Same data AND freshness state; retain cadence, focus and DOM.
-        }
-        if (!response.ok) throw new Error([401,403].includes(response.status) ? 'Session needs refreshing' : 'Companion status unavailable');
-        const status = await response.json();
-        if (listenerController.signal.aborted || scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
-        if (status.display_state && !["ready", "stale"].includes(status.display_state)) throw new Error("Status refreshing");
-        const tag = response.headers?.get('ETag');
-        staffValidator = tag ? {key:validatorKey,tag} : null;
-        const jobs = status.jobs || [];
+        status = {...status, jobs};
+        for (const item of jobs) if (item.cancelled) hintUploadStop(item);
         staffFailures = 0;
         const active = jobs.some(item => item.stage > 0 && item.stage < 6
             || item.stage === 0 && status.queues?.upload?.enabled !== false)
@@ -1959,8 +1972,8 @@
           root.querySelector('#sc-os-staff-upload-list').replaceChildren();
           return;
         }
-        const label = job => job.stage === 0 && queues.upload?.enabled === false
-          ? 'Queued · uploads paused' : job.stage > 0 && job.stage < 6 && !status.online
+        const label = job => pendingCancels.has(job.id) ? 'Cancelling…' : job.stage === 0 && queues.upload?.enabled === false
+          ? 'Paused · waiting to start' : job.stage > 0 && job.stage < 6 && !status.online
           ? job.label + " · desktop offline" : job.label;
         const adLabel = job => "Ad · " + job.ad.label;
         const newestCompleted = jobs.filter(item=>item.stage===6)
@@ -1977,8 +1990,12 @@
         if (job.stage === 0) meter.removeAttribute("value");
         else meter.value = job.percent;
         const list = root.querySelector("#sc-os-staff-upload-list");
-        list.replaceChildren(...jobs.map(item => {
+        const entries = jobs.map(item => {
+          const signature = JSON.stringify([item, label(item), pendingCancels.has(item.id)]);
+          const previous = uploadRows.get(item.id);
+          if (previous?.signature === signature) return previous.entry;
           const entry = doc.createElement("article");
+          uploadRows.set(item.id, {signature, entry});
           const title = doc.createElement("strong");
           title.textContent = item.title;
           if (item.stage === 7 && item.restartable !== false) {
@@ -2001,6 +2018,12 @@
             cancel.setAttribute('aria-label', 'Cancel upload: ' + item.title);
             bindCancel(cancel, item);
             entry.append(cancel);
+          }
+          if (/^https:\/\/chatgpt\.com\/g\/g-p-6a387a17627081918e1700ec2783a12b(?:-sc-mockups-uploads)?\/c\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(item.chat_url || '')) {
+            const chat = doc.createElement('a');
+            chat.href = item.chat_url; chat.target = '_blank'; chat.rel = 'noopener';
+            chat.textContent = 'See chat';
+            entry.append(chat);
           }
           if (item.detail) {
             const detail = doc.createElement("p");
@@ -2039,7 +2062,42 @@
             entry.append(links);
           }
           return entry;
-        }));
+        });
+        if (entries.length !== list.children.length || entries.some((entry, index) => list.children[index] !== entry)) {
+          list.replaceChildren(...entries);
+        }
+        for (const id of uploadRows.keys()) if (!jobs.some(item => item.id === id)) uploadRows.delete(id);
+    };
+    const readStaffProgress = async () => {
+      const scope = state.config.uploadScope;
+      const revision = queueRevision;
+      if (!state.config.staffUploadProgress) {staffProgressStarted = false; return;}
+      const controller = new parentWindow.AbortController();
+      const abort = () => controller.abort();
+      listenerController.signal.addEventListener('abort', abort, {once:true});
+      const timeout = parentWindow.setTimeout(abort, 8000);
+      try {
+        const statusUrl = "/api/staff-product-uploads/status?display=1" + (requestedUploadId ? "&job_id=" + encodeURIComponent(requestedUploadId) : "");
+        const validatorKey = JSON.stringify([scope,state.config.revision,statusUrl]);
+        const validator = lastStaffStatus && staffValidator?.key === validatorKey ? staffValidator : null;
+        const response = await parentWindow.fetch(statusUrl, {
+          credentials:"same-origin", cache:"no-store", signal:controller.signal,
+          headers:validator ? {'If-None-Match':validator.tag} : {},
+        });
+        if (listenerController.signal.aborted) return;
+        if (response.status === 304) {
+          if (scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
+          if (!validator) throw new Error('Status unavailable');
+          staffFailures = 0;
+          return; // Same data AND freshness state; retain cadence, focus and DOM.
+        }
+        if (!response.ok) throw new Error([401,403].includes(response.status) ? 'Session needs refreshing' : 'Companion status unavailable');
+        const status = await response.json();
+        if (listenerController.signal.aborted || scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
+        if (status.display_state && !["ready", "stale"].includes(status.display_state)) throw new Error("Status refreshing");
+        const tag = response.headers?.get('ETag');
+        staffValidator = tag ? {key:validatorKey,tag} : null;
+        renderStaffStatus(status, revision);
       } catch (_error) {
         if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
         staffValidator = null;
@@ -4240,6 +4298,7 @@
         if (root.dataset.uploadScope !== nextConfig.uploadScope) {
           clearStaffTimer();staffProgressStarted=false;
           dismissUploadOverlays();queues={};lastStaffStatus='';
+          confirmedUploads.clear();uploadRows.clear();hintedUploadStops.clear();staffSnapshot=null;
           staffProgress.hidden=true;summaryReset.hidden=true;
           uploadSummary.title='';
           root.querySelector('#sc-os-staff-upload-meter').value=0;

@@ -164,6 +164,11 @@ def test_automatic_handoff_keeps_creative_rules_and_uses_one_live_workflow(monke
     assert 'report the exact pending action and required approval' in prompt
     assert 'pause the affected step and any later steps' not in prompt
     assert 'retry the affected operation up to twice' in prompt
+    assert 'These are non-generation retries' in prompt
+    assert 'never start a second rendering job for a role' in prompt
+    assert 'explicitly bounded NOT STARTED exception' in prompt
+    assert 'exactly THREE image-generation requests' in prompt
+    assert 'No automatic correction, variation, alternate, test render' in prompt
     assert 'check whether the previous call completed' in prompt
     assert 'Continue other independent cards' in prompt
     assert 'An explicit image safety rejection is different from a temporary tool error' in prompt

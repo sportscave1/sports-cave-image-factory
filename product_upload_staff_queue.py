@@ -22,6 +22,65 @@ _UPLOAD_POLL_SLOTS = BoundedSemaphore(1)
 STALL_MINUTES = 30
 CANCELLED = 'Cancelled by user.'
 MAPPING_RESUME = 'Verified publication · waiting to resume PSD mapping'
+CHAT_KEY = 'staff_upload_chat:'
+CANCEL_KEY = 'staff_upload_cancel:'
+CHAT_URL = re.compile(r'https://chatgpt\.com/g/g-p-6a387a17627081918e1700ec2783a12b(?:-sc-mockups-uploads)?/c/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
+
+
+def chat_url(value):
+    return value if isinstance(value, str) and CHAT_URL.fullmatch(value) else ''
+
+
+def _add_chat_links(cur, jobs):
+    if not jobs:
+        return
+    cur.execute('SELECT key,value FROM app_settings WHERE key=ANY(%s)',
+                ([prefix + job['dispatch_id'] for job in jobs for prefix in (CHAT_KEY, CANCEL_KEY)],))
+    receipts = {row['key']: row['value'] for row in cur.fetchall()}
+    for job in jobs:
+        stopped = receipts.get(CANCEL_KEY + job['dispatch_id'])
+        if isinstance(stopped, dict) and stopped.get('id') == job['id'] and job['stage'] != 6:
+            stage, updated = job['stage'], job['updated_at']
+            job.update(stopped)
+            job['updated_at'] = updated
+            job['restartable'] = stage == 7
+        job['chat_url'] = chat_url(receipts.get(CHAT_KEY + job['dispatch_id']))
+
+
+def cancellation_requested(cur, attempt):
+    cur.execute('SELECT 1 FROM app_settings WHERE key=%s', (CANCEL_KEY + str(attempt),))
+    return bool(cur.fetchone())
+
+
+def _remember_chat(job, value):
+    address = chat_url(value)
+    if not address:
+        return
+    attempt = str(job['id'])
+    with connect() as conn, conn.cursor() as cur:
+        # Bind the link to the delivery attempt. A late browser report must not
+        # attach an old conversation to a restarted or cancelled upload.
+        cur.execute('''INSERT INTO app_settings(key,value,updated_at)
+            SELECT %s,%s::jsonb,now() FROM product_upload_staff_jobs
+            WHERE COALESCE(dispatch_id,id)=%s AND worker_actor=%s AND stage BETWEEN 4 AND 5
+            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()
+            WHERE app_settings.value IS DISTINCT FROM EXCLUDED.value''',
+                    (CHAT_KEY + attempt, json.dumps(address), job['id'], job['worker_actor']))
+
+
+def _cancel_checkpoint(token, key):
+    """Fast authenticated stop check, independent of provider work and claims."""
+    key = UUID(str(key))
+    from companion_read_connection import read_connection
+    with read_connection(connect) as conn, conn.cursor() as cur:
+        cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton AND token_hash=%s', (digest(token),))
+        if not cur.fetchone():
+            raise PermissionError('Pair this Edge profile in Companion → Companion Queues.')
+        cur.execute('''SELECT stage FROM product_upload_staff_jobs
+            WHERE dispatch_id=%s OR (dispatch_id IS NULL AND id=%s)''', (key, key))
+        row = cur.fetchone()
+        stopped = cancellation_requested(cur, key)
+    return {'stop': {'id': str(key)}} if not row or row['stage'] == 7 or stopped else {}
 
 
 def connect():
@@ -110,6 +169,7 @@ def list_jobs(actor=None, *, display_only=False):
                 if stopped:
                     row.update(stopped)
         jobs = [public(row) for row in rows]
+        _add_chat_links(cur, jobs)
         if jobs:
             cur.execute('SELECT value FROM app_settings WHERE key=ANY(%s)',
                         ([PREFIX + job['id'] for job in jobs],))
@@ -147,18 +207,77 @@ def public(row):
     elif stalled:
         label = 'Waiting for verified progress · check conversation' if stage == 5 else 'Taking longer · check companion'
     return dict(id=str(row['id']), dispatch_id=str(row.get('dispatch_id') or row['id']), title=row['title'], stage=stage, label=label,
+                chat_url=chat_url(row.get('chat_url')),
                 percent=percent, detail=row['message'], storefront=row['storefront'],
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled)
 
 
 def cancel(key, user, expected, attempt=None, *, _deleting=False):
+    """Commit the stop receipt before waiting for any in-flight provider locks."""
     key = UUID(str(key))
     if not isinstance(expected, str) or not expected:
         raise ValueError('Refresh the upload status before cancelling.')
     from os_accounts import can_delete_files
     administrator = can_control_queues(user) or (_deleting and can_delete_files(user))
     with connect() as conn, conn.cursor() as cur:
+        cur.execute('''SELECT j.* FROM product_upload_staff_jobs j WHERE j.id=%s AND
+            (%s OR EXISTS(SELECT 1 FROM product_upload_staff_requests r
+                          WHERE r.job_id=j.id AND r.requester=%s))''', (key, administrator, user['id']))
+        job = cur.fetchone()
+        if not job:
+            raise PermissionError('This upload is unavailable to this account.')
+        dispatch = str(job.get('dispatch_id') or job['id'])
+        if job['stage'] == 7 and job['message'].startswith(CANCELLED) and (not attempt or attempt == dispatch):
+            result = public(job)
+            _add_chat_links(cur, [result])
+            return result
+        changed = dispatch != attempt if attempt else job['updated_at'] != datetime.fromisoformat(expected)
+        if job['stage'] == 6 or changed:
+            raise ValueError('This upload changed or already completed. Refresh its status.')
+        result = public(dict(job, stage=7, updated_at=datetime.now(timezone.utc),
+            message=CANCELLED + ' Automatic processing stopped; completed files and listings are retained.'))
+        # The receipt is independent of intake and job row locks. It is also the
+        # fence checked by workers before further progress or provider steps.
+        cur.execute('''INSERT INTO app_settings(key,value,updated_at)
+            SELECT %s,%s::jsonb,now() FROM product_upload_staff_jobs
+            WHERE id=%s AND COALESCE(dispatch_id,id)=%s AND stage<>6
+            ON CONFLICT(key) DO NOTHING''', (CANCEL_KEY + dispatch, json.dumps(result), key, dispatch))
+        cur.execute('SELECT value FROM app_settings WHERE key=%s', (CANCEL_KEY + dispatch,))
+        saved = cur.fetchone()
+        if not saved:
+            raise ValueError('This upload changed or already completed. Refresh its status.')
+        result = dict(saved['value'])
+        _add_chat_links(cur, [result])
+        result['restartable'] = False
+    if job['intake_id']:
+        from product_upload_jobs import JOBS
+        JOBS.cancel(str(job['intake_id']), job['worker_actor'], attempt=dispatch)
+    try:
+        result = dict(_finish_cancel(key, user, expected, dispatch, _deleting=_deleting),
+                      chat_url=result.get('chat_url', ''))
+    except ValueError:
+        # An explicit restart can retire this attempt after the stop committed.
+        # Its replacement has a different key and is never cancelled here.
+        LOG.info('staff_upload_cancel_attempt_retired job=%s', key)
+    except Exception as error:
+        # The stop is already durable. A cleanup connection failure must not
+        # report a rejected cancellation or delay the browser's stop signal.
+        LOG.warning('staff_upload_cancel_cleanup_deferred job=%s error_type=%s', key, type(error).__name__)
+    _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+    from companion_display import invalidate
+    invalidate()
+    return result
+
+
+def _finish_cancel(key, user, expected, attempt=None, *, _deleting=False):
+    key = UUID(str(key))
+    if not isinstance(expected, str) or not expected:
+        raise ValueError('Refresh the upload status before cancelling.')
+    from os_accounts import can_delete_files
+    administrator = can_control_queues(user) or (_deleting and can_delete_files(user))
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
         cur.execute('SELECT intake_id FROM product_upload_staff_jobs WHERE id=%s', (key,))
         selected = cur.fetchone()
@@ -189,13 +308,8 @@ def cancel(key, user, expected, attempt=None, *, _deleting=False):
         cur.execute('''UPDATE product_upload_staff_jobs SET stage=7,message=%s,updated_at=now()
             WHERE id=%s RETURNING *''', (CANCELLED + ' Automatic processing stopped; completed files and listings are retained.', key))
         result = public(cur.fetchone())
-    if job['intake_id']:
-        from product_upload_jobs import JOBS
-        JOBS.cancel(str(job['intake_id']), job['worker_actor'],
-                    attempt=str(job.get('dispatch_id') or job['id']))
     LOG.info('staff_upload_cancelled job=%s dispatch=%s previous_stage=%s',
              job['id'], job.get('dispatch_id') or job['id'], job['stage'])
-    _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
     return result
 
 
@@ -324,7 +438,7 @@ def _reset_attempt(cur, job, intake):
         cur.execute('UPDATE product_upload_intakes SET data=%s::jsonb,updated_at=now() WHERE id=%s',
                     (json.dumps(data), job['intake_id']))
     cur.execute('''UPDATE product_upload_staff_jobs SET stage=0,dispatch_id=%s,
-        message='Restart requested · regenerating mockups',storefront='',created_at=now(),updated_at=now() WHERE id=%s RETURNING *''', (attempt, job['id']))
+        message='Restart queued · waiting to start',storefront='',created_at=now(),updated_at=now() WHERE id=%s RETURNING *''', (attempt, job['id']))
     return cur.fetchone()
 
 
@@ -378,8 +492,9 @@ def header_queue_status():
         cur.execute('''SELECT
             (SELECT count(*) FROM morning_design_jobs WHERE stage=0) AS design_waiting,
             (SELECT enabled FROM morning_design_control WHERE singleton) AS design_enabled,
-            (SELECT count(*) FROM product_upload_staff_jobs WHERE stage=0) AS upload_waiting,
-            (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CONTROL_KEY,))
+            (SELECT count(*) FROM product_upload_staff_jobs WHERE stage=0
+                AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)) AS upload_waiting,
+            (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CANCEL_KEY, CONTROL_KEY))
         row = cur.fetchone()
     from auto_editions_header import snapshot
     return enrich_queues({
@@ -399,11 +514,16 @@ def desktop_tick(token):
     # Updating the singleton row serializes claims even across server processes.
     from companion_poll_transaction import connection
     with connection(connect, slots=_UPLOAD_POLL_SLOTS) as conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '100ms'")
         cur.execute('''UPDATE product_upload_desktop SET seen_at=now()
             WHERE singleton AND token_hash=%s RETURNING actor_id''', (digest(token),))
         device = cur.fetchone()
         if not device:
             raise PermissionError('Pair this Edge profile in Companion → Companion Queues.')
+        cur.execute('''UPDATE product_upload_staff_jobs SET stage=7,message=%s,updated_at=now()
+            WHERE (stage BETWEEN 1 AND 5 OR stage=0) AND EXISTS(SELECT 1 FROM app_settings
+            WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
+                    (CANCELLED + ' Automatic processing stopped; completed files and listings are retained.', CANCEL_KEY))
         cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,'true'::jsonb,now())
             ON CONFLICT(key) DO UPDATE SET updated_at=now()''', (POLL_KEY,))
         cur.execute('SELECT * FROM product_upload_staff_jobs WHERE stage BETWEEN 1 AND 5')
@@ -429,7 +549,8 @@ def worker_job(key, actor):
     with connect() as conn, conn.cursor() as cur:
         cur.execute('''SELECT j.* FROM product_upload_staff_jobs j
             JOIN product_upload_desktop d ON d.actor_id=j.worker_actor
-            WHERE COALESCE(j.dispatch_id,j.id)=%s AND j.worker_actor=%s AND j.stage BETWEEN 1 AND 5''', (UUID(key), actor))
+            WHERE COALESCE(j.dispatch_id,j.id)=%s AND j.worker_actor=%s AND j.stage BETWEEN 1 AND 5
+            AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(j.dispatch_id,j.id)::text)''', (UUID(key), actor, CANCEL_KEY))
         return delivery(cur.fetchone())
 
 
@@ -441,9 +562,10 @@ def advance(key, actor, stage, message='', *, intake=None, storefront='', allowe
             intake_id=COALESCE(intake_id,%s),updated_at=now()
             WHERE COALESCE(dispatch_id,id)=%s AND worker_actor=%s AND stage BETWEEN 1 AND 5 AND stage<=%s
             AND (stage<>%s OR message<>%s OR storefront<>%s OR (intake_id IS NULL AND %s::uuid IS NOT NULL))
-            AND (%s::smallint[] IS NULL OR stage=ANY(%s::smallint[]))''',
+            AND (%s::smallint[] IS NULL OR stage=ANY(%s::smallint[]))
+            AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
             (stage, message[:1600], storefront, intake, key, actor, stage, stage, message[:1600], storefront, intake,
-             allowed, allowed))
+             allowed, allowed, CANCEL_KEY))
 
 
 def verify(job):
@@ -534,7 +656,9 @@ def requested_status(user, key):
         cur.execute("SELECT seen_at > now()-interval '95 seconds' AS online FROM product_upload_desktop WHERE singleton")
         device = cur.fetchone()
         enabled = _enabled(cur)
-    return dict(job=public(row), online=bool(device and device['online']), enabled=enabled)
+        job = public(row)
+        _add_chat_links(cur, [job])
+    return dict(job=job, online=bool(device and device['online']), enabled=enabled)
 
 
 async def status_route(request):
@@ -629,6 +753,8 @@ async def pair_route(request):
 
 
 def tick(token, event):
+    if event.get('control') == 'cancel':
+        return _cancel_checkpoint(token, event.get('id'))
     job = desktop_tick(token)
     stop = {}
     try:
@@ -646,6 +772,7 @@ def tick(token, event):
         return stop
     key, actor, stage = job['id'], job['worker_actor'], job['stage']
     if str(key) == event.get('id') and stage >= 4:
+        _remember_chat(job, event.get('chat_url'))
         state = event.get('state')
         if stage == 4 and state == 'submitted':
             advance(key, actor, 5, allowed=[4])

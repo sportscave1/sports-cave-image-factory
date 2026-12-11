@@ -16,20 +16,28 @@ const blockedReasons = {
   APPROVAL:'ChatGPT paused for an approval. Open the upload conversation to review the requested action.',
 };
 const staffRead = async key => (await chrome.storage.local.get(key))[key];
-const staffWrite = (key, value) => chrome.storage.local.set({[key]:value});
+const staffWrite = (key, value) => {
+  if (key === staffJobKey && value?.id && staffStops.has(value.id) && !value.stopRequested) return Promise.resolve();
+  return chrome.storage.local.set({[key]:value});
+};
 let staffTickRunning = false;
 let staffWakeRunning = false;
 let staffWakeAt = 0;
+let staffFastTimer = null;
+let staffTickAgain = false;
+const staffStops = new Set();
+const staffCancelChecks = new Map();
 
 // Every trusted OS page can repair a missing alarm. Never reset a job, receipt,
 // or send permit to recover connectivity. Coalesce hints from multiple tabs.
-async function wakeStaffQueue() {
-  if (staffWakeRunning || (staffWakeAt && Date.now() - staffWakeAt < 15000)) return;
+async function wakeStaffQueue(immediate = false) {
+  if (staffWakeRunning || (!immediate && staffWakeAt && Date.now() - staffWakeAt < 15000)) return;
   staffWakeRunning = true;
   try {
     if (!await staffRead(staffDeviceKey)) return;
     await ensureStaffAlarm();
     staffWakeAt = Date.now();
+    if (immediate && staffTickRunning) staffTickAgain = true;
     void staffQueueTick();
   } finally { staffWakeRunning = false; }
 }
@@ -58,7 +66,7 @@ async function ensureStaffAlarm() {
 
 async function rememberStaffReceipt(id, receipt, tab) {
   const job = await staffRead(staffJobKey);
-  if (!queueId.test(id) || job?.id !== id || job.tab !== tab) return false;
+  if (!queueId.test(id) || job?.id !== id || job.tab !== tab || job.stopRequested || staffStops.has(id)) return false;
   await staffWrite(staffJobKey, {...job, receipt});
   return true;
 }
@@ -78,8 +86,15 @@ async function recordChatBlock(sender, code) {
 
 async function stopStaffJob(local) {
   if (!local?.id) return;
+  staffStops.add(local.id);
+  if (staffStops.size > 32) staffStops.delete(staffStops.values().next().value);
   const operation = local.receipt ? pending.get(local.receipt) : null;
   if (operation) operation.cancelled = true;
+  // Persist before messaging ChatGPT so a stalled or reloaded page cannot
+  // revive the send permit or forget the user's confirmed cancellation.
+  const currentJob = await staffRead(staffJobKey);
+  if (currentJob?.id === local.id) await staffWrite(staffJobKey, {...currentJob, stopRequested:true});
+  if (local.receipt) await save(local.receipt, 'cancelled', 'This job was stopped. Restart explicitly from Sports Cave OS.');
   // Stop only the conversation and workflow tab owned by this exact job.
   const chat = local.chatTab || operation?.tab;
   if (chat) {
@@ -92,12 +107,12 @@ async function stopStaffJob(local) {
         // Existing conversations may still have the previous content script.
         // Reload only this job's exact chat, then retry Stop on the next tick.
         if (!local.stopReloaded) await chrome.tabs.reload(chat).catch(() => {});
-        await staffWrite(staffJobKey, {...local, stopReloaded:true});
+        const current = await staffRead(staffJobKey);
+        if (current?.id === local.id) await staffWrite(staffJobKey, {...current, stopReloaded:true, stopRequested:true});
         return false;
       }
     }
   }
-  if (local.receipt) await save(local.receipt, 'cancelled', 'This job was stopped. Restart explicitly from Sports Cave OS.');
   if (local.tab) {
     const tab = await chrome.tabs.get(local.tab).catch(() => null);
     try {
@@ -110,6 +125,35 @@ async function stopStaffJob(local) {
   const current = await staffRead(staffJobKey);
   if (current?.id === local.id) await staffWrite(staffJobKey, null);
   return true;
+}
+
+async function cancelStaffQueueJob(id) {
+  if (!queueId.test(id || '')) return {stopped:false};
+  if (staffCancelChecks.has(id)) return staffCancelChecks.get(id);
+  const check = (async () => {
+    const local = await staffRead(staffJobKey);
+    const token = await staffRead(staffDeviceKey);
+    if (!token || local?.id !== id) return {stopped:false};
+    // Page events are hints. Only the paired server may authorise stopping an
+    // exact attempt; this request never claims or verifies another upload.
+    const response = await fetch(osOrigin + '/api/staff-product-uploads/tick', {
+      method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
+      body:JSON.stringify({id, control:'cancel'}), credentials:'omit', signal:AbortSignal.timeout(8000),
+    });
+    if (!response.ok || (await response.json()).stop?.id !== id) return {stopped:false};
+    const current = await staffRead(staffJobKey);
+    if (current?.id !== id) return {stopped:false};
+    const stopped = await stopStaffJob(current);
+    if (!stopped) {
+      const retry = setTimeout(() => {void cancelStaffQueueJob(id).catch(() => {});}, 500);
+      retry?.unref?.();
+    } else if (staffTickRunning) { staffTickAgain = true; }
+    else { void staffQueueTick(); }
+    return {stopped};
+  })();
+  staffCancelChecks.set(id, check);
+  try { return await check; }
+  finally { staffCancelChecks.delete(id); }
 }
 
 async function recoverStaffTab(local, job, address) {
@@ -145,20 +189,25 @@ async function recoverStaffTab(local, job, address) {
 
 async function staffQueueTick() {
   if (staffTickRunning) return;
+  if (staffFastTimer !== null) {clearTimeout(staffFastTimer); staffFastTimer = null;}
   staffTickRunning = true;
   let phase = 'checkpoint';
   try {
     const token = await staffRead(staffDeviceKey);
     if (!token) return;
     const local = await staffRead(staffJobKey);
+    if (local?.stopRequested || staffStops.has(local?.id)) {
+      if (!await stopStaffJob(local)) return;
+    }
     // Upload polling must not depend on health checks for the Orders queue.
     const report = local?.receipt ? await uploadReceipt(local.receipt) : {};
     let progress;
     const observing = ['submitted', 'uncertain'].includes(report.state);
-    if (local?.chatTab && observing) {
+    if (local?.chatTab && observing && !staffStops.has(local.id)) {
       const tab = await chrome.tabs.get(local.chatTab).catch(() => null);
       progress = tab ? await companionMessage(local.chatTab, {type:'project:progress'}, {frameId:0}).catch(() => null) :
         null; // Missing browser contact is not a confirmed workflow failure.
+      if (staffStops.has(local.id)) return;
       if (progress?.finished && !progress.blocked) {
         const idleSince = local.progressKey === progress.activity ? (local.idleSince || Date.now()) : Date.now();
         await staffWrite(staffJobKey, {...local, idleSince, progressKey:progress.activity, chatUrl:progress.chat_url || local.chatUrl});
@@ -177,6 +226,7 @@ async function staffQueueTick() {
     const event = failure && !progress?.generating && observing
       ? {id:local.id, state:'blocked', reason:failure}
       : {id:local?.id, state:report.state, reason:report.reason};
+    event.chat_url = progress?.chat_url || local?.chatUrl;
     phase = 'transport';
     const response = await fetch(osOrigin + '/api/staff-product-uploads/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
@@ -189,6 +239,7 @@ async function staffQueueTick() {
     phase = 'response';
     const {job, stop} = await response.json();
     await staffDiagnostic('connected');
+    if (job?.id && staffStops.has(job.id)) return;
     if (stop?.id && stop.id === local?.id && !await stopStaffJob(local)) return;
     if (!job || !queueId.test(job.id) || job.stage >= 5) return;
     const url = new URL('/', osOrigin);
@@ -211,6 +262,15 @@ async function staffQueueTick() {
     await staffDiagnostic(phase + '-retry').catch(() => {});
   } finally {
     staffTickRunning = false;
+    // Advance active preparation without waiting for the 30-second MV3 alarm.
+    // Idle workers still sleep; the durable alarm survives worker suspension.
+    const current = await staffRead(staffJobKey).catch(() => null);
+    if ((current?.id || staffTickAgain) && staffFastTimer === null) {
+      const wait = staffTickAgain ? 0 : current.stopRequested ? 500 : 5000;
+      staffTickAgain = false;
+      staffFastTimer = setTimeout(() => {staffFastTimer = null; void staffQueueTick();}, wait);
+      staffFastTimer?.unref?.();
+    }
   }
 }
 
