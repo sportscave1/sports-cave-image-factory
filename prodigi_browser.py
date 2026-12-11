@@ -312,7 +312,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     raise ValueError('Identical supplier rows cannot be distinguished in the browser; review manually.')
                 url, _ = link(snap)
                 token = secrets.token_urlsafe(32)
-                value.update(status='Browser uploading',message='Companion is uploading artwork. Payment and production remain manual.')
+                value.update(status='Browser uploading',message=('Companion is attaching the verified library original without uploading another file.'
+                    if api_fallback else 'Companion is uploading artwork. Payment and production remain manual.'))
                 filename=f'SC-{value["allocation_id"]}-{snap["job_id"][:16]}-{prep.digest(token)[:8]}.jpg'
                 if reused_asset:filename=value['api_artwork']['name'] if api_fallback else recovery['filename']
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,

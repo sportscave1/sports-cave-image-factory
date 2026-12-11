@@ -51,7 +51,17 @@ def job_for(allocation_id):
         if not mapping:raise PreparationBlocked('Link the PSD using the existing Add workflow first.')
         preparation=pool.submit(registry.for_unit,unit)
         metadata=assets.integration.psd_open_metadata(assets.token,mapping['dropbox_file_id'],include_preview=False)
-        return confirmed_job(unit,mapping,metadata,preparation.result()),assets
+        from auto_editions_final_export import bind
+        job=confirmed_job(unit,mapping,metadata,preparation.result());candidate=bind(job,unit)
+        if candidate['id']!=job['id']:
+            with registry.connect() as conn,conn.cursor() as q:
+                q.execute("""SELECT EXISTS(SELECT 1 FROM auto_edition_jobs WHERE id=%s) AS admitted,
+                    EXISTS(SELECT 1 FROM app_settings WHERE key=%s AND value ? 'submission') AS submitted""",
+                    (candidate['id'],'prodigi_prepare:'+str(allocation_id)))
+                state=q.fetchone()
+            if state['admitted'] or not (state['submitted'] or unit.get('status') in ('completed','fulfilled')):
+                job=candidate
+        return job,assets
 
 
 def run_one(jobs,resolver=job_for):
@@ -101,6 +111,7 @@ def admit_orders(connect):
     # Each stage has its own durable journal. A dependency failure in artwork
     # admission must not suppress fulfilment or already verified submissions.
     for stage,module,function,args in (
+        ('print_export','orders_export_recovery','tick',()),
         ('artwork','orders_auto_jpg','admit',(connect,)),
         ('fulfilment','orders_automatic','admit',()),
         ('submission','prodigi_submission','kick',()),

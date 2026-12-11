@@ -171,6 +171,28 @@ checks this route, old-client isolation and one-use Save authority. A contract
 test requires every capability consumed by inline planning to be forwarded by
 the durable layer, preventing future silently dropped handoff features.
 
+Final QA then found SC3717's legacy numbered export was7016x4961 for A1, about
+212PPI, despite the original Shopify product preview being14032x9922. Saved
+artwork and an existing paused supplier order were therefore insufficient to
+claim successful numbered-print QA; the tax stage had not yet run.
+
+Future unsubmitted orders now bind a proportional final-export profile into a
+new immutable job identity when the approved composite is below the configured
+SKU raster requirements. The same existing lossless master/number patch is
+composed first, then enlarged with Lanczos before the existing JPEG100/4:4:4,
+ICC and300DPI encoding. The master, original proofs and previous archives remain
+unchanged. Native resolution remains an explicit advisory; no extra source
+detail or supplier approval is claimed. Certified outputs are not resized.
+Submitted/fulfilled legacy job identities are preserved; already-admitted new
+exports retain their own identity through completion.
+
+Only the exact verified, unsubmitted low-resolution QA failure can queue this
+same-master correction. A source, allocation, edition or other quality change
+cannot enter it. After the new export is Ready, the existing fully guarded Reset
+archives old receipts and authorises replacement on the same supplier item.
+It cannot discard uncertain Saves, charges, production or submission intent.
+The final quality and saved-tax-declaration checks remain mandatory.
+
 Offline tests cover acknowledged and lost ingestion/PATCH responses, process
 restart from committed state, requests that never reached the supplier, delayed
 library visibility, competing workers, a Reset during PATCH, changed source and
