@@ -60,7 +60,7 @@ def evidence(value):
     transfer=value['transfer']
     numbers={'server_body_wait_seconds','server_handler_seconds','server_body_receive_seconds','server_durable_seconds','confirmed_bytes','progress_bytes','transfer_seconds','verification_seconds','resumed_bytes','retries','pause_wait_seconds','calibration_wait_seconds','disk_read_seconds','unattributed_transport_response_seconds','total_bytes','disk_bytes','transport_bytes','server_received_bytes','slot_wait_seconds','allowance_wait_seconds','payload_bytes_per_second','eta_seconds','connection_seconds','body_first_handoff_seconds','body_last_handoff_seconds','request_preparation_seconds','request_seconds','response_after_last_handoff_seconds','client_confirmation_seconds'}
     booleans={'resumable'}
-    strings={'request_id','correlation_id','state','connection_observability','failure_class'}
+    strings={'request_id','correlation_id','state','connection_observability','failure_class','connection_reset'}
     if not isinstance(transfer,dict) or set(transfer)-numbers-strings-booleans or len(json.dumps(value))>4096:
         raise ValueError('Bounded transfer counters required.')
     import math
@@ -68,6 +68,8 @@ def evidence(value):
         if key in booleans:
             if type(val) is not bool:raise ValueError('Invalid resumable flag.')
         elif key in strings:
+            if key=='connection_reset' and val not in ('idle','request_failure'):
+                raise ValueError('Invalid connection reset reason.')
             if not isinstance(val,str) or not re.fullmatch(r'[A-Za-z0-9 _,/().-]{1,96}',val):raise ValueError('Invalid transfer label.')
         elif val is not None and (type(val) not in (int,float) or not math.isfinite(val) or not 0<=val<=10**12):
             raise ValueError('Invalid transfer counter.')
