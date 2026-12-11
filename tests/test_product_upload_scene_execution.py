@@ -20,9 +20,22 @@ def test_retired_old_attempt_inventory_is_not_restored():
     assert 'Authored scene.' in text and 'Read old files.' not in text and 'Stop.' not in text
 
 
-def test_one_render_per_role_with_only_explicit_prestart_recovery():
-    assert 'exactly THREE image-generation requests' in IMAGE_BUDGET
-    assert 'No automatic correction, variation, alternate, test render' in IMAGE_BUDGET
-    assert 'actual tool result explicitly confirms generation has NOT STARTED' in IMAGE_BUDGET
-    assert 'never applies to a timeout, an uncertain response, a quality failure or a safety rejection' in IMAGE_BUDGET
+def test_one_call_per_role_in_order_without_render_retries():
+    assert 'exactly THREE image-generation requests in sequence' in IMAGE_BUDGET
+    positions = [IMAGE_BUDGET.index(f'{n}. {role}: request ONE standalone image and wait for the result.')
+                 for n, role in enumerate(('Man Cave', 'Office', 'Living Room'), 1)]
+    assert positions == sorted(positions)
+    assert 'Do not batch the calls, generate variations, retry image generation' in IMAGE_BUDGET
+    assert 'explicitly attach ONLY the ORIGINAL supplied framed artwork' in IMAGE_BUDGET
+    assert 'Do not send the other room briefs or the upload workflow to the image tool' in IMAGE_BUDGET
     assert 'Actual tool safety decisions and required approvals still apply' in IMAGE_BUDGET
+
+
+def test_cached_budget_is_replaced_instead_of_keeping_conflicting_retry_rules():
+    saved = ('Saved room: ivory library.\nIMAGE GENERATION LIMIT — OLD\n'
+             'One pre-start retry allowed.\nEND IMAGE GENERATION LIMIT\nKeep the brass lamp.')
+    migrated = generation_rules(saved)
+    assert migrated.count(IMAGE_BUDGET) == 1
+    assert 'pre-start retry allowed' not in migrated
+    assert 'Saved room: ivory library.' in migrated and 'Keep the brass lamp.' in migrated
+    assert generation_rules(migrated) == migrated

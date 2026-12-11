@@ -46,7 +46,7 @@ def test_compact_order_transfer_and_no_legacy_gates(mode):
     assert re.findall(r'^([1-8])\. ', text, re.M) == list('12345678')
     assert text.count('"folder_path"') == 1
     assert text.count('Obtain fresh download links') == 1
-    assert 'single-use' in text and 'HEAD request' in text and 'local-file/imageFile' in text
+    assert 'single-use' in text and 'HEAD request' in text and 'filename explicitly set to the exact manifest filename including .webp' in text
     assert not any(word in text for word in (
         'before any Shopify write', 'stop before', 'MANDATORY FINAL', 'FINAL QA CHECKLIST',
         'product_sport_tags.classify_product', '"content_hash"', '"revision"', '"version"'))
@@ -254,3 +254,13 @@ def test_context_whitelist_and_metadata_race(monkeypatch):
     monkeypatch.setattr(product_upload_prompts, 'build', changed)
     with pytest.raises(ValueError, match='details changed'):
         prepare(Store(), row['id'], 'actor', 'LIVE', current_source(row)['version'])
+
+
+def test_transfer_prompt_uses_filename_override_and_keeps_recovery_out_of_generation():
+    from product_upload_compact import RETRIEVAL
+    assert 'fileCreate with contentType IMAGE, originalSource' in RETRIEVAL
+    assert 'filename explicitly set to the exact manifest filename including .webp' in RETRIEVAL
+    assert 'image/webp MIME type' in RETRIEVAL
+    assert 'reuse confirmed READY media' in RETRIEVAL
+    assert 'local-file/imageFile' not in RETRIEVAL
+    assert 'Never regenerate images to repair transfers' in RETRIEVAL
