@@ -61,6 +61,8 @@ def decode_cursor(token, context):
 # All JSON inspected below stays inside PostgreSQL. The status precedence mirrors
 # orders_feed.category / orders_prodigi_grid.review, including customer holds,
 # repairs, refunds and the explicit internal fulfilment override.
+from orders_completed_guard import matching_failure_sql
+
 INDEX_SQL = r"""
 WITH orders AS MATERIALIZED (
  SELECT o.*, to_jsonb(o) AS fields FROM shopify_orders o
@@ -266,6 +268,7 @@ WITH orders AS MATERIALIZED (
          AND saved#>'{browser,readback_changed_fields}'='[]'::jsonb
          AND saved#>>'{last_failure,stage}'='artwork.readback' AND saved#>>'{last_failure,error_type}'='ValueError'
          AND saved#>>'{last_failure,message}'=%s)) THEN CASE WHEN complete THEN 'complete' ELSE 'progress' END
+   WHEN complete AND ("""+matching_failure_sql('saved')+r""") THEN 'complete'
    WHEN saved->>'status' IN ('Needs QA','Needs review','Submission uncertain','Status unavailable') THEN 'attention'
    WHEN complete THEN 'complete'
    ELSE 'progress' END AS category

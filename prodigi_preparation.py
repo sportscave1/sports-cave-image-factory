@@ -121,6 +121,9 @@ def measure_stage(value):
 
 
 def save(cur, value, *, expected=None):
+    if (value.get('status')=='Needs review' and (value.get('last_failure') or {}).get('stage')=='supplier_match'):
+        from orders_completed_guard import lookup,apply
+        apply(value,lookup(cur,value['allocation_id']))
     measure_stage(value)
     value['updated_at'] = now()
     if expected is not None:
@@ -377,6 +380,10 @@ def request(user, allocation_id, order_id='', item_id=''):
     allocation_id=int(allocation_id)
     try:result=_request(user,allocation_id,order_id,item_id)
     except ValueError as error:
+        # Completion can be recorded while an older matching request is in flight.
+        from orders_completed_guard import request_result
+        completed=request_result(connect,allocation_id)
+        if completed is not None:return completed
         failure=dict(allocation_id=allocation_id,status='Needs review',message=str(error),active=True,requester=str(user['id']),history=[])
         record_failure(failure,'request',str(error),type(error).__name__)
         try:
@@ -417,6 +424,9 @@ def _request(user, allocation_id, order_id='', item_id=''):
     if not enabled():
         raise ValueError('Prodigi preparation is disabled pending imported-order acceptance.')
     allocation_id = int(allocation_id)
+    from orders_completed_guard import request_result
+    completed=request_result(connect,allocation_id)
+    if completed is not None:return completed
     snapshot,preparing=preparation_snapshot(user,allocation_id)
     if order_id or item_id:
         order_id, item_id = identifier(order_id), identifier(item_id)

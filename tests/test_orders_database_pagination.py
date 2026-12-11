@@ -131,6 +131,19 @@ def test_missing_mirror_quantity_uses_saved_line_quantity(sql):
     assert [r['unit_index'] for r in result['keys']]==[3,2,1]
 
 
+@pytest.mark.parametrize('submitted',[False,True])
+def test_completed_dispatch_filters_out_late_matching_failure_but_keeps_real_submitted_incidents(sql,submitted):
+    cur,_=sql;seed(cur,1)
+    cur.execute("INSERT INTO prodigi_dispatch_rows(row_id,shopify_line_item_id,prodigi_status) VALUES('edition-order|1','1','Complete')")
+    saved=dict(status='Needs review',last_failure={'stage':'supplier_match'})
+    if submitted:saved['submission']={'confirmed':True}
+    cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',('prodigi_prepare:1',json.dumps(saved)))
+    actor={'id':'synthetic','admin':True}
+    counts=listing.counts(actor)['counts']
+    assert counts['attention']==int(submitted) and counts['complete']==int(not submitted)
+    assert ids(listing.select_page(actor,kind='attention' if submitted else 'complete'))==['1']
+
+
 @pytest.mark.parametrize('kind,status',[('attention','Needs review'),('ready','Submitted'),
     ('ready','Ready for manual payment'),('ready','Certificate pending'),('complete','Complete'),('progress','Queued')])
 def test_status_filter_happens_before_limit_and_counts_are_global(sql,kind,status):

@@ -3,6 +3,7 @@ def snapshot(connect):
     from companion_read_connection import read_connection
     import prodigi_preparation as prep
     from order_completion import completion_sql
+    from orders_completed_guard import ledger_sql,matching_failure_sql
     try:
         with read_connection(connect) as c,c.cursor() as q:
             q.execute("""WITH saved_units AS (
@@ -19,9 +20,14 @@ def snapshot(connect):
                 CASE WHEN closed.label IS NOT NULL THEN saved_units.value ||
                   jsonb_build_object('status',closed.label,'closed_order',true,
                     'upload_retry_pending',false,'signin_wait',NULL)
+                  WHEN completed.row_id IS NOT NULL AND ("""+matching_failure_sql('saved_units.value')+""")
+                  THEN saved_units.value || jsonb_build_object('status','Complete',
+                    'upload_retry_pending',false,'signin_wait',NULL)
                   ELSE saved_units.value END AS value
               FROM saved_units
               LEFT JOIN edition_orders e ON e.id::text=saved_units.value->>'allocation_id'
+              LEFT JOIN prodigi_dispatch_rows completed ON completed.row_id='edition-order|'||e.id::text
+                AND ("""+ledger_sql('completed','e')+""")
               LEFT JOIN app_settings frame ON frame.key='certificate_frame_unit:'||(saved_units.value->>'allocation_id')
               LEFT JOIN shopify_orders o ON o.shopify_order_id IN (
                 COALESCE(NULLIF(saved_units.value#>>'{snapshot,identity,order_id}',''),

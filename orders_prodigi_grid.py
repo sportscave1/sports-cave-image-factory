@@ -189,6 +189,10 @@ def shipping_summary(saved):
 
 
 def review(saved,row,jpg,*,summary=False):
+    from orders_completed_guard import matching_failure,apply,POLICY
+    if str(row.get('prodigi','')).strip().lower()=='complete' and matching_failure(saved or {}):
+        saved=__import__('copy').deepcopy(saved)
+        apply(saved,dict(policy=POLICY,row_id=row.get('row_id') or 'edition-order|'+str(row.get('edition_order_id'))))
     from order_completion import completion_label
     closed=completion_label(row)
     if closed:
