@@ -428,12 +428,10 @@ def _reset_attempt(cur, job, intake):
         data['staff_full_restart'] = str(attempt)
         from product_upload_source import invalidate
         invalidate({'data': data})
-        # Export tokens still rotate to fence old in-flight writers. Durable
-        # saves remain available for hash/source verification and reuse in the
-        # same reserved folder; restarting is not permission to replace images.
-        for saved in (data.get('mockup_saves') or {}).values():
-            if isinstance(saved, dict) and saved.get('state') == 'Saving':
-                saved['state'] = 'Failed'  # Old save token has just been fenced.
+        # A user-started retry is a fresh three-room attempt. Archive prior
+        # receipts above and reserve a new numbered destination through the
+        # existing export flow. Never delete or overwrite earlier saved files.
+        data.pop('mockup_saves', None)
         data.pop('server_artwork', None)
         data.update(state='Uploaded', reason='')
         data['design_review'] = dict(decision='approved', at=datetime.now(timezone.utc).isoformat())

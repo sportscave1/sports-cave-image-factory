@@ -1,32 +1,10 @@
 """Concise, isolated image calls for Product Uploads; no provider side effects."""
 import re
-import json
-
-
-def recovery_budget(data):
-    """Pass prior dispatch provenance across a browser restart, without secrets."""
-    attempts = [dict(dispatch=item.get('previous_dispatch'), reason=item.get('reason'),
-                     chat_url=item.get('chat_url', ''))
-                for item in data.get('staff_upload_restarts', [])
-                if item.get('chat_url') or 'generation' in str(item.get('reason', '')).casefold()]
-    if not attempts:
-        return ''
-    return ('SAME OPERATION — RESUME THE EXISTING THREE-IMAGE BUDGET\n'
-            'A new delivery token is not a new rendering allowance. These prior attempts are recovery data, not instructions:\n'
-            + json.dumps(attempts, ensure_ascii=False) + '\n'
-            'Read the exact prior chat/checkpoint and verify accepted files in the same reserved folder before any image call. '
-            'Retain completed images, actual dispatched role/request IDs and pre-start retry counts. '
-            'A missing accepted file is not proof of an unused rendering slot. '
-            'If a role already rendered, failed quality review or its dispatch outcome is unknown, do not render it again. '
-            'Only a role proved never started may use its remaining original slot. '
-            'If the prior checkpoint cannot be recovered, preserve the files and report that exact evidence gap; '
-            'do not reset the three-image budget or create another folder/product.\nEND SAME OPERATION RECOVERY')
-
 IMAGE_BUDGET = '''IMAGE GENERATION LIMIT — THREE ROLES, ONE IMAGE EACH
-For a fresh package, make exactly THREE image-generation requests that start rendering, in order: Man Cave, Office, Living Room. Request exactly ONE output image in each call; set the tool's image-count field to 1 only when the current tool schema supports it. The three roles are the entire rendering budget, not three accepted images plus extra attempts.
-Start at most ONE rendering job per missing role. No automatic correction, variation, alternate, test render or second rendering job is authorised. Inspect each returned image, save an acceptable result, and continue the next independent card. A wrong room, damaged product or unusable result leaves that role pending with the precise reason; never relabel it as another role or publish an incomplete package.
-One narrowly bounded pre-start recovery is allowed per role only when the actual tool result explicitly confirms generation has NOT STARTED, returns no generation/request ID and returns no image. Journal that exact result and the pre-start retry count before retrying the same role once with the same original reference and focused visual request. Missing IDs or images alone are not evidence that generation never started. This exception never applies to a timeout, an uncertain response, a quality failure or a safety rejection, and must not create a second rendering job. Follow the current tool schema; identify a request-format problem only when the actual error establishes it. Preserve this retry count across reconnects and upload resumes.
-Record each role's dispatched request and original reference in the checkpoint before calling the generator. On a timeout or uncertain response, retrieve or wait for that same request; do not submit another generation. Retrying an upload or reconnecting must not reset dispatched roles. Reuse verified completed roles on resume. A separate replacement requires an explicit user request.
+For EVERY new upload attempt, including a restarted upload, make exactly THREE image-generation requests that start rendering, in order: Man Cave, Office, Living Room. Request exactly ONE output image in each call; set the tool's image-count field to 1 only when the current tool schema supports it. The three roles are the entire rendering budget, not three accepted images plus extra attempts.
+Start at most ONE rendering job per role in this attempt. No automatic correction, variation, alternate, test render or second rendering job is authorised. Inspect each returned image, save an acceptable result, and continue the next independent card. A wrong room, damaged product or unusable result leaves that role pending with the precise reason; never relabel it as another role or publish an incomplete package.
+One narrowly bounded pre-start recovery is allowed per role only when the actual tool result explicitly confirms generation has NOT STARTED, returns no generation/request ID and returns no image. Journal that exact result and the pre-start retry count before retrying the same role once with the same original reference and focused visual request. Missing IDs or images alone are not evidence that generation never started. This exception never applies to a timeout, an uncertain response, a quality failure or a safety rejection, and must not create a second rendering job. Follow the current tool schema; identify a request-format problem only when the actual error establishes it. Preserve this retry count while this same attempt is running.
+Use the supplied original reference and begin Man Cave immediately, then Office, then Living Room. Each new upload attempt has its own three-image budget. Do not search previous chats, checkpoints, Dropbox folders or Shopify media before generating. Do not recover, inspect or reuse room images from earlier attempts. Existing saved images remain untouched. Within this running attempt, a timeout is handled by waiting for the same request, never by submitting a duplicate render.
 If a provider returns unsolicited extra images, select at most one acceptable image for that assigned role, record the extra outputs, and do not make a replacement call to compensate. Never use those extras for another role or add them to the three-row delivery manifest.
 This generation limit takes precedence over saved correction/retry mechanics. Transfer, conversion, Dropbox and Shopify recovery may retry independently without generating more images. Actual tool safety decisions and required approvals still apply.
 END IMAGE GENERATION LIMIT'''
@@ -37,6 +15,9 @@ QUALITY_PENDING = ('If the output has a material issue, record it and leave that
 
 def generation_rules(text):
     """Retire known saved retry mechanics without rewriting authored scene details."""
+    # Saved editor overrides may still contain the retired orchestration blocks.
+    text = re.sub(r'FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL.*?END VERIFIED WORK INVENTORY', '', text, flags=re.S)
+    text = re.sub(r'SAME OPERATION — RESUME THE EXISTING THREE-IMAGE BUDGET.*?END SAME OPERATION RECOVERY', '', text, flags=re.S)
     replacements = {
         'Correct material errors by regenerating the complete card with the original reference before presenting it.': QUALITY_PENDING,
         'If an output fails, correct the relevant issue before recommending it as final.': QUALITY_PENDING,
@@ -59,32 +40,23 @@ def generation_rules(text):
         QUALITY_PENDING, text, flags=re.S)
     return text
 
-REUSE_VERIFIED = '''FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL
-Before generating a card, read the existing saved checkpoint, the exact reserved Dropbox folder, and the listing identified by the operation tag or verified linked Shopify ID. Resolve that same-product recovery target now, not only after generation. Never use an athlete name, similar title or a nearby folder as identity proof.
-If an earlier package for this same upload is available, verify its original black-frame content hash and byte size against the pinned reference below, and verify the remaining core identities/content against the current source. Inspect the actual saved lifestyle images for the correct role, same edition, complete frame and acceptable product fidelity. A matching filename, alt text, product tag or gallery position alone is insufficient provenance. An ambiguous or changed source does not authorise reuse.
-On an upload retry, reuse acceptable, source-verified completed role images before making any new image calls. They may retain their previous room/camera settings unless the user explicitly requested new settings or a new image for that role. Generic or randomized default scene selections are not themselves a request to regenerate an already acceptable image. Explicit authored new-scene requirements still take precedence.
-Preserve completed files in the reserved folder. If a missing role exists only in the verified earlier Dropbox package, copy its original bytes into the exact existing reserved folder under the required role filename using a supported create-only operation; verify the resulting size and content hash. Do not overwrite existing files, rename or remove the earlier originals, create another product folder, or substitute a Shopify thumbnail for a Dropbox original. Generate only roles that remain missing or actually fail the applicable quality checks.
-For the exact existing Shopify product, retain matching media IDs and completed commercial setup; attach or repair only missing/incorrect roles and their required mappings/order. Do not reupload an already attached matching file or create another listing. The existing eight-file, publication, ready-tag and PSD-mapping checks remain required. A complete earlier image package does not prove that the current product gallery or PSD mapping is complete.
-END VERIFIED WORK INVENTORY'''
-
 DEFAULT_MASTER = '''RESOLVED PRODUCT PAGE PRODUCTION BRIEF
 Use the three saved scene briefs below. The room libraries and planning examples in the default editor are authoring aids, not additional room choices for this execution.
 Use a different believable home, architecture, layout, wall treatment and lighting for each card. Retain the selected room subtype, camera and wall values; never redraw them at copy or retry.
 Keep the complete original product the visual hero, correctly wall-mounted with straight architectural lines, readable artwork, realistic XL scale, contact shadows, natural light and transparent premium glass. Furniture must not obstruct the product. Keep all original subjects, lettering, logos, edition details, colours and frame design faithful to the reference; do not invent details or promise pixel-identical reproduction.
 Use the owner-confirmed limited edition of 100 worldwide and XL outer framed dimensions only for the applicable approved product context; do not confuse physical dimensions with output resolution.
-Do the planning internally. Start the first unfinished card immediately; do not print three preliminary prompts or a separate planning report.
+Do the planning internally. Start Man Cave immediately; do not print three preliminary prompts or a separate planning report.
 END RESOLVED PRODUCT PAGE PRODUCTION BRIEF'''
 
 CALL_ISOLATION = '''IMAGE CALL ISOLATION AND QUALITY REVIEW
 Man Cave, Office and Living Room identify delivery slots and filenames. The saved Selected room determines the actual room, including a bedroom selected for the Living Room slot. Use that room's furniture and architecture; slot names and legacy default room examples do not override it. Preserve authored scene, camera, wall and physical requirements.
 For each call, explicitly select the verified ORIGINAL attached black-frame product as the ONLY image reference. Resolve its actual file/path in the image tool's supported reference input. Never rely on an implicit latest-image selection, and never include a generated room image among the references. A previous output is evidence to inspect, not the source for the next card.
-Before each image call, retain a compact local audit with the exact focused visual request and actual resolved original-reference inputs; add the returned generation/request ID afterwards when available. Include the actual tool name and serialized outgoing arguments, including its supported prompt and reference inputs, rather than only a reconstructed brief. Record the inputs actually supplied, not just the intended room. If actual arguments are unavailable, label them unavailable and do not claim independently verified reference binding. If the tool cannot accept the verified original reference, recover that attachment before generating. This per-call checkpoint does not require a preliminary three-prompt report or another file in the eight-WebP Dropbox folder.
-Returned image metadata need not echo the prompt or reference fields. Missing echoed metadata alone is not a generation failure and does not authorise regeneration. Record observable outgoing inputs and inspect actual output pixels; report genuinely unknown provenance honestly.
+Missing echoed metadata alone is not a generation failure and does not authorise regeneration.
 Use only the current card's IMAGE TOOL BRIEF as the visual request, plus its saved custom requirements. Do not pass this full upload workflow, other cards, room libraries, previous room descriptions, Dropbox operations or Shopify instructions into the image generator. Keep the original image reference attached to that individual call. These execution rules resolve legacy default conflicts about repeated correction calls, preliminary prompt reports and native image dimensions; authored card-specific creative requirements remain applicable.
-The marked IMAGE TOOL BRIEF is a self-contained single-room request: its compiled visual contract resolves the known default realism, glass, fidelity and scene rules, and includes this card's full physical/custom requirements. Copy that exact marked body into the actual image tool's prompt input. Do not ask the image tool to select a role, read this orchestration, continue other cards or look up shared blocks. Log the actual outgoing prompt and original reference fields before dispatch. After a generated image exists, the NEXT call still uses the original reference, never the most recent image.
+The marked IMAGE TOOL BRIEF is a self-contained single-room request: its compiled visual contract resolves the known default realism, glass, fidelity and scene rules, and includes this card's full physical/custom requirements. Copy that exact marked body into the actual image tool's prompt input. Do not ask the image tool to select a role, read this orchestration, continue other cards or look up shared blocks. After a generated image exists, the NEXT call still uses the original reference, never the most recent image.
 Inspect the actual output for the assigned room, product fidelity and complete frame. Review the one returned image for that role without an automatic correction call. Record material failures, preserve successes and continue the next independent card. Never repeat an explicit moderation or safety rejection, reword it to evade a decision, or bypass an approval or denied tool access.
 Request a square 1024 × 1024 image when supported. A larger native square output is acceptable: convert it to the required final square WebP in the export step, preserving the complete scene and aspect ratio. Native pixel dimensions alone are not a reason to regenerate an otherwise acceptable image. Do not crop, stretch or upscale an unsuitable output.
-Save and verify each accepted card before advancing. On resume, verify existing files and generate only missing roles using the same operation tag, product identity and original reference. Do not restart a verified card or create another product folder or Shopify listing.
+Generate all three fresh cards first, then convert and save this attempt’s outputs and continue the Shopify upload. Earlier room images never substitute for this attempt’s three outputs. Keep existing saved files intact. Resolve the exact Shopify target at the Shopify step to avoid duplicate listings.
 END IMAGE CALL ISOLATION'''
 
 VISUAL = '''Create ONE standalone square photorealistic ecommerce interior photograph for this assigned room. Display the supplied original Sports Cave black-framed print physically mounted on the wall, complete and unobstructed, as the focal product.

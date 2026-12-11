@@ -407,7 +407,7 @@ def test_reset_retains_intake_product_files_and_records_prior_error(store, monke
     assert str(job['intake_id']) == str(intake)
     assert saved['source'] == data['source']
     assert saved['product_gid'] == data['product_gid']
-    assert saved['mockup_saves'] == data['mockup_saves']
+    assert 'mockup_saves' not in saved  # Prior receipts are archived; next attempt gets a fresh folder.
     assert saved['staff_upload_restarts'][0]['retired_outputs']['mockup_saves'] == data['mockup_saves']
     assert saved['staff_upload_restarts'][0]['retired_outputs']['output'] == data['upload_operation']['output']
     assert 'server_artwork' not in saved and 'output' not in saved['upload_operation']
@@ -850,5 +850,5 @@ def test_requeue_resets_cancelled_intake_and_only_retires_local_work_after_commi
     assert not saved.get('staff_upload_cancelled')
     assert saved['product_gid'] == data['product_gid']
     assert saved['staff_full_restart'] == job['dispatch_id']
-    assert saved['mockup_saves'] == {'old': True}
+    assert 'mockup_saves' not in saved
     assert saved['staff_upload_restarts'][0]['retired_outputs']['mockup_saves'] == {'old':True}

@@ -37,7 +37,6 @@ def test_each_image_call_is_scoped_to_its_own_room_and_original_reference():
     assert 'industrial converted garage lounge' not in blocks[1]
     assert 'implicit latest-image selection' in prompt
     assert 'ONLY image reference' in prompt
-    assert 'exact focused visual request and actual resolved original-reference inputs' in prompt
     assert 'at most ONE corrected call' not in prompt
     assert 'exactly THREE image-generation requests' in prompt
     assert 'Request exactly ONE output image in each call' in prompt
@@ -60,16 +59,19 @@ def test_each_tool_brief_is_self_contained_without_unresolved_shared_placeholder
         assert len(BLOCK.findall(block)) <= 1
 
 
-def test_restart_keeps_the_same_budget_and_actual_prior_chat_not_just_missing_roles():
-    from product_upload_scene_execution import recovery_budget
-    assert recovery_budget({}) == ''
-    data = {'staff_upload_restarts': [dict(previous_dispatch='old',
-            reason='ChatGPT reported an upload failure: GENERATION',
-            chat_url='https://chatgpt.com/g/project/c/previous')], 'mockup_save_token': 'private-token'}
-    text = recovery_budget(data)
-    assert 'previous' in text and 'failed quality review' in text
-    assert 'A missing accepted file is not proof of an unused rendering slot' in text
-    assert 'private-token' not in text
+def test_every_attempt_generates_three_fresh_rooms_without_prior_inventory():
+    from product_upload_scene_execution import IMAGE_BUDGET
+    prompt = lifestyle.compose(lifestyle.INSTRUCTIONS, actual_pack())
+    assert 'For EVERY new upload attempt, including a restarted upload' in prompt
+    assert 'Do not search previous chats, checkpoints, Dropbox folders or Shopify media before generating' in prompt
+    assert 'Generate all three fresh cards first' in prompt
+    for retired in ('FIRST — INVENTORY VERIFIED WORK', 'SAME OPERATION — RESUME',
+                    'On resume, verify and reuse completed files',
+                    'Before each image call, retain a compact local audit',
+                    'generate only missing roles'):
+        assert retired not in prompt
+    assert prompt.count('BEGIN IMAGE TOOL BRIEF') == 3
+    assert prompt.count(IMAGE_BUDGET) == 1
 
 
 def test_pre_start_recovery_is_bounded_and_never_resets_a_started_generation():
@@ -77,14 +79,13 @@ def test_pre_start_recovery_is_bounded_and_never_resets_a_started_generation():
     for master in (lifestyle.INSTRUCTIONS, 'Saved master: preserve the commissioned office.'):
         prompt = lifestyle.compose(master, actual_pack())
         assert prompt.count(IMAGE_BUDGET) == 1
-        assert 'Start at most ONE rendering job per missing role' in prompt
+        assert 'Start at most ONE rendering job per role in this attempt' in prompt
         assert 'One narrowly bounded pre-start recovery is allowed per role only' in prompt
         assert 'actual tool result explicitly confirms generation has NOT STARTED' in prompt
         assert 'returns no generation/request ID and returns no image' in prompt
         assert 'Missing IDs or images alone are not evidence' in prompt
         assert 'never applies to a timeout, an uncertain response, a quality failure or a safety rejection' in prompt
-        assert 'Preserve this retry count across reconnects and upload resumes' in prompt
-        assert 'serialized outgoing arguments' in prompt
+        assert 'Preserve this retry count while this same attempt is running' in prompt
 
 
 def test_saved_generation_retries_are_retired_without_losing_scene_or_physical_details():
@@ -193,3 +194,15 @@ def test_legacy_authored_room_without_a_selection_gets_no_slot_furniture():
     block = visual_brief(2, 'Office', 'Commissioned bedroom with a low oak bed.')
     assert 'Commissioned bedroom with a low oak bed.' in block
     assert 'functional desk/work surface' not in block
+
+
+def test_saved_retired_inventory_is_removed_without_losing_custom_room():
+    from product_upload_scene_execution import generation_rules
+    saved = ('Authored room: oak study, blue walls.\n'
+             'FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL\n'
+             'Read the old checkpoint before generating.\nEND VERIFIED WORK INVENTORY\n'
+             'SAME OPERATION — RESUME THE EXISTING THREE-IMAGE BUDGET\n'
+             'Do not render again.\nEND SAME OPERATION RECOVERY')
+    migrated = generation_rules(saved)
+    assert 'Authored room: oak study, blue walls.' in migrated
+    assert 'old checkpoint' not in migrated and 'Do not render again' not in migrated
