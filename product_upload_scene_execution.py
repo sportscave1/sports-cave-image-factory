@@ -1,12 +1,15 @@
 """Concise, isolated image calls for Product Uploads; no provider side effects."""
 import re
 IMAGE_BUDGET = '''IMAGE GENERATION LIMIT — THREE ROLES, ONE IMAGE EACH
-For EVERY new upload attempt, including a restarted upload, make exactly THREE image-generation requests that start rendering, in order: Man Cave, Office, Living Room. Request exactly ONE output image in each call; set the tool's image-count field to 1 only when the current tool schema supports it. The three roles are the entire rendering budget, not three accepted images plus extra attempts.
-Start at most ONE rendering job per role in this attempt. No automatic correction, variation, alternate, test render or second rendering job is authorised. Keep each returned image in its assigned role and continue the next independent card. Creative differences are advisory feedback, never a reason to reject a returned image or stop conversion, saving or Shopify publication. Do not generate corrections or relabel one role as another.
-One narrowly bounded pre-start recovery is allowed per role only when the actual tool result explicitly confirms generation has NOT STARTED, returns no generation/request ID and returns no image. Journal that exact result and the pre-start retry count before retrying the same role once with the same original reference and focused visual request. Missing IDs or images alone are not evidence that generation never started. This exception never applies to a timeout, an uncertain response, a quality failure or a safety rejection, and must not create a second rendering job. Follow the current tool schema; identify a request-format problem only when the actual error establishes it. Preserve this retry count while this same attempt is running.
-Use the supplied original reference and begin Man Cave immediately, then Office, then Living Room. Each new upload attempt has its own three-image budget. Do not search previous chats, checkpoints, Dropbox folders or Shopify media before generating. Do not recover, inspect or reuse room images from earlier attempts. Existing saved images remain untouched. Within this running attempt, a timeout is handled by waiting for the same request, never by submitting a duplicate render.
-If a provider returns unsolicited extra images, select one returned image for that assigned role, record the extra outputs, and do not make a replacement call to compensate. Never use those extras for another role or add them to the three-row delivery manifest.
-This generation limit takes precedence over saved correction/retry mechanics. Transfer, conversion, Dropbox and Shopify recovery may retry independently without generating more images. Actual tool safety decisions and required approvals still apply.
+For every NEW upload attempt, make exactly THREE image-generation requests in sequence:
+1. Man Cave: request ONE standalone image and wait for the result.
+2. Office: request ONE standalone image and wait for the result.
+3. Living Room: request ONE standalone image and wait for the result.
+Use one separate call per role, with one requested output. Do not batch the calls, generate variations, retry image generation or request corrective renders. If the tool supports an image-count field, set it to 1. A returned image belongs only to its assigned role.
+For each call, explicitly attach ONLY the ORIGINAL supplied framed artwork. Never select the latest generated image or include a previous room as a reference. Supply a non-empty visual prompt for only the current room, including its selected wall colour, setting, camera, lighting, frame, scale and glass. Do not send the other room briefs or the upload workflow to the image tool. Each result must be one room, never a collage, triptych or contact sheet.
+Continue automatically to the next room without asking. Creative differences are advisory: keep the returned image and continue conversion, Dropbox, Shopify and Companion handoff without a replacement render.
+A new upload makes three fresh images without searching previous chats, checkpoints or old mockups. Leave existing saved images untouched. Continuing THIS attempt preserves completed images and resumes only unfinished work; transfer retries never authorise more generation. After an uncertain generation response, reconcile that same request without submitting another.
+Actual tool safety decisions and required approvals still apply. Report an actually missing output or failed operation accurately.
 END IMAGE GENERATION LIMIT'''
 
 CREATIVE_FEEDBACK = ('If the output differs from a creative preference, record a concise advisory note '
@@ -19,6 +22,7 @@ CREATIVE_FEEDBACK = ('If the output differs from a creative preference, record a
 def generation_rules(text):
     """Retire known saved retry mechanics without rewriting authored scene details."""
     # Saved editor overrides may still contain the retired orchestration blocks.
+    text = re.sub(r'IMAGE GENERATION LIMIT[^\n]*\n.*?END IMAGE GENERATION LIMIT', lambda _: IMAGE_BUDGET, text, flags=re.S)
     text = re.sub(r'FIRST — INVENTORY VERIFIED WORK BEFORE ANY IMAGE CALL.*?END VERIFIED WORK INVENTORY', '', text, flags=re.S)
     text = re.sub(r'SAME OPERATION — RESUME THE EXISTING THREE-IMAGE BUDGET.*?END SAME OPERATION RECOVERY', '', text, flags=re.S)
     replacements = {

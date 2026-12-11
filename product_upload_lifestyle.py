@@ -16,27 +16,12 @@ WALL_FINISHES = ('matte painted plaster', 'subtle mineral limewash', 'painted re
 FILENAMES = ('01-man-cave-prompt.txt', '02-office-prompt.txt', '03-living-room-prompt.txt')
 
 AUTOMATIC_START = '''AUTOMATIC START — GENERATE ALL THREE IN SEQUENCE
-''' + IMAGE_BUDGET + '\n\nCREATIVE FEEDBACK — CONTINUE THE UPLOAD\n' + CREATIVE_FEEDBACK + '''
-When this prompt and a product image are supplied, immediately execute the complete mockup workflow.
+''' + IMAGE_BUDGET + '''
 
-Prepare three independent scene prompts, then generate:
-1. Card 1 — Man Cave.
-2. Card 2 — Office.
-3. Card 3 — Living Room.
-
-Generate each card as a separate, standalone image using a separate image-generation call. Finish one, then immediately continue to the next until all three are complete. Never combine them into a collage, triptych or single image.
-
-Do not wait for approval between cards. Do not ask whether to continue. Do not require the user to say “next” or send another message. Do not stop after acknowledging the files, preparing prompts or generating the first image.
-
-Use the ORIGINAL supplied framed product as the image reference for every call. In the tool’s supported prompt field, supply a non-empty focused visual request for THIS card, combining its November 24 creative master, shared physical/realism requirements and its own saved room, wall and camera. Do not pass null, an empty prompt, another card’s room or a generic variation request. Never use a generated room as the reference. Generate each complete mockup in one unified image-generation call, following the artwork-preservation and physical-realism requirements. Create three genuinely different rooms while respecting saved scene selections.
-
-For image-loading failures, recover the original attachment before dispatching a generation. For a generation timeout or connection error, reconcile the same request without another generation call. Preserve completed cards and continue independent work. An explicit safety rejection is not a transient error: record its reason and request ID without guessing a cause or automatically retrying, rewording or switching tools to evade it. Continue only independent work that does not repeat the rejected content. Identify unfinished cards and the exact resume step honestly.
-
-FRESH THREE-ROOM SEQUENCE
-Generate Man Cave, Office and Living Room first, each from the supplied original product reference. Then convert and save this attempt’s three outputs and continue Shopify. Every new upload attempt generates three fresh rooms, including a restart. Do not inspect previous chats, saved checkpoints or old room files before generation. Preserve existing saved files; do not reuse their room images in this attempt. Resolve the exact Shopify listing at the upload step to avoid duplicate products.
-For a transient transfer, Dropbox or Shopify failure, follow the tool's retry guidance with at most two retries of the failed non-generation step. Check whether a write already succeeded before retrying it. If retries fail, report the exact failed step and tool error. These retries never authorise another image-generation request.
-A moderation_blocked result is not a transient failure. Do not repeatedly regenerate, disguise the request, switch tools to evade the decision or substitute an unapproved output. Preserve completed cards, report the affected cards and request IDs, and state that approved missing outputs are required to resume. In an Upload Companion run, emit SC_UPLOAD_BLOCKED: MODERATION on its own line.
-When blocked, include a concise recovery checkpoint: operation tag, verified completed files, missing roles, Shopify ID if already created, last verified stage and next executable step. Never present submission, image generation or publication alone as completed PSD mapping. Once the required assets are verified, continue the existing publication and mapping handoff instructions in order, and verify their actual receipts before reporting completion. Preserve all selected publication modes and approval requirements.
+Use the November 24 creative master and the saved scene selections below. Resolve only the current card's requirements into its image-tool prompt; keep the other two cards out of that call. Use the original artwork file explicitly as the only reference, not automatic selection of recent conversation images. Do not pass null, an empty prompt or a generic variation request. Never use a generated room as the reference.
+Every new upload attempt generates three fresh rooms. Finish each image before starting the next. Then convert and save the three returned images and continue the selected Shopify workflow.
+For temporary non-generation transfer failures, check for an existing successful result and retry only the affected file up to twice. Preserve completed images and files. Never generate more images to repair conversion, transfer or publication.
+Respect actual safety decisions and approval requirements. For an explicit safety rejection, record the returned reason and request ID without retrying or evading it; in a Companion run emit SC_UPLOAD_BLOCKED: MODERATION. Report any unfinished step with its last verified stage and precise resume step. Verify their actual receipts before claiming completion.
 END AUTOMATIC START'''
 
 FINISHED_MOCKUPS = '''FINISHED MOCKUPS ONLY — SUPPLIED PRODUCT REQUIRED
