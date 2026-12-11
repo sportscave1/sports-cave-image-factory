@@ -141,6 +141,23 @@ production between reads, production history, charges, shipments, unknown
 checkpoints and the durable worker's one-time recovery. Live completion evidence
 must be checked separately after deployment.
 
+The resumed SC3717 proved a further supplier limit: its API state was `on_hold`
+with `resume`, `update` and `cancel` actions and no blocking issue, but the item
+PATCH returned an explicit HTTP409 after successful ingestion and original-byte
+verification. An order-level update action does not prove item-artwork support.
+Do not represent this order as a successful API item update.
+
+Companion1.7.82 negotiates a narrow compatibility path for that rejection. The
+same retained API original, source and unchanged target are independently proved
+again, then the existing guarded browser editor selects its exact library ID.
+It skips uploading a file. A server-side single Save permit and saved transform/
+original-byte readback remain mandatory; final API print-quality and dashboard
+QA checks still run. Unknown, charged, progressed or changed orders remain
+blocked. A timeout or unacknowledged PATCH cannot enter this fallback.
+The prior exact HTTP409 receipt can reconcile into it without repeating PATCH.
+Older companions never receive this new plan. No resume or order creation was
+added, and Prodigi's existing edit-window countdown is preserved.
+
 Offline tests cover acknowledged and lost ingestion/PATCH responses, process
 restart from committed state, requests that never reached the supplier, delayed
 library visibility, competing workers, a Reset during PATCH, changed source and
