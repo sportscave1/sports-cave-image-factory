@@ -415,7 +415,7 @@
     if (message?.type === 'project:ready') {
       const signedOut = /\/auth\/(?:login|signin)(?:\/|\?|$)/.test(location.href) ||
         Boolean(document.querySelector('a[href="/auth/login"], button[data-testid="login-button"]'));
-      const ready = Boolean(inProject() && input() && formFor(input()) && !existingTurn());
+      const ready = Boolean(!signedOut && inProject() && input() && formFor(input()) && !existingTurn());
       reply({ready, state: signedOut ? 'signed-out' : ready ? 'ready' :
         existingTurn() ? 'existing-conversation' : 'loading'});
       return;
