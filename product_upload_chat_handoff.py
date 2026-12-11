@@ -8,7 +8,7 @@ PROJECT = 'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/project'
 CORE = {'black-frame', 'oak-frame', 'white-frame', 'unframed', 'size-guide'}
 
 
-def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None):
+def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None, room_specs=None):
     from image_factory import MAX_EXPORT_EDGE, MAX_LIFESTYLE_SOURCE_EDGE
     from product_upload_compact import context_from_row, EXISTING_PRODUCT_CONTINUATION
     from product_upload_intake import action_mode, stored_mode
@@ -138,9 +138,22 @@ Open Add / Attach PSD for the exact Edition Ops product and select the verified 
         saved_at = saved_at.replace(tzinfo=timezone.utc)
     # Keep existing receipts unless the folder was recreated, or the browser
     # can prove that the reference was saved after an older submission.
+    staged = {}
+    if staff_mapping and room_specs and receipt.get('generation_receipt'):
+        from product_upload_room_stages import build as room_stages
+        reference = combined.split('STEP 1 — RETRIEVE THE BLACK FRAME AND GENERATE THE THREE LIFESTYLE MOCKUPS\n', 1)[1].split(
+            '\n\nUse the restored November 24', 1)[0]
+        reference = reference.replace('all three image calls', 'this image call').replace('all three cards', 'this room')
+        conversion = combined.split('STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE\n', 1)[1].split(
+            '\n\nSTEP 3', 1)[0]
+        conversion = conversion.replace('Use only the three room outputs generated in this attempt.',
+                                        'Use only this room output generated in this turn.')
+        staged['room_stages'] = room_stages(result['product_name'], room_specs[0], room_specs[1],
+            reference=reference, folder=core['folder_path'], files=files, conversion=conversion,
+            shopify=combined[combined.index('STEP 3 — COMPLETE THE EXISTING DROPBOX WEBP FOLDER'):])
     return dict(project=PROJECT, prompt=combined,
                 companion_id=reference_id if receipt.get('recreated_folder') else companion_id,
                 reference_companion_id=reference_id,
                 reference_saved_at=saved_at.isoformat() if saved_at is not None else None,
                 automatic=bool(receipt.get('generation_receipt')),
-                **({'staff_mapping': staff_mapping} if staff_mapping else {}))
+                **({'staff_mapping': staff_mapping} if staff_mapping else {}), **staged)

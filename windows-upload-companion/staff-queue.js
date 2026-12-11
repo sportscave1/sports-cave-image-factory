@@ -90,6 +90,7 @@ async function stopStaffJob(local) {
   if (staffStops.size > 32) staffStops.delete(staffStops.values().next().value);
   const operation = local.receipt ? pending.get(local.receipt) : null;
   if (operation) operation.cancelled = true;
+  for(const active of pending.values())if(active.staffJob===local.id)active.cancelled=true;
   // Persist before messaging ChatGPT so a stalled or reloaded page cannot
   // revive the send permit or forget the user's confirmed cancellation.
   const currentJob = await staffRead(staffJobKey);
@@ -123,7 +124,10 @@ async function stopStaffJob(local) {
     } catch {}
   }
   const current = await staffRead(staffJobKey);
-  if (current?.id === local.id) await staffWrite(staffJobKey, null);
+  if (current?.id === local.id) {
+    await retireUploadStages(local);
+    await staffWrite(staffJobKey, null);
+  }
   return true;
 }
 
@@ -227,6 +231,8 @@ async function staffQueueTick() {
       ? {id:local.id, state:'blocked', reason:failure}
       : {id:local?.id, state:report.state, reason:report.reason};
     event.chat_url = progress?.chat_url || local?.chatUrl;
+    const roomCheckpoint=observing ? await observeUploadStage(local) : null;
+    if(roomCheckpoint)event.room_stage=roomCheckpoint;
     phase = 'transport';
     const response = await fetch(osOrigin + '/api/staff-product-uploads/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
@@ -241,6 +247,9 @@ async function staffQueueTick() {
     await staffDiagnostic('connected');
     if (job?.id && staffStops.has(job.id)) return;
     if (stop?.id && stop.id === local?.id && !await stopStaffJob(local)) return;
+    if(job?.id && local?.id && job.id!==local.id)await retireUploadStages(local);
+    if(job?.id===local?.id && job.stage===5 && job.room_stage)
+      await continueUploadStages(local,job.room_stage);
     if (!job || !queueId.test(job.id) || job.stage >= 5) return;
     const url = new URL('/', osOrigin);
     url.searchParams.set('page', 'product_uploads');

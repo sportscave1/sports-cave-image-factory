@@ -9,6 +9,7 @@ const latest = 'uploadCompanionLast';
 let queue = Promise.resolve();
 importScripts('message-deadline.js');
 importScripts('staff-queue.js');
+importScripts('upload-stages.js');
 importScripts('design-delivery.js');
 importScripts('design-queue.js');
 importScripts('ad-queue.js');
@@ -73,7 +74,7 @@ async function run(id, prompt, job) {
     }
     if (job.cancelled) return;
     const result = await companionMessage(job.tab, {type:'project:send', id, prompt,
-      freshUpload:!job.designJob && !job.adJob, reference:job.reference}, {frameId:0});
+      freshUpload:!job.designJob && !job.adJob, reference:job.reference, stage:job.roomStage}, {frameId:0});
     if (job.cancelled) return;
     if (result?.sent && job.sending) {
       await save(id, 'submitted');
@@ -82,20 +83,23 @@ async function run(id, prompt, job) {
     } else {
       await save(id, 'failed', result?.reason || 'ChatGPT did not provide an empty project composer and a ready Send button.');
     }
+    if (job.roomStage) await stageSent(job,Boolean(result?.sent && job.sending));
   } catch {
     if (job.cancelled) return;
     await save(id, job.sending ? 'uncertain' : 'failed', job.sending
       ? 'Check the new ChatGPT tab for the sent prompt before retrying.'
       : 'Edge could not complete the project handoff.');
+    if (job.roomStage) await stageSent(job,false);
   } finally {
     clearInterval(keepAlive);
     pending.delete(id);
   }
 }
 async function start(message) {
-  const {receipt, prompt, staffJob, reference} = message;
+  const {receipt, prompt, staffJob, reference, roomStages} = message;
   if (!suppliedReceipt.test(receipt || '') || !promptIsValid(prompt)) return {accepted:false};
   if(reference && !await verifiedReference(reference))return {accepted:false};
+  if(roomStages && (!staffJob || !reference || !validUploadStages(roomStages)))return {accepted:false};
   if (staffJob && !await rememberStaffReceipt(staffJob, receipt, message.senderTab)) return {accepted:false};
   if (pending.has(receipt)) return {accepted:true};
   if (pending.size >= 4) return {accepted:true, busy:true};
@@ -108,8 +112,19 @@ async function start(message) {
       pending.delete(receipt);
       return {accepted:true};
     }
+    if(roomStages){
+      const stage=roomStages.stages[0];
+      job.receipt=receipt;
+      job.roomStage={index:0,id:stage.id,marker:stage.marker,anchor:stage.marker};
+      const stageKey=uploadStagesKey(receipt);
+      // Do not replace the journal after a partial/uncertain earlier stage.
+      const existing=(await chrome.storage.local.get(stageKey))[stageKey];
+      if(existing){pending.delete(receipt);return {accepted:true};}
+      await chrome.storage.local.set({[stageKey]:{job:staffJob,protocol:roomStages,reference,
+        index:0,state:'opening',time:Date.now()}});
+    }
     await save(receipt, 'opening');
-    queue = queue.then(() => run(receipt, prompt, job)).catch(() => {});
+    queue = queue.then(() => run(receipt, roomStages?roomStages.stages[0].prompt:prompt, job)).catch(() => {});
     return {accepted:true};
   } catch {
     pending.delete(receipt);
@@ -152,11 +167,13 @@ async function health(receipt) {
 }
 async function permit(message, sender) {
   const job = pending.get(message.id);
-  if (!job || job.cancelled || sender.frameId !== 0 || sender.tab?.id !== job.tab || sender.url !== (job.project || project) || job.sending) {
+  if (!job || job.cancelled || sender.frameId !== 0 || sender.tab?.id !== job.tab ||
+      sender.url !== (job.chatUrl || job.project || project) || job.sending) {
     return {ok:false};
   }
   // Persist the send boundary before returning permission to click. No retry can
   // click again after an interrupted or unconfirmed send.
+  if(job.roomStage && !await stagePermit(job))return {ok:false};
   job.sending = true;
   await save(message.id, 'sending');
   return {ok:true};
