@@ -132,7 +132,12 @@ async def package(request):
         setup=await run_in_threadpool(grant_context,request)
         timings['authentication_context_seconds']=round(time.monotonic()-started,6)
         acquired=IMPORT_LOCK.acquire(blocking=False)
-        if not acquired:raise ValueError('Another preparation is being verified. Retry shortly.')
+        if not acquired:
+            # Contention is temporary, not a source/ownership conflict. Do not
+            # consume the grant or read/publish any of this package's body.
+            return JSONResponse(dict(ok=False,code='preparation_verifier_busy',retryable=True,
+                error='Another preparation is being verified. Retry shortly.'),
+                status_code=503,headers={**api.HEADERS,'Retry-After':'30'})
         if setup.get('imported'):raise ValueError('This preparation grant was already used.')
         with tempfile.TemporaryDirectory(prefix='sc-edition-import-') as folder:
             root=Path(folder);archive=root/'package.zip'

@@ -176,6 +176,8 @@ def journal(row):
         phase=row.get('phase','Preparing'),status=row['status'],error=row.get('error',''),
         cancellation_confirmed=bool(row.get('cancellation_confirmed')),
         repair=bool(row.get('repair')),checkpoint_pending=bool(row.get('checkpoint_pending')),
+        upload_recovery_pending=bool(row.get('upload_recovery_pending')),
+        upload_archive_job=row.get('upload_archive_job'),upload_archive_sha256=row.get('upload_archive_sha256'),
         verification_pending=bool(row.get('verification_pending')),preparation_hash=row.get('preparation_hash'),
         completion_state=row.get('completion_state'),timings=row.get('timings',{}),server_timings=row.get('server_timings',{}),
         transfer_totals=row.get('transfer_totals',{}),transfer_attempts=row.get('transfer_attempts',[])[-3:],
@@ -215,6 +217,7 @@ def reconcile_retained_checkpoint(row):
             and not current.get('workers',0) and not row.get('checkpoint_pending')
             and row.get('status')=='Blocked'):
         current.update(status='Blocked',checkpoint_pending=False,error=row.get('error',''),
+                       upload_recovery_pending=False,
                        checkpoint_reported=bool(row.get('checkpoint_reported')))
 
 
@@ -225,8 +228,9 @@ def recover_retained(config):
     global RECOVERY_CURSOR
     files=sorted(HOST_FILE.parent.glob('*/job-state.json'),key=lambda p:p.stat().st_mtime,reverse=True)
     cursor_start=RECOVERY_CURSOR%len(files) if files else 0
-    window=(files[cursor_start:]+files[:cursor_start])[:20]
-    RECOVERY_CURSOR=(cursor_start+len(window))%len(files) if files else 0
+    # Recheck fresh deferred uploads every cycle while still rotating history.
+    window=list(dict.fromkeys(files[:3]+(files[cursor_start:]+files[:cursor_start])[:17]))
+    RECOVERY_CURSOR=(cursor_start+17)%len(files) if files else 0
     verification_polled=False
     for file in window:
         if file.is_symlink() or file.parent.is_symlink():continue
@@ -236,8 +240,21 @@ def recover_retained(config):
             if not isinstance(ctx,dict) or data.get('status') not in ('Working','Recovering','Prepared','Blocked','Cancelled'):continue
             if not ctx.get('automatic') or not all(k in ctx for k in ('source','product_gid','lease_token')):continue
         except (OSError,ValueError,KeyError,TypeError):continue
+        # Migrate only the exact old verifier-contention failure. Other failed
+        # checkpoints must still be acknowledged, never silently reuploaded.
+        if (data.get('checkpoint_pending') and data.get('phase')=='Uploading'
+                and 'Another preparation is being verified. Retry shortly.' in data.get('error','')):
+            try:
+                archive=file.parent/'prepared.zip'
+                identity=json.loads((file.parent/'package-identity.json').read_text())
+                if archive.is_symlink() or identity['sha256']!=__import__('auto_editions').file_hash(archive):
+                    raise ValueError('Retained upload identity changed.')
+                data.update(status='Recovering',checkpoint_pending=False,upload_recovery_pending=True,
+                    upload_archive_job=file.parent.name,upload_archive_sha256=identity['sha256'],retry_at=0)
+                atomic_json(file,data)
+            except (OSError,ValueError,KeyError):pass
         pending_verification=bool(data.get('verification_pending'))
-        if data['status'] in ('Prepared','Blocked') and not data.get('checkpoint_pending') and not pending_verification:continue
+        if data['status'] in ('Prepared','Blocked') and not data.get('checkpoint_pending') and not pending_verification and not data.get('upload_recovery_pending'):continue
         if pending_verification and (verification_polled or time.time()<data.get('retry_at',0)):continue
         if data['status']=='Cancelled' and data.get('cancellation_confirmed'):continue
         retained=dict(context=ctx,folder=file.parent,status=data['status'])
@@ -256,11 +273,13 @@ def recover_retained(config):
                 if response is None or response.status_code not in (400,409):raise
                 host_request(config,'/api/auto-editions/onboarding/heartbeat',dict(heartbeat,stage='Recovering'))
                 result=host_request(config,'/api/auto-editions/onboarding/reconnect',heartbeat)
+            if data.get('upload_recovery_pending') and not result.get('completed'):
+                host_request(config,'/api/auto-editions/onboarding/heartbeat',dict(heartbeat,stage='Recovering'))
         except Exception as error:
             # Superseded/finished leases cannot be resurrected. Source/approval conflicts remain terminal.
             response=getattr(error,'response',None)
             if response is not None and response.status_code in (400,403,409):
-                data.update(status='Blocked',checkpoint_pending=False,verification_pending=False,error='Lease or source changed; package retained for review.')
+                data.update(status='Blocked',checkpoint_pending=False,verification_pending=False,upload_recovery_pending=False,error='Lease or source changed; package retained for review.')
                 atomic_json(file,data)
                 reconcile_retained_checkpoint(dict(data,folder=file.parent))
                 continue
@@ -282,6 +301,16 @@ def recover_retained(config):
         if pending_verification:
             data.update(status='Blocked',verification_pending=False,error='Uploaded receipt is no longer current; package retained for review.')
             atomic_json(file,data);continue # Never replay a durably accepted package.
+        if data.get('upload_recovery_pending'):
+            try:
+                start(result['grant'],resume_folder=file.parent,package_transport=result.get('package_transport',0),
+                    upload_protocol=max(data.get('upload_protocol',0),result.get('upload_protocol',0)),
+                    upload_max_bytes=result.get('upload_max_bytes'),upload_recovery=data)
+            except (OSError,ValueError) as error:
+                row=dict(data,grant=result['grant'],folder=file.parent,status='Blocked',
+                    upload_recovery_pending=False,error='Retained upload cannot resume: '+str(error))
+                journal(row);report_failure(row);reconcile_retained_checkpoint(row)
+            return True
         if data.get('checkpoint_pending'):
             row=dict(data,grant=result['grant'],folder=file.parent)
             report_failure(row);reconcile_retained_checkpoint(row);return True
@@ -299,12 +328,16 @@ def host_loop():
         with LOCK:
             if HOST_STOP.is_set():return
             HOST_BUSY.set()
-        delay=30
+        delay=30;heartbeat_ok=False
         try:
             config=json.loads(protect(HOST_FILE.read_bytes(),decrypt=True))
             if config['base_url'] not in transfer.ALLOWED_ORIGINS:return
             active=[r for r in list(JOBS.values()) if r['status']=='Working']
             state='Companion Connected'
+            if not active:
+                # Waiting on a durable upload is still a connected companion.
+                host_request(config,'/api/auto-editions/onboarding/heartbeat',{})
+                heartbeat_ok=True
             if active:
                 for row in active:
                     stage=row.get('phase','Preparing')
@@ -319,6 +352,7 @@ def host_loop():
                     state=stage
                     host_request(config,'/api/auto-editions/onboarding/heartbeat',
                         dict(product_gid=row['context']['product_gid'],lease_token=row['context']['lease_token'],stage=stage,transfer_ticket=row.get('grant',{}).get('ticket')))
+                    heartbeat_ok=True
                 from edition_pipeline import admission
                 peer=admission(list(JOBS.values()),HOST_FILE.parent,
                     paused=transfer_controller().snapshot()['settings']['paused'],
@@ -336,10 +370,8 @@ def host_loop():
                 delay=5
             elif (Path.home()/'Documents'/'SportsCavePrintJobs'/'processor.lock').exists():
                 state='Recovering'
-                host_request(config,'/api/auto-editions/onboarding/heartbeat',{})
             elif __import__('companion_acceptance_local').active():
                 state='Isolated acceptance'
-                host_request(config,'/api/auto-editions/onboarding/heartbeat',{})
             elif shutil.disk_usage(HOST_FILE.parent).free<8*1024**3:
                 raise RuntimeError('Preparation storage is low.')
             elif recover_retained(config):state='Recovering'
@@ -372,7 +404,7 @@ def host_loop():
                 companion_pid=os.getpid(),version='unattended-recovery-v1',
                 repair_handoff=dict(__import__('edition_repair_local').LAST_STATUS)))
         except Exception as error:
-            failures=min(failures+1,5);delay=min(30*2**(failures-1),300)
+            failures=min(failures+1,5);delay=30 if heartbeat_ok else min(30*2**(failures-1),300)
             HOST_FAILURES=failures;HOST_RETRY_AT=time.time()+delay
             HOST_LAST_DIAGNOSTIC=safe_diagnostic(str(error) if isinstance(error,ValueError) else type(error).__name__,'Recovery')
             try:atomic_json(HOST_FILE.parent/'host-status.json',dict(last_poll=time.time(),status='Recovering',
@@ -402,8 +434,24 @@ def context(grant):
     return transfer.get(grant,'/api/auto-editions/context?'+urlencode({'ticket':grant['ticket']}))
 
 
-def start(grant,resume_folder=None,initial_context=None,package_transport=0,upload_protocol=0,upload_max_bytes=None,pipeline=False):
+def start(grant,resume_folder=None,initial_context=None,package_transport=0,upload_protocol=0,upload_max_bytes=None,pipeline=False,upload_recovery=None):
     verified=initial_context or context(grant)
+    retained_package=None
+    if upload_recovery is not None:
+        # Resolve and verify the pinned bytes before replacing the journal or
+        # creating any worker. Upload recovery may never fall through to native.
+        if not resume_folder:raise ValueError('Retained upload journal required.')
+        root=HOST_FILE.parent.resolve()
+        archive=root/str(upload_recovery.get('upload_archive_job',''))/'prepared.zip'
+        if (archive.parent.resolve().parent!=root or archive.parent.name!=upload_recovery.get('upload_archive_job')
+                or archive.is_symlink() or archive.parent.is_symlink()
+                or not archive.is_file() or not upload_recovery.get('upload_archive_sha256')
+                or __import__('auto_editions').file_hash(archive)!=upload_recovery['upload_archive_sha256']):
+            raise ValueError('Retained package is missing or changed; automatic regeneration refused.')
+        retained_package=find_reusable_package(verified,
+            generation=__import__('companion_package_identity').generation() if upload_protocol==1 or package_transport==1 else None,
+            max_bytes=package_budget(dict(upload_protocol=upload_protocol,upload_max_bytes=upload_max_bytes)),only_archive=archive)
+        if retained_package is None:raise ValueError('Retained package no longer matches its source or generation; automatic regeneration refused.')
     with LOCK:
         for key,row in list(JOBS.items()):
             if time.monotonic()-row['created']>1800 and row['status']!='Working':JOBS.pop(key,None)
@@ -436,8 +484,11 @@ def start(grant,resume_folder=None,initial_context=None,package_transport=0,uplo
         if (folder/'upload-session.json').exists():JOBS[key]['upload_protocol']=1 # Never downgrade a partial session.
         JOBS[key]['generation']=json.loads((folder/'job-state.json').read_text()).get('generation') if resume_folder else __import__('companion_package_identity').generation()
         if resume_folder:JOBS[key]['recovery_failures']=json.loads((folder/'job-state.json').read_text()).get('recovery_failures',0)
+        if upload_recovery is not None:
+            JOBS[key].update({k:upload_recovery[k] for k in ('upload_archive_job','upload_archive_sha256')})
+            JOBS[key]['upload_recovery_pending']=True
         journal(JOBS[key])
-        package=find_reusable_package(verified,generation=__import__('companion_package_identity').generation() if JOBS[key]['upload_protocol']==1 or JOBS[key]['package_transport']==1 else None,max_bytes=package_budget(JOBS[key]))
+        package=retained_package or find_reusable_package(verified,generation=__import__('companion_package_identity').generation() if JOBS[key]['upload_protocol']==1 or JOBS[key]['package_transport']==1 else None,max_bytes=package_budget(JOBS[key]))
         if (folder/'upload-session.json').exists():
             package=folder/'prepared.zip'
             if not package.is_file() or package.is_symlink():raise ValueError('Retained resumable package missing; automatic regeneration refused.')
@@ -516,14 +567,15 @@ def package_finished(row,ctx):
     return None
 
 
-def find_reusable_package(ctx,generation=None,*,max_bytes=None):
+def find_reusable_package(ctx,generation=None,*,max_bytes=None,only_archive=None):
     """Only reuse exact source/edition identities. The server revalidates pixels."""
     if not ctx.get('automatic'):return None
     from auto_editions_package import MAX_PACKAGE_BYTES
     from auto_editions_package_limits import EXPANDED_BYTES
     if max_bytes is None:max_bytes=MAX_PACKAGE_BYTES
     root=HOST_FILE.parent.resolve()
-    for package in sorted(root.glob('*/prepared.zip'),key=lambda p:p.stat().st_mtime,reverse=True):
+    packages=[only_archive] if only_archive is not None else sorted(root.glob('*/prepared.zip'),key=lambda p:p.stat().st_mtime,reverse=True)
+    for package in packages:
         if package.is_symlink() or package.parent.is_symlink():continue
         try:
             if package.stat().st_size>max_bytes:continue
@@ -594,6 +646,16 @@ def record_transfer(row, trace):
     except OSError:pass
 
 
+def verifier_busy(error):
+    """Recognize only this contention response, including the legacy 409."""
+    response=getattr(error,'response',None)
+    if response is None or response.status_code not in (409,503):return False
+    try:body=response.json()
+    except (ValueError,TypeError):return False
+    return isinstance(body,dict) and (body.get('code')=='preparation_verifier_busy'
+        or response.status_code==409 and body.get('error')=='Another preparation is being verified. Retry shortly.')
+
+
 def transient_upload_error(error):
     """Both HTTP clients participate in upload/reconnect; keep outages recoverable."""
     import requests
@@ -602,7 +664,7 @@ def transient_upload_error(error):
         return error.code in (408,429) or 500 <= error.code < 600
     if isinstance(error, requests.RequestException):
         response=getattr(error,'response',None)
-        return response is None or response.status_code in (408,429) or 500 <= response.status_code < 600
+        return response is None or response.status_code in (408,429) or 500 <= response.status_code < 600 or verifier_busy(error)
     return isinstance(error,(URLError,TimeoutError,ConnectionError))
 
 
@@ -615,6 +677,12 @@ def upload_prepared(key,archive):
     row['phase']='Uploading';journal(row)
     row.setdefault('timings',{}).update(package_bytes=archive.stat().st_size,upload_attempts=0)
     try:
+        archive_hash=__import__('auto_editions').file_hash(archive)
+        if row.get('upload_recovery_pending') and row.get('upload_archive_sha256')!=archive_hash:
+            raise ValueError('Retained upload bytes changed; automatic regeneration refused.')
+        row.update(upload_archive_job=archive.parent.name,upload_archive_sha256=archive_hash)
+        if row['context'].get('automatic'):row['upload_recovery_pending']=True
+        journal(row)
         # A retained packet may already have been committed before a response
         # was lost. Reconcile its exact owned lease before sending any bytes.
         if row['context'].get('automatic') and row.get('reused_package'):
@@ -630,6 +698,8 @@ def upload_prepared(key,archive):
             archive,metrics=compact_retained(archive,row['folder']/'prepared.zip',row['context'],
                 row.get('generation'),package_budget(row))
             row['timings'].update(metrics,package_bytes=archive.stat().st_size)
+            row.update(upload_archive_job=archive.parent.name,upload_archive_sha256=__import__('auto_editions').file_hash(archive))
+            journal(row)
         for attempt in range(3):
             try:
                 boundary(row)
@@ -671,6 +741,7 @@ def upload_prepared(key,archive):
                 return
             except Exception as error:
                 if not transient_upload_error(error):raise
+                if verifier_busy(error):raise # Durable wait; do not resend a large body immediately.
                 if attempt==2 or not row['context'].get('automatic'):raise
                 # Bounded, cancellation-aware backoff. A reconnect can recover
                 # an already accepted upload before any bytes are sent again.
@@ -686,15 +757,19 @@ def upload_prepared(key,archive):
     except Exception as error:
         response=getattr(error,'response',None)
         transient=transient_upload_error(error)
+        busy=verifier_busy(error)
         detail=failure_detail(row,'Uploading',error)
         code=' HTTP '+str(response.status_code) if response is not None else ''
         if transient:row['diagnostic']=safe_diagnostic('upload/checkpoint failed','Uploading')
         row.update(status='Recovering' if transient else 'Blocked',error='Prepared package retained; upload/checkpoint failed: '+detail+code)
         if transient:
-            row['recovery_failures']=row.get('recovery_failures',0)+1
-            if row['recovery_failures']>=3:
+            row['upload_recovery_pending']=True
+            row['checkpoint_pending']=False
+            row['recovery_failures']=row.get('recovery_failures',0)+(0 if busy else 1)
+            if not busy and row['recovery_failures']>=3:
                 transient=False;row.update(status='Blocked',error='Upload recovery exhausted after three cycles; verified package retained.')
-            row['retry_at']=time.time()+min(30*2**min(row['recovery_failures']-1,4),300)
+            row['retry_at']=time.time()+(30 if busy else min(30*2**min(row['recovery_failures']-1,4),300))
+        if not transient:row['upload_recovery_pending']=False
         journal(row)
         if not transient:report_failure(row)
 
@@ -704,6 +779,7 @@ def finish_upload(row,result,started):
     polling=bool(row.get('verification_pending'))
     failed=result.get('status')=='Failed'
     row.update(status='Blocked' if failed else 'Prepared',error='Uploaded package failed technical verification; inspect Edition Ops.' if failed else '',preparation_hash=result['preparation_hash'])
+    row['upload_recovery_pending']=False
     if not polling:row.setdefault('timings',{})['upload_validate_seconds']=round(time.monotonic()-started,3)
     from auto_editions_performance import throughput,resources
     throughput(row['timings'],'package_bytes','upload_validate_seconds','upload_end_to_end')
