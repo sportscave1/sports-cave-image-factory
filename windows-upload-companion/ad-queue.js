@@ -42,12 +42,22 @@ async function repairAd(job,tab,token,local) {
   await companionMessage(tab.id,{type:'project:ad-repair-send',...message,names:claimed.repair.names,permit:true},{frameId:0});
 }
 
-async function failedAdDownload(local,tab,reason) {
+const adFiles=['ad_copy.csv','collector-hallway.jpg','architectural-wall.jpg','man-cave.jpg'];
+const nextAdFile=(job,deferred=[])=>adFiles.find(name=>job.missing?.includes(name) && !deferred.includes(name));
+const repairDetail='Attachment download failed after three attempts; requesting automatic repair in the saved chat.';
+
+async function failedAdDownload(job,local,tab,reason) {
   const failures=(local.downloadFailures||0)+1;
   const failed=failures>=3;
-  await staffWrite(adStorage,{...local,transfer:null,downloadFailures:failures,transferFailed:failed,
-    transferError:failed ? 'Attachment download failed after three attempts; requesting automatic repair in the saved chat.' :
-      reason+'. Refreshing the saved chat and retrying the same attachment.'});
+  // Preserve readable originals before asking for repair. The server derives
+  // repair names from missing file receipts, never from the browser's list.
+  const deferred=[...(local.deferredDownloads||[])];
+  if(failed)deferred.push(local.transfer.name);
+  const more=failed && Boolean(nextAdFile(job,deferred));
+  await staffWrite(adStorage,{...local,transfer:null,deferredDownloads:deferred,
+    downloadFailures:more?0:failures,transferFailed:failed && !more,
+    transferError:more ? 'Collecting remaining files before repairing '+deferred.join(', ') :
+      failed ? repairDetail : reason+'. Refreshing the saved chat and retrying the same attachment.'});
   if(!failed)await chrome.tabs.reload(tab.id);
 }
 
@@ -64,17 +74,19 @@ async function collectAd(job, token) {
   await chrome.tabs.update(tab.id,{autoDiscardable:false});
   if(job.repair && ['ready','sending'].includes(job.repair.state))return repairAd(job,tab,token,local);
   if(job.repair?.state==='submitted' && (local.repair?.id!==job.repair.id || local.repair?.state!=='submitted')) {
-    local={...local,repair:job.repair,transfer:null,transferError:'',downloadFailures:0,transferFailed:false};
+    local={...local,repair:job.repair,transfer:null,transferError:'',downloadFailures:0,transferFailed:false,deferredDownloads:[]};
     await staffWrite(adStorage,local);
   }
   if(job.resume_token && local.resume_token!==job.resume_token) {
     await chrome.tabs.reload(tab.id);
-    await staffWrite(adStorage,{...local,resume_token:job.resume_token,transfer:null,transferError:'',downloadFailures:0,transferFailed:false});return;
+    await staffWrite(adStorage,{...local,resume_token:job.resume_token,transfer:null,transferError:'',downloadFailures:0,transferFailed:false,deferredDownloads:[]});return;
   }
-  const names=['ad_copy.csv','collector-hallway.jpg','architectural-wall.jpg','man-cave.jpg'];
-  const name=names.find(file=>job.missing?.includes(file));
-  if(!name)return;
   if(local.transferFailed)return;
+  const name=nextAdFile(job,local.deferredDownloads);
+  if(!name) {
+    if(nextAdFile(job))await staffWrite(adStorage,{...local,transfer:null,transferFailed:true,transferError:repairDetail});
+    return;
+  }
   const maxBytes=(name.endsWith('.csv')?2:20)*1024*1024;
   let transfer=local.transfer;
   if(transfer?.name!==name)transfer=null;
@@ -101,14 +113,14 @@ async function collectAd(job, token) {
         // A Library viewer can load without a usable Download button.
         // Bound that wait so this branch also spends its retry budget.
         if(transfer.libraryTab && Date.now()-Date.parse(transfer.libraryOpenedAt||transfer.started)>120000) {
-          await failedAdDownload(local,tab,'Library original did not become downloadable');return;
+          await failedAdDownload(job,local,tab,'Library original did not become downloadable');return;
         }
         let original=transfer.libraryTab?await chrome.tabs.get(transfer.libraryTab).catch(()=>null):null;
         if(!original) {
           original=await chrome.tabs.create({url:transfer.library,active:false});
           await staffWrite(adStorage,{...local,transfer:{...transfer,libraryTab:original.id,libraryOpenedAt:new Date().toISOString()}});return;
         }
-        if(original.url!==transfer.library){await failedAdDownload(local,tab,'Library original changed');return;}
+        if(original.url!==transfer.library){await failedAdDownload(job,local,tab,'Library original changed');return;}
         // Record before clicking: a fast native download can start before the
         // content-script reply. Recording after it loses that exact receipt.
         const libraryStarted=new Date().toISOString();
@@ -124,14 +136,14 @@ async function collectAd(job, token) {
         }
         return; // Let this viewer finish loading within its bounded wait.
       }
-      await failedAdDownload(local,tab,status?.error||'No browser download receipt');
+      await failedAdDownload(job,local,tab,status?.error||'No browser download receipt');
     }
     return;
   }
   const item=candidates[0];
-  if(item.state==='interrupted'){await failedAdDownload(local,tab,'Attachment download interrupted');return;}
+  if(item.state==='interrupted'){await failedAdDownload(job,local,tab,'Attachment download interrupted');return;}
   if(item.state!=='complete') {
-    if(Date.now()-Date.parse(transfer.started)>120000)await failedAdDownload(local,tab,'Attachment download did not finish');
+    if(Date.now()-Date.parse(transfer.started)>120000)await failedAdDownload(job,local,tab,'Attachment download did not finish');
     return;
   }
   const url=new URL(item.finalUrl||item.url);
@@ -141,7 +153,7 @@ async function collectAd(job, token) {
       ? await companionMessage(transfer.libraryTab,{type:'project:ad-library-blob',job:job.id,name,url:transfer.library,blob:url.href},{frameId:0})
       : await companionMessage(tab.id,{type:'project:ad-blob',job:job.id,name,response:transfer.response,recover:job.recover,repair:job.repair?.id,chat:job.chat_url,url:url.href},{frameId:0});
     if(!result?.data) {
-      await failedAdDownload(local,tab,result?.error||'Original download expired');return;
+      await failedAdDownload(job,local,tab,result?.error||'Original download expired');return;
     }
     if(result.data.length>Math.ceil(maxBytes/3)*4)throw Error('Ad file exceeds transfer limit');
     data=Uint8Array.from(atob(result.data),char=>char.charCodeAt(0));
@@ -151,7 +163,7 @@ async function collectAd(job, token) {
       !(url.hostname==='chatgpt.com'||url.hostname.endsWith('.oaiusercontent.com')))throw Error('Unapproved artifact download host');
     const response=await fetch(url.href,{credentials:'include',signal:AbortSignal.timeout(25000)});
     if(!response.ok){
-      await failedAdDownload(local,tab,'Download link expired');
+      await failedAdDownload(job,local,tab,'Download link expired');
       return;
     }
     const finalURL=new URL(response.url||url.href);

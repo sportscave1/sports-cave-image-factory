@@ -149,6 +149,9 @@ def test_project_and_messages_share_the_same_review_and_export_sequence():
     assert "Generate no images" in handoff
     assert "never examples in user prompts" in handoff
     assert "Exclude rejected drafts but keep all copy rows" in handoff
+    assert "Do not open or save to the destination folders" in handoff
+    assert "Filename | Download | Original Library link" in handoff
+    assert "including ad_copy.csv, when available" in handoff
     assert "INSTANT EXPERIENCE SETUP" not in handoff
     assert handoff.splitlines()[-1] == "SC_AD_READY: " + value["upload"]
 

@@ -24,15 +24,19 @@ def checkpoint(monkeypatch):
     return value, clock
 
 
-def test_stalled_partial_delivery_repairs_only_missing_original_once(checkpoint):
+@pytest.mark.parametrize('missing', ['man-cave.jpg', 'ad_copy.csv'])
+def test_stalled_partial_delivery_repairs_only_missing_original_once(checkpoint, missing):
     value, clock = checkpoint
+    if missing == 'ad_copy.csv':
+        del value['artifacts'][missing]
+        value['artifacts']['man-cave.jpg'] = {'hash': 'cover3'}
     saved = deepcopy(value['artifacts'])
     event = dict(chat_url=value['chat_url'], generating=False, finished=True, activity='same')
     value['chat_activity'] = 'same'
     ads._step('key', value, {}, event, 0)
     clock[0] += 301
     delivery = ads._step('key', value, {}, event, 0)
-    assert delivery['repair']['names'] == ['man-cave.jpg']
+    assert delivery['repair']['names'] == [missing]
     rid = delivery['repair']['id']
     assert ads._step('key', value, {}, dict(repair_claim=rid), 0)['repair_send']
     assert not ads._step('key', value, {}, dict(repair_claim=rid), 0)['repair_send']
@@ -50,14 +54,20 @@ def test_continual_generating_reports_cannot_extend_overall_deadline(checkpoint)
         ads._step('key', value, {}, dict(chat_url=value['chat_url'], generating=True), 0)
 
 
-def test_posting_deadline_survives_polling_and_restart(checkpoint, monkeypatch):
+def test_posting_restart_requires_explicitly_inactive_worker_and_lease(checkpoint, monkeypatch):
     import meta_posting_jobs
     value, clock = checkpoint
     value.update(stage='posting', posting_id='existing')
-    monkeypatch.setattr(meta_posting_jobs, 'JOBS', SimpleNamespace(snapshot=lambda _: dict(status='CREATING')))
+    row = dict(status='CREATING')
+    monkeypatch.setattr(meta_posting_jobs, 'JOBS', SimpleNamespace(snapshot=lambda _: row.copy()))
     ads._step('key', value, {}, {}, 0)
     value = deepcopy(value)
     clock[0] += 1801
+    # Elapsed time alone cannot prove an earlier submission has stopped.
+    assert ads._step('key', value, {}, {}, 0) == {}
+    row.update(running_here=False, lease_active=True)
+    assert ads._step('key', value, {}, {}, 0) == {}
+    row.update(lease_active=False)
     with pytest.raises(ValueError, match='Restoring original posting inputs'):
         ads._step('key', value, {}, {}, 0)
 

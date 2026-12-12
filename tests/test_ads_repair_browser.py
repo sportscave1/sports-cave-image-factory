@@ -52,6 +52,24 @@ def test_repair_send_once_drafts_and_response_isolation(paragraph_paste, mode):
         assert not request('send',permit=True)['found']
         assert page.locator('#prompt-textarea').inner_text()=='User draft'
         page.locator('#prompt-textarea').fill('')
+        # Work renders a suggested follow-up inside an otherwise empty editor.
+        page.evaluate("""() => {
+          const editor=document.querySelector('#prompt-textarea');
+          const tip=document.createElement('span');
+          tip.className='ProseMirror-widget';tip.contentEditable='false';tip.setAttribute('aria-hidden','true');
+          tip.textContent='Retry saving the files?';
+          editor.prepend(tip);editor.append('my draft');
+        }""")
+        assert not request()['ready']
+        assert not request('send',permit=True)['found']
+        assert page.locator('#prompt-textarea').inner_text().endswith('my draft')
+        page.evaluate("""() => {
+          const editor=document.querySelector('#prompt-textarea');
+          editor.lastChild.remove();
+          const range=document.createRange();range.selectNodeContents(editor);range.collapse(false);
+          getSelection().removeAllRanges();getSelection().addRange(range);
+        }""")
+        assert request()['ready']
         assert request('send',permit=True)['found']
         sent_prompt=page.locator('#turns [data-message-author-role="user"]').last.inner_text()
         assert 'three-line footer' not in sent_prompt

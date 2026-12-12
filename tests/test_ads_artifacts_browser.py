@@ -100,6 +100,13 @@ def test_work_pasted_brief_requires_bound_chat_and_finished_original_files(toast
           '<tr><td>man-cave.jpg</td><td><a href="https://chatgpt.com/library?file_id=libfile_def456">Open original</a></td></tr></table>')""")
         first=request(chat=url)
         assert first['library']=='https://chatgpt.com/library?file_id=libfile_abc123'
+        # Work can put the preview/download column before the filename.
+        page.evaluate("""() => document.querySelector('tr').insertAdjacentHTML('afterbegin',
+          '<td><button aria-label="Open preview of ad_copy.csv">Download copy</button></td>')""")
+        assert request(chat=url)['library']=='https://chatgpt.com/library?file_id=libfile_abc123'
+        page.evaluate("document.querySelector('tr').firstChild.textContent='man-cave.jpg'")
+        assert not request(chat=url).get('library')
+        page.evaluate("document.querySelector('tr').firstChild.remove()")
         # A second conflicting Library source is not a safe fallback.
         page.evaluate("""() => document.querySelector('tr').insertAdjacentHTML('beforeend','<td><a href="https://chatgpt.com/library?file_id=libfile_999">Other</a></td>')""")
         assert not request(chat=url).get('library')

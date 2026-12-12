@@ -148,6 +148,34 @@ test('provider download failures refresh twice then stop across worker restarts;
   await f.run();assert.equal(f.messages.at(-1).type,'project:ad-artifact');
 });
 
+test('a broken CSV does not hold the three JPEGs or request their replacement',async()=>{
+  const f=fixture();
+  const images=['collector-hallway.jpg','architectural-wall.jpg','man-cave.jpg'];
+  f.job.missing=['ad_copy.csv', ...images];
+  await f.run();
+  f.downloadError('ChatGPT could not download ad_copy.csv');
+  for(let attempt=0;attempt<3;attempt++){await f.run();await f.run();}
+  const g=fixture(f.records); // Worker restart after the failed download
+  g.job.missing=f.job.missing;
+  for(const name of images) {
+    assert.equal(await g.run(),'download-started');
+    assert.equal(g.messages.at(-1).name,name);
+    assert.equal(g.records.get('publishAdJob').transferFailed,false);
+    g.downloads([{referrer:chat,filename:name,state:'complete',url:'https://chatgpt.com/original'}]);
+    assert.equal(await g.run(),'received');
+    g.job.missing=g.job.missing.filter(file=>file!==name);
+  }
+  await g.run();
+  assert.equal(g.records.get('publishAdJob').transferFailed,true);
+  const uploads=g.calls.filter(c=>c.options.method==='POST');
+  assert.deepEqual(uploads.map(c=>new URL(c.url).searchParams.get('name')),images);
+  g.job.repair={id, state:'submitted', names:['ad_copy.csv']};
+  assert.equal(await g.run(),'download-started');
+  assert.equal(g.messages.at(-1).name,'ad_copy.csv');
+  assert.equal(g.messages.at(-1).repair,id);
+  assert.equal(g.records.get('publishAdJob').transferFailed,false);
+});
+
 test('silent missing receipts have the same bounded retry budget',async()=>{
   const f=fixture();await f.run();await f.run();
   for(let attempt=1;attempt<=3;attempt++) {
