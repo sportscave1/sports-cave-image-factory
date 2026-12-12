@@ -29,7 +29,8 @@ def _standard(master):
                      ("SPORTING MEMORY", "PRODUCT / SUBJECT / MOMENT")):
         templates = templates.replace(f"[NAME-FREE EDITION REFERENCE / {old}]", f"[{new}]")
     copy = [
-        "Use the supplied athlete, player or team names naturally. Use local spelling. "
+        "Use verified names naturally and local spelling. Follow the product title and verified facts "
+        "if inferred pair or era labels disagree. "
         "Keep each template’s short lines, blank lines, fixed wording, scarcity and close. "
         "Personalise bracketed lines only, using verified sporting identity, emotion and fan connection. "
         "Ground the third description in what owning this edition means to a collector. "
@@ -47,20 +48,23 @@ def _standard(master):
     shared = section("SHARED IMAGE REQUIREMENTS —", "INSTANT EXPERIENCE COPY")
     footer = section("Use the Baseline 2.0 full-width", "Inspect the actual exported JPEG")
     physical = section("Use the original supplied framed product reference", "END PREMIUM VISUAL")
-    physical = "\n".join(line for line in physical.splitlines() if not line.isupper())
-    # The exact resolved scene includes the wall, camera, glazing and framing.
-    # Keep its full text and the actual footer spec, not the selection library.
     if footer not in shared or "PHYSICAL PRODUCT EVIDENCE" not in physical:
         raise ValueError("Incomplete visual specification")
-    common = [
-        "One coherent 1024 x 1024 sRGB interior photograph and footer. Use the original framed "
-        "edition as the explicit reference. Render room, product, glazing, shadows and lighting "
-        "together. Keep verticals straight, the full frame visible, furniture peripheral and the "
-        "assigned neutral wall distinct from the frame. No competing art, memorabilia or collage. "
-        "Follow the saved camera and scene exactly. Only the two assigned footer lines appear "
-        "outside the edition. Keep long descriptions and written headlines out of the image.",
-        footer, physical,
-    ]
+
+    # Only the selected second line belongs in the visual brief.
+    # Fall back to the saved typography if an older brief uses different wording.
+    alternatives = re.compile(
+        r"If kind is CTA,\s+render\s+(.*?)If kind is FOMO,\s+render\s+(.*?)(?=Keep 64 px)", re.S
+    )
+    evidence, = re.findall(r"^PHYSICAL PRODUCT EVIDENCE[^\n]+", physical, re.M)
+    product = (
+        "1024 × 1024 sRGB. Photograph the complete verified product in the assigned room above the footer. "
+        "Use the original artwork unchanged, including faces, lettering, signatures, logos, colours, proportions "
+        "and frame finish. Keep the full frame visible against the assigned neutral wall. No collage or competing art. "
+        "Keep the product at its real size. Use camera distance for prominence, with straight verticals, "
+        "realistic mounting, frame depth and contact shadows. Show natural glass reflections on framed products at "
+        "256 px without obscuring the design. Preserve unframed construction when supplied.\n" + evidence
+    )
     groups = re.split(r"(?m)(?=^GROUP [123] )",
                       section("GROUP 1 ", "COMPLETED DOWNLOADABLE CSV"))
     groups = [group.strip() for group in groups if group.strip()]
@@ -73,11 +77,15 @@ def _standard(master):
             raise ValueError("Incorrect saved cover order")
         headline, = [line for line in fields.splitlines() if line.startswith("META HEADLINE ")]
         copy.append(f"Ad {number} {headline}")
-        images.append("\n\n".join([*common, visual.strip()]))
-    export = section("Exact column order:", "SPORTS CAVE COMPLETE AD REVIEW")
-    export = export.replace("- Upload the three completed covers using the existing workflow.\n", "")
-    export += ("\nProvide real download links for available originals in slot order. "
-               "Label each Download Ad N — [existing scene name], with the actual number and assigned scene.")
+        kind = re.search(r"^FOOTER SECOND LINE \((CTA|FOMO)\):", visual, re.M)
+        selected_footer = footer
+        if kind:
+            choice = 1 if kind[1] == "CTA" else 2
+            selected_footer = alternatives.sub(lambda m: "Render " + m[choice].strip() + "\n", footer)
+        images.append("\n\n".join([product, visual.strip(), selected_footer]))
+    # Posting setup belongs to the Companion. Preserve the complete frozen CSV contract.
+    export = section("Exact column order:", "INSTANT EXPERIENCE SETUP")
+    export += ("\n\nLabel JPEG links Download Ad N — [assigned scene name], in slot order.")
     return "\n\n".join(copy), images, export
 
 
@@ -94,6 +102,16 @@ def _refresh(master, category):
     visual = visual.replace("PLAN THREE NEW PHOTOGRAPHS AFTER INSPECTING THE WINNER",
                             "Apply the winning reference to the assigned refresh only")
     visual = visual.replace("Continue the full requested package without asking these questions.", "")
+    # A staged refresh has a single bound winner. A missing reference needs
+    # a terminal stage result, not an interactive request in the composer.
+    visual = visual.replace(
+        "If multiple source cards show incompatible room types, request only the intended winning reference; do not guess a room. ",
+        "Use the assigned winner only. ",
+    ).replace(
+        "Retrieve available references before requesting uploads. If the edition, frame variant or image is ambiguous/unavailable, request only the missing reference rather than guessing.",
+        "If either original cannot be verified, report this slot as unavailable.",
+    ).replace("Use these exact distinct approved headlines through individual calls, retries and export.",
+              "Use this assigned headline through review and export.")
     for number in range(1, 4):
         lines = [line for line in visual.splitlines()
                  if not line.startswith("Deliver three separate")
@@ -131,10 +149,9 @@ def build(value):
         identity = stage_id(job, index)
         marker = "SC_AD_STAGE: " + identity
         complete = "SC_AD_GENERATED: " + identity
-        writing = ("First display all THREE final ad descriptions, written Meta headlines and CTAs "
-                   "in route order. Keep these exact records for handoff.\n" + copy
+        writing = (copy + "\nIf the image appears first, include the three copy records before the status line.\n\n"
                    if index == 0 else "")
-        task = ("First print all three descriptions, headlines and CTAs in chat. Then "
+        task = ("First print all three numbered descriptions, Meta headlines and CTAs in chat. "
                 if index == 0 else "")
         task += f"Generate ONLY image {index+1} in this turn."
         if not refresh:
@@ -145,41 +162,41 @@ def build(value):
                          f'Include the bottom footer inside the square. Line 1: "{lines[1]}". '
                          f'Line 2: "{lines[2]}".')
         prompt = f"""{marker}
-Companion message {index+1}/4. {task} End with the matching status line from the brief.
+Companion message {index+1}/4. {task} Review this cover before handing it off. End with one matching status line.
 {reference}
 
-{writing}
+{writing}{visual}
 
-{visual}
-
-Make one image call for this slot only. Use the verified source, never a previous cover.
-Give the image tool the assigned scene, camera, product reference and exact footer together.
-Keep the written Meta copy separate.
-Retain the original here as image {index+1}. The Companion handles the next message.
-If no image returns or the result fails review, keep any rejected draft out of delivery.
-In that case only, state the reason and end with SC_AD_UNAVAILABLE: {identity}
-Only on success, return the image and end with this exact line:
+Use the verified original product image as the image tool input, never a previous cover.
+Send only this visual assignment and its exact two footer lines to the image tool. Keep written copy separate.
+Review the returned draft against the original, room, camera and both footer lines at full and thumbnail size.
+Use the specified geometry as the design target. An estimated pixel difference alone is not a defect.
+For a visible defect in a returned draft, make one focused correction to this same cover now using
+the original reference, then inspect again. Keep the assigned scene, text and all good details.
+Never retry a provider refusal, unexplained rejection or uncertain result. Recover existing files if available.
+Only the Companion advances to the next turn. End with one exact line on its own:
+If the source is unverified, the image is missing or a material defect persists, explain why and write
+SC_AD_UNAVAILABLE: {identity}
+On success, return only the final image for this slot with any required copy, then write
 {complete}"""
         stages.append(dict(id=identity, marker=marker, complete=complete, prompt=prompt))
     marker = "Sports Cave automatic ad job " + job
     prompt = f"""{marker}
-Companion message 4/4. Export only. Generate no images. Attach the approved JPEGs and ad_copy.csv as instructed.
-Use the retained approved originals in
-their assigned slots, with the exact descriptions, written headlines and CTAs from turn 1.
-If any copy record is missing, complete just that record from the first brief before export.
-Exclude every slot marked SC_AD_UNAVAILABLE even if a draft is visible.
-Verify the assigned footer, product and image association at full and thumbnail size.
-Attach the original full-resolution JPEG exports and populated UTF-8 ad_copy.csv together.
-Keep the CSV schema unchanged. Use these filenames and slot associations:
+Companion message 4/4. Generate no images. Export the approved JPEGs and the three-row ad_copy.csv.
+Read the three assistant replies in order. Use their final status lines, never examples in user prompts.
+Use only the final approved original for each successful slot. Exclude rejected drafts but keep all copy rows.
+Before export, recover the three copy records from turn 1. If a record was omitted, complete it from
+the first brief now. Display any missing copy and keep all existing text unchanged.
+Check each available cover against its original product and assigned footer at full and thumbnail size.
+Use the filenames below. The Companion handles storage, targeting and posting.
 {paths}
 
 {export}
 
-Verify actual downloadable files. Include a table of filenames and original Library links
-where available. The Companion handles downloads, Dropbox, targeting and posting.
-For an unavailable image, keep its copy row, attach all available files and the CSV,
-and identify the missing filename and reason. Never substitute another cover.
-Only for a complete verified package end with SC_AD_READY: {job}."""
+Attach the full-resolution sRGB JPEGs and populated CSV together. List each exact filename with its download and original Library link
+when available. For missing files give the filename and reason. Never substitute a draft or another slot.
+Only when all three verified JPEGs and the verified CSV are downloadable, end with this exact line:
+SC_AD_READY: {job}"""
     stages.append(dict(id=stage_id(job, 3), marker=marker, text_only=True, prompt=prompt))
     return dict(version=2, stages=stages)
 

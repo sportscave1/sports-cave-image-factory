@@ -1,3 +1,24 @@
+# Sports Cave Meta Ads project instructions — 12 December 2026
+
+The [live project](https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2-sports-cave-meta-ads/project?tab=sources)
+uses [PROJECT_INSTRUCTIONS.txt](PROJECT_INSTRUCTIONS.txt). The saved field was
+verified after reloading the project. The numbered Ads messages come from
+[ads_companion_stages.py](../../ads_companion_stages.py).
+
+For Companion jobs the current numbered brief determines the turn. Keep the
+three copy records with cover 1, then make covers 2 and 3 separately. Review
+each returned draft in its own turn and allow one focused correction for a
+visible defect. The fourth turn only exports files. The existing Companion
+receipts and incomplete-package checks still apply.
+
+The two-line typography and true-to-scale sources guide the design.
+PROJECT_ROLE_AND_TASK_PRIORITY_TWO_RESERVES_V2.txt describes the old combined
+workflow. Its reserve sequence has no role in staged jobs. The original project
+settings and text sources are archived in Git at 709c91f9. The unversioned
+PROJECT_ROLE_AND_TASK_PRIORITY.txt in this folder documents the legacy rules.
+
+## Earlier releases
+
 Latest: task 20261120-ab1c4297 replaces the single generic technical reserve
 with conditional collector-man-cave and dark-studio-apartment replacements.
 Settings use PROJECT_INSTRUCTIONS.txt; the full role source uploaded is

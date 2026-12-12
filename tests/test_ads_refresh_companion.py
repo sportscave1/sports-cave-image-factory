@@ -107,6 +107,10 @@ def test_prepare_reuses_refresh_builder_with_actual_winner_and_independent_produ
     plan = build({**value, **prepared})['stages']
     for i, stage in enumerate(plan[:3], 1):
         assert f"Refresh {i} headline:" in stage["prompt"]
+        assert "request only the missing reference" not in stage["prompt"]
+        assert "request only the intended winning reference" not in stage["prompt"]
+        assert "one focused correction" in stage["prompt"]
+        assert "Use the Baseline 2.0" not in stage["prompt"]
         assert "Continue all independent requested ads" not in stage["prompt"]
         assert "Continue automatically through ALL THREE" not in stage["prompt"]
         assert "For every racing sport" not in stage["prompt"]

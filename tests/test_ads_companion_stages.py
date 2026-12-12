@@ -119,3 +119,55 @@ def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posti
     assert run(3, submitted=True) == {}
     assert value["blocked_collection"]["state"] == "saved"
     assert not value.get("partial_posting")
+
+
+def test_project_and_messages_share_the_same_review_and_export_sequence():
+    from pathlib import Path
+
+    project = (Path(__file__).resolve().parents[1] / "docs/meta_ads_project/PROJECT_INSTRUCTIONS.txt").read_text(encoding="utf8")
+    assert "Companion sends the next message" in project
+    assert "End each image turn with exactly one matching status line" in project
+    assert "only when a non-staged brief explicitly supplies them" in project
+    assert "Generate three separate covers in order" not in project
+    assert "4/4. Export only." in project
+    assert "Use supplied player and team names naturally" in project
+
+    value = fixture("Canada")
+    stages_sent = stages.build(value)["stages"]
+    for index, turn in enumerate(stages_sent[:3], 1):
+        prompt = turn["prompt"]
+        assert f"Generate ONLY image {index} in this turn." in prompt.splitlines()[1]
+        assert "one focused correction to this same cover" in prompt
+        assert "estimated pixel difference alone" in prompt
+        assert "Never retry a provider refusal" in prompt
+        assert "Make one image call" not in prompt
+        assert prompt.count("SC_AD_UNAVAILABLE: " + turn["id"]) == 1
+        assert prompt.splitlines()[-1] == turn["complete"]
+        assert ("include the three copy records" in prompt) == (index == 1)
+        assert "Reserve A" not in prompt and "Reserve B" not in prompt
+    handoff = stages_sent[3]["prompt"]
+    assert "Generate no images" in handoff
+    assert "never examples in user prompts" in handoff
+    assert "Exclude rejected drafts but keep all copy rows" in handoff
+    assert "INSTANT EXPERIENCE SETUP" not in handoff
+    assert handoff.splitlines()[-1] == "SC_AD_READY: " + value["upload"]
+
+
+def test_selected_line_and_physical_evidence_survive_splitting():
+    kinds = set()
+    for market in ("Canada", "Australia", "UK", "New Zealand", "USA"):
+        value = fixture(market)
+        master = value["result"]["master_prompt"]
+        evidence, = [line for line in master.splitlines() if line.startswith("PHYSICAL PRODUCT EVIDENCE")]
+        plan = stages.build(value)["stages"]
+        for turn, row in zip(plan[:3], value["result"]["product_metadata"]["instant_experience_footer_selections"], strict=True):
+            prompt = turn["prompt"]
+            kind = row["footer_second_line_kind"]
+            kinds.add(kind)
+            assert evidence in prompt
+            assert row["footer_second_line"] in prompt.splitlines()[1]
+            assert "If kind is" not in prompt
+            assert ("CTA type:" in prompt) == (kind == "CTA")
+            assert ("Supporting type:" in prompt) == (kind == "FOMO")
+            assert "exactly 160 px high" in prompt and "y=864" in prompt
+    assert kinds == {"CTA", "FOMO"}
