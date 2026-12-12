@@ -261,7 +261,7 @@ def test_restart_reclaims_expired_order_lease_and_reconciles_existing_ingestion(
     assert supplier.writes==['ingest','patch']
 
 
-@pytest.mark.parametrize('stranded',[False,True,'missing'])
+@pytest.mark.parametrize('stranded',[False,True,'missing','wrapped'])
 def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypatch,stranded):
     import prodigi_browser as browser
     from test_prodigi_missing_save_recovery import ago,observe_twice
@@ -298,9 +298,12 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
         api.fallback_original(saved,supplier,saved['snapshot'],dict(supplier.data,items=[late]),late)
     if stranded:
         saved.update(status='Needs review',message='Verified API original attachment changed; no Save was authorised.')
-        if stranded=='missing':
+        if stranded in ('missing','wrapped'):
             saved['message']=browser.EMPTY_HOLD_REVIEW
             supplier.data['issues']=[dict(code='fulfilment_issue',message='ValidationFailed : items[0].assets.value: MissingRequiredAssets.')]
+            if stranded=='wrapped':
+                saved['message']=browser.MISSING_HOLD_REVIEW
+                supplier.data['issues'][0].update(field='order',message='Order submission failed. Detail: ValidationFailed : items[0].assets.value: MissingRequiredAssets.')
         write(db,saved)
     plan=browser.claim(**options,upload_recovery_supported=True)
     assert plan,prep.read(1)['message']
@@ -311,7 +314,7 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
         patch.setattr('prodigi_retained_original.verify',lambda *_:'different-original')
         with pytest.raises(ValueError,match='selected original'):
             browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')
-    if stranded=='missing':
+    if stranded in ('missing','wrapped'):
         problem=supplier.data['issues']
         supplier.data['issues']=[dict(code='payment_required')]
         with pytest.raises(ValueError,match='payment_required'):
@@ -331,6 +334,7 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
     dict(code='payment_required',message='MissingRequiredAssets'),
     dict(code='fulfilment_issue',message='items[1].assets.value: MissingRequiredAssets.'),
     dict(code='fulfilment_issue',message='MissingRequiredAssets. Address invalid'),
+    dict(code='fulfilment_issue',message='Payment failed. items[0].assets.value: MissingRequiredAssets.'),
     dict(code='asset_missing',field='items[1].assets'),dict(code='other'),None])
 def test_only_exact_missing_artwork_can_be_repaired_under_hold(issue):
     from prodigi_browser import missing_asset_hold

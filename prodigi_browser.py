@@ -144,6 +144,9 @@ EMPTY_HOLD_REVIEW=('Artwork requires an unpaid editable draft or pause window wi
                    'Supplier status: on_hold; update: True; resume: True; charges: False; shipments: False; issues: True.')
 
 
+MISSING_HOLD_REVIEW='Prodigi hold requires review (fulfilment_issue, missing asset reference). No artwork Save authorised.'
+
+
 def missing_asset_hold(order):
     """Recognise only one missing default image on a single-item paused import."""
     issues=order.get('issues')
@@ -151,14 +154,23 @@ def missing_asset_hold(order):
             or not isinstance(issues,list) or len(issues)!=1 or not isinstance(issues[0],dict)):
         return False
     issue=issues[0]
-    if (issue.get('field') not in (None,'','items[0].assets','items[0].assets.value','items[0].assets[0].url')
+    if (issue.get('field') not in (None,'','order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url')
             or issue.get('printArea') not in (None,'','default')):
         return False
     if issue.get('code')=='asset_missing':return True
-    return issue.get('code')=='fulfilment_issue' and bool(re.fullmatch(
-        r'(?:Order submission failed\s*(?:Detail:\s*)?)?(?:ValidationFailed\s*:\s*)?'
-        r'(?:items\[0\]\.assets(?:\.value)?\s*:\s*)?MissingRequiredAssets\.?',
-        str(issue.get('message') or '').strip(),re.I))
+    if issue.get('code')!='fulfilment_issue':return False
+    # Dashboard history and v5 can wrap the same validation path in different
+    # punctuation and prose. Require a single terminal error, no other fields.
+    message=str(issue.get('message') or '').strip().lower()
+    if not message.isascii() or len(message)>512:return False
+    detail=re.search(r'(?:items\[0\]\.assets(?:\.value)?\s*[:=]\s*)?\bmissingrequiredassets\b[.\s;]*$',message)
+    if not detail:return False
+    prefix=re.sub(r'[^a-z0-9]+',' ',message[:detail.start()]).strip()
+    words=set(prefix.split())
+    return words.issubset(set(('a an at after and by be been can could detail details error errors failed failure '
+        'for following fulfilment has in is it message not occurred of on order please problem reason '
+        'submission submit submitted submitting the there this to unable validation validationfailed was when '
+        'while with your due issue exception during attempting from provider').split()))
 
 
 def checked(value, provider, resolver, sandbox):
@@ -174,6 +186,12 @@ def checked(value, provider, resolver, sandbox):
             category=issue.get('code')
             if category not in ('asset_missing','fulfilment_issue','payment_required'):category='other or multiple'
             marker='missing asset reference' if 'missingrequiredassets' in str(issue.get('message')).lower() else 'no missing asset reference'
+            if category=='fulfilment_issue' and marker=='missing asset reference':
+                # Report only structural diagnostics. Supplier text may contain personal data.
+                raw=str(issue.get('message') or '').lower()
+                known=set('order submission failed validationfailed detail details items assets value missingrequiredassets error validation field code reason the following for to submit was a an your has when submitting issue this'.split())
+                shape=' '.join(w if w in known else ('0' if w=='0' else '?') for w in re.findall('[a-z0-9]+',raw)[:32])
+                raise ValueError(f'Unrecognised supplier validation format ({shape}). Check artwork before Save.')
             raise ValueError(f'Prodigi hold requires review ({category}, {marker}). No artwork Save authorised.')
         # Only the repair may address this exact issue. Keep the real response
         # intact for all verification, QA, submission and status tracking.
@@ -273,7 +291,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,
               CASE WHEN value->'product_browser'->>'verified'='true' THEN 0 ELSE 1 END,
-              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),[ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW],preferred_order))
+              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),[ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW,MISSING_HOLD_REVIEW],preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             if key.startswith('prodigi_prepare:'):
@@ -294,7 +312,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             api_fallback=(value.get('api_artwork') or {}).get('browser_fallback')
-            stranded=value.get('status')=='Needs review' and value.get('message') in (ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW)
+            stranded=value.get('status')=='Needs review' and value.get('message') in (ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW,MISSING_HOLD_REVIEW)
             if stranded and (sandbox or not api_fallback or not recovery):continue
             if value.get('status')=='Awaiting API original attachment' and not api_fallback:continue
             if api_fallback and not (api_fallback_supported and retained_upload_supported and exact_item_supported):continue
@@ -390,7 +408,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                        and (value.get('product_browser',{}).get('verified') is True or reset_empty) else {}),
                     **({'replace_artwork':True} if replace else {}))
             except Exception as error:
-                if stranded and str(error) in (ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW):
+                if stranded and str(error) in (ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW,MISSING_HOLD_REVIEW):
                     error=ValueError('The API original no longer matches the confirmed empty item. Review the retained artwork.')
                 value.update(status='Needs review',message=str(error) if isinstance(error,ValueError)
                     else 'Browser preparation could not be verified. No order was submitted.')
