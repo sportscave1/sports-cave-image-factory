@@ -366,7 +366,7 @@ def test_missing_asset_validation_suffix(suffix):
 
 
 @pytest.mark.parametrize('suffix,expected',[
-    ('a12345c7d90123fe',True),('payment123456789',False),('address123456789',False),
+    ('a12345c7d90123fe',True),('SubmissionFailed',True),('CardChargeFailed',False),('payment123456789',False),('address123456789',False),
     ('a12345c7d90123fe. Payment failed',False),('a12345c7d90123fe items[1]',False)])
 def test_scoped_missing_image_reference(suffix,expected):
     from prodigi_browser import missing_asset_hold

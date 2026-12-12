@@ -155,7 +155,7 @@ def missing_asset_hold(order,*,reviewed=False):
         return False
     issue=issues[0]
     if (str(issue.get('field') or '').lower() not in ('','order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url')
-            or issue.get('printArea') not in (None,'','default')):
+            or str(issue.get('printArea') or '').lower() not in ('','default')):
         return False
     if issue.get('code')=='asset_missing':return True
     if issue.get('code')!='fulfilment_issue':return False
@@ -169,7 +169,8 @@ def missing_asset_hold(order,*,reviewed=False):
     # review for the exact held item and original can confirm this shape.
     parts=re.findall(r'[a-z0-9]+',message)
     if (reviewed and len(parts)==7 and parts[:6]==['validationfailed','items','0','assets','value','missingrequiredassets']
-            and len(parts[-1])==16 and not re.search('payment|address|declin|charge|fraud|cancel|shipping|failed',parts[-1])):
+            and len(parts[-1])==16 and (parts[-1]=='submissionfailed' or not re.search(
+                'payment|address|declin|charge|fraud|cancel|shipping|failed',parts[-1]))):
         return True
     if tokens[:3]==['order','submission','failed']:tokens=tokens[3:]
     if tokens[:1]==['detail']:tokens=tokens[1:]
@@ -218,7 +219,12 @@ def checked(value, provider, resolver, sandbox):
                 known=set('order submission failed validationfailed detail details items assets value missingrequiredassets error validation field code reason the following for to submit was a an your has when submitting issue this'.split())
                 shape=' '.join(w if w in known else ('0' if w=='0' else ('number' if w.isdecimal() else 'word'+str(len(w)))) for w in re.findall('[a-z0-9]+',raw)[:32])
                 field='expected' if not issue.get('field') or str(issue['field']).lower() in ('order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url') else 'other'
-                raise ValueError(f'Unrecognised supplier validation format ({shape}, {field} field). Check artwork before Save.')
+                area=str(issue.get('printArea') or '').lower() in ('','default')
+                suffix=re.findall('[a-z0-9]+',raw)[-1]
+                flag=re.search('payment|address|declin|charge|fraud|cancel|shipping|failed',suffix)
+                detail=dict(review=reviewed_missing_slot(value,order),area=area,items=len(order.get('items') or []),
+                            state=order.get('status'),flag=flag[0] if flag else '-',length=len(raw))
+                raise ValueError(f'Unrecognised supplier validation format ({shape}, {field} field). Check artwork before Save. {detail}')
             raise ValueError(f'Prodigi hold requires review ({category}, {marker}). No artwork Save authorised.')
         # Only the repair may address this exact issue. Keep the real response
         # intact for all verification, QA, submission and status tracking.
