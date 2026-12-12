@@ -354,3 +354,12 @@ def test_missing_asset_validation_suffix(suffix):
     assert missing_asset_hold(order)
     order['issues'][0]['message']=detail+' Payment'
     assert not missing_asset_hold(order)
+
+
+@pytest.mark.parametrize('suffix,expected',[
+    ('a12345c7d90123fe',True),('payment123456789',False),('address123456789',False),
+    ('a12345c7d90123fe. Payment failed',False),('a12345c7d90123fe items[1]',False)])
+def test_scoped_missing_image_reference(suffix,expected):
+    from prodigi_browser import missing_asset_hold
+    issue=dict(code='fulfilment_issue',message='ValidationFailed : items[0].assets.value: MissingRequiredAssets. '+suffix)
+    assert missing_asset_hold(dict(status='on_hold',items=[{}],issues=[issue])) is expected

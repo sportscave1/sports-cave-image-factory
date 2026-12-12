@@ -154,7 +154,7 @@ def missing_asset_hold(order):
             or not isinstance(issues,list) or len(issues)!=1 or not isinstance(issues[0],dict)):
         return False
     issue=issues[0]
-    if (issue.get('field') not in (None,'','order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url')
+    if (str(issue.get('field') or '').lower() not in ('','order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url')
             or issue.get('printArea') not in (None,'','default')):
         return False
     if issue.get('code')=='asset_missing':return True
@@ -165,6 +165,12 @@ def missing_asset_hold(order):
     message=str(issue.get('message') or '').strip().lower()
     if len(message)>512:return False
     tokens=re.findall(r'\w+',message.replace('\\n',' ').replace('\\r',' '))
+    # Some v5 responses append an opaque reference to a fully specified
+    # validation path. Only allow an isolated identifier, never another issue.
+    if (len(tokens)==7 and tokens[:6]==['validationfailed','items','0','assets','value','missingrequiredassets']
+            and re.fullmatch(r'[a-z0-9]{16}',tokens[-1]) and re.search(r'[0-9]',tokens[-1])
+            and not re.search('payment|address|declin|charge|fraud|cancel|shipping|failed',tokens[-1])):
+        return True
     if tokens[:3]==['order','submission','failed']:tokens=tokens[3:]
     if tokens[:1]==['detail']:tokens=tokens[1:]
     if tokens[:1]==['validationfailed']:tokens=tokens[1:]
@@ -195,7 +201,8 @@ def checked(value, provider, resolver, sandbox):
                 raw=str(issue.get('message') or '').lower()
                 known=set('order submission failed validationfailed detail details items assets value missingrequiredassets error validation field code reason the following for to submit was a an your has when submitting issue this'.split())
                 shape=' '.join(w if w in known else ('0' if w=='0' else ('number' if w.isdecimal() else 'word'+str(len(w)))) for w in re.findall('[a-z0-9]+',raw)[:32])
-                raise ValueError(f'Unrecognised supplier validation format ({shape}). Check artwork before Save.')
+                field='expected' if not issue.get('field') or str(issue['field']).lower() in ('order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url') else 'other'
+                raise ValueError(f'Unrecognised supplier validation format ({shape}, {field} field). Check artwork before Save.')
             raise ValueError(f'Prodigi hold requires review ({category}, {marker}). No artwork Save authorised.')
         # Only the repair may address this exact issue. Keep the real response
         # intact for all verification, QA, submission and status tracking.
