@@ -341,10 +341,16 @@ test('Ads remembers an unavailable predecessor on a safe pre-Send draft retry',a
   f.setUnavailable();
   await context.observeUploadStage(local);
   const journal=records['uploadStages:'+receipt];
-  Object.assign(journal,{index:1,state:'attention',previousUnavailable:true,unavailable:false});
+  Object.assign(journal,{index:1,state:'attention',retriedBeforeSend:true,previousUnavailable:true,unavailable:false});
   const id=journal.protocol.stages[1].id;
   records['upload:'+id]={state:'failed',reason:'The restored draft could not be saved safely. It was left untouched.'};
   await context.continueUploadStages(local,{version:2,index:1});
   assert.equal(sent.length,2);
   assert.equal(sent[1].stage.previousUnavailable,true);
+  const latest=records['uploadStages:'+receipt];
+  assert.equal(latest.suggestionChecked,true);
+  latest.state='attention';
+  records['upload:'+id]={state:'failed',reason:'The restored draft could not be saved safely. It was left untouched.'};
+  await context.continueUploadStages(local,{version:2,index:1});
+  assert.equal(sent.length,2);
 });

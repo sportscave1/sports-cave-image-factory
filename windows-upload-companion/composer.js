@@ -16,7 +16,7 @@
     if (!node?.childNodes) return node?.innerText || '';
     const read = part => {
       // ChatGPT renders a suggested follow-up as a non-editable widget.
-      if (!design && !ad && part.matches?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')) return '';
+      if (!design && part.matches?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')) return '';
       if (part.nodeType === 3) return part.textContent;
       if (part.nodeName === 'BR') return '\n';
       const text = Array.from(part.childNodes || [], read).join('');

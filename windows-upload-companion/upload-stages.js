@@ -71,7 +71,10 @@ async function continueUploadStages(local, status) {
   if (!record || record.protocol?.version!==status.version || record.retired || record.job!==local.id ||
       !record.chatUrl || status.index===0) return;
   const advancing = record.state==='submitted' && status.index===record.index+1;
-  const retry = record.state==='attention' && status.index===record.index && !record.retriedBeforeSend;
+  // A legacy Ads draft check counted a non-editable suggestion as user text.
+  // Allow one recheck with the corrected reader, only before a send permit.
+  const draftChecked=local.adJob ? record.suggestionChecked : record.retriedBeforeSend;
+  const retry = record.state==='attention' && status.index===record.index && !draftChecked;
   if (!advancing && !retry) return;
   if (retry) {
     // A missing acknowledgement or a reserved Send must never be replayed.
@@ -99,7 +102,7 @@ async function continueUploadStages(local, status) {
   const operation={tab:local.chatTab,...(local.adJob ? {adJob:local.id,project:adProject} : {staffJob:local.id}),receipt:local.receipt,reference:record.reference,
     roomStage,chatUrl:record.chatUrl,sending:false};
   if (pending.has(stage.id) || stageStopped(local)) return;
-  await chrome.storage.local.set({[key]:{...record,index,state:'opening',previousUnavailable,unavailable:false,retriedBeforeSend:retry,completeSince:null,time:Date.now()}});
+  await chrome.storage.local.set({[key]:{...record,index,state:'opening',previousUnavailable,unavailable:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {

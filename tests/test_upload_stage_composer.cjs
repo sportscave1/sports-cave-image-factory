@@ -220,8 +220,8 @@ test('separate generated card must load between the current prompt and its final
 });
 
 test('ignore a non-editable next-room suggestion while preserving actual draft text',async()=>{
-  for(const draft of ['', 'my draft']){
-    const f=fixture({draft});
+  for(const ads of [false,true]) for(const draft of ['', 'my draft']){
+    const f=fixture({draft,ads});
     const widget={matches:selector=>selector.includes('ProseMirror-widget'),childNodes:[{nodeType:3,textContent:'Generate the next room'}]};
     f.editor.querySelector=()=>widget;
     f.editor.innerText='Generate the next room'+draft;
