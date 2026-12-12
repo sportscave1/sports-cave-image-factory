@@ -33,6 +33,10 @@ def search_campaigns(campaigns, query):
 
     ranked = []
     for index, row in enumerate(campaigns):
+        # A unique vocabulary gains nothing from caching. After a small sample
+        # with no reuse, avoid miss/eviction overhead for the rest of this call.
+        if index == 32 and similarity.cache_info().hits == 0:
+            similarity = similarity.__wrapped__
         title = normalized(str(row.get('campaign_name') or row.get('campaign_id') or ''))
         words = title.split()
         exact = sum(token in words for token in tokens)

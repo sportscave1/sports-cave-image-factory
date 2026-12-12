@@ -39,6 +39,13 @@ class SearchTests(unittest.TestCase):
         rows[0]['campaign_name']='No longer matches'
         self.assertEqual(search.search_campaigns(rows,'petr brok')[0]['campaign_id'],'1')
         self.assertEqual(search.search_campaigns([{'campaign_name':'Different account'}],'petr brok'),[])
+    def test_matches_after_unique_vocabulary_sample_keep_rank_and_identity(self):
+        rows=[{'campaign_id':str(i),'campaign_name':f'{i}x {i}y'} for i in range(32)]
+        rows.extend([{'campaign_id':'first','campaign_name':'Peter Brock'},
+                     {'campaign_id':'second','campaign_name':'Peter Brock'}])
+        result=search.search_campaigns(iter(rows),'petr brok')
+        self.assertEqual([r['campaign_id'] for r in result],['first','second'])
+        self.assertIs(result[0],rows[32])
     def test_clear_sort_markets_and_no_mutation(self):
         before=copy.deepcopy(ROWS)
         default=tables.sort_campaigns(ROWS)
