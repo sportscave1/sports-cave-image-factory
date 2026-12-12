@@ -199,9 +199,15 @@ def resume(user, pairing, data):
     with stages.edit(browser.LOCK) as cur:
         value, receipt, field, active, waiting = scoped(cur, key, kind)
         wait = owned(value, receipt, user, pairing, data['id'])
+        # A verified artwork Save retains its write fence through dashboard QA.
+        # Only QA may proceed to current_for_order's live asset and fit checks.
+        artwork = value.get('browser') or {}
+        saved_artwork = (kind == 'qa' and artwork.get('verified') is True
+                         and artwork.get('full_image_fit_verified') is True and value.get('url_hash'))
         if (wait.get('state') != 'waiting' or value.get('status') not in (active, 'Needs review')
                 or (receipt.get('started') is True) != consumed
-                or value.get('submission') or value.get('write_intent') or receipt.get('verified')):
+                or value.get('submission') or (value.get('write_intent') and not saved_artwork)
+                or receipt.get('verified')):
             raise ValueError('This order changed before sign-in resumption.')
         units = [(key, value)]
         try:

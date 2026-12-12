@@ -116,9 +116,11 @@ def test_a_stale_consumed_readback_keeps_its_durable_wait_for_the_next_poll(blan
 
 
 @pytest.mark.parametrize('consumed', [False, True])
-def test_qa_signin_rechecks_saved_artwork_and_shipping_before_fresh_full_qa(store, monkeypatch, consumed):
+@pytest.mark.parametrize('fenced', [False, True])
+def test_qa_signin_rechecks_saved_artwork_and_shipping_before_fresh_full_qa(store, monkeypatch, consumed, fenced):
     value, snap, provider, _ = qa_fixture()
     monkeypatch.setattr(browser, 'context', lambda _: (provider, lambda _: snap, None, False))
+    value['write_intent'] = fenced
     write(value)
     plan = qa.claim(exact_item_supported=True)
     if consumed:
@@ -130,6 +132,7 @@ def test_qa_signin_rechecks_saved_artwork_and_shipping_before_fresh_full_qa(stor
         with pytest.raises(ValueError): qa.permit(KEY, plan['token'], {})
     assert resume(wait) == {'status': 'resumed'}
     saved = prep.read(1)
+    assert saved['write_intent'] is fenced
     assert saved['browser']['verified'] and saved['status'] == qa.WAITING
     assert not saved.get('dashboard_qa') and not saved.get('signin_wait') and not provider.writes
     assert qa.claim(exact_item_supported=True)['token'] != plan['token']
