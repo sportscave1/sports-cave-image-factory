@@ -261,7 +261,7 @@ def test_restart_reclaims_expired_order_lease_and_reconciles_existing_ingestion(
     assert supplier.writes==['ingest','patch']
 
 
-@pytest.mark.parametrize('stranded',[False,True,'missing','wrapped'])
+@pytest.mark.parametrize('stranded',[False,True,'missing','wrapped','reviewed'])
 def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypatch,stranded):
     import prodigi_browser as browser
     from test_prodigi_missing_save_recovery import ago,observe_twice
@@ -298,12 +298,21 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
         api.fallback_original(saved,supplier,saved['snapshot'],dict(supplier.data,items=[late]),late)
     if stranded:
         saved.update(status='Needs review',message='Verified API original attachment changed; no Save was authorised.')
-        if stranded in ('missing','wrapped'):
+        if stranded in ('missing','wrapped','reviewed'):
             saved['message']=browser.EMPTY_HOLD_REVIEW
             supplier.data['issues']=[dict(code='fulfilment_issue',message='ValidationFailed : items[0].assets.value: MissingRequiredAssets.')]
             if stranded=='wrapped':
                 saved['message']=browser.MISSING_HOLD_REVIEW
                 supplier.data['issues'][0].update(field='order',message='Order submission failed. Detail: ValidationFailed : items[0].assets.value: MissingRequiredAssets.')
+            if stranded=='reviewed':
+                supplier.data['issues'][0]['message']+=' [abcdefghijklmnop]'
+                saved['missing_slot_review']=dict(at=prep.now(),reason='items[0].assets.value: MissingRequiredAssets',
+                    order_id='99',item_id='88',generation=saved['reset_generation'],asset_id=asset,source_sha256=old['sha256'])
+                assert browser.reviewed_missing_slot(saved,supplier.data)
+                for key in saved['missing_slot_review']:
+                    changed=deepcopy(saved)
+                    changed['missing_slot_review'][key]='other'
+                    assert not browser.reviewed_missing_slot(changed,supplier.data)
         write(db,saved)
     plan=browser.claim(**options,upload_recovery_supported=True)
     assert plan,prep.read(1)['message']
@@ -314,7 +323,7 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
         patch.setattr('prodigi_retained_original.verify',lambda *_:'different-original')
         with pytest.raises(ValueError,match='selected original'):
             browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')
-    if stranded in ('missing','wrapped'):
+    if stranded in ('missing','wrapped','reviewed'):
         problem=supplier.data['issues']
         supplier.data['issues']=[dict(code='payment_required')]
         with pytest.raises(ValueError,match='payment_required'):
@@ -362,4 +371,6 @@ def test_missing_asset_validation_suffix(suffix):
 def test_scoped_missing_image_reference(suffix,expected):
     from prodigi_browser import missing_asset_hold
     issue=dict(code='fulfilment_issue',message='ValidationFailed : items[0].assets.value: MissingRequiredAssets. '+suffix)
-    assert missing_asset_hold(dict(status='on_hold',items=[{}],issues=[issue])) is expected
+    order=dict(status='on_hold',items=[{}],issues=[issue])
+    assert not missing_asset_hold(order)
+    assert missing_asset_hold(order,reviewed=True) is expected

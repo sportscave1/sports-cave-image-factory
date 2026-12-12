@@ -147,7 +147,7 @@ EMPTY_HOLD_REVIEW=('Artwork requires an unpaid editable draft or pause window wi
 MISSING_HOLD_REVIEW='Prodigi hold requires review (fulfilment_issue, missing asset reference). No artwork Save authorised.'
 
 
-def missing_asset_hold(order):
+def missing_asset_hold(order,*,reviewed=False):
     """Recognise only one missing default image on a single-item paused import."""
     issues=order.get('issues')
     if (order.get('status') not in ('paused','on_hold') or len(order.get('items') or [])!=1
@@ -165,11 +165,11 @@ def missing_asset_hold(order):
     message=str(issue.get('message') or '').strip().lower()
     if len(message)>512:return False
     tokens=re.findall(r'\w+',message.replace('\\n',' ').replace('\\r',' '))
-    # Some v5 responses append an opaque reference to a fully specified
-    # validation path. Only allow an isolated identifier, never another issue.
-    if (len(tokens)==7 and tokens[:6]==['validationfailed','items','0','assets','value','missingrequiredassets']
-            and re.fullmatch(r'[a-z0-9]{16}',tokens[-1]) and re.search(r'[0-9]',tokens[-1])
-            and not re.search('payment|address|declin|charge|fraud|cancel|shipping|failed',tokens[-1])):
+    # An opaque suffix is not self-authorising. Only an independent dashboard
+    # review for the exact held item and original can confirm this shape.
+    parts=re.findall(r'[a-z0-9]+',message)
+    if (reviewed and len(parts)==7 and parts[:6]==['validationfailed','items','0','assets','value','missingrequiredassets']
+            and len(parts[-1])==16 and not re.search('payment|address|declin|charge|fraud|cancel|shipping|failed',parts[-1])):
         return True
     if tokens[:3]==['order','submission','failed']:tokens=tokens[3:]
     if tokens[:1]==['detail']:tokens=tokens[1:]
@@ -183,6 +183,22 @@ def missing_asset_hold(order):
     return tokens==['missingrequiredassets']
 
 
+def reviewed_missing_slot(value,order):
+    """Time-bounded readback evidence never grants a Save or submission."""
+    review=value.get('missing_slot_review') or {}
+    api=value.get('api_artwork') or {}
+    try:
+        age=(datetime.now(timezone.utc)-datetime.fromisoformat(review['at'])).total_seconds()
+    except (KeyError,TypeError,ValueError):return False
+    return bool(0<=age<=1800 and review.get('reason')=='items[0].assets.value: MissingRequiredAssets'
+        and review.get('order_id')==str(order.get('id'))==value.get('order_id')
+        and review.get('item_id')==value.get('item_id')
+        and review.get('generation')==value.get('reset_generation') and value.get('reset_generation')
+        and review.get('asset_id')==api.get('asset_id') and api.get('asset_id')
+        and review.get('source_sha256')==api.get('source_sha256') and api.get('source_sha256')
+        and not (value.get('browser') or {}).get('started'))
+
+
 def checked(value, provider, resolver, sandbox):
     snap = snapshot(value, resolver, sandbox)
     order = provider.order(value['order_id'])
@@ -190,7 +206,7 @@ def checked(value, provider, resolver, sandbox):
     if not sandbox and order.get('issues') and (value.get('missing_save_recovery') or {}).get('recovered_at'):
         from prodigi_api_artwork import confirmed_empty_target,FALLBACK_POLICY
         api=value.get('api_artwork') or {}
-        if not missing_asset_hold(order):
+        if not missing_asset_hold(order,reviewed=reviewed_missing_slot(value,order)):
             issues=order.get('issues')
             issue=issues[0] if isinstance(issues,list) and len(issues)==1 and isinstance(issues[0],dict) else {}
             category=issue.get('code')
@@ -209,6 +225,8 @@ def checked(value, provider, resolver, sandbox):
         if (api.get('phase')=='browser_fallback' and (api.get('browser_fallback') or {}).get('policy')==FALLBACK_POLICY
                 and confirmed_empty_target(value,api,order,order['items'][0])):
             validation={**order,'issues':[]}
+        elif not (value.get('browser') or {}).get('started'):
+            raise ValueError('Held artwork no longer matches the two empty checks. Review the same supplier item.')
     item = prep.validate_order(validation, snap, value['order_id'], value['item_id'],binding=value.get('consolidation_binding'))
     if order.get('charges'):
         raise ValueError('This order has charges; browser preparation stopped.')
