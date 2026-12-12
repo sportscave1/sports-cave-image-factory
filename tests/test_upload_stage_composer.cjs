@@ -6,11 +6,17 @@ const first='SC_UPLOAD_STAGE: '+'a'.repeat(64),next='SC_UPLOAD_STAGE: '+'b'.repe
 const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
-function fixture({cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false,returnedImage=true,
+const uploadChat=chat,uploadNext=next;
+function fixture({ads=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
   stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
+  const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
+  const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
+  const done=(ads?'SC_AD_GENERATED: ':'SC_ROOM_SAVED: ')+'a'.repeat(64);
+  const next=!ads?uploadNext:stageIndex===3?'Sports Cave automatic ad job 01234567-0123-0123-0123-0123456789ab':'SC_AD_STAGE: '+'b'.repeat(64);
+  assistantMarker??=done;
   const turns=[],files=[],sent=[],attached=[],pasted=[];
   let listener,now=0,permits=0,conversionAt=Infinity,expanded=false;
-  const project='https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/project';
+  const project=ads?chat.split('/c/')[0]+'/project':'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/project';
   const location={href:stageIndex===0?project:chat};
   const turn=(role,text)=>({getAttribute:()=>role,nextElementSibling:{innerText:text,
     contains:image=>image.inPrompt,
@@ -241,4 +247,19 @@ test('virtualized first turn requires a bound chat and the exact latest stage be
   assert.equal(f.attached.length,0);
   assert.equal((await f.invoke({...probe,chatUrl:chat})).owned,false);
   assert.equal((await f.invoke({...probe,chatUrl:chat,marker})).sent,true);
+});
+
+test('Ads uses the same delayed-paste composer and requires both a fresh image and matching receipt',async()=>{
+  for (const stageIndex of [0,1,2,3]){
+    const f=fixture({ads:true,stageIndex,appContext:stageIndex===3,asAttachment:true,conversionDelay:1800,replaceEditor:true});
+    assert.equal((await f.send()).sent,true);
+    assert.equal(f.sent.length,1);
+    assert.equal(f.attached.length,stageIndex===3?0:1);
+    assert.match(f.sent[0],stageIndex===3?/^Sports Cave automatic ad job /:/^SC_AD_STAGE: /);
+  }
+  for(const fault of [{returnedImage:false},{generating:true},{assistantMarker:done},{draft:'user draft'},{intervene:true}]){
+    const f=fixture({ads:true,...fault});
+    assert.equal((await f.send()).sent,false);
+    assert.equal(f.sent.length,0);
+  }
 });

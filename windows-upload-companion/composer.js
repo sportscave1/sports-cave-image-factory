@@ -273,9 +273,10 @@
   }
 
   function roomState(marker,complete,anchor,chatUrl) {
-    if(design || ad || !conversation.test(location.href) ||
-        !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(marker||'') ||
-        !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(anchor||''))return {owned:false};
+    const pattern=ad ? /^SC_AD_STAGE: [a-f0-9]{64}$/ : /^SC_UPLOAD_STAGE: [a-f0-9]{64}$/;
+    const handoff=ad && /^Sports Cave automatic ad job [a-f0-9-]{36}$/.test(marker||'');
+    if(design || !conversation.test(location.href) || !pattern.test(anchor||'') ||
+        !(pattern.test(marker||'') || handoff))return {owned:false};
     const work=Array.from(document.querySelectorAll('h4[data-conversation-role]'));
     const turns=work.length?work.map(node=>({role:node.getAttribute('data-conversation-role'),body:node.nextElementSibling})):
       Array.from(document.querySelectorAll('[data-message-author-role]'),
@@ -298,15 +299,16 @@
       separateRoomImage(user.body,body);
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     return {owned:true,sent:true,generating,complete:!generating &&
-      (/^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY'||
+      (ad ? (image && complete==='SC_AD_GENERATED: '+marker.slice('SC_AD_STAGE: '.length)) :
+       /^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY'||
         (/^SC_ROOM_GENERATED: [a-f0-9]{64}$/.test(complete||'')&&image)) && hasLine(body,complete),
       image,responded:replies.length>0,chat_url:location.href,userBody:user.body};
   }
   async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles}) {
     if(shopifyFiles&&(design||ad||!continuation||stage?.index!==3||reference))return {sent:false};
-    const shopifyStage=!design&&!ad&&continuation&&stage?.index===3;
+    const shopifyStage=!design&&continuation&&stage?.index===3;
     const controls=form=>shopifyStage?shopifyAttachments(form):attachments(form);
-    const destination=()=>continuation ? (!design && !ad && location.href===chatUrl &&
+    const destination=()=>continuation ? (!design && location.href===chatUrl &&
       roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor,chatUrl).complete) : inProject() && !existingTurn();
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};
     busy = true;

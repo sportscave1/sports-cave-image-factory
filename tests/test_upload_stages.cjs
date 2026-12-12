@@ -15,7 +15,20 @@ const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.we
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
-async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
+const uploadChat=chat,uploadProtocol=protocol;
+async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
+  const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/'+job:uploadChat;
+  senderUrl??=chat;tabUrl??=chat;permitTabUrl??=tabUrl;
+  const protocol=copy(uploadProtocol);
+  if(ads){
+    protocol.version=2;
+    protocol.stages.forEach((stage,i)=>{
+      stage.marker=i===3?'Sports Cave automatic ad job '+job:'SC_AD_STAGE: '+stage.id;
+      stage.prompt=stage.marker+'\nFrozen stage '+i;
+      if(i===3)stage.text_only=true;
+      else stage.complete='SC_AD_GENERATED: '+stage.id;
+    });
+  }
   const records={staffQueueJob:{id:job,tab:4}},sent=[],opened=[],diagnostics=[];
   let now=10000,lastIndex=0,generating=false,complete=false,foreign=false,failAfterPermit=false,inPermit=false;
   const chrome={storage:{local:{get:async key=>({[key]:copy(records[key])}),
@@ -26,6 +39,7 @@ async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,sen
       get:async()=>({url:inPermit?permitTabUrl:tabUrl}),
       sendMessage:async (_tab,message)=>{
         if(message.type==='project:cancel')return {stopped:true};
+        if(message.type==='project:progress')return {chat_url:chat,finished:true,generating:false};
         if(message.type==='project:ready')return {ready:true};
         if(message.type==='project:room-state' && message.marker!==protocol.stages[0].marker)
           assert.equal(message.chatUrl,chat,'Later stages carry the bound conversation when the first turn is hidden');
@@ -62,6 +76,13 @@ async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,sen
     for(const stage of selected.stages.slice(0,3))stage.complete='SC_ROOM_GENERATED: '+stage.id;
     selected.stages[3].text_only=true;
     context.savedShopifyFiles=async()=>{throw Error('Text-only fourth prompt must never fetch attachments');};
+  }
+  if(ads){
+    const opening={project:vm.runInContext('adProject',context),id:job,receipt,cover_stages:selected,
+      workflow_mode:'publish_upload',reference};
+    await context.startAd(opening);
+    await vm.runInContext('queue',context);
+    return {context,records,sent,opened,opening,chat,setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
   }
   const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:selected,senderTab:4});
   assert.equal((await start()).accepted,true);
@@ -239,4 +260,54 @@ test('recover only a confirmed pre-permit draft failure in the same chat',async(
   }
   assert.equal(f.sent[1].stage.index,1);
   assert.equal(f.sent[1].chatUrl,chat);
+});
+
+test('Ads shares the durable four-stage sender, reconciles a lost acknowledgement and never replays',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent,opened,opening}=f;
+  assert.equal(sent.length,1);
+  const local={...records.publishAdJob,chatTab:10,adJob:job};
+  for(let i=0;i<3;i++){
+    f.setComplete();
+    assert.equal(await context.observeUploadStage(local),null);
+    f.advance();
+    const evidence=await context.observeUploadStage(local);
+    assert.equal(evidence.index,i);
+    assert.equal(evidence.image,true);
+    if(i===1)f.fail();
+    await context.continueUploadStages(local,{version:2,index:i+1});
+    await context.continueUploadStages(local,{version:2,index:i+1});
+    assert.equal(sent.length,i+2);
+    assert.equal(sent.at(-1).prompt,opening.cover_stages.stages[i+1].prompt);
+  }
+  assert.equal((await context.observeUploadStage(local)).submitted,true);
+  await context.startAd(opening);
+  assert.equal(opened.length,1);
+  assert.equal(sent.length,4);
+  for(const message of sent.slice(0,3))assert.deepEqual(message.reference,reference);
+  assert.equal(sent[3].reference,undefined);
+});
+
+test('Ads polling never collects intermediate responses and hands off only after the fourth Send',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent,chat}=f;
+  records.staffQueueCredential='fixture';
+  let index=0,collections=0;
+  context.fetch=async(_url,options)=>{
+    const event=JSON.parse(options.body);
+    if(event.staged_ads && event.id===job && event.chat_url===chat && event.cover_stage?.index===index){
+      if(index===3 ? event.cover_stage.submitted : event.cover_stage.image && event.cover_stage.complete)index++;
+    }
+    return {ok:true,json:async()=>({job:{stage:'generating',id:job,cover_stage:index<4?{index,version:2}:null}})};
+  };
+  context.collectAd=async()=>{collections++;};
+  for(let i=0;i<3;i++){
+    f.setComplete();
+    await context.adQueueTick();
+    f.advance();
+    await context.adQueueTick();
+    assert.equal(sent.length,i+2,records.publishAdJob.transferError);
+    assert.equal(collections,0);
+  }
+  await context.adQueueTick();
+  assert.equal(collections,1);
+  assert.equal(records['uploadStages:'+receipt].retired,true);
 });

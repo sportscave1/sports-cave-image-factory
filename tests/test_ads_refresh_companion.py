@@ -103,6 +103,13 @@ def test_prepare_reuses_refresh_builder_with_actual_winner_and_independent_produ
     prepared = queue.prepare(value)
     result = prepared['result']
     assert result['master_prompt'] in prepared['prompt']
+    from ads_companion_stages import build
+    plan = build({**value, **prepared})['stages']
+    for i, stage in enumerate(plan[:3], 1):
+        assert f"Refresh {i} headline:" in stage["prompt"]
+        assert stage["prompt"].count(" headline: ") >= 1
+        assert "WINNER_REFERENCE" in stage["prompt"] and "CANONICAL_PRODUCT" in stage["prompt"]
+    assert "refresh_executions" in plan[-1]["prompt"]
     assert 'existing Creative Refresh Instant Experience' in prepared['prompt']
     assert 'actual winning banner is attached as winner-' in prepared['prompt']
     assert black['original_black_image_url'] in prepared['prompt']

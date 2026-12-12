@@ -181,23 +181,41 @@ async function rememberAdTab(id, tab) {
   if (job?.id === id) await staffWrite(adStorage, {...job, tab});
 }
 
+function validAdStages(protocol,id) {
+  const stages=protocol?.stages;
+  return protocol?.version===2 && Array.isArray(stages) && stages.length===4 &&
+    new Set(stages.map(stage=>stage.id)).size===4 &&
+    stages.every((stage,index)=>suppliedReceipt.test(stage.id||'') &&
+      typeof stage.prompt==='string' && stage.prompt.startsWith(stage.marker+'\n') &&
+      (index<3 ? stage.marker==='SC_AD_STAGE: '+stage.id && stage.complete==='SC_AD_GENERATED: '+stage.id :
+        stage.text_only===true && stage.marker==='Sports Cave automatic ad job '+id)) &&
+    stages.reduce((n,stage)=>n+stage.prompt.length,0)<=1048576;
+}
 async function startAd(job) {
+  const protocol=job.cover_stages;
   if (!queueId.test(job.id) || !suppliedReceipt.test(job.receipt) || job.project !== adProject ||
-      typeof job.prompt !== 'string' || job.prompt.length > 1048576 ||
-      !job.prompt.startsWith('Sports Cave automatic ad job ' + job.id + '\n')) return;
+      (protocol ? !validAdStages(protocol,job.id) : typeof job.prompt !== 'string' || job.prompt.length > 1048576 ||
+      !job.prompt.startsWith('Sports Cave automatic ad job ' + job.id + '\n'))) return;
   if (pending.has(job.receipt)) return;
   const previous = await staffRead(keyFor(job.receipt));
   const local = await staffRead(adStorage);
-  if (local?.id !== job.id) await staffWrite(adStorage, {id:job.id, receipt:job.receipt});
+  if (local?.id !== job.id) await staffWrite(adStorage, {id:job.id, receipt:job.receipt, staged:Boolean(protocol)});
   if (previous) return;
   const operation = {tab:null, sending:false, project:adProject, adJob:job.id};
   if (['creative_refresh','publish_upload'].includes(job.workflow_mode)) {
     if (!job.reference || !await verifiedReference(job.reference)) return;
     operation.reference = job.reference;
   }
+  if(protocol){
+    const key=uploadStagesKey(job.receipt),stage=protocol.stages[0];
+    if(await staffRead(key))return;
+    operation.receipt=job.receipt;
+    operation.roomStage={index:0,id:stage.id,marker:stage.marker,anchor:stage.marker};
+    await staffWrite(key,{job:job.id,protocol,reference:operation.reference,index:0,state:'opening',time:Date.now()});
+  }
   await save(job.receipt, 'opening');
   pending.set(job.receipt, operation);
-  queue = queue.then(() => run(job.receipt, job.prompt, operation)).catch(() => {});
+  queue = queue.then(() => run(job.receipt, protocol ? protocol.stages[0].prompt : job.prompt, operation)).catch(() => {});
 }
 
 async function pollAdCheckpoint(token, event) {
@@ -245,7 +263,10 @@ async function adQueueTick() {
     const tab = local?.tab && observing ? await chrome.tabs.get(local.tab).catch(()=>null) : null;
     const progress = tab && adChat.test(tab.url||'')
       ? await companionMessage(local.tab, {type:'project:progress'}, {frameId:0}).catch(() => null) : null;
-    const matched = progress && progress.chat_url === tab?.url && adChat.test(progress.chat_url||'') &&
+    const staged=local?.staged ? {...local,adJob:local.id,chatTab:local.tab} : null;
+    const proof=staged && progress ? await observeUploadStage(staged) : null;
+    const journal=staged && progress ? await staffRead(uploadStagesKey(local.receipt)) : null;
+    const matched = (!staged || journal?.retired || journal?.chatUrl===tab?.url) && progress && progress.chat_url === tab?.url && adChat.test(progress.chat_url||'') &&
       (!local.chat_url || local.chat_url === progress.chat_url);
     if (matched && (progress.generating || progress.finished) && report.state !== 'submitted') {
       await save(local.receipt,'submitted');
@@ -254,6 +275,7 @@ async function adQueueTick() {
     if(matched && local.chat_url!==progress.chat_url)
       await staffWrite(adStorage,{...local,chat_url:progress.chat_url});
     const response = await pollAdCheckpoint(token, {
+                          staged_ads:true, cover_stage:proof,
                           id:local?.id, creative_refresh_reference:true, product_upload_reference:true,
                           state:matched && progress.blocked ? 'blocked' : report.state,
                           reason:matched && progress.reason || report.reason, chat_url:matched ? progress.chat_url : undefined,
@@ -267,12 +289,23 @@ async function adQueueTick() {
     if(stop?.id===local?.id && local) {
       const operation=pending.get(local.receipt);if(operation)operation.cancelled=true;
       if(local.tab)await companionMessage(local.tab,{type:'project:cancel'},{frameId:0}).catch(()=>null);
+      if(staged)await retireUploadStages(staged);
       await chrome.storage.local.remove(adStorage);return;
     }
     if (busy) return;
-    if (!job) await chrome.storage.local.remove(adStorage);
+    if (!job) {
+      // An interrupted dependency or deferred tick can also return no job.
+      // Keep the bound chat and journal until explicit cancellation or handoff.
+      if(staged && !(await staffRead(uploadStagesKey(staged.receipt)))?.retired)return;
+      await chrome.storage.local.remove(adStorage);
+    }
     else if (job.stage === 'opening') await startAd(job);
-    else if (job.stage === 'generating') followUpAdTransfer(await collectAd(job,token));
+    else if (job.cover_stage) {
+      if(staged && matched && job.id===local.id)await continueUploadStages(staged,job.cover_stage);
+    } else if (job.stage === 'generating') {
+      if(staged && job.id===local.id)await retireUploadStages(staged);
+      followUpAdTransfer(await collectAd(job,token));
+    }
   } catch(error) {
     const local=await staffRead(adStorage);
     if(local)await staffWrite(adStorage,{...local,transferError:String(error.message||'Ad transfer interrupted').slice(0,300)});

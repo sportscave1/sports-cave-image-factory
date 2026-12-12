@@ -178,10 +178,11 @@ async function permit(message, sender) {
     // or the same conversation without its display slug. Authorise the exact
     // owned tab at its current conversation, rather than rejecting its next turn.
     const current=await chrome.tabs.get(job.tab).catch(()=>null);
-    const sameConversation=uploadChat.test(sender.url||'') &&
+    const allowedChat=job.adJob ? adChat : uploadChat;
+    const sameConversation=allowedChat.test(sender.url||'') &&
       sender.url.split('/c/')[1]===job.chatUrl.split('/c/')[1];
-    if (!uploadChat.test(job.chatUrl) || current?.url!==job.chatUrl ||
-        (sender.url!==project && !sameConversation) || job.cancelled || job.sending)
+    if (!allowedChat.test(job.chatUrl) || current?.url!==job.chatUrl ||
+        (sender.url!==(job.project || project) && !sameConversation) || job.cancelled || job.sending)
       return {ok:false};
   } else if (sender.url !== (job.project || project)) return {ok:false};
   // Persist the send boundary before returning permission to click. No retry can

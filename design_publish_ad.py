@@ -436,6 +436,9 @@ def _step(key, value, job, event, age):
         raise ValueError('Product publication or Edition Ops mapping needs attention.')
     if stage == 'preparing' and job['stage'] == 6:
         value.update(_prepare(value, job))
+        from ads_companion_stages import build
+        if build(value):
+            value['cover_index'] = 0
         write(key, value)
         stage, age = 'opening', 0
     chat_url = event.get('chat_url')
@@ -461,6 +464,10 @@ def _step(key, value, job, event, age):
     if stage in ('opening', 'generating') and event.get('state') in ('failed', 'blocked'):
         from ads_auto_recovery import POLICY_BLOCK
         reason = str(event.get('reason') or 'Check the Meta Ads conversation for the blocked step.')[:600]
+        if value.get('cover_index', 4) < 4:
+            # The combined-prompt repair assumes all three slots were attempted.
+            # Never send it into a partially completed staged conversation.
+            raise ValueError(f"Ad message {value['cover_index'] + 1}/4 stopped. {reason}")
         if POLICY_BLOCK.search(reason):
             from ads_partial_delivery import begin
             if not begin(value, reason):
@@ -501,6 +508,10 @@ def _step(key, value, job, event, age):
             write(key, value)
         if time.time() - value.get('handoff_started_at', time.time() - age) > 3600:
             raise RetryAd('The desktop could not confirm the existing ChatGPT conversation. Rechecking its saved send receipt without resending the prompt.', code='handoff')
+        if 'cover_index' in value and event.get('staged_ads') is not True:
+            value['detail'] = 'Update and reload the Sports Cave Companion for four-stage Ads. No prompt sent.'
+            write(key, value)
+            return {}
         opening = dict(id=value['upload'], project=PROJECT, receipt=_source_token(value['upload']),
                        prompt=value['prompt'], stage=stage)
         if value.get('source') == 'creative_refresh':
@@ -509,8 +520,30 @@ def _step(key, value, job, event, age):
         elif value.get('upload_reference'):
             from ads_upload_reference import opening_reference
             opening.update(workflow_mode='publish_upload', reference=opening_reference(value))
+        if 'cover_index' in value:
+            from ads_companion_stages import build
+            opening['cover_stages'] = build(value)
+            opening.pop('prompt')
         return opening
     if stage == 'generating':
+        if value.get('cover_index', 4) < 4:
+            from ads_companion_stages import advance
+            previous = value['cover_index']
+            index = advance(value, event)
+            value['detail'] = ('Writing ad copy and generating image 1', 'Generating image 2',
+                               'Generating image 3', 'Submitting final handoff', 'Waiting for ad files')[index]
+            if index != previous:
+                value['last_chat_activity_at'] = time.time()
+            if index < 4:
+                proof = event.get('cover_stage')
+                if isinstance(proof, dict) and proof.get('state') in ('attention', 'uncertain', 'sending'):
+                    value['detail'] = f"Check message {index+1}/4 in the saved Ads chat. Waiting for confirmed submission."
+                if time.time() - value['last_chat_activity_at'] > 3600 and not event.get('generating'):
+                    raise ValueError(f"Ad message {index+1}/4 could not be confirmed. Check the saved chat before resuming.")
+                write(key, value)
+                return dict(id=value['upload'], stage='generating', cover_stage=dict(version=2, index=index))
+            value['last_chat_activity_at'] = time.time()
+            write(key, value)
         if (CHAT.fullmatch(str(event.get('chat_url') or '')) and event.get('chat_url') == value.get('chat_url')
                 and isinstance(event.get('generating'), bool)):
             now = time.time()
@@ -720,7 +753,7 @@ def tick(token, event):
         if not requester or not all(can_access_page(requester, page) for page in ('Ads', 'Posting', 'Files')):
             raise ValueError('The requesting account no longer has Ads, Posting and Files access.')
         delivered = event if event.get('id') == value['upload'] and not recovering else {}
-        delivered = {**delivered, 'product_upload_reference': event.get('product_upload_reference') is True}
+        delivered = {**delivered, 'staged_ads': event.get('staged_ads') is True, 'product_upload_reference': event.get('product_upload_reference') is True}
         if value.get('source') == 'creative_refresh':
             delivered = {**delivered, 'creative_refresh_reference': event.get('creative_refresh_reference') is True}
         response = {'job': _step(key, value, job, delivered, age)}
