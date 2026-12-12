@@ -4,13 +4,52 @@
   const email='hello@sportscave.com.au';
   let attempted=false,running=false;
   const visible=e=>Boolean(e&&e.getClientRects().length&&!e.disabled);
-  function loginMatches(expected){
+  function loginMatches(expected,verificationPage=false){
     try{const here=new URL(location.href),order=new URL(expected);
       return order.origin==='https://dashboard.prodigi.com'&&/^\/orders\/[A-Za-z0-9-]{1,100}\/detail$/.test(order.pathname)&&
-        !order.search&&!order.hash&&!order.username&&!order.password&&here.origin===order.origin&&here.pathname==='/login'&&
+        !order.search&&!order.hash&&!order.username&&!order.password&&here.origin===order.origin&&(here.pathname==='/login'||verificationPage&&here.pathname==='/login/verification')&&
         !here.hash&&!here.username&&!here.password&&here.searchParams.getAll('redirect').length===1&&
         Array.from(here.searchParams.keys()).every(k=>k==='redirect')&&here.searchParams.get('redirect')===order.pathname;
     }catch{return false;}
+  }
+  let codeAttempted=false;
+  function verification(expected){
+    if(codeAttempted||running||(!loginMatches(expected,true)&&location.href!=='https://dashboard.prodigi.com/login/verification'))return;
+    const main=document.querySelector('main');
+    if(!main||!/(verification code|one.time code|enter (?:the )?(?:6.digit )?code)/i.test(main.innerText)||
+       /reset password|create (?:an )?account|captcha|invalid code|expired code/i.test(main.innerText)||
+       document.querySelector('iframe[src*="captcha" i],iframe[title*="captcha" i],[data-sitekey]'))return;
+    const accounts=main.innerText.match(/[\w.+-]+@[\w.-]+\.\w+/g)||[];
+    if(accounts.some(a=>a.toLowerCase()!==email))return;
+    const fields=Array.from(main.querySelectorAll('input')).filter(e=>visible(e)&&!['hidden','checkbox'].includes(e.type));
+    if(![1,6].includes(fields.length))return;
+    const form=fields[0].form;
+    if(!form||form.target&&form.target!=='_self'||form.method==='dialog'||new URL(form.getAttribute('action')||location.href,location.href).href!==location.href)return;
+    if(fields.some(e=>e.form!==form||e.readOnly||e.value||!['text','tel','number','password'].includes(e.type)||
+      !(e.autocomplete==='one-time-code'||/^(?:verification[-_]?)?(?:code|otp|passcode)$/i.test(e.name||e.id)||
+        e.inputMode==='numeric'&&e.maxLength===(fields.length===6?1:6))))return;
+    const buttons=Array.from(form.querySelectorAll('button[type="submit"],button:not([type])')).filter(e=>
+      e.getClientRects().length&&!e.hasAttribute('formaction')&&!e.hasAttribute('formtarget')&&
+      /^(?:Continue|Verify(?: code| email)?|Sign in|Confirm(?: code)?)$/i.test(e.textContent.trim()));
+    if(buttons.length===1)return {fields,button:buttons[0]};
+  }
+  async function verify(message){
+    const control=verification(message.order_url);
+    if(!control||typeof message.code!=='string'||!/^[0-9]{6}$/.test(message.code))return {manual:true};
+    codeAttempted=true;
+    const {fields,button}=control,here=location.href;
+    for(const [i,field] of fields.entries()){
+      if(field.value||!visible(field)||location.href!==here)return {manual:true};
+      fill(field,fields.length===1?message.code:message.code[i]);
+    }
+    await new Promise(r=>setTimeout(r,100));
+    if(location.href!==here||!visible(button)||button.form!==fields[0].form||
+       button.form.target&&button.form.target!=='_self'||
+       button.hasAttribute('formaction')||button.hasAttribute('formtarget')||
+       new URL(button.form.getAttribute('action')||here,here).href!==here||
+       fields.map(e=>e.value).join('')!==message.code)return {manual:true};
+    button.click();
+    return {submitted:true};
   }
   function controls(){
     // Refuse registration, MFA and changed/ambiguous forms. Never click Reset,
@@ -37,7 +76,7 @@
     let banner=document.getElementById('sports-cave-signin-alert');
     if(!banner){banner=document.createElement('div');banner.id='sports-cave-signin-alert';banner.setAttribute('role','alert');
       banner.style.cssText='position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;padding:14px 18px;background:#fff3cd;color:#533f03;border:2px solid #b45309;border-radius:8px;font:15px/1.5 system-ui;';
-      banner.textContent='Sports Cave: Prodigi sign-in needed. Use hello@sportscave.com.au. Waiting orders will resume automatically after sign-in. If Prodigi asks for a code or verification, complete it here.';
+      banner.textContent='Sports Cave: Prodigi sign-in needed. Use hello@sportscave.com.au. Waiting orders will resume automatically after sign-in. For automatic sign-in, the companion checks Spark Desktop. If the code is not filled, complete verification here.';
       document.body.appendChild(banner);
     }
   }
@@ -70,7 +109,14 @@
     }finally{message.password='';running=false;}
   }
   chrome.runtime.onMessage.addListener((message,sender,reply)=>{
-    if(sender.id!==chrome.runtime.id||!loginMatches(message?.order_url))return;
+    if(sender.id!==chrome.runtime.id||!message?.order_url)return;
+    if(message.type==='prodigi:signin:verify'){
+      verify(message).then(reply,()=>reply({manual:true}));return true;
+    }
+    if(message.type==='prodigi:signin:notice'&&verification(message.order_url)){
+      notice();reply({step:'verification'});return;
+    }
+    if(!loginMatches(message.order_url))return;
     if(message.type==='prodigi:signin:notice'){notice();reply({step:controls().step});return;}
     if(message.type==='prodigi:signin:fill'){
       signIn(message).then(reply,()=>reply({manual:true}));return true;

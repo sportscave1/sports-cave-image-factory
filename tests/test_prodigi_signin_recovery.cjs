@@ -255,3 +255,68 @@ test('sign-in wake refuses changed tab ownership without resuming or creating a 
  assert.deepEqual(w.calls.map(c=>c.data.action),['pending']);
  assert(!w.actions.some(a=>['create','update','message'].includes(a[0])));
 });
+
+test('Spark checks only a fresh owned challenge once and never sends the code to Sports Cave',async()=>{
+ const w=worker();
+ await vm.runInContext('prodigiSigninRecover()',w.context);
+ const messages=[],requests=[];
+ w.chrome.runtime.connectNative=name=>{
+   assert.equal(name,'au.com.sportscave.prodigi');
+   let reply;
+   return {onDisconnect:{addListener(){}},onMessage:{addListener(fn){reply=fn;}},
+     postMessage(data){requests.push(data);reply({code:'012345'});},disconnect(){}};
+ };
+ w.chrome.tabs.sendMessage=async(id,message,options)=>{
+   if(message.type==='prodigi:signin:notice')return {step:'verification'};
+   messages.push({id,message,options});
+ };
+ for(let i=0;i<2;i++)await vm.runInContext('prodigiSigninRecover()',w.context);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(requests.length,1);assert.deepEqual(Object.keys(requests[0]),['since']);
+ assert.equal(messages.length,1);assert.equal(messages[0].message.code,'012345');
+ assert.equal(messages[0].id,9);assert.equal(messages[0].options.frameId,0);
+ assert(!JSON.stringify([w.calls,w.saved]).includes('012345'));
+});
+test('a stale or manually initiated verification never opens Spark',async()=>{
+ const w=worker();w.state.automatic=false;
+ w.chrome.tabs.sendMessage=async()=>({step:'verification'});
+ let calls=0;w.chrome.runtime.connectNative=()=>{calls++;};
+ for(const start of [undefined,{id:wait.id,tab:9,at:Date.now()-190000},{id:wait.id,tab:8,at:Date.now()}]){
+   w.saved.ordersSparkStart=start;
+   await vm.runInContext('prodigiSigninRecover()',w.context);
+ }
+ assert.equal(calls,0);
+});
+test('ownership change during Spark lookup prevents delivery',async()=>{
+ const w=worker();w.context.wait=wait;
+ w.chrome.runtime.connectNative=()=>{
+   let reply;
+   return {onDisconnect:{addListener(){}},onMessage:{addListener(fn){reply=fn;}},
+     postMessage(){w.saved.ordersWorkerTabs[order]=10;reply({code:'012345'});},disconnect(){}};
+ };
+ await vm.runInContext('prodigiSparkVerify(wait,{id:9,url:wait.login_url},Date.now())',w.context);
+ assert(!w.actions.some(a=>a[0]==='message'));
+});
+test('Prodigi verification submits once, never overwrites input or fills a different account',async()=>{
+ for(const option of ['valid','manual','foreign','redirect','captcha','split']){
+   const listeners=[],actions=[];
+   class Field{
+     constructor(){this.type='text';this.autocomplete='one-time-code';this.form=form;this.v=option==='manual'?'2':'';}
+     get value(){return this.v;}set value(v){this.v=v;}getClientRects(){return [{}];}dispatchEvent(){}
+   }
+   const form={getAttribute:()=>option==='redirect'?'/elsewhere':null,querySelectorAll:()=>[button]};
+   const button={form,textContent:'Verify',getClientRects:()=>[{}],hasAttribute:()=>false,click:()=>actions.push('verify')};
+   const fields=Array.from({length:option==='split'?6:1},()=>new Field());
+   const main={innerText:'Enter verification code '+(option==='foreign'?'other@example.com':'hello@sportscave.com.au'),querySelectorAll:()=>fields};
+   const window={};window.top=window;
+   const context=vm.createContext({window,location:new URL(login),URL,HTMLInputElement:Field,Event:class{},
+    setTimeout:fn=>queueMicrotask(fn),document:{querySelector:s=>s==='main'?main:option==='captcha'?{}:null},
+    chrome:{runtime:{id:'extension',onMessage:{addListener:fn=>listeners.push(fn)}}}});
+   vm.runInContext(read('prodigi-signin-page.js'),context);
+   const invoke=()=>new Promise(resolve=>listeners[0]({type:'prodigi:signin:verify',order_url:order,code:'012345'},{id:'extension'},resolve));
+   await invoke();await invoke();
+   const valid=['valid','split'].includes(option);
+   assert.equal(actions.length,valid?1:0);
+   assert.equal(fields.map(f=>f.value).join(''),valid?'012345':option==='manual'?'2':'');
+ }
+});

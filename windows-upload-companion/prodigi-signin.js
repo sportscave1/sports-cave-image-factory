@@ -71,16 +71,43 @@ function prodigiSigninWaitValid(wait) {
     /^https:\/\/dashboard\.prodigi\.com\/orders\/[A-Za-z0-9-]{1,100}\/detail$/.test(wait.order_url)&&
     prodigiLoginAddress(wait.login_url,wait.order_url);
 }
+// Only the current desktop login can start a Spark lookup. Never persist the
+// code or send it through the OS API. Keep native I/O off the queue tick.
+function prodigiChallengeAddress(address,order){
+  if(prodigiLoginAddress(address,order)||address==='https://dashboard.prodigi.com/login/verification')return true;
+  const prefix='https://dashboard.prodigi.com/login/verification?';
+  return address.startsWith(prefix)&&prodigiLoginAddress(address.replace(prefix,'https://dashboard.prodigi.com/login?'),order);
+}
+async function prodigiSparkVerify(wait,tab,start){
+  const port=chrome.runtime.connectNative('au.com.sportscave.prodigi');
+  try{
+    const result=await new Promise(resolve=>{
+      const timer=setTimeout(()=>resolve(null),95000);
+      const finish=value=>{clearTimeout(timer);resolve(value);};
+      port.onDisconnect.addListener(()=>{void chrome.runtime.lastError;finish(null);});
+      port.onMessage.addListener(finish);
+      port.postMessage({since:start});
+    });
+    if(typeof result?.code!=='string'||!/^[0-9]{6}$/.test(result.code)||Date.now()-start>180000)return;
+    const state=await prodigiSigninRequest({action:'pending'});
+    if(!state.waits.some(w=>w.id===wait.id&&w.order_url===wait.order_url&&w.key===wait.key))return;
+    const saved=await chrome.storage.local.get('ordersWorkerTabs');
+    const current=await chrome.tabs.get(tab.id);
+    if(saved.ordersWorkerTabs?.[wait.order_url]!==tab.id||current.pendingUrl||current.url!==tab.url||
+       !prodigiChallengeAddress(current.url,wait.order_url))return;
+    await chrome.tabs.sendMessage(tab.id,{type:'prodigi:signin:verify',order_url:wait.order_url,code:result.code},{frameId:0});
+  }finally{port.disconnect();}
+}
 async function prodigiSigninRecover() {
   const state=await prodigiSigninRequest({action:'pending'});
   if(!Array.isArray(state.waits)||state.waits.length>100||state.waits.some(w=>!prodigiSigninWaitValid(w)))
     throw Error('Invalid Prodigi sign-in recovery response.');
   await prodigiSigninBadge(state.waits.length>0);
   if(!state.waits.length){
-    for(const key of ['ordersSigninAlert','ordersSigninReady','ordersSigninFresh'])await chrome.storage.local.remove(key);
+    for(const key of ['ordersSigninAlert','ordersSigninReady','ordersSigninFresh','ordersSparkStart'])await chrome.storage.local.remove(key);
     return {waiting:false};
   }
-  const local=await chrome.storage.local.get(['ordersSigninAlert','ordersSigninReady','ordersSigninFresh']);
+  const local=await chrome.storage.local.get(['ordersSigninAlert','ordersSigninReady','ordersSigninFresh','ordersSparkStart']);
   let restored=Number.isFinite(local.ordersSigninReady)&&Date.now()-local.ordersSigninReady<30000,automatic=state.automatic!==false;
   await chrome.storage.local.remove('ordersSigninReady');
   // Bounded work; an unresolved login never monopolises the Orders queue.
@@ -112,10 +139,20 @@ async function prodigiSigninRecover() {
         }
         continue;
       }
-      if(!prodigiLoginAddress(currentUrl,wait.order_url))continue;
+      const start=local.ordersSparkStart;
+      const recent=start?.id===wait.id&&start.tab===tab.id&&Date.now()>=start.at&&Date.now()-start.at<180000;
+      const login=prodigiLoginAddress(currentUrl,wait.order_url);
+      if(!login&&!(recent&&prodigiChallengeAddress(currentUrl,wait.order_url)))continue;
       if(restored){await chrome.tabs.update(tab.id,{url:wait.order_url});continue;}
       let notice;
-      try{notice=await chrome.tabs.sendMessage(tab.id,{type:'prodigi:signin:notice',order_url:wait.order_url,detail:prodigiSigninDetail});}catch{}
+      try{notice=await chrome.tabs.sendMessage(tab.id,{type:'prodigi:signin:notice',order_url:wait.order_url,detail:prodigiSigninDetail},{frameId:0});}catch{}
+      if(recent&&notice?.step==='verification'&&!tab.pendingUrl){
+        await chrome.storage.local.remove('ordersSparkStart');
+        void prodigiSparkVerify(wait,tab,start.at).catch(()=>{}).finally(()=>{
+          if(typeof continueOrdersSoon==='function')continueOrdersSoon(1000);
+        });
+      }
+      if(!login)continue;
       if(automatic&&['email','password'].includes(notice?.step)){
         automatic=false;
         let credential;
@@ -125,8 +162,11 @@ async function prodigiSigninRecover() {
             // Recheck immediately before sending to the top-frame login script.
             const current=await chrome.tabs.get(tab.id);
             if(!prodigiLoginAddress(current.url,wait.order_url))continue;
-            await chrome.tabs.sendMessage(tab.id,{type:'prodigi:signin:fill',order_url:wait.order_url,
+            if(current.pendingUrl)continue;
+            await chrome.storage.local.set({ordersSparkStart:{id:wait.id,tab:tab.id,at:Date.now()}});
+            const submitted=await chrome.tabs.sendMessage(tab.id,{type:'prodigi:signin:fill',order_url:wait.order_url,
               username:credential.username,password:credential.password},{frameId:0});
+            if(!submitted?.submitted)await chrome.storage.local.remove('ordersSparkStart');
           }
         }finally{if(credential){credential.password='';credential=null;}}
         if(typeof continueOrdersSoon==='function')continueOrdersSoon(1000);

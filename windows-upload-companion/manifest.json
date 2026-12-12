@@ -2,12 +2,13 @@
   "manifest_version": 3,
   "name": "Sports Cave Companion",
   "description": "Processes designs, uploads, Meta Ads and guarded Prodigi order preparation through the paired Edge desktop.",
-  "version": "1.7.92",
+  "version": "1.7.93",
   "action": {"default_title": "Sports Cave Companion"},
   "permissions": [
     "storage",
     "alarms",
-    "downloads"
+    "downloads",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://sports-cave-image-factory.onrender.com/*",
