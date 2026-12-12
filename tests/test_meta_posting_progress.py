@@ -39,6 +39,7 @@ class ProgressViewTests(unittest.TestCase):
             ad['ad_name'] = f"Ad {ad['index']}"
         for ad_type, ads, selected in (
             (None, row['ad_results'], '1,2,3'),
+            ('Instant Experience', [dict(row['ad_results'][0], expected_ad_count=1)], '1'),
             (posting.CAROUSEL_AD_TYPE, row['ad_results'][:1], '1'),
         ):
             with self.subTest(ad_type=ad_type), \

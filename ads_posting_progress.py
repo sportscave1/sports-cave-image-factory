@@ -82,8 +82,9 @@ def _close_success(identity, *, new_campaign=False):
 
 def _render_success(receipt):
     done, total = confirmed_ads(receipt)
-    st.markdown('<div class="posting-success">✓ Ads created successfully.</div>', unsafe_allow_html=True)
-    st.progress(1.0, text=f'{done} of {total} ads verified')
+    noun = 'ad' if total == 1 else 'ads'
+    st.markdown(f'<div class="posting-success">✓ {noun.title()} created successfully.</div>', unsafe_allow_html=True)
+    st.progress(1.0, text=f'{done} of {total} {noun} verified')
     campaign = receipt.get('campaign_name') or 'Meta campaign'
     adset = receipt.get('adset_name')
     st.write(f'{campaign} → {adset}' if adset else campaign)
@@ -198,6 +199,7 @@ def render_current(*, compact=False):
                 return
             status = row.get('status')
             done, total = confirmed_ads(row)
+            noun = 'ad' if total == 1 else 'ads'
             # History inspection must not overwrite a newer draft's identity.
             owner = st.session_state.get(posting.SUBMISSION_ID_KEY)
             if owner in (None, identity):
@@ -207,7 +209,7 @@ def render_current(*, compact=False):
                 st.session_state[posting.PROCESSING_KEY] = status not in TERMINAL
             if status in TERMINAL:
                 st.error(row.get('safe_error') or 'Posting is incomplete or unverified. Saved progress has been preserved.')
-                st.caption(f'{done} of {total} ads confirmed PAUSED')
+                st.caption(f'{done} of {total} {noun} confirmed PAUSED')
                 if row.get('can_retry') and st.button('Retry incomplete steps', key='posting_retry_job'):
                     try:
                         JOBS.retry(identity)
@@ -229,7 +231,7 @@ def render_current(*, compact=False):
                     st.session_state['posting_finished_job'] = identity
             else:
                 st.subheader('Creating Meta Ads…')
-                st.progress(progress_value(row), text=f'{done} of {total} ads verified PAUSED · final verification pending')
+                st.progress(progress_value(row), text=f'{done} of {total} {noun} verified PAUSED · final verification pending')
                 st.caption(row.get('operation') or ('Posting worker lease is active. Checking saved progress…'
                            if row.get('lease_active') else 'Checking saved posting progress…'))
                 if not row.get('running_here') and not row.get('lease_active'):
@@ -242,7 +244,7 @@ def render_current(*, compact=False):
             if st.session_state.get('posting_status_failures'):
                 label = 'Meta Ads · Status unavailable'
             elif verified_success(latest):
-                label = '✓ Ads created · PAUSED for review'
+                label = '✓ Ad created · PAUSED for review' if total == 1 else '✓ Ads created · PAUSED for review'
             elif latest.get('status') in TERMINAL or (latest and not latest.get('running_here') and not latest.get('lease_active')):
                 label = 'Meta Ads · Needs review'
             else:

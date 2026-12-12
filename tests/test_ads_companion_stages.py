@@ -98,12 +98,20 @@ def test_only_the_assigned_visual_and_applicable_copy_rules(market, sport):
 
 
 @pytest.mark.parametrize("returned", [False, True])
-def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posting(monkeypatch, returned):
+@pytest.mark.parametrize("approved", [(1, 2), (1,), ()])
+def test_staged_handoff_posts_only_approved_slots_with_verified_receipts(monkeypatch, returned, approved):
+    from types import SimpleNamespace
+    import ads_companion_controls
+    import ads_attachment_repair
+    import ads_partial_delivery
+    import meta_posting_jobs
     value = fixture("Canada")
     url = ads.PROJECT.removesuffix("/project") + "/c/" + str(uuid4())
     value.update(chat_url=url, cover_index=0, stage="generating", last_chat_activity_at=10**10, folder="/fixture")
     monkeypatch.setattr(ads, "write", lambda *_: None)
     monkeypatch.setattr(ads, "_post_request", lambda *_: pytest.fail("no incomplete posting"))
+    monkeypatch.setattr(ads_companion_controls, "stopped", lambda *_: False)
+    monkeypatch.setattr(ads_attachment_repair, "advance", lambda *_: pytest.fail("do not regenerate"))
     def run(index, **proof):
         event = dict(state="submitted", ad_outcomes=True, chat_url=url, generating=False, finished=True,
                      cover_stage=dict(id=stages.stage_id(value["upload"], index), index=index, **proof))
@@ -112,13 +120,32 @@ def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posti
     assert run(0, unavailable=True, image=returned, reviewFailed=returned, complete=False)["cover_stage"]["index"] == 1
     assert run(0, image=True, complete=True)["cover_stage"]["index"] == 1
     for i in (1, 2):
-        assert run(i, image=True, complete=True)["cover_stage"]["index"] == i+1
+        assert run(i, image=i in approved, complete=i in approved, unavailable=i not in approved)["cover_stage"]["index"] == i+1
     delivery = run(3, submitted=True)
-    assert set(delivery["missing"]) == {"ad_copy.csv", *list(ads.COVERS.values())[1:]}
+    names = [list(ads.COVERS.values())[i] for i in approved]
+    assert set(delivery["missing"]) == {"ad_copy.csv", *names}
+    assert delivery['repair'] is None
+    assert run(3, submitted=True)['missing'] == delivery['missing']
     value["artifacts"] = {name:dict(id=name, rev="1", hash=name, size=1) for name in delivery["missing"]}
+    posted = []
+    if approved:
+        def build(current):
+            assert [name for route,name in ads_partial_delivery.posting_routes(current)] == names
+            return SimpleNamespace(submission_id=ads._posting_id(current['upload']))
+        monkeypatch.setattr(ads, "_post_request", build)
+        results = [dict(index=i+1, expected_ad_count=len(approved), meta_ad_id=str(i+1),
+                        meta_ad_configured_status='PAUSED') for i in range(len(approved))]
+        monkeypatch.setattr(meta_posting_jobs, "JOBS", SimpleNamespace(
+            submit=lambda req: posted.append(req.submission_id) or req.submission_id,
+            snapshot=lambda _: dict(status='COMPLETE', ad_type='Instant Experience', ad_results=results)))
     assert run(3, submitted=True) == {}
     assert value["blocked_collection"]["state"] == "saved"
-    assert not value.get("partial_posting")
+    if not approved:
+        assert value['stage'] == 'failed' and not value.get("partial_posting") and not posted
+    else:
+        assert value['stage'] == 'complete' and value['partial_posting']
+        assert posted == [ads._posting_id(value['upload'])]
+        assert ads.public(value)['label'].startswith('1 Meta ad created' if len(approved)==1 else '2 Meta ads created')
 
 
 def test_project_and_messages_share_the_same_review_and_export_sequence():

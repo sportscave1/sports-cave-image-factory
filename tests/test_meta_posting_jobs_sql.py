@@ -2,6 +2,7 @@
 import os
 import unittest
 import uuid
+from dataclasses import replace
 from unittest.mock import patch
 
 from tests.crm_db_fixture import Connection
@@ -39,6 +40,22 @@ class SQLJobTests(unittest.TestCase):
         self.backend = patch.object(SupabasePostingStore, '_backend', return_value=Backend())
         self.backend.start()
         self.addCleanup(self.backend.stop)
+
+    def test_single_approved_cover_persists_one_paused_ad_and_one_reservation(self):
+        client = FakePostingClient()
+        jobs = PostingJobs(service_factory=lambda **kw: MetaPostingService(client=client, **kw))
+        self.addCleanup(jobs.pool.shutdown, wait=True)
+        request = request_for(submission_id=str(uuid.uuid4()))
+        request = replace(request, creatives=(request.creatives[1],), partial_pack=True)
+        identity = jobs.submit(request)
+        jobs.jobs[identity]['future'].result(timeout=20)
+        row = SupabasePostingStore().get(identity)
+        self.assertEqual(row['status'], 'COMPLETE', row.get('safe_error'))
+        self.assertEqual(confirmed_ads(row), (1, 1))
+        self.assertEqual(row['ad_results'][0]['expected_ad_count'], 1)
+        self.assertEqual(row['ad_results'][0]['meta_ad_configured_status'], 'PAUSED')
+        self.assertFalse(SupabasePostingStore().reserve(request, retry=True))
+        self.assertEqual(len(client.copy_ads), 1)
 
     def test_reservation_hydration_partial_retry_and_durable_results(self):
         client = FakePostingClient(fail_at='ad_2')
