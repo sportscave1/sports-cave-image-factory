@@ -7,7 +7,7 @@ const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const uploadChat=chat,uploadNext=next;
-function fixture({ads=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
+function fixture({ads=false,missingPower=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
   timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
   const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
@@ -35,7 +35,7 @@ function fixture({ads=false,cards=[],asAttachment=false,draft='',intervene=false
   const picker={getAttribute:name=>name==='aria-controls'?'picker':String(expanded),focus(){},
     dispatchEvent(event){if(event.key==='Enter')expanded=!expanded;},click(){expanded=!expanded;}};
   const power={getAttribute:()=> 'Power',focus(){},dispatchEvent(event){if(event.key==='Escape')expanded=false;}};
-  const menu={matches:()=>true,querySelectorAll:selector=>selector==='[role="menuitem"]'?[power]:[{textContent:'5 of 6.'}]};
+  const menu={matches:()=>true,querySelectorAll:selector=>selector==='[role="menuitem"]'?(missingPower?[]:[power]):[{textContent:'5 of 6.'}]};
   const form={querySelector:()=>picker,querySelectorAll:selector=>selector.includes('send-button')?[button]:
     selector==='input[type="file"]'?[]:files};
   let editor={innerText:draft,matches:()=>stageIndex===0,closest:()=>form,focus(){document.activeElement=this;},
@@ -274,5 +274,33 @@ test('timestamp rename after image verification allows all four turns to send ex
     assert.equal(f.attached.length,stageIndex===3?0:1);
     assert.equal(f.permits(),1);
     assert.equal(f.pasted.length,1);
+  }
+});
+
+test('staged Ads can use the current setting when the model menu lacks Power',async()=>{
+  const f=fixture({ads:true,stageIndex:0,missingPower:true,asAttachment:true});
+  assert.equal((await f.send()).sent,true);
+  assert.equal(f.permits(),1);
+  assert.equal(f.sent.length,1);
+  const upload=fixture({stageIndex:0,missingPower:true,asAttachment:true});
+  assert.equal((await upload.send()).sent,false);
+  assert.equal(upload.permits(),0);
+});
+
+test('only the current exact unavailable marker is an alternative outcome for Ads',async()=>{
+  const id='a'.repeat(64);
+  for (const [assistantMarker,returnedImage,generating,ok] of [
+    ['Provider message\nSC_AD_UNAVAILABLE: '+id,false,false,true],
+    ['SC_AD_UNAVAILABLE: '+'b'.repeat(64),false,false,false],
+    ['SC_AD_UNAVAILABLE: '+id,true,false,false],
+    ['SC_AD_UNAVAILABLE: '+id,false,true,false],
+    ['SC_AD_GENERATED: '+id+'\nSC_AD_UNAVAILABLE: '+id,false,false,false],
+    ['SC_AD_UNAVAILABLE: '+id+'\nMore text',false,false,false],
+  ]){
+    const f=fixture({ads:true,assistantMarker,returnedImage,generating});
+    const marker='SC_AD_STAGE: '+id;
+    const result=await f.invoke({type:'project:room-state',marker,anchor:marker,complete:'SC_AD_GENERATED: '+id});
+    assert.equal(Boolean(result.unavailable),ok);
+    assert.equal(result.complete,false);
   }
 });

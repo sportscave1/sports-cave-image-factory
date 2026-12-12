@@ -4004,7 +4004,12 @@ def resolve_instant_experience_description_context(
         "featured_teams",
         "clubs",
     )
-    title_sides = _title_side_candidates(product_name)
+    # Parse the subject portion of "Edition title – A vs B Wall Art".
+    # Keep the actual catalogue title and explicit metadata untouched.
+    subject = re.sub(r"\s+Wall Art\s*$", "", str(product_name or ""), flags=re.I)
+    parts = re.split(r"\s+[–—-]\s+", subject)
+    pairs = [_title_side_candidates(part) for part in parts]
+    title_sides = next((pair for pair in pairs if len(pair) == 2), [])
     side_a = _metadata_text(metadata, "side_a", "athlete_a", "team_a")
     side_b = _metadata_text(metadata, "side_b", "athlete_b", "team_b")
     if not side_a and title_sides:
@@ -8165,7 +8170,6 @@ The following are resolved call specifications; execute all three automatically 
 {build_instant_experience_shared_setup(product_name, category, product_url)}"""
     if usa:
         prompt = ie_usa.VERSION + "\n" + ie_usa.adapt_prompt(prompt)
-        prompt = prompt.replace("CONTROLLED PERSONALISATION", ie_usa.COPY_RULES + "\nCONTROLLED PERSONALISATION")
     return ie_glazing.apply(prompt) if any(ie_glazing.active(v) for v in visuals) else prompt
 
 

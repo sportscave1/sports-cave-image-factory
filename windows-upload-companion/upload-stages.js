@@ -49,12 +49,15 @@ async function observeUploadStage(local) {
   }
   const current=(await chrome.storage.local.get(key))[key];
   if (current?.index!==record.index || current.job!==local.id) return null;
-  const settled=result.complete && !result.generating;
-  const since=settled ? (record.completeSince||Date.now()) : null;
+  const unavailable=Boolean(local.adJob && record.index<3 && result.unavailable && !result.image && !result.complete);
+  const settled=(result.complete || unavailable) && !result.generating;
+  const since=settled ? (Boolean(record.unavailable)===unavailable && record.completeSince || Date.now()) : null;
   await chrome.storage.local.set({[key]:{...current,chatUrl:tab.url,
-    state:result.sent?'submitted':current.state,completeSince:since}});
+    state:result.sent?'submitted':current.state,completeSince:since,unavailable}});
   if(record.protocol.version===2&&record.index===3&&result.sent)
     return {id:stage.id,index:3,submitted:true};
+  if(unavailable && settled && Date.now()-since>=1500)
+    return {id:stage.id,index:record.index,complete:false,image:false,unavailable:true,reason:result.reason};
   // Wait for the owned response to settle. V2 requires an actual returned image;
   // legacy V1 markers still follow their Dropbox saves.
   return settled && Date.now()-since>=1500 && record.index<3 ?
@@ -83,17 +86,19 @@ async function continueUploadStages(local, status) {
   const prior=record.protocol.stages[status.index-1];
   const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
     marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
-  if (!observed?.owned || !observed.complete || observed.generating) return;
+  const previousUnavailable=Boolean(local.adJob && (retry ? record.previousUnavailable : record.unavailable));
+  if (!observed?.owned || observed.generating ||
+      !(previousUnavailable ? observed.unavailable && !observed.image : observed.complete)) return;
   const index=status.index, stage=record.protocol.stages[index];
   // Saved files are fetched before changing the stage journal. A transient read
   // can retry without replaying any image generation or uncertain Send.
   const shopifyFiles=record.protocol.version===1&&index===3&&stage.shopify_files?await savedShopifyFiles(local.id,stage.id):undefined;
   const roomStage={index,id:stage.id,marker:stage.marker,anchor:record.protocol.stages[0].marker,
-    previousMarker:prior.marker,previousComplete:prior.complete};
+    previousMarker:prior.marker,previousComplete:prior.complete,previousUnavailable};
   const operation={tab:local.chatTab,...(local.adJob ? {adJob:local.id,project:adProject} : {staffJob:local.id}),receipt:local.receipt,reference:record.reference,
     roomStage,chatUrl:record.chatUrl,sending:false};
   if (pending.has(stage.id) || stageStopped(local)) return;
-  await chrome.storage.local.set({[key]:{...record,index,state:'opening',retriedBeforeSend:retry,completeSince:null,time:Date.now()}});
+  await chrome.storage.local.set({[key]:{...record,index,state:'opening',previousUnavailable,unavailable:false,retriedBeforeSend:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {

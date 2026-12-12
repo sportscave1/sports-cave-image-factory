@@ -50,7 +50,8 @@ def test_queue_requires_ordered_evidence_before_collection(monkeypatch):
         return ads._step("fixture", value, {"stage": 6}, event, 0)
 
     assert step() == {}
-    opening = step(staged_ads=True)
+    assert step(staged_ads=True) == {}
+    opening = step(staged_ads=True, ad_outcomes=True)
     assert "prompt" not in opening
     plan = opening["cover_stages"]["stages"]
     url = ads.PROJECT.removesuffix("/project") + "/c/" + str(uuid4())
@@ -65,3 +66,52 @@ def test_queue_requires_ordered_evidence_before_collection(monkeypatch):
             assert response["cover_stage"]["index"] == i+1 and "missing" not in response
             assert step(**event, cover_stage=proof) == response
     assert len(response["missing"]) == 4
+
+@pytest.mark.parametrize("market", ["USA", "Australia", "Canada", "UK", "New Zealand"])
+@pytest.mark.parametrize("sport", ["NBA", "Formula One"])
+def test_only_the_assigned_visual_and_applicable_copy_rules(market, sport):
+    value = fixture(market)
+    result = ads_page.build_ads_result_record("Legacy Edition – Jordan vs Bryant Wall Art", sport,
+        market, "Instant Experience", variation_token="brief")
+    master = result["master_prompt"]
+    value.update(result=result, prompt=ads.delivery_prompt(result, "Original", "/fixture", value["upload"]))
+    plan = stages.build(value)["stages"]
+    for number, stage in enumerate(plan[:3], 1):
+        prompt = stage["prompt"]
+        assert len(prompt) < len(master) * .4
+        for stale in ("OUTPUT REVIEW AND DELIVERY", "Return exactly three final covers",
+                      "regenerating an image", "SC_AD_BLOCKED", "USA SUPPORTING WORDING",
+                      "NAME-FREE", "RESERVE ROOMS", "ad_copy.csv", "CREATIVE_VARIATION_TOKEN"):
+            assert stale not in prompt
+        assert prompt.count("SCENE: Room") == 1
+        assert f"SCENE: Room {number}" in prompt
+        assert "Use the Baseline 2.0" in prompt
+        assert ("race-entry" in prompt) == (number == 1 and sport == "Formula One")
+        assert ("[SUBJECT / ATHLETE / TEAM]" in prompt) == (number == 1)
+    final = plan[3]["prompt"]
+    assert "CONTINUE WITH SUPPORTED CONTENT" not in final
+    assert "Upload the three completed covers" not in final
+    assert "Exact column order:" in final
+
+
+def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posting(monkeypatch):
+    value = fixture("Canada")
+    url = ads.PROJECT.removesuffix("/project") + "/c/" + str(uuid4())
+    value.update(chat_url=url, cover_index=0, stage="generating", last_chat_activity_at=10**10, folder="/fixture")
+    monkeypatch.setattr(ads, "write", lambda *_: None)
+    monkeypatch.setattr(ads, "_post_request", lambda *_: pytest.fail("no incomplete posting"))
+    def run(index, **proof):
+        event = dict(state="submitted", ad_outcomes=True, chat_url=url, generating=False, finished=True,
+                     cover_stage=dict(id=stages.stage_id(value["upload"], index), index=index, **proof))
+        return ads._step("fixture", value, {"stage": 6}, event, 0)
+    assert run(0, unavailable=True, image=True, complete=False)["cover_stage"]["index"] == 0
+    assert run(0, unavailable=True, image=False, complete=False)["cover_stage"]["index"] == 1
+    assert run(0, image=True, complete=True)["cover_stage"]["index"] == 1
+    for i in (1, 2):
+        assert run(i, image=True, complete=True)["cover_stage"]["index"] == i+1
+    delivery = run(3, submitted=True)
+    assert set(delivery["missing"]) == {"ad_copy.csv", *list(ads.COVERS.values())[1:]}
+    value["artifacts"] = {name:dict(id=name, rev="1", hash=name, size=1) for name in delivery["missing"]}
+    assert run(3, submitted=True) == {}
+    assert value["blocked_collection"]["state"] == "saved"
+    assert not value.get("partial_posting")

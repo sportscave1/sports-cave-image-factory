@@ -33,14 +33,6 @@ COMPOSITION = ('USA PRODUCT-FIRST COMPOSITION: Preserve the angled collector hal
 WALL_RULES = (NEUTRAL_WALL_RULES + ' USA automatic walls randomly select from eligible neutral colours. Warm greige, stone beige, sand and taupe count as one colour family; never repeat that family within a fresh pack. Soft warm off-white is a separate family; '
               'charcoal or smoky grey require clear frame separation. Vary eligible calm matte paint, fine plaster and restrained stone/concrete across the pack. Resolve room, colour, finish and lighting choices once before export; preserve assigned choices on reopen and export. Keep pronounced masonry, timber joins '
               'and strong material details peripheral. No fixed colour per slot or stereotyped American sports-bar styling.')
-COPY_RULES = ('USA SUPPORTING WORDING: Keep legacy_standard, framed_greatness and choose_a_side in their existing order, line/blank-line positions, '
-              'approximate length and distinct approaches. Preserve signature hooks, approved scarcity, ownership closes and CTA. '
-              'Generic supporting sentences are editable in their existing positions: “It’s a statement of {identity} identity.”, '
-              '“Made for fans who know why it matters.” and “Made for collectors who want their {sport} identity on display.” '
-              'may express this exact edition’s meaning instead. Retain “This isn’t wall art.”, “Greatness doesn’t fade. / It gets framed.” '
-              'and the Choose a Side question/response, “You already know the answer.” and ownership close. '
-              'No shared storytelling formula, biographies, invented rivalries, quotes, adversity, achievements or viewer memories. '
-              'Use natural American spelling in flexible copy; preserve protected names and source-edition text.')
 WALLS = (
     ('warm greige', 'greige', 'mid', 'neutral', 'matte painted wall'),
     ('stone beige', 'beige', 'light', 'neutral', 'fine plaster'),
@@ -175,8 +167,6 @@ def adapt_prompt(prompt):
         'GLAZING CHECK: Every framed edition must show believable surface reflections clearly visible at thumbnail size.': 'GLAZING CHECK: Product recognition takes priority over reflection visibility at thumbnail size.',
         'three visibly different homes/walls/light': 'three recognisably different residential compositions',
         'flag missing or imperceptible surface reflections on every framed edition at 256 × 256 (frame-edge highlights alone do not count)': 'check premium glazing without obscuring faces, action or defining edition text; thumbnail recognition takes priority',
-        'Keep all signature and fixed template lines verbatim, including': 'Keep signature hooks, scarcity and ownership closes verbatim; generic supporting lines are editable in place. Preserve',
-        'Keep the three hook families, mandatory lines and ownership closes even when recent history contains them.': 'Keep the three signature hook families, approved scarcity and ownership closes even when history contains them; personalise generic supporting lines in their existing positions.',
         '- Wall colour and cues differ from the other routes.': '- Room styles, wall-colour families, finishes and lighting must visibly differ across the three resolved scenes.',
         '- Room type, architecture, furniture layout, lighting and atmosphere must visibly differ; decorative styling stays restrained and product-led.': '- Use recognisably distinct residential compositions with different room styles, wall-colour families, finishes and lighting; preserve the resolved assignments.',
     }

@@ -139,7 +139,6 @@ def new_ad_sport_language(sport, context):
 
 
 def build_new_ad_style_rules(product, sport, context, market=""):
-    from ads_prompt_language import australian_ie
     sport_word, identity, comparison = new_ad_sport_language(sport, context)
     limit = 100  # Owner-confirmed worldwide edition policy.
     scarcity = "Limited to 100 worldwide."
@@ -149,10 +148,6 @@ def build_new_ad_style_rules(product, sport, context, market=""):
         NEW_AD_STYLE_KEYS, NEW_AD_TEMPLATES,
         ("Claim Your Edition",) * 3,
     ), 1):
-        if australian_ie(market, "Instant Experience"):
-            template = template.replace("[SUBJECT / ATHLETE / TEAM]", "[NAME-FREE EDITION REFERENCE / COLLECTOR EMOTION]")
-            template = template.replace("[ATHLETE / TEAM / MOMENT]", "[NAME-FREE EDITION REFERENCE / SPORTING EMOTION]")
-            template = template.replace("[PRODUCT / SUBJECT / MOMENT]", "[NAME-FREE EDITION REFERENCE / SPORTING MEMORY]")
         body = template.format(sport=sport_word, identity=identity, comparison=comparison, limit=limit)
         body = body.replace(f"Limited to {limit} worldwide.", scarcity)
         if not limit:
@@ -185,7 +180,4 @@ Return exactly THREE active ad-copy combinations total. Each group contains AD C
 The three style keys are unchanged. CSV description identity cells and variation=1 are compatibility fields: preserve the exported template cells exactly, even where an existing single-copy row uses legacy_standard. They do not override the slot's assigned writing framework. No new CSV columns, rows or image instructions.
 """
 
-    if australian_ie(market, "Instant Experience"):
-        rules = rules.replace("Empty ATHLETE_NAMES does not erase a name explicitly supplied in the title.",
-                              "Use athlete/team identity internally only; never copy names from the title into customer-facing copy.")
     return rules

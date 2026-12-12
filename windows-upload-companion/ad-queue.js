@@ -275,7 +275,7 @@ async function adQueueTick() {
     if(matched && local.chat_url!==progress.chat_url)
       await staffWrite(adStorage,{...local,chat_url:progress.chat_url});
     const response = await pollAdCheckpoint(token, {
-                          staged_ads:true, cover_stage:proof,
+                          staged_ads:true, ad_outcomes:true, cover_stage:proof,
                           id:local?.id, creative_refresh_reference:true, product_upload_reference:true,
                           state:matched && progress.blocked ? 'blocked' : report.state,
                           reason:matched && progress.reason || report.reason, chat_url:matched ? progress.chat_url : undefined,

@@ -107,7 +107,9 @@ def test_prepare_reuses_refresh_builder_with_actual_winner_and_independent_produ
     plan = build({**value, **prepared})['stages']
     for i, stage in enumerate(plan[:3], 1):
         assert f"Refresh {i} headline:" in stage["prompt"]
-        assert stage["prompt"].count(" headline: ") >= 1
+        assert "Continue all independent requested ads" not in stage["prompt"]
+        assert "Continue automatically through ALL THREE" not in stage["prompt"]
+        assert "For every racing sport" not in stage["prompt"]
         assert "WINNER_REFERENCE" in stage["prompt"] and "CANONICAL_PRODUCT" in stage["prompt"]
     assert "refresh_executions" in plan[-1]["prompt"]
     assert 'existing Creative Refresh Instant Experience' in prepared['prompt']

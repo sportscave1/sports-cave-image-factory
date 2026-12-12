@@ -57,7 +57,7 @@ def advance(value, event):
     payload = delivery(value)
     if not payload['missing'] or event.get('transfer_failed') is True or time.time()-blocker['started_at'] > 600:
         blocker['state'] = 'saved' if not payload['missing'] else 'needs_download_review'
-        if not payload['missing'] and prepare_available(value):
+        if not payload['missing'] and not blocker.get('review_only') and prepare_available(value):
             value['detail'] = 'Continuing with two saved covers; the rejected slot still needs provider review.'
             ads.write(ads.PREFIX+value['upload'], value)
             return None  # Continue only the two unaffected original ads.

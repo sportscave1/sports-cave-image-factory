@@ -508,7 +508,7 @@ def _step(key, value, job, event, age):
             write(key, value)
         if time.time() - value.get('handoff_started_at', time.time() - age) > 3600:
             raise RetryAd('The desktop could not confirm the existing ChatGPT conversation. Rechecking its saved send receipt without resending the prompt.', code='handoff')
-        if 'cover_index' in value and event.get('staged_ads') is not True:
+        if 'cover_index' in value and not (event.get('staged_ads') is True and event.get('ad_outcomes') is True):
             value['detail'] = 'Update and reload the Sports Cave Companion for four-stage Ads. No prompt sent.'
             write(key, value)
             return {}
@@ -532,6 +532,9 @@ def _step(key, value, job, event, age):
             index = advance(value, event)
             value['detail'] = ('Writing ad copy and generating image 1', 'Generating image 2',
                                'Generating image 3', 'Submitting final handoff', 'Waiting for ad files')[index]
+            missing = value.get('unavailable_covers', {})
+            if missing:
+                value['detail'] += ' · unavailable image(s) ' + ', '.join(str(int(i)+1) for i in missing)
             if index != previous:
                 value['last_chat_activity_at'] = time.time()
             if index < 4:
@@ -543,6 +546,16 @@ def _step(key, value, job, event, age):
                 write(key, value)
                 return dict(id=value['upload'], stage='generating', cover_stage=dict(version=2, index=index))
             value['last_chat_activity_at'] = time.time()
+            if missing:
+                # Reuse the existing file collector. Never repair a rejected slot
+                # or submit an incomplete staged package to Posting.
+                from ads_partial_delivery import advance as collect_available
+                names = list(COVERS.values())
+                excluded = [names[int(i)] for i in missing]
+                reason = 'Unavailable: ' + ', '.join(excluded) + '. See the saved ad chat.'
+                value.update(collect_only=True, blocked_collection=dict(
+                    excluded=excluded, reason=reason, review_only=True))
+                return collect_available(value, event)
             write(key, value)
         if (CHAT.fullmatch(str(event.get('chat_url') or '')) and event.get('chat_url') == value.get('chat_url')
                 and isinstance(event.get('generating'), bool)):
@@ -753,7 +766,8 @@ def tick(token, event):
         if not requester or not all(can_access_page(requester, page) for page in ('Ads', 'Posting', 'Files')):
             raise ValueError('The requesting account no longer has Ads, Posting and Files access.')
         delivered = event if event.get('id') == value['upload'] and not recovering else {}
-        delivered = {**delivered, 'staged_ads': event.get('staged_ads') is True, 'product_upload_reference': event.get('product_upload_reference') is True}
+        delivered = {**delivered, 'ad_outcomes': event.get('ad_outcomes') is True,
+                     'staged_ads': event.get('staged_ads') is True, 'product_upload_reference': event.get('product_upload_reference') is True}
         if value.get('source') == 'creative_refresh':
             delivered = {**delivered, 'creative_refresh_reference': event.get('creative_refresh_reference') is True}
         response = {'job': _step(key, value, job, delivered, age)}

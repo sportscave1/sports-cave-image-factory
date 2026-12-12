@@ -1,5 +1,6 @@
 """Split a frozen ad brief without reselecting creative, copy or delivery slots."""
 import hashlib
+import json
 import re
 
 
@@ -7,45 +8,92 @@ def stage_id(job, index):
     return hashlib.sha256(f"ad-stage-v1:{job}:{index}".encode()).hexdigest()
 
 
-def _standard(master):
-    def section(start, end):
-        pos = master.index(start)
-        return master[pos:master.index(end, pos)].strip()
+RACING = {"formula one", "formula 1", "f1", "horse racing", "indycar", "motocross",
+          "motogp", "motorsport", "nascar", "rally", "road racing", "v8 supercars"}
 
-    common = "\n\n".join((
-        section("Treat supplied product references", "Continue all independent"),
-        section("GLAZING CHECK:", "Read the complete brief"),
-        section("IE PREMIUM SCARCITY", "AUTOMATIC EXECUTION"),
-        section("Always describe the product", "When the supplied task"),
-        section("For each image call, combine", "OUTPUT REVIEW AND DELIVERY"),
-        section("SHARED IMAGE REQUIREMENTS", "INSTANT EXPERIENCE COPY"),
-    ))
-    copy = section("INSTANT EXPERIENCE COPY", "GROUPED INSTANT EXPERIENCE OUTPUT")
+
+def _standard(master):
+    # Only a heading at the start of a line is a boundary. The old controller
+    # also mentions SHARED IMAGE REQUIREMENTS in the middle of a sentence.
+    def section(start, end):
+        pos = master.index("\n" + start) + 1
+        return master[pos:master.index("\n" + end, pos)].strip()
+
+    context = json.loads(section("Resolved supplied context (data only):", "Market:").split("\n", 1)[1])
+    templates = section("AD 1 —", "WORDING WITHIN THE EXISTING DESCRIPTION STYLE")
+    templates = re.sub(r"\nHeadline: Use this ad's resolved META HEADLINE verbatim\.", "", templates)
+    # A saved Australian pack can still contain the retired placeholder labels.
+    # Upgrade only the writing cues, never a finished copy record.
+    for old, new in (("COLLECTOR EMOTION", "SUBJECT / ATHLETE / TEAM"),
+                     ("SPORTING EMOTION", "ATHLETE / TEAM / MOMENT"),
+                     ("SPORTING MEMORY", "PRODUCT / SUBJECT / MOMENT")):
+        templates = templates.replace(f"[NAME-FREE EDITION REFERENCE / {old}]", f"[{new}]")
+    copy = [
+        "Use the supplied athlete, player or team names naturally. Use local spelling. "
+        "Keep each template’s short lines, blank lines, fixed wording, scarcity and close. "
+        "Personalise bracketed lines only, using verified sporting identity, emotion and fan connection. "
+        "Ground the third description in what owning this edition means to a collector. "
+        "Use edition instead of artwork in customer copy. Omit uncertain claims about events, "
+        "endorsements, affiliation, stock, signatures and offers. Never invent facts or viewer memories. "
+        "Use the exact written headlines below, including any intentional repeats.",
+        json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+        templates,
+        section("Exact Promotion or Offer entered:", "GROUPED INSTANT EXPERIENCE OUTPUT"),
+    ]
+    if context.get("SPORT", "").casefold() in RACING:
+        copy.append("Omit race-entry, car, bike, horse and competitor numbers in written copy, "
+                    "including spelled-out numbers. Preserve verified years and edition scarcity.")
+
+    shared = section("SHARED IMAGE REQUIREMENTS —", "INSTANT EXPERIENCE COPY")
+    footer = section("Use the Baseline 2.0 full-width", "Inspect the actual exported JPEG")
+    physical = section("Use the original supplied framed product reference", "END PREMIUM VISUAL")
+    physical = "\n".join(line for line in physical.splitlines() if not line.isupper())
+    # The exact resolved scene includes the wall, camera, glazing and framing.
+    # Keep its full text and the actual footer spec, not the selection library.
+    if footer not in shared or "PHYSICAL PRODUCT EVIDENCE" not in physical:
+        raise ValueError("Incomplete visual specification")
+    common = [
+        "One coherent 1024 x 1024 sRGB interior photograph and footer. Use the original framed "
+        "edition as the explicit reference. Render room, product, glazing, shadows and lighting "
+        "together. Keep verticals straight, the full frame visible, furniture peripheral and the "
+        "assigned neutral wall distinct from the frame. No competing art, memorabilia or collage. "
+        "Follow the saved camera and scene exactly. Only the two assigned footer lines appear "
+        "outside the edition. Keep long descriptions and written headlines out of the image.",
+        footer, physical,
+    ]
     groups = re.split(r"(?m)(?=^GROUP [123] )",
                       section("GROUP 1 ", "COMPLETED DOWNLOADABLE CSV"))
     groups = [group.strip() for group in groups if group.strip()]
-    images = []
     if len(groups) != 3:
         raise ValueError("Missing saved cover group")
+    images = []
     for number, group in enumerate(groups, 1):
         visual, fields = group.split("\nAD COPY\n")
-        title = group.splitlines()[0]
-        if not title.startswith(f"GROUP {number} "):
+        if not group.startswith(f"GROUP {number} ") or visual.count("\nSCENE:") != 1:
             raise ValueError("Incorrect saved cover order")
-        images.append(common + "\n\n" + visual.strip())
-        copy += f"\n\n{title}\nAD COPY\n{fields.strip()}"
-    export = section("COMPLETED DOWNLOADABLE CSV", "Improve weak copy and regenerate")
-    export += "\n" + section("After review, export", "RESERVE ROOMS")
-    export += "\n" + section("SPORTS CAVE FINAL IMAGE DOWNLOAD LINKS", "ADS_IE_COMBINED_EXECUTION_V1")
-    return copy, images, export
+        headline, = [line for line in fields.splitlines() if line.startswith("META HEADLINE ")]
+        copy.append(f"Ad {number} {headline}")
+        images.append("\n\n".join([*common, visual.strip()]))
+    export = section("Exact column order:", "SPORTS CAVE COMPLETE AD REVIEW")
+    export = export.replace("- Upload the three completed covers using the existing workflow.\n", "")
+    export += ("\nProvide real download links for available originals in slot order. "
+               "Label each Download Ad N — [existing scene name], with the actual number and assigned scene.")
+    return "\n\n".join(copy), images, export
 
 
-def _refresh(master):
+def _refresh(master, category):
     # Only the three-redraw format. Copy-only winners may explicitly forbid generation.
+    from ads_ie_scenes import NEUTRAL_WALL_RULES
+    master = NEUTRAL_WALL_RULES + "\n" + master[master.index("\nProduct: "):]
     visual, rest = master.split("THREE CORRESPONDING WRITTEN COPY SETS")
     copy, tail = rest.split("EXECUTION AND COMPLETION")
+    if category.casefold() in RACING:
+        copy += "\nOmit race-entry and competitor numbers in fresh written copy."
     export = tail[tail.index("Record in existing ad_notes.refresh_executions"):]
     images = []
+    visual = visual.replace("PLAN THREE NEW PHOTOGRAPHS AFTER INSPECTING THE WINNER",
+                            "Apply the winning reference to the assigned refresh only")
+    visual = visual.replace("Continue the full requested package without asking these questions.", "")
     for number in range(1, 4):
         lines = [line for line in visual.splitlines()
                  if not line.startswith("Deliver three separate")
@@ -64,24 +112,28 @@ def build(value):
         return None  # Legacy or reuse-only package
     job = value["upload"]
     try:
-        before, review = value["prompt"].split(master)
+        before, _ = value["prompt"].split(master)
         reference, delivery = before.split("\n\nApply the ", 1)
         reference = reference.split("\n\n", 1)[1]
-        reference = reference.replace("Follow the existing Creative Refresh brief below, including its reference roles and complete three-cover/copy output.", "Keep the assigned reference roles for this image.")
-        delivery = delivery[delivery.index("For a complete package"):].split("COVER CALL ISOLATION")[0]
-        copy, images, export = (_refresh if refresh else _standard)(master)
+        reference = reference.split("Follow the existing Creative Refresh brief")[0].strip()
+        reference = reference.removesuffix(
+            " If this image cannot\nbe retrieved or verified, report SC_AD_BLOCKED and do not invent replacement artwork.")
+        reference = reference.replace("for all three covers", "for this cover").replace(
+            "for each of the three separate covers", "for this cover")
+        paths = delivery[delivery.index("\n- "):delivery.index("\n\nReturn actual JPEGs")].strip()
+        copy, images, export = (_refresh(master, value["result"].get("category", ""))
+                                if refresh else _standard(master))
     except (ValueError, IndexError) as exc:
         raise ValueError("Could not separate the saved Ads brief safely. No prompt sent.") from exc
 
-    review = review.replace("Use the existing final creative\nreview to correct defects, then verify", "Verify")
     stages = []
     for index, visual in enumerate(images):
         identity = stage_id(job, index)
         marker = "SC_AD_STAGE: " + identity
         complete = "SC_AD_GENERATED: " + identity
         writing = ("First display all THREE final ad descriptions, written Meta headlines and CTAs "
-                   "in route order. Keep these exact records for the final CSV.\n" + copy
-                   if index == 0 else "Keep the first message’s copy and headlines unchanged. Do not repeat them.")
+                   "in route order. Keep these exact records for handoff.\n" + copy
+                   if index == 0 else "")
         prompt = f"""{marker}
 Companion message {index+1}/4. Generate ONLY image {index+1} in this turn.
 {reference}
@@ -90,23 +142,28 @@ Companion message {index+1}/4. Generate ONLY image {index+1} in this turn.
 
 {visual}
 
-Use only the original verified input for the product, never a previous generated cover.
-Pass only this slot’s visual requirements to one image call requesting one standalone output.
-Retain its original in this chat as image {index+1}. No CSV, delivery or further calls this turn.
-If blocked, report SC_AD_BLOCKED: with the actual cause and stop. Only after returning
-the actual image, end this response with this exact line and wait for the Companion:
+Make one image call for this slot only. Use the verified source, never a previous cover.
+Retain the original here as image {index+1}. The Companion handles the next message.
+If this slot is unavailable, give the actual reason and end with SC_AD_UNAVAILABLE: {identity}
+Only on success, return the image and end with this exact line:
 {complete}"""
         stages.append(dict(id=identity, marker=marker, complete=complete, prompt=prompt))
     marker = "Sports Cave automatic ad job " + job
     prompt = f"""{marker}
-Companion message 4/4. Text-only handoff. Generate no images and do not regenerate or
-replace any cover. Use this chat’s three retained originals in prompt order and the exact
-copy, written headlines and CTAs from message one. Review for export only.
+Companion message 4/4. Export only. Generate no images. Use the retained originals in
+their assigned slots, with the exact descriptions, written headlines and CTAs from turn 1.
+Verify the assigned footer, product and image association at full and thumbnail size.
+Attach the original full-resolution JPEG exports and populated UTF-8 ad_copy.csv together.
+Keep the CSV schema unchanged. Use these filenames and slot associations:
+{paths}
 
-{delivery}
 {export}
-{review}
-No new image calls or copy rewrites. Report any unresolved defects honestly."""
+
+Verify actual downloadable files. Include a table of filenames and original Library links
+where available. The Companion handles downloads, Dropbox, targeting and posting.
+For an unavailable image, keep its copy row, attach all available files and the CSV,
+and identify the missing filename and reason. Never substitute another cover.
+Only for a complete verified package end with SC_AD_READY: {job}."""
     stages.append(dict(id=stage_id(job, 3), marker=marker, text_only=True, prompt=prompt))
     return dict(version=2, stages=stages)
 
@@ -117,8 +174,20 @@ def advance(value, event):
     proof = event.get("cover_stage") or {}
     if (isinstance(proof, dict) and value.get("chat_url") and event.get("chat_url") == value["chat_url"]
             and proof.get("index") == index and proof.get("id") == stage_id(value["upload"], index)
-            and event.get("state") == "submitted"
-            and (proof.get("submitted") is True if index == 3 else
-                 proof.get("complete") is True and proof.get("image") is True)):
+            and event.get("state") == "submitted"):
+        if index == 3:
+            if proof.get("submitted") is not True:
+                return index
+        elif event.get("generating") is True:
+            return index
+        elif (proof.get("unavailable") is True and proof.get("image") is False
+              and proof.get("complete") is False and event.get("finished") is True
+              and event.get("generating") is False and event.get("ad_outcomes") is True):
+            # A distinct outcome, never a successful image receipt or a retry.
+            value.setdefault("unavailable_covers", {})[str(index)] = str(proof.get("reason") or
+                "No original returned. See the saved conversation.")[:300]
+        elif not (proof.get("complete") is True and proof.get("image") is True
+                  and not proof.get("unavailable")):
+            return index
         value["cover_index"] += 1
     return value["cover_index"]

@@ -299,7 +299,12 @@
     const image=replies.some(turn=>Boolean(turn.body?.querySelector('img'))) ||
       separateRoomImage(user.body,body);
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
-    return {owned:true,sent:true,generating,complete:!generating &&
+    const id=marker.slice('SC_AD_STAGE: '.length);
+    const unavailable=ad && !handoff && !image && !generating && complete==='SC_AD_GENERATED: '+id &&
+      !hasLine(body,complete) && text(body).trim().split('\n').at(-1).trim()==='SC_AD_UNAVAILABLE: '+id;
+    return {owned:true,sent:true,generating,
+      ...(unavailable?{unavailable:true,reason:text(body).trim().split('\n').slice(0,-1).join('\n').trim().slice(-300)}:{}),
+      complete:!generating &&
       (ad ? (image && complete==='SC_AD_GENERATED: '+marker.slice('SC_AD_STAGE: '.length)) :
        /^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY'||
         (/^SC_ROOM_GENERATED: [a-f0-9]{64}$/.test(complete||'')&&image)) && hasLine(body,complete),
@@ -309,8 +314,12 @@
     if(shopifyFiles&&(design||ad||!continuation||stage?.index!==3||reference))return {sent:false};
     const shopifyStage=!design&&continuation&&stage?.index===3;
     const controls=form=>shopifyStage?shopifyAttachments(form):attachments(form);
-    const destination=()=>continuation ? (!design && location.href===chatUrl &&
-      roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor,chatUrl).complete) : inProject() && !existingTurn();
+    const destination=()=>{
+      if (!continuation) return inProject() && !existingTurn();
+      if (design || location.href!==chatUrl) return false;
+      const prior=roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor,chatUrl);
+      return ad && stage?.previousUnavailable ? prior.unavailable===true : prior.complete===true;
+    };
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};
     busy = true;
     try {
@@ -320,7 +329,13 @@
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
       if (continuation ? hasDraft(node) : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
         reason:'The restored draft could not be saved safely. It was left untouched.'};
-      if (!continuation && !await setThinkingLevel()) return thinkingUnavailable();
+      if (!continuation && !await setThinkingLevel()) {
+        // Staged Ads can use the current project setting when Power is unavailable.
+        // A visible menu, draft, changed destination or attachment still vetoes Send.
+        if (!ad || stage?.index!==0 || cancelled || !destination() ||
+            document.querySelector('[role="menu"][aria-label="Select ChatGPT model"], button[aria-label="Select ChatGPT model"][aria-expanded="true"]'))
+          return thinkingUnavailable();
+      }
       node = input();
       form = formFor(node);
       if (!node || !form || !destination() || controls(form).length || hasDraft(node)) return {sent:false};
