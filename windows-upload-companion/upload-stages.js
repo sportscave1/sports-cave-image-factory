@@ -49,7 +49,7 @@ async function observeUploadStage(local) {
   }
   const current=(await chrome.storage.local.get(key))[key];
   if (current?.index!==record.index || current.job!==local.id) return null;
-  const unavailable=Boolean(local.adJob && record.index<3 && result.unavailable && !result.image && !result.complete);
+  const unavailable=Boolean(local.adJob && record.index<3 && result.unavailable && !result.complete);
   const settled=(result.complete || unavailable) && !result.generating;
   const since=settled ? (Boolean(record.unavailable)===unavailable && record.completeSince || Date.now()) : null;
   await chrome.storage.local.set({[key]:{...current,chatUrl:tab.url,
@@ -57,7 +57,8 @@ async function observeUploadStage(local) {
   if(record.protocol.version===2&&record.index===3&&result.sent)
     return {id:stage.id,index:3,submitted:true};
   if(unavailable && settled && Date.now()-since>=1500)
-    return {id:stage.id,index:record.index,complete:false,image:false,unavailable:true,reason:result.reason};
+    return {id:stage.id,index:record.index,complete:false,image:Boolean(result.image),
+      unavailable:true,reviewFailed:Boolean(result.image),reason:result.reason};
   // Wait for the owned response to settle. V2 requires an actual returned image;
   // legacy V1 markers still follow their Dropbox saves.
   return settled && Date.now()-since>=1500 && record.index<3 ?
@@ -88,7 +89,7 @@ async function continueUploadStages(local, status) {
     marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   const previousUnavailable=Boolean(local.adJob && (retry ? record.previousUnavailable : record.unavailable));
   if (!observed?.owned || observed.generating ||
-      !(previousUnavailable ? observed.unavailable && !observed.image : observed.complete)) return;
+      !(previousUnavailable ? observed.unavailable && !observed.complete : observed.complete)) return;
   const index=status.index, stage=record.protocol.stages[index];
   // Saved files are fetched before changing the stage journal. A transient read
   // can retry without replaying any image generation or uncertain Send.

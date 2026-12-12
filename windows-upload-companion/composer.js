@@ -300,7 +300,7 @@
       separateRoomImage(user.body,body);
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     const id=marker.slice('SC_AD_STAGE: '.length);
-    const unavailable=ad && !handoff && !image && !generating && complete==='SC_AD_GENERATED: '+id &&
+    const unavailable=ad && !handoff && !generating && complete==='SC_AD_GENERATED: '+id &&
       !hasLine(body,complete) && text(body).trim().split('\n').at(-1).trim()==='SC_AD_UNAVAILABLE: '+id;
     return {owned:true,sent:true,generating,
       ...(unavailable?{unavailable:true,reason:text(body).trim().split('\n').slice(0,-1).join('\n').trim().slice(-300)}:{}),
@@ -352,6 +352,11 @@
       if (!destination() || document.activeElement !== node || hasDraft(node)) return {sent:false};
       await fill(node, form, prompt, reference,destination,continuation,shopifyFiles,shopifyStage);
       const promptText = normalize(prompt);
+      // Work can turn long briefs into a file. Keep the server's concise
+      // assignment visible beside it, with the receipt on its own line.
+      const assignment=ad && stage && prompt.split('\n')[1];
+      const visible=assignment && assignment.startsWith('Companion message '+(stage.index+1)+'/4.') &&
+        assignment.length<=900 ? stage.marker+'\nRead the attached brief. '+assignment : stage?.marker;
       const isWork = node.matches(workEditor) || continuation;
       const sendWait = isWork ? 120000 : 4500;
       let waitingFor = 'prepared composer';
@@ -379,12 +384,13 @@
             !hasDraft(editor)){
           editor.focus();
           if(!cancelled && destination() && input()===editor && document.activeElement===editor)
-            document.execCommand('insertText',false,stage.marker);
+            document.execCommand('insertText',false,visible);
           return waiting('visible stage marker beside the pasted prompt attachment');
         }
         if (!files.length && exactText(editor, promptText)) return {button, asAttachment:false};
         if (!files.length && hasDraft(editor)) return waiting('exact queued prompt text (inline draft differs)');
-        if (!isWork || (stage ? !exactText(editor,stage.marker) : hasDraft(editor)) || files.length !== 1 ||
+        if (!isWork || (stage ? !exactText(editor,visible) &&
+            !exactText(editor,visible.replace('\n','\n\n')) : hasDraft(editor)) || files.length !== 1 ||
           files[0].getAttribute('aria-label') !== pastedText) return waiting('one pasted prompt attachment and its exact stage marker');
         // This invocation started with an empty composer and pasted the exact
         // supplied prompt. The single pasted-text control is its upload receipt;

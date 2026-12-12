@@ -7,7 +7,7 @@ const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const uploadChat=chat,uploadNext=next;
-function fixture({ads=false,missingPower=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
+function fixture({ads=false,assignment='',missingPower=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
   timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
   const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
@@ -78,7 +78,7 @@ function fixture({ads=false,missingPower=false,cards=[],asAttachment=false,draft
   const marker=stageIndex===0?first:next;
   const stage={id:marker.slice(17),index:stageIndex,marker,anchor:first,previousMarker:first,previousComplete:done};
   const send=()=>invoke({type:'project:send',id:stage.id,stage,continuation:stageIndex!==0,chatUrl:chat,
-    prompt:marker+'\n'+(stageIndex<3?'Create one room image only.':'Continue the existing Shopify workflow only.'),reference:stageIndex<3?reference:undefined});
+    prompt:marker+'\n'+(assignment || (stageIndex<3?'Create one room image only.':'Continue the existing Shopify workflow only.')),reference:stageIndex<3?reference:undefined});
   return {send,invoke,sent,files,turns,get editor(){return editor;},attached,pasted,permits:()=>permits,location};
 }
 
@@ -292,7 +292,7 @@ test('only the current exact unavailable marker is an alternative outcome for Ad
   for (const [assistantMarker,returnedImage,generating,ok] of [
     ['Provider message\nSC_AD_UNAVAILABLE: '+id,false,false,true],
     ['SC_AD_UNAVAILABLE: '+'b'.repeat(64),false,false,false],
-    ['SC_AD_UNAVAILABLE: '+id,true,false,false],
+    ['SC_AD_UNAVAILABLE: '+id,true,false,true],
     ['SC_AD_UNAVAILABLE: '+id,false,true,false],
     ['SC_AD_GENERATED: '+id+'\nSC_AD_UNAVAILABLE: '+id,false,false,false],
     ['SC_AD_UNAVAILABLE: '+id+'\nMore text',false,false,false],
@@ -303,4 +303,12 @@ test('only the current exact unavailable marker is an alternative outcome for Ad
     assert.equal(Boolean(result.unavailable),ok);
     assert.equal(result.complete,false);
   }
+});
+
+test('Ads attached brief keeps the assignment visible with the exact receipt',async()=>{
+  const assignment='Companion message 1/4. Print copy. Hallway. Footer: Only 100.';
+  const f=fixture({ads:true,stageIndex:0,asAttachment:true,assignment,replaceEditor:true,conversionDelay:1800});
+  assert.equal((await f.send()).sent,true);
+  assert.deepEqual(f.sent,['SC_AD_STAGE: '+'a'.repeat(64)+'\nRead the attached brief. '+assignment]);
+  assert.equal(f.permits(),1);
 });

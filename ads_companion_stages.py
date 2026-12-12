@@ -134,8 +134,18 @@ def build(value):
         writing = ("First display all THREE final ad descriptions, written Meta headlines and CTAs "
                    "in route order. Keep these exact records for handoff.\n" + copy
                    if index == 0 else "")
+        task = ("First print all three descriptions, headlines and CTAs in chat. Then "
+                if index == 0 else "")
+        task += f"Generate ONLY image {index+1} in this turn."
+        if not refresh:
+            room = re.search(r"^SCENE: Room \d+ .+?HOME: ([^;\n]+)", visual, re.M)
+            lines = re.search(r"^HEADLINE: (.+)\nFOOTER SECOND LINE [^:\n]*: (.+)", visual, re.M)
+            if room and lines:
+                task += (f' Use the verified framed product in this setting: {room[1]}. '
+                         f'Include the bottom footer inside the square. Line 1: "{lines[1]}". '
+                         f'Line 2: "{lines[2]}".')
         prompt = f"""{marker}
-Companion message {index+1}/4. Generate ONLY image {index+1} in this turn.
+Companion message {index+1}/4. {task} End with the matching status line from the brief.
 {reference}
 
 {writing}
@@ -143,15 +153,21 @@ Companion message {index+1}/4. Generate ONLY image {index+1} in this turn.
 {visual}
 
 Make one image call for this slot only. Use the verified source, never a previous cover.
+Give the image tool the assigned scene, camera, product reference and exact footer together.
+Keep the written Meta copy separate.
 Retain the original here as image {index+1}. The Companion handles the next message.
-If this slot is unavailable, give the actual reason and end with SC_AD_UNAVAILABLE: {identity}
+If no image returns or the result fails review, keep any rejected draft out of delivery.
+In that case only, state the reason and end with SC_AD_UNAVAILABLE: {identity}
 Only on success, return the image and end with this exact line:
 {complete}"""
         stages.append(dict(id=identity, marker=marker, complete=complete, prompt=prompt))
     marker = "Sports Cave automatic ad job " + job
     prompt = f"""{marker}
-Companion message 4/4. Export only. Generate no images. Use the retained originals in
+Companion message 4/4. Export only. Generate no images. Attach the approved JPEGs and ad_copy.csv as instructed.
+Use the retained approved originals in
 their assigned slots, with the exact descriptions, written headlines and CTAs from turn 1.
+If any copy record is missing, complete just that record from the first brief before export.
+Exclude every slot marked SC_AD_UNAVAILABLE even if a draft is visible.
 Verify the assigned footer, product and image association at full and thumbnail size.
 Attach the original full-resolution JPEG exports and populated UTF-8 ad_copy.csv together.
 Keep the CSV schema unchanged. Use these filenames and slot associations:
@@ -180,10 +196,14 @@ def advance(value, event):
                 return index
         elif event.get("generating") is True:
             return index
-        elif (proof.get("unavailable") is True and proof.get("image") is False
+        elif (proof.get("unavailable") is True
+              and (proof.get("image") is False or
+                   (proof.get("image") is True and proof.get("reviewFailed") is True))
               and proof.get("complete") is False and event.get("finished") is True
               and event.get("generating") is False and event.get("ad_outcomes") is True):
             # A distinct outcome, never a successful image receipt or a retry.
+            if proof.get("image") is True:
+                value.setdefault("review_failed_covers", {})[str(index)] = True
             value.setdefault("unavailable_covers", {})[str(index)] = str(proof.get("reason") or
                 "No original returned. See the saved conversation.")[:300]
         elif not (proof.get("complete") is True and proof.get("image") is True

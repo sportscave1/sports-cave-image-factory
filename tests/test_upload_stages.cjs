@@ -30,7 +30,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
     });
   }
   const records={staffQueueJob:{id:job,tab:4}},sent=[],opened=[],diagnostics=[];
-  let now=10000,lastIndex=0,unavailable=false,generating=false,complete=false,foreign=false,failAfterPermit=false,inPermit=false;
+  let now=10000,lastIndex=0,unavailable=false,rejected=false,generating=false,complete=false,foreign=false,failAfterPermit=false,inPermit=false;
   const chrome={storage:{local:{get:async key=>({[key]:copy(records[key])}),
     set:async values=>Object.assign(records,copy(values))}},runtime:{id:'fixture',getManifest:()=>({version:'1.7.85'}),
     onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
@@ -44,7 +44,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
         if(message.type==='project:room-state' && message.marker!==protocol.stages[0].marker)
           assert.equal(message.chatUrl,chat,'Later stages carry the bound conversation when the first turn is hidden');
         if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,generating,
-          unavailable, image:complete,complete:complete && message.marker===protocol.stages[lastIndex].marker};
+          unavailable, image:complete || rejected,complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
           inPermit=Boolean(message.continuation);
           const approved=await context.permit({id:message.id},{frameId:message.continuation?senderFrame:0,
@@ -82,7 +82,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
       workflow_mode:'publish_upload',reference};
     await context.startAd(opening);
     await vm.runInContext('queue',context);
-    return {context,records,sent,opened,opening,chat,setUnavailable(){unavailable=true;},setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
+    return {context,records,sent,opened,opening,chat,setUnavailable(image=false){unavailable=true;rejected=image;},setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
   }
   const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:selected,senderTab:4});
   assert.equal((await start()).accepted,true);
@@ -312,15 +312,16 @@ test('Ads polling never collects intermediate responses and hands off only after
   assert.equal(records['uploadStages:'+receipt].retired,true);
 });
 
-test('Ads records an unavailable slot separately, then sends only the next assigned image',async()=>{
+for(const rejected of [false,true]) test('Ads advances once after unavailable, returned image = '+rejected,async()=>{
   const f=await workerFixture({ads:true}),{context,records,sent}=f;
   const local={...records.publishAdJob,chatTab:10,adJob:job};
-  f.setUnavailable();
+  f.setUnavailable(rejected);
   assert.equal(await context.observeUploadStage(local),null);
   f.advance();
   const proof=await context.observeUploadStage(local);
   assert.equal(proof.unavailable,true);
-  assert.equal(proof.image,false);
+  assert.equal(proof.image,rejected);
+  assert.equal(proof.reviewFailed,rejected);
   assert.equal(proof.complete,false);
   await context.continueUploadStages(local,{version:2,index:1});
   assert.equal(sent.length,2);

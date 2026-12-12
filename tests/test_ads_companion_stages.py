@@ -85,6 +85,9 @@ def test_only_the_assigned_visual_and_applicable_copy_rules(market, sport):
             assert stale not in prompt
         assert prompt.count("SCENE: Room") == 1
         assert f"SCENE: Room {number}" in prompt
+        summary = prompt.splitlines()[1]
+        assert ("First print all three" in summary) == (number == 1)
+        assert "Line 1:" in summary and "Line 2:" in summary and len(summary) <= 900
         assert "Use the Baseline 2.0" in prompt
         assert ("race-entry" in prompt) == (number == 1 and sport == "Formula One")
         assert ("[SUBJECT / ATHLETE / TEAM]" in prompt) == (number == 1)
@@ -94,7 +97,8 @@ def test_only_the_assigned_visual_and_applicable_copy_rules(market, sport):
     assert "Exact column order:" in final
 
 
-def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posting(monkeypatch):
+@pytest.mark.parametrize("returned", [False, True])
+def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posting(monkeypatch, returned):
     value = fixture("Canada")
     url = ads.PROJECT.removesuffix("/project") + "/c/" + str(uuid4())
     value.update(chat_url=url, cover_index=0, stage="generating", last_chat_activity_at=10**10, folder="/fixture")
@@ -105,7 +109,7 @@ def test_unavailable_slot_never_counts_as_a_cover_or_authorises_incomplete_posti
                      cover_stage=dict(id=stages.stage_id(value["upload"], index), index=index, **proof))
         return ads._step("fixture", value, {"stage": 6}, event, 0)
     assert run(0, unavailable=True, image=True, complete=False)["cover_stage"]["index"] == 0
-    assert run(0, unavailable=True, image=False, complete=False)["cover_stage"]["index"] == 1
+    assert run(0, unavailable=True, image=returned, reviewFailed=returned, complete=False)["cover_stage"]["index"] == 1
     assert run(0, image=True, complete=True)["cover_stage"]["index"] == 1
     for i in (1, 2):
         assert run(i, image=True, complete=True)["cover_stage"]["index"] == i+1
