@@ -632,3 +632,22 @@ for(const [state,path,headings,ready] of [
  const {prodigiOrderPageReady}=require('../windows-upload-companion/prodigi-page.js');
  assert.equal(prodigiOrderPageReady(state,path,headings),ready);
 });
+
+test('artwork hold needs a current heading, never order history or a countdown',async()=>{
+ const {prodigiArtworkPause,prodigiSecureArtwork}=require('../windows-upload-companion/prodigi-page.js');
+ let titles=[],buttons=[],clicks=0;
+ const scope={querySelectorAll:s=>s==='h1,h2,h3'?titles:s==='button'?buttons:[]};
+ const state=()=>prodigiArtworkPause(scope,e=>e.label,()=>true);
+ const pause=()=>{clicks++;titles=[{label:'Paused indefinitely'}];buttons=[];};
+ const wait=async fn=>assert.ok(fn());
+ const pin=()=>{};
+ await assert.rejects(prodigiSecureArtwork(state,pin,pause,wait),/Cannot confirm/);
+ titles=[{label:'3h 1m until production'}];buttons=[{label:'Send now'},{label:'Pause indefinitely'}];
+ await assert.rejects(prodigiSecureArtwork(state,()=>{throw Error('wrong order');},pause,wait),/wrong order/);
+ assert.equal(clicks,0);
+ await prodigiSecureArtwork(state,pin,pause,wait);
+ await prodigiSecureArtwork(state,pin,pause,wait);
+ assert.equal(clicks,1);
+ titles.push({label:'1m until production'});
+ assert.equal(state(),'unknown');
+});

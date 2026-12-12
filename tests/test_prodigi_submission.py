@@ -143,3 +143,45 @@ def test_us_submission_refreshes_legacy_qa_and_requires_saved_tax_declaration():
     p.data['usSalesTaxAlreadyCollected']=True
     submit.checked(v,p,lambda _:s,a)
     assert not p.submits
+
+
+@pytest.mark.parametrize('state',['Failed','NotYetDownloaded','InProgress',None,'unknown'])
+def test_status_regression_invalidates_even_a_matching_qa_hash(state):
+    v,s,p,a=ready()
+    p.data['items'][0]['assets'][0]['status']=state
+    v['submission']={'intent_at':prep.now()}
+    submit.run(v,p,lambda _:s,lambda _:None,may_post=True,authorisation=a)
+    assert not p.submits and not v['submission'].get('confirmed')
+
+
+@pytest.mark.parametrize('assets',[[],[{}],[dict(printArea='default',status='Complete',url='')]])
+def test_empty_readback_cannot_confirm_a_paused_order(assets):
+    v,s,p,a=ready()
+    v['submission']={'intent_at':prep.now(),'adopted_paused':True}
+    p.data.update(status='paused')
+    p.data['items'][0]['assets']=assets
+    submit.run(v,p,lambda _:s,lambda _:None)
+    assert v['status']=='Submission uncertain' and not v['submission'].get('confirmed') and not p.submits
+
+
+def test_missing_sibling_blocks_entire_order():
+    v,s,p,a=ready()
+    p.data['items'].append(dict(id='89',assets=[]))
+    with pytest.raises(ValueError,match='Missing or ambiguous artwork'):
+        submit.checked(v,p,lambda _:s,a)
+    assert not p.submits
+
+
+def test_artwork_lost_during_preflight_never_spends_post_permit():
+    from prodigi_submission_recovery import POLICY
+    v,s,p,a=ready()
+    v['submission']={'intent_at':prep.now(),'policy':POLICY}
+    original=p.order
+    def read(key):
+        result=deepcopy(original(key))
+        p.data['items'][0]['assets']=[]
+        return result
+    p.order=read
+    submit.run(v,p,lambda _:s,lambda _:None,may_post=True,authorisation=a,
+               before_post=lambda *_:pytest.fail('No permission to submit an empty slot'))
+    assert not p.submits and v['status']=='Submission uncertain'

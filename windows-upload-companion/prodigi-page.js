@@ -203,7 +203,27 @@ function prodigiIndefiniteHold(scope,text,visible) {
   return saysHeld&&!Array.from(scope.querySelectorAll('h1,h2,h3')).some(e=>visible(e)&&/until production/i.test(text(e)))&&
     !prodigiControls(scope,'button').some(e=>visible(e)&&text(e)==='Pause indefinitely');
 }
-if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExactRow,prodigiPinnedRow,prodigiControls,prodigiFilePicker,prodigiRetainOriginal,prodigiOriginalIdentity,prodigiProductCard,prodigiReadyProductCard,prodigiLibraryImage,prodigiUploadedEditor,prodigiRemovePoint,prodigiResetControl,prodigiIndefiniteHold};
+// A historical pause entry does not prove that the current countdown is stopped.
+function prodigiArtworkPause(scope,text,visible) {
+  const headings=Array.from(scope.querySelectorAll('h1,h2,h3')).filter(visible).map(text);
+  const timers=headings.filter(label=>/until production/i.test(label));
+  const paused=headings.filter(label=>/^paused indefinitely$/i.test(label));
+  const controls=prodigiControls(scope,'button').filter(e=>visible(e)&&text(e)==='Pause indefinitely');
+  if(paused.length===1&&!timers.length&&!controls.length)return 'held';
+  if(!paused.length&&timers.length===1&&controls.length===1&&!controls[0].disabled)return 'timed';
+  return 'unknown';
+}
+async function prodigiSecureArtwork(state,pin,pause,wait) {
+  pin();
+  const initial=state();
+  if(initial==='held')return;
+  if(initial!=='timed')throw Error('Cannot confirm the Prodigi pause. Check the countdown before editing artwork.');
+  pause();
+  await wait(()=>{pin();return state()==='held';},15000);
+  pin();
+  if(state()!=='held')throw Error('Indefinite artwork pause was not confirmed.');
+}
+if(typeof module!=='undefined') module.exports={prodigiArtworkPause,prodigiSecureArtwork,prodigiOrderPageReady,prodigiExactRow,prodigiPinnedRow,prodigiControls,prodigiFilePicker,prodigiRetainOriginal,prodigiOriginalIdentity,prodigiProductCard,prodigiReadyProductCard,prodigiLibraryImage,prodigiUploadedEditor,prodigiRemovePoint,prodigiResetControl,prodigiIndefiniteHold};
 (() => {
   'use strict';
   if(typeof document==='undefined') return;
@@ -362,12 +382,20 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
       locationMatches(plan);
       if(dialogs().length) throw Error('An existing editor requires manual review.');
       if(plan.kind==='certificate')return await uploadCertificate(plan);
+      const pauseState=()=>prodigiArtworkPause(document.querySelector('main'),text,visible);
+      if(plan.hold_required===true){
+        if(plan.environment!=='live'||!plan.exact_item||!plan.reference)throw Error('Invalid artwork pause scope.');
+        await prodigiSecureArtwork(pauseState,()=>locationMatches(plan),
+          ()=>button(document.querySelector('main'),'Pause indefinitely').click(),wait);
+      }
       stage='row';reportStage(stage,plan);
       const row=await wait(()=>{
         const target=prodigiPinnedRow(document.querySelectorAll('table tbody tr'),plan);
         if(!target)return null;
         try {button(target,plan.replace_artwork?'Edit':'Upload');return target;} catch {return null;}
       });
+      locationMatches(plan);
+      if(plan.hold_required&&pauseState()!=='held')throw Error('Check the indefinite pause before editing artwork.');
       button(row,plan.replace_artwork?'Edit':'Upload').click();
       stage='editor';reportStage(stage,plan);
       if(plan.replace_artwork){
@@ -438,9 +466,13 @@ if(typeof module!=='undefined') module.exports={prodigiOrderPageReady,prodigiExa
       button(fitted,'fit').click();
       await delay(500); // Let the editor commit its orientation/fit state before Save.
       stage='permit';reportStage(stage,plan);
-      const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:hash,...(plan.retain_original&&retainedAsset?{asset_id:retainedAsset}:{})});
+      locationMatches(plan);
+      if(plan.hold_required&&pauseState()!=='held')throw Error('Indefinite pause lost before artwork Save.');
+      const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:hash,
+        ...(plan.hold_required?{held_order:plan.order_id}:{}),...(plan.retain_original&&retainedAsset?{asset_id:retainedAsset}:{})});
       if(permission?.permitted!==true) throw Error('The draft changed before Save.');
       locationMatches(plan);
+      if(plan.hold_required&&pauseState()!=='held')throw Error('Indefinite pause lost during verification.');
       stage='save';reportStage(stage,plan);
       button(dialog('Image Editor'),'Save').click();
       await wait(()=>!dialog('Image Editor'),120000);

@@ -110,3 +110,9 @@ test('items from the same supplier order stay together without grouping a custom
  assert.deepEqual(core.siblings([a,b,c],b).map(r=>r.id),['b']);
  assert.deepEqual(core.orderGroups([a,b,c]),[a,c,b]);
 });
+
+test('a supplier pause adopted after QA is distinct from a companion submission',()=>{
+ for(const supplier_status of ['paused','on_hold']){
+   assert.equal(core.fulfilmentLabel({review:{status:'Submitted',adopted_paused:true,supplier_status}}),'QA passed · paused');
+ }
+});

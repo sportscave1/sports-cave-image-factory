@@ -363,6 +363,35 @@ def prepare_browser_fallback(value,provider,resolver,persist):
     persist(value);return value
 
 
+ATTACHMENT_CHANGED='Verified API original attachment changed; no Save was authorised.'
+
+
+def confirmed_empty_target(value,receipt,order,item):
+    """Bind the retired replacement to its one independently proved empty successor."""
+    from prodigi_browser import has_existing_artwork, business
+    from prodigi_reset import replacement_allowed
+    proof=value.get('reset_authorisation') or {}
+    recovery=value.get('upload_recovery') or {}
+    observed=value.get('missing_save_recovery') or {}
+    slots=item.get('assets') or []
+    if (receipt.get('item_update_rejected')!=409 or receipt.get('attempts')!=1
+            or proof.get('recovery_policy')!='confirmed-empty-reset-save-v1'
+            or not proof.get('previous_save_permitted_at') or not proof.get('generation')
+            or not replacement_allowed(value,order,item) or has_existing_artwork(item)
+            or any(value.get(k) for k in ('hidden','submission','write_intent','document_write_intent','merge_pending'))
+            or observed.get('attempts')!=1 or not observed.get('recovered_at')
+            or observed.get('slots_hash')!=prep.digest(slots)
+            or observed.get('business_hash')!=prep.digest(business(order,item['id']))
+            or recovery.get('empty_slots')!=slots or recovery.get('before')!=proof['before']
+            or not receipt.get('asset_id') or recovery.get('asset_id')!=receipt['asset_id']
+            or recovery.get('filename')!=receipt.get('name')
+            or not observed.get('source_sha256')==recovery.get('source_sha256')==receipt.get('source_sha256')):
+        return False
+    return any(old.get('used_at') and old.get('assets')==receipt['target_assets']
+               and all(old.get(k)==proof[k] for k in ('generation','order_id','item_id'))
+               for old in value.get('reset_authorisation_history',[]))
+
+
 def fallback_original(value,provider,snap,order,item):
     receipt=value.get('api_artwork') or {};fallback=receipt.get('browser_fallback') or {}
     if (fallback.get('policy')!=FALLBACK_POLICY or receipt.get('phase')!='browser_fallback'
@@ -370,8 +399,13 @@ def fallback_original(value,provider,snap,order,item):
             or fallback.get('source_sha256')!=snap['output']['sha256']
             or receipt.get('source_sha256')!=snap['output']['sha256']
             or receipt.get('order_id')!=value['order_id'] or receipt.get('item_id')!=value['item_id']
-            or not unchanged(receipt['before'],order) or (item.get('assets') or [])!=receipt['target_assets']):
-        raise ValueError('Verified API original attachment changed; no Save was authorised.')
+            or not unchanged(receipt['before'],order)):
+        raise ValueError(ATTACHMENT_CHANGED)
+    if (value.get('missing_save_recovery') or {}).get('recovered_at') and value.get('reset_authorisation'):
+        if not confirmed_empty_target(value,receipt,order,item):
+            raise ValueError('The confirmed empty artwork recovery changed. Review this same item.')
+    elif (item.get('assets') or [])!=receipt['target_assets']:
+        raise ValueError(ATTACHMENT_CHANGED)
     authorised(value,snap,order,item)
     verify_asset(provider,receipt['asset_id'],snap)
     return receipt['asset_id']

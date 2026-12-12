@@ -193,6 +193,9 @@ async function prodigiReadyOwnedPage(plan,tab,refresh,attempts){
 }
 
 function prodigiPlanValid(plan) {
+  if(plan?.hold_required!==undefined&&(plan.hold_required!==true||plan.environment!=='live'||
+    plan.kind!==undefined||plan.exact_item!==true||!plan.reference||!/^prodigi_prepare:[1-9][0-9]*$/.test(plan.key)||
+    !/^[A-Za-z0-9_-]{43}$/.test(plan.token)||!/^[A-Za-z0-9-]{1,100}$/.test(plan.item_id)))return false;
   if(plan?.api_original_fallback!==undefined&&(plan.api_original_fallback!==true||plan.environment!=='live'||
     plan.kind!==undefined||plan.exact_item!==true||plan.retain_original!==true||
     !/^prodigi_prepare:\d+$/.test(plan.key)||!/^[A-Za-z0-9_-]{43}$/.test(plan.token)||
@@ -250,7 +253,7 @@ async function prodigiReceipt(plan,action,stage='readback',error='',errorCode=''
   const requestFetch=action==='finish'&&!['merge-add','merge-hold'].includes(plan.kind)?prodigiReadFetch:fetch;
   const response=await requestFetch(osOrigin+'/api/orders-companion/browser/'+action,{
     method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-    body:JSON.stringify({key:plan.key,token:plan.token,...(action==='permit'?{sha256:plan.sha256,...(assetId?{asset_id:assetId}:{})}:{stage,...(error?{error:String(error).slice(0,240)}:{}),...(errorCode?{error_code:errorCode}:{})})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
+    body:JSON.stringify({key:plan.key,token:plan.token,...(action==='permit'?{sha256:plan.sha256,...(plan.hold_required?{held_order:plan.order_id}:{}),...(assetId?{asset_id:assetId}:{})}:{stage,...(error?{error:String(error).slice(0,240)}:{}),...(errorCode?{error_code:errorCode}:{})})}),credentials:'omit',signal:AbortSignal.timeout(150000)});
   if(!response.ok) throw Error('The exact draft could not be verified.');
   return response.json();
 }
@@ -359,6 +362,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     reply({base64:btoa(binary)});return;
   }
   if(message?.type==='prodigi:permit') {
+    if(job.plan.hold_required&&message.held_order!==job.plan.order_id){reply({error:true});return;}
     if(message.sha256!==job.plan.sha256) {reply({error:true});return;}
     if(job.plan.retain_original&&message.asset_id!==undefined&&
       !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(message.asset_id||'')){reply({error:true});return;}

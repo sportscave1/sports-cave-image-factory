@@ -29,9 +29,14 @@ def test_explicit_recovery_preserves_paused_order_and_scopes_original_artwork_re
     value=reset.reset_order({'id':'owner'},1)
     assert value['reset_authorisation']['assets']==before['items'][0]['assets']
     prep.run(value,p,prep.resolve,None,lambda v:save(v))
-    plan=browser.claim(exact_item_supported=True,reset_supported=True)
+    assert browser.claim(exact_item_supported=True,reset_supported=True) is None
+    plan=browser.claim(exact_item_supported=True,reset_supported=True,hold_supported=True)
     assert plan['replace_artwork'] and plan['order_id']=='99' and plan['item_id']=='88'
-    assert browser.permit(plan['key'],plan['token'],plan['sha256'])=={'permitted':True}
+    assert plan['hold_required']
+    for invalid in (None,'another-order'):
+        with pytest.raises(ValueError,match='indefinite pause'):
+            browser.permit(plan['key'],plan['token'],plan['sha256'],held_order=invalid)
+    assert browser.permit(plan['key'],plan['token'],plan['sha256'],held_order='99')=={'permitted':True}
     assert p.data==before and not p.writes
 
 

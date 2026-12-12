@@ -46,17 +46,18 @@ def test_api_original_fallback_reaches_single_save_through_real_durable_delivery
     tasks=[];monkeypatch.setattr(delivery,'launch',lambda *args:tasks.append(args))
     headers={'x-sports-cave-orders-version':'1.7.82','x-sports-cave-orders-lease':'1',
         'x-sports-cave-orders-browser':'1','x-sports-cave-orders-products':'1',
-        'x-sports-cave-orders-retained-original':'1','x-sports-cave-orders-api-original-fallback':'1'}
+        'x-sports-cave-orders-retained-original':'1','x-sports-cave-orders-api-original-fallback':'1','x-sports-cave-orders-artwork-hold':'1'}
     assert delivery.poll(TOKEN,headers) is None
     delivery.prepare(*tasks[-1])
     plan=delivery.poll(TOKEN,headers)
+    assert plan['hold_required'] and delivery.poll(TOKEN,{k:v for k,v in headers.items() if not k.endswith('artwork-hold')}) is None
     assert plan['api_original_fallback'] and plan['library_asset_id']==saved['api_artwork']['asset_id']
     legacy={k:v for k,v in headers.items() if k!='x-sports-cave-orders-api-original-fallback'}
     assert delivery.poll(TOKEN,legacy) is None
     assert delivery.poll(TOKEN,headers)==plan
     assert execution.acknowledge(dict(key=plan['key'],kind='artwork',token=plan['token'],action='accept',
         worker_id='00000000-0000-4000-8000-000000000001',version='1.7.82',stage='received'))['status']=='accepted'
-    assert browser.permit(plan['key'],plan['token'],plan['sha256'],plan['library_asset_id'])=={'permitted':True}
+    assert browser.permit(plan['key'],plan['token'],plan['sha256'],plan['library_asset_id'],held_order=plan['order_id'])=={'permitted':True}
     with pytest.raises(ValueError):browser.permit(plan['key'],plan['token'],plan['sha256'],plan['library_asset_id'])
     assert supplier.writes==['ingest','rejected_patch'] and not prep.read(1).get('submission')
 def test_api_quality_capability_survives_the_real_durable_qa_outbox(store,monkeypatch):

@@ -14,6 +14,7 @@
     if(closedLabel(row))return closedLabel(row);
     const q=row.review||{},s=row.state||{};
     if(q.status==='Customer hold')return 'Customer hold';
+    if(q.status==='Submitted'&&q.adopted_paused&&['paused','on_hold'].includes(q.supplier_status))return 'QA passed · paused';
     const supplier={in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed',cancelled:'Cancelled',failed:'Failed',on_hold:'On hold'};
     const label=q.status==='Complete'||s.tone==='complete'?'✓ Complete':q.status==='Submitted'?'Submitted':(q.has_error??q.can_restart)?'× Needs attention':q.status==='Waiting for order'?'Waiting for other items':['Waiting','Queued','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Checking QA','Awaiting certificate browser'].includes(q.status)?'Queued':q.status==='Ready for manual payment'?(q.submission_enabled?'Submitting':'Ready · submit paused'):q.status||'Queued';
     return q.status==='Submitted'&&q.supplier_status==='on_hold'?'Submitted · on hold':supplier[q.supplier_status]||label;

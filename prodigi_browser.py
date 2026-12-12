@@ -219,19 +219,24 @@ def has_existing_artwork(item):
 
 
 @stages.stale_result(None)
-def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False,retained_upload_supported=False,api_fallback_supported=False):
+def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_supported=False,preserve_editor_supported=False,preferred_order='',lease_supported=False,retained_upload_supported=False,api_fallback_supported=False,hold_supported=False):
     import os
     from prodigi_reset import RETRY_MESSAGES
+    from prodigi_api_artwork import ATTACHMENT_CHANGED
     with stages.edit(LOCK) as cur:
         cur.execute('''SELECT key,value FROM app_settings WHERE
             (key LIKE 'prodigi_prepare:%%' OR key LIKE 'prodigi_sandbox_test:%%')
             AND (key LIKE 'prodigi_prepare:%%' OR %s)
             AND (value->>'status'=%s OR value->>'status'='Awaiting API original attachment' OR (value->>'status'='Needs review'
-                AND value->>'message'=ANY(%s) AND value ? 'reset_authorisation'))
+                AND value ? 'reset_authorisation' AND (value->>'message'=ANY(%s)
+                  OR (value->>'message'=%s AND value->'api_artwork'->>'phase'='browser_fallback'
+                    AND value->'reset_authorisation'->>'recovery_policy'='confirmed-empty-reset-save-v1'
+                    AND value->'missing_save_recovery'->>'attempts'='1'
+                    AND NOT value ? 'browser' AND NOT value ? 'submission'))))
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,
               CASE WHEN value->'product_browser'->>'verified'='true' THEN 0 ELSE 1 END,
-              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),preferred_order))
+              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),ATTACHMENT_CHANGED,preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             if key.startswith('prodigi_prepare:'):
@@ -252,12 +257,16 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             api_fallback=(value.get('api_artwork') or {}).get('browser_fallback')
+            stranded=value.get('status')=='Needs review' and value.get('message')==ATTACHMENT_CHANGED
+            if stranded and (sandbox or not api_fallback or not recovery):continue
             if value.get('status')=='Awaiting API original attachment' and not api_fallback:continue
             if api_fallback and not (api_fallback_supported and retained_upload_supported and exact_item_supported):continue
             if recovery and (not upload_recovery_supported or not exact_item_supported):continue
             if recovery and recovery.get('preserve_existing_editor') and not preserve_editor_supported:continue
             try:
                 snap, order, item = checked(value, provider, resolver, sandbox)
+                if not sandbox and order.get('status') in ('paused','on_hold') and not (hold_supported and exact_item_supported):
+                    continue
                 from prodigi_initial_artwork import require_current
                 require_current(value,snap)
                 if not sandbox and value.get('reset_authorisation'):
@@ -268,7 +277,9 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                         # supplier write or Save permit is inferred from a message.
                         try:advance_authorisation(cur,value,order,item,provider,resolver)
                         except ValueError:continue
-                        if not replacement_allowed(value,order,item):continue
+                        if not replacement_allowed(value,order,item):
+                            if stranded:raise ValueError('The recovered supplier item changed. Review its artwork before continuing.')
+                            continue
                     else:advance_authorisation(cur,value,order,item,provider,resolver)
                 replace=has_existing_artwork(item)
                 if (recovery and not sandbox and not replace
@@ -318,6 +329,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                 if reused_asset:filename=value['api_artwork']['name'] if api_fallback else recovery['filename']
                 value['browser'] = dict(token_hash=prep.digest(token), started=False,filename=filename,
                     before=business(order,item['id']),empty_slots=deepcopy(item.get('assets') or []), claimed_at=prep.now(), environment=provider.mode)
+                hold_required=not sandbox and order.get('status') in ('paused','on_hold')
+                if hold_required:value['browser']['hold_required']=True
                 if reused_asset:value['browser']['library_asset_id']=reused_asset
                 if api_fallback:value['browser']['api_original_fallback']=True
                 if retained_upload_supported and not sandbox:value['browser']['retained_original_required']=True
@@ -329,6 +342,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                     order_url=f'https://{host}/orders/{value["order_id"]}/detail',artwork_url=url,
                     sha256=snap['output']['sha256'],bytes=snap['output']['bytes'],dimensions=snap['dimensions'],
                     filename=filename,exact_item=exact_item_supported,
+                    **({'hold_required':True} if hold_required else {}),
                     **({'retain_original':True} if retained_upload_supported and not sandbox else {}),
                     **({'lease_required':True} if lease_supported else {}),
                     **({'fresh_empty_item':True} if recovery else {}),
@@ -339,6 +353,8 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                        and (value.get('product_browser',{}).get('verified') is True or reset_empty) else {}),
                     **({'replace_artwork':True} if replace else {}))
             except Exception as error:
+                if stranded and str(error)==ATTACHMENT_CHANGED:
+                    error=ValueError('The API original no longer matches the confirmed empty item. Review the retained artwork.')
                 value.update(status='Needs review',message=str(error) if isinstance(error,ValueError)
                     else 'Browser preparation could not be verified. No order was submitted.')
                 save(cur,key,value)
@@ -353,7 +369,7 @@ def authorised(cur,key,token):
     return value
 
 
-def permit(key,token,sha256,asset_id=None):
+def permit(key,token,sha256,asset_id=None,held_order=None):
     provider,resolver,_,sandbox = context(key)
     with stages.edit(LOCK) as cur:
         value=authorised(cur,key,token)
@@ -373,6 +389,10 @@ def permit(key,token,sha256,asset_id=None):
         if value.get('merge_pending'):
             from prodigi_consolidation import check_write
             check_write(value,provider,resolver)
+        if not sandbox and (browser.get('hold_required') or order.get('status') in ('paused','on_hold')):
+            if order.get('status') not in ('paused','on_hold') or held_order!=str(order['id']):
+                raise ValueError('Confirm an indefinite pause on this exact Prodigi order before editing artwork.')
+            browser['hold_verified_at']=prep.now()
         if sha256!=snap['output']['sha256']:
             raise ValueError('The companion did not verify this exact numbered JPG.')
         from prodigi_reset import replacement_allowed
@@ -391,9 +411,11 @@ def permit(key,token,sha256,asset_id=None):
         if browser.get('retained_original_required'):
             from prodigi_retained_original import verify
             retained=verify(provider,asset_id,browser['filename'],snap)
+            if browser.get('api_original_fallback') and retained!=browser.get('library_asset_id'):
+                raise ValueError('The selected original differs from the verified API original.')
             # Recheck after original-file I/O before consuming the Save permit.
             latest_snap,latest_order,latest_item=checked(value,provider,resolver,sandbox)
-            if (latest_snap!=snap or business(latest_order,item['id'])!=business(order,item['id'])
+            if (latest_order.get('status')!=order.get('status') or latest_snap!=snap or business(latest_order,item['id'])!=business(order,item['id'])
                     or latest_item.get('assets')!=item.get('assets') or latest_item.get('sizing')!=item.get('sizing')):
                 raise ValueError('The supplier order changed while verifying the retained original.')
             require_execution(cur,key,'artwork',token,value)
