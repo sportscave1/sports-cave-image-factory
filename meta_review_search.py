@@ -21,13 +21,23 @@ def search_campaigns(campaigns, query):
     if not query:
         return list(campaigns)
     tokens = query.split()
+    # Campaigns repeat market, sport and player words. Keep reuse local to this
+    # search so account changes and edits need no invalidation; bound memory for
+    # catalogues with many unique names. Preserve SequenceMatcher's argument order.
+    matchers = {token: SequenceMatcher(None, token) for token in tokens}
+    @lru_cache(maxsize=4096)
+    def similarity(token, word):
+        matcher = matchers[token]
+        matcher.set_seq2(word)
+        return matcher.ratio()
+
     ranked = []
     for index, row in enumerate(campaigns):
         title = normalized(str(row.get('campaign_name') or row.get('campaign_id') or ''))
         words = title.split()
         exact = sum(token in words for token in tokens)
         partial = sum(any(word.startswith(token) for word in words) for token in tokens)
-        similarities = [max((SequenceMatcher(None, token, word).ratio() for word in words), default=0) for token in tokens]
+        similarities = [max((similarity(token, word) for word in words), default=0) for token in tokens]
         fuzzy = sum(similarities)/len(tokens)
         if title == query: tier = 6
         elif exact == len(tokens): tier = 5

@@ -23,6 +23,22 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(search.search_campaigns(ROWS,'brock')),5)
     def test_exact_title_wins(self):
         self.assertEqual(search.search_campaigns(ROWS,ROWS[0]['campaign_name'])[0],ROWS[0])
+    def test_repeated_words_reuse_ratios_only_within_one_call(self):
+        rows=[{'campaign_id':str(i),'campaign_name':'Peter Brock Tribute'} for i in range(80)]
+        matcher=search.SequenceMatcher
+        with patch.object(search,'SequenceMatcher',wraps=matcher) as ratios:
+            first=search.search_campaigns(rows,'petr brok')
+            first_calls=ratios.call_count
+            # One matcher per query token plus the unchanged full-title tie
+            # comparison for each matching campaign.
+            self.assertEqual(first_calls,2+len(rows))
+            self.assertEqual([r['campaign_id'] for r in first],['0','1','2','3','4'])
+            self.assertIs(first[0],rows[0])
+            self.assertEqual(search.search_campaigns(rows,'petr brok'),first)
+            self.assertEqual(ratios.call_count,2*first_calls)
+        rows[0]['campaign_name']='No longer matches'
+        self.assertEqual(search.search_campaigns(rows,'petr brok')[0]['campaign_id'],'1')
+        self.assertEqual(search.search_campaigns([{'campaign_name':'Different account'}],'petr brok'),[])
     def test_clear_sort_markets_and_no_mutation(self):
         before=copy.deepcopy(ROWS)
         default=tables.sort_campaigns(ROWS)
