@@ -140,10 +140,47 @@ def business(order, target, *, after_save=False, before=None):
     return result
 
 
+EMPTY_HOLD_REVIEW=('Artwork requires an unpaid editable draft or pause window with no production history. '
+                   'Supplier status: on_hold; update: True; resume: True; charges: False; shipments: False; issues: True.')
+
+
+def missing_asset_hold(order):
+    """Recognise only one missing default image on a single-item paused import."""
+    issues=order.get('issues')
+    if (order.get('status') not in ('paused','on_hold') or len(order.get('items') or [])!=1
+            or not isinstance(issues,list) or len(issues)!=1 or not isinstance(issues[0],dict)):
+        return False
+    issue=issues[0]
+    if (issue.get('field') not in (None,'','items[0].assets','items[0].assets.value','items[0].assets[0].url')
+            or issue.get('printArea') not in (None,'','default')):
+        return False
+    if issue.get('code')=='asset_missing':return True
+    return issue.get('code')=='fulfilment_issue' and bool(re.fullmatch(
+        r'(?:Order submission failed\s*(?:Detail:\s*)?)?(?:ValidationFailed\s*:\s*)?'
+        r'(?:items\[0\]\.assets(?:\.value)?\s*:\s*)?MissingRequiredAssets\.?',
+        str(issue.get('message') or '').strip(),re.I))
+
+
 def checked(value, provider, resolver, sandbox):
     snap = snapshot(value, resolver, sandbox)
     order = provider.order(value['order_id'])
-    item = prep.validate_order(order, snap, value['order_id'], value['item_id'],binding=value.get('consolidation_binding'))
+    validation=order
+    if not sandbox and order.get('issues') and (value.get('missing_save_recovery') or {}).get('recovered_at'):
+        from prodigi_api_artwork import confirmed_empty_target,FALLBACK_POLICY
+        api=value.get('api_artwork') or {}
+        if not missing_asset_hold(order):
+            issues=order.get('issues')
+            issue=issues[0] if isinstance(issues,list) and len(issues)==1 and isinstance(issues[0],dict) else {}
+            category=issue.get('code')
+            if category not in ('asset_missing','fulfilment_issue','payment_required'):category='other or multiple'
+            marker='missing asset reference' if 'missingrequiredassets' in str(issue.get('message')).lower() else 'no missing asset reference'
+            raise ValueError(f'Prodigi hold requires review ({category}, {marker}). No artwork Save authorised.')
+        # Only the repair may address this exact issue. Keep the real response
+        # intact for all verification, QA, submission and status tracking.
+        if (api.get('phase')=='browser_fallback' and (api.get('browser_fallback') or {}).get('policy')==FALLBACK_POLICY
+                and confirmed_empty_target(value,api,order,order['items'][0])):
+            validation={**order,'issues':[]}
+    item = prep.validate_order(validation, snap, value['order_id'], value['item_id'],binding=value.get('consolidation_binding'))
     if order.get('charges'):
         raise ValueError('This order has charges; browser preparation stopped.')
     return snap, order, item
@@ -229,14 +266,14 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             AND (key LIKE 'prodigi_prepare:%%' OR %s)
             AND (value->>'status'=%s OR value->>'status'='Awaiting API original attachment' OR (value->>'status'='Needs review'
                 AND value ? 'reset_authorisation' AND (value->>'message'=ANY(%s)
-                  OR (value->>'message'=%s AND value->'api_artwork'->>'phase'='browser_fallback'
+                  OR (value->>'message'=ANY(%s) AND value->'api_artwork'->>'phase'='browser_fallback'
                     AND value->'reset_authorisation'->>'recovery_policy'='confirmed-empty-reset-save-v1'
                     AND value->'missing_save_recovery'->>'attempts'='1'
                     AND NOT value ? 'browser' AND NOT value ? 'submission'))))
             AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,
               CASE WHEN value->'product_browser'->>'verified'='true' THEN 0 ELSE 1 END,
-              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),ATTACHMENT_CHANGED,preferred_order))
+              updated_at LIMIT 20''', (os.getenv('SPORTS_CAVE_PRODIGI_SANDBOX_ENABLED','').lower()=='true',WAITING,list(RETRY_MESSAGES),[ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW],preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             if key.startswith('prodigi_prepare:'):
@@ -257,7 +294,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
             if value['status']=='Needs review' and 'submission' in value:continue
             recovery=value.get('upload_recovery')
             api_fallback=(value.get('api_artwork') or {}).get('browser_fallback')
-            stranded=value.get('status')=='Needs review' and value.get('message')==ATTACHMENT_CHANGED
+            stranded=value.get('status')=='Needs review' and value.get('message') in (ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW)
             if stranded and (sandbox or not api_fallback or not recovery):continue
             if value.get('status')=='Awaiting API original attachment' and not api_fallback:continue
             if api_fallback and not (api_fallback_supported and retained_upload_supported and exact_item_supported):continue
@@ -353,7 +390,7 @@ def claim(*,exact_item_supported=False,reset_supported=False,upload_recovery_sup
                        and (value.get('product_browser',{}).get('verified') is True or reset_empty) else {}),
                     **({'replace_artwork':True} if replace else {}))
             except Exception as error:
-                if stranded and str(error)==ATTACHMENT_CHANGED:
+                if stranded and str(error) in (ATTACHMENT_CHANGED,EMPTY_HOLD_REVIEW):
                     error=ValueError('The API original no longer matches the confirmed empty item. Review the retained artwork.')
                 value.update(status='Needs review',message=str(error) if isinstance(error,ValueError)
                     else 'Browser preparation could not be verified. No order was submitted.')
