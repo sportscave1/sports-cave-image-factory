@@ -344,3 +344,13 @@ def test_only_exact_missing_artwork_can_be_repaired_under_hold(issue):
     assert missing_asset_hold(order)
     order['issues'].append(issue)
     assert not missing_asset_hold(order)
+
+
+@pytest.mark.parametrize('suffix',[' (400)','\n','\\n',' [422].','<br/>',' (error)'])
+def test_missing_asset_validation_suffix(suffix):
+    from prodigi_browser import missing_asset_hold
+    detail='ValidationFailed : items[0].assets.value: MissingRequiredAssets.'
+    order=dict(status='on_hold',items=[{}],issues=[dict(code='fulfilment_issue',message=detail+suffix)])
+    assert missing_asset_hold(order)
+    order['issues'][0]['message']=detail+' Payment'
+    assert not missing_asset_hold(order)

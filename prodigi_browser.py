@@ -159,18 +159,22 @@ def missing_asset_hold(order):
         return False
     if issue.get('code')=='asset_missing':return True
     if issue.get('code')!='fulfilment_issue':return False
-    # Dashboard history and v5 can wrap the same validation path in different
-    # punctuation and prose. Require a single terminal error, no other fields.
+    # Compare the validation code, item index and field, independent of
+    # punctuation, line breaks or a trailing transport status. Never match
+    # by substring or accept an additional validation field.
     message=str(issue.get('message') or '').strip().lower()
-    if not message.isascii() or len(message)>512:return False
-    detail=re.search(r'(?:items\[0\]\.assets(?:\.value)?\s*[:=]\s*)?\bmissingrequiredassets\b[.\s;]*$',message)
-    if not detail:return False
-    prefix=re.sub(r'[^a-z0-9]+',' ',message[:detail.start()]).strip()
-    words=set(prefix.split())
-    return words.issubset(set(('a an at after and by be been can could detail details error errors failed failure '
-        'for following fulfilment has in is it message not occurred of on order please problem reason '
-        'submission submit submitted submitting the there this to unable validation validationfailed was when '
-        'while with your due issue exception during attempting from provider').split()))
+    if len(message)>512:return False
+    tokens=re.findall(r'\w+',message.replace('\\n',' ').replace('\\r',' '))
+    if tokens[:3]==['order','submission','failed']:tokens=tokens[3:]
+    if tokens[:1]==['detail']:tokens=tokens[1:]
+    if tokens[:1]==['validationfailed']:tokens=tokens[1:]
+    if tokens==['missingrequiredassets']:return True
+    if tokens[:3]!=['items','0','assets']:return False
+    tokens=tokens[3:]
+    if tokens[:1]==['value']:tokens=tokens[1:]
+    if len(tokens)==2 and (tokens[-1].isdecimal() or tokens[-1] in ('error','failed','validation','n','r','br')):
+        tokens.pop()
+    return tokens==['missingrequiredassets']
 
 
 def checked(value, provider, resolver, sandbox):
@@ -190,7 +194,7 @@ def checked(value, provider, resolver, sandbox):
                 # Report only structural diagnostics. Supplier text may contain personal data.
                 raw=str(issue.get('message') or '').lower()
                 known=set('order submission failed validationfailed detail details items assets value missingrequiredassets error validation field code reason the following for to submit was a an your has when submitting issue this'.split())
-                shape=' '.join(w if w in known else ('0' if w=='0' else '?') for w in re.findall('[a-z0-9]+',raw)[:32])
+                shape=' '.join(w if w in known else ('0' if w=='0' else ('number' if w.isdecimal() else 'word'+str(len(w)))) for w in re.findall('[a-z0-9]+',raw)[:32])
                 raise ValueError(f'Unrecognised supplier validation format ({shape}). Check artwork before Save.')
             raise ValueError(f'Prodigi hold requires review ({category}, {marker}). No artwork Save authorised.')
         # Only the repair may address this exact issue. Keep the real response
