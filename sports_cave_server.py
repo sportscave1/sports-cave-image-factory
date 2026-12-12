@@ -33,6 +33,7 @@ from storefront_protection_api import ROUTES as STOREFRONT_PROTECTION_ROUTES
 from credential_copy_api import ROUTES as CREDENTIAL_COPY_ROUTES
 from auth_cookie_cleanup import ROUTES as AUTH_COOKIE_CLEANUP_ROUTES
 from static_asset_compression import StaticAssetCompression
+from product_upload_gallery_assets import UploadGalleryAssets
 from reviews_routing import PublicReviews
 from auto_editions_api import ROUTES as AUTO_EDITIONS_ROUTES
 from auto_editions_setup_api import ROUTES as AUTO_EDITIONS_SETUP_ROUTES
@@ -152,7 +153,7 @@ logging.getLogger("uvicorn.access").addFilter(_WallPreviewAccessLogFilter())
 from auto_editions_bulk_runtime import ReviewLifecycle
 streamlit_app = NotificationLifecycle(ReviewLifecycle(App("app.py", routes=routes)))
 app = ConstantTimeHealthMiddleware(StartupTimingMiddleware(
-    PublicReviews(IdleLifecycle(app_branding.InitialDocumentBrandingMiddleware(StaticAssetCompression(streamlit_app)))),
+    PublicReviews(IdleLifecycle(app_branding.InitialDocumentBrandingMiddleware(StaticAssetCompression(UploadGalleryAssets(streamlit_app))))),
     trace=BOOT_TRACE,
 ))
 BOOT_TRACE.mark("application_assembled")

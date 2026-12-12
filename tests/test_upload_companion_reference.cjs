@@ -48,12 +48,12 @@ test('Other filenames and multiple attachments never satisfy reference verificat
 });
 
 
-test('Only ChatGPT numeric duplicate suffixes match the verified original filename', () => {
-  for(const name of ['original.webp','original(5).webp','original (12).webp']) {
+test('Only ChatGPT numeric and timestamp duplicate suffixes match the verified original filename', () => {
+  for(const name of ['original.webp','original(5).webp','original (12).webp','original(20261212-011553).webp','original (20261212-011553).webp']) {
     const browser=fixture('Remove '+name);browser.node.dispatchEvent();
     assert.equal(browser.api.referenceControl(browser.form,{name:'original.webp'}),browser.files[0],name);
   }
-  for(const name of ['other(5).webp','original-copy.webp','original.webp.exe','original(abc).webp']) {
+  for(const name of ['other(5).webp','original-copy.webp','original.webp.exe','original(abc).webp','other(20261212-011553).webp','original(12-34).webp','original(20261212-011553).webp.exe']) {
     const browser=fixture('Remove '+name);browser.node.dispatchEvent();
     assert.equal(browser.api.referenceControl(browser.form,{name:'original.webp'}),null,name);
   }

@@ -8,7 +8,7 @@ const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',t
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const uploadChat=chat,uploadNext=next;
 function fixture({ads=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
-  stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
+  timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
   const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
   const done=(ads?'SC_AD_GENERATED: ':'SC_ROOM_SAVED: ')+'a'.repeat(64);
@@ -41,7 +41,7 @@ function fixture({ads=false,cards=[],asAttachment=false,draft='',intervene=false
   let editor={innerText:draft,matches:()=>stageIndex===0,closest:()=>form,focus(){document.activeElement=this;},
     dispatchEvent(event){
       if(event.clipboardData.image){
-        for(const item of event.clipboardData.files){attached.push(item.name);files.push({getAttribute:()=> 'Remove '+item.name.replace('.webp','(2).webp'),parentElement:{textContent:''}});}
+        for(const item of event.clipboardData.files){attached.push(item.name);files.push({getAttribute:()=> 'Remove '+item.name.replace('.webp',timestampRename && pasted.length ? '(20261212-011553).webp' : '(2).webp'),parentElement:{textContent:''}});}
       }else if(asAttachment){
         pasted.push(event.clipboardData.value);
         if(conversionDelay){this.innerText=event.clipboardData.value;conversionAt=now+conversionDelay;}
@@ -261,5 +261,18 @@ test('Ads uses the same delayed-paste composer and requires both a fresh image a
     const f=fixture({ads:true,...fault});
     assert.equal((await f.send()).sent,false);
     assert.equal(f.sent.length,0);
+  }
+});
+
+test('timestamp rename after image verification allows all four turns to send exactly once',async()=>{
+  for(const stageIndex of [0,1,2,3]){
+    const f=fixture({stageIndex,timestampRename:true,asAttachment:true,conversionDelay:1800,
+      replaceEditor:true,resetAfterPermit:true});
+    const result=await f.send();
+    assert.equal(result.sent,true,result.reason);
+    assert.deepEqual(f.sent,[stageIndex===0?first:next]);
+    assert.equal(f.attached.length,stageIndex===3?0:1);
+    assert.equal(f.permits(),1);
+    assert.equal(f.pasted.length,1);
   }
 });

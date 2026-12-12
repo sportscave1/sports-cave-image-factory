@@ -174,16 +174,17 @@
     return bodies.some(body => body && (exactText(body, prompt) ||
       (reference && normalize(body.innerText).includes(normalize(prompt)))) && sentReference(body,reference));
   }
+  // ChatGPT may rename an already verified file again as the text paste uploads.
+  // Match only the exact name or one known duplicate suffix before .webp.
+  function matchesWebP(name,expected){
+    return name===expected || name.replace(/ ?\((?:\d+|\d{8}-\d{6})\)(?=\.webp$)/,'')===expected;
+  }
   function referenceControl(form,reference){
     if(!reference)return null;
     const files=attachments(form).filter(file=>file.getAttribute('aria-label')!==pastedText);
     if(files.length!==1)return null;
     const file=files[0],label=file.getAttribute('aria-label')||'';
-    // ChatGPT adds a numeric duplicate suffix after the verified bytes finish
-    // uploading (original.webp -> original(5).webp). It is still the sole image
-    // this invocation attached, not a missing or different reference.
-    const sameName = name => name === reference.name ||
-      name.replace(/ ?\(\d+\)(?=\.webp$)/, '') === reference.name;
+    const sameName = name => matchesWebP(name,reference.name);
     const displayed = label.replace(/^Remove (?:file |image )?/, '').trim();
     return sameName(displayed) || sameName(file.parentElement?.textContent?.trim() || '') ||
       label==='Remove image' || label==='Remove file' ? file : null;
@@ -212,7 +213,7 @@
   function shopifyControls(form,files){
     return shopifyAttachments(form).filter(control=>{
       const name=(control.getAttribute('aria-label')||'').replace(/^Remove (?:file |image )?/,'').trim();
-      return files.some(file=>name===file.name||name.replace(/ ?\(\d+\)(?=\.webp$)/,'')===file.name);
+      return files.some(file=>matchesWebP(name,file.name));
     });
   }
   async function attachShopifyFiles(node,form,files,destination){
