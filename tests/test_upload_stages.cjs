@@ -27,6 +27,8 @@ async function workerFixture({senderUrl=chat,tabUrl=chat,permitTabUrl=tabUrl,sen
       sendMessage:async (_tab,message)=>{
         if(message.type==='project:cancel')return {stopped:true};
         if(message.type==='project:ready')return {ready:true};
+        if(message.type==='project:room-state' && message.marker!==protocol.stages[0].marker)
+          assert.equal(message.chatUrl,chat,'Later stages carry the bound conversation when the first turn is hidden');
         if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,generating,
           image:complete,complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
@@ -218,4 +220,23 @@ test('v2 sends exactly three individual generation turns followed by one text-on
   f.foreign(true);assert.equal(await f.context.observeUploadStage(local),null);
   f.foreign(false);
   assert.deepEqual(copy(await f.context.observeUploadStage(local)),{id:protocol.stages[3].id,index:3,submitted:true});
+});
+
+test('recover only a confirmed pre-permit draft failure in the same chat',async()=>{
+  const f=await workerFixture({version:2});
+  const local=f.records.staffQueueJob;
+  f.setComplete(true);
+  await f.context.observeUploadStage(local);
+  const journal=f.records['uploadStages:'+receipt];
+  Object.assign(journal,{index:1,state:'attention'});
+  const id=journal.protocol.stages[1].id;
+  const stage={version:2,index:1};
+  const reason='The restored draft could not be saved safely. It was left untouched.';
+  for(const state of ['sending','uncertain','submitted','failed']){
+    f.records['upload:'+id]={state,reason};
+    await f.context.continueUploadStages(local,stage);
+    assert.equal(f.sent.length,state==='failed'?2:1);
+  }
+  assert.equal(f.sent[1].stage.index,1);
+  assert.equal(f.sent[1].chatUrl,chat);
 });

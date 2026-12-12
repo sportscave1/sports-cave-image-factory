@@ -6,13 +6,15 @@ const first='SC_UPLOAD_STAGE: '+'a'.repeat(64),next='SC_UPLOAD_STAGE: '+'b'.repe
 const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
-function fixture({asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false,returnedImage=true,
+function fixture({cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker=done,appContext=false,returnedImage=true,
   stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const turns=[],files=[],sent=[],attached=[],pasted=[];
   let listener,now=0,permits=0,conversionAt=Infinity,expanded=false;
   const project='https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/project';
   const location={href:stageIndex===0?project:chat};
   const turn=(role,text)=>({getAttribute:()=>role,nextElementSibling:{innerText:text,
+    contains:image=>image.inPrompt,
+    compareDocumentPosition:image=>image.position>(role==='user'?1:3)?4:2,
     querySelector:selector=>selector.includes('img')&&(role!=='assistant'||returnedImage)?{}:null,
     querySelectorAll:()=>Array(8).fill({})}});
   // The original image and old generated-image strip can appear anywhere; only
@@ -46,6 +48,7 @@ function fixture({asAttachment=false,draft='',intervene=false,generating=false,a
     if(selector.startsWith('[role="textbox"]'))return editor;
     return null;
   },querySelectorAll(selector){
+    if(selector==='img[alt^="Generated image" i]')return cards;
     if(selector.includes('Select ChatGPT model'))return [picker];
     return selector.startsWith('h4')?turns:[];
   },getElementById:()=>expanded?menu:null,execCommand(_cmd,_ui,text){editor.innerText=text;return true;}};
@@ -56,7 +59,7 @@ function fixture({asAttachment=false,draft='',intervene=false,generating=false,a
     if(resetAfterPermit)editor.innerText='';
     return {ok:true};
   }}};
-  vm.runInNewContext(source,{chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
+  vm.runInNewContext(source,{Node:{DOCUMENT_POSITION_FOLLOWING:4,DOCUMENT_POSITION_PRECEDING:2},chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
     DataTransfer:Transfer,File:class{constructor(_bytes,name){this.name=name;}},ClipboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     KeyboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     Date:{now:()=>now},setTimeout(callback,ms){now+=ms;
@@ -193,4 +196,49 @@ test('fourth prompt submits full text without any image attachment, including lo
     assert.equal((await f.invoke(message)).sent,false);
     assert.equal(f.sent.length,1);
   }
+});
+
+test('separate generated card must load between the current prompt and its final receipt',async()=>{
+  const generated='SC_ROOM_GENERATED: '+'a'.repeat(64);
+  for(const [card,expected] of [
+    [{position:2,naturalWidth:1254},true],
+    [{position:0,naturalWidth:1254},false],
+    [{position:4,naturalWidth:1254},false],
+    [{position:2,naturalWidth:0},false],
+    [{position:2,naturalWidth:1254,inPrompt:true},false],
+  ]){
+    const f=fixture({cards:[card],returnedImage:false,assistantMarker:generated});
+    const state=await f.invoke({type:'project:room-state',marker:first,anchor:first,complete:generated});
+    assert.equal(state.complete,expected);
+  }
+});
+
+test('ignore a non-editable next-room suggestion while preserving actual draft text',async()=>{
+  for(const draft of ['', 'my draft']){
+    const f=fixture({draft});
+    const widget={matches:selector=>selector.includes('ProseMirror-widget'),childNodes:[{nodeType:3,textContent:'Generate the next room'}]};
+    f.editor.querySelector=()=>widget;
+    f.editor.innerText='Generate the next room'+draft;
+    f.editor.childNodes=[widget,{nodeType:3,textContent:draft}];
+    assert.equal((await f.send()).sent,!draft);
+    assert.equal(f.sent.length,draft?0:1);
+  }
+});
+
+test('virtualized first turn requires a bound chat and the exact latest stage before text-only Send',async()=>{
+  const f=fixture({stageIndex:3,asAttachment:true});
+  f.turns[0].nextElementSibling.innerText=next;
+  const probe={type:'project:room-state',marker:next,anchor:first,complete:done};
+  assert.equal((await f.invoke(probe)).owned,false);
+  assert.equal((await f.invoke({...probe,chatUrl:chat+'1'})).owned,false);
+  assert.equal((await f.invoke({...probe,chatUrl:chat})).complete,true);
+  const marker='SC_UPLOAD_STAGE: '+'c'.repeat(64);
+  const stage={id:marker.slice(17),index:3,marker,anchor:first,previousMarker:next,previousComplete:done};
+  const result=await f.invoke({type:'project:send',id:stage.id,stage,continuation:true,chatUrl:chat,
+    prompt:marker+'\nContinue the existing Shopify workflow only.'});
+  assert.equal(result.sent,true);
+  assert.deepEqual(f.sent,[marker]);
+  assert.equal(f.attached.length,0);
+  assert.equal((await f.invoke({...probe,chatUrl:chat})).owned,false);
+  assert.equal((await f.invoke({...probe,chatUrl:chat,marker})).sent,true);
 });

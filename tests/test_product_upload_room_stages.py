@@ -42,6 +42,8 @@ def test_three_generation_only_turns_then_complete_unchanged_text_only_finish(mo
     assert [x['role'] for x in protocol['stages']] == ['man-cave', 'office', 'living-room', 'shopify']
     for index, stage in enumerate(protocol['stages'][:3]):
         text = stage['prompt']
+        assert ('Front-on (0 degrees)', '20 degrees LEFT', '20 degrees RIGHT')[index] in text
+        assert '### Camera positions' not in text
         assert 'ONE image-generation call for this room only' in text
         assert 'output-count field, set it to 1' in text
         assert 'original black-frame attachment supplied with THIS message' in text
@@ -61,6 +63,9 @@ def test_three_generation_only_turns_then_complete_unchanged_text_only_finish(mo
         assert text.endswith('The Companion sends the next stage.')
     assert 'Make this unmistakably a bedroom' in protocol['stages'][2]['prompt']
     shopify = protocol['stages'][3]['prompt']
+    assert 'Use Shopify staged uploads first' in shopify
+    assert 'stagedUploadsCreate' in shopify and 'resourceUrl' in shopify
+    assert 'originalSource set to the fresh URL' not in shopify
     start = 'STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE'
     existing = result['prompt'][result['prompt'].index(start):]
     assert shopify[shopify.index(start):] == existing  # Exact complete suffix, no rewriting or omissions.
@@ -235,7 +240,11 @@ def test_fourth_prompt_recovery_stays_text_only_and_preserves_its_original_body(
     assert after == before
     assert recovery['text_only'] is True and recovery['chat_url'] == chat
     assert 'Companion supplies all eight' not in recovery['prompt']
-    assert 'Generate no images.' in recovery['prompt']
+    shopify = recovery['prompt']
+    assert 'Generate no images.' in shopify
+    assert 'Use Shopify staged uploads first' in shopify
+    assert 'stagedUploadsCreate' in shopify and 'resourceUrl' in shopify
+    assert 'originalSource set to the fresh URL' not in shopify
     start = 'STEP 2 — CONVERT THE THREE LIFESTYLE ORIGINALS FOR WEB USE'
     assert recovery['prompt'][recovery['prompt'].index(start):] == result['prompt'][result['prompt'].index(start):]
     polled = queue.tick(token, dict(id=job, state='submitted', shopify_resume=recovery['id'],

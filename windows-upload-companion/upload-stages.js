@@ -40,7 +40,7 @@ async function observeUploadStage(local) {
   const tab=await chrome.tabs.get(local.chatTab).catch(()=>null);
   if (!uploadChat.test(tab?.url||'') || (record.chatUrl && record.chatUrl!==tab.url)) return null;
   const stage=record.protocol.stages[record.index];
-  const result=await companionMessage(local.chatTab,{type:'project:room-state',
+  const result=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
     marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (!result?.owned || result.chat_url!==tab.url || staffStops.has(local.id)) {
     return ['attention','uncertain','sending'].includes(record.state) && record.index<3 ?
@@ -63,16 +63,24 @@ async function continueUploadStages(local, status) {
   if (!local?.receipt || local.stopRequested || staffStops.has(local.id) || ![1,2].includes(status?.version) ||
       !Number.isInteger(status.index) || status.index<0 || status.index>3) return;
   const key=uploadStagesKey(local.receipt), record=(await chrome.storage.local.get(key))[key];
-  if (!record || record.protocol?.version!==status.version || record.retired || record.job!==local.id || status.index!==record.index+1 ||
-      record.state!=='submitted' || !record.chatUrl) return;
+  if (!record || record.protocol?.version!==status.version || record.retired || record.job!==local.id ||
+      !record.chatUrl || status.index===0) return;
+  const advancing = record.state==='submitted' && status.index===record.index+1;
+  const retry = record.state==='attention' && status.index===record.index && !record.retriedBeforeSend;
+  if (!advancing && !retry) return;
+  if (retry) {
+    // A missing acknowledgement or a reserved Send must never be replayed.
+    const failed = await staffRead(keyFor(record.protocol.stages[status.index].id));
+    if (failed?.state!=='failed' || failed.reason!=='The restored draft could not be saved safely. It was left untouched.') return;
+  }
   const fresh=await staffRead(staffJobKey);
   if (fresh?.id!==local.id || fresh.stopRequested || fresh.chatTab!==local.chatTab) return;
   const tab=await chrome.tabs.get(local.chatTab).catch(()=>null);
   if (tab?.url!==record.chatUrl || !uploadChat.test(tab.url)) return;
   // Recheck that the user has not added a turn or started another response since
   // the checkpoint. Never paste into somebody's draft or a different chat.
-  const prior=record.protocol.stages[record.index];
-  const observed=await companionMessage(local.chatTab,{type:'project:room-state',
+  const prior=record.protocol.stages[status.index-1];
+  const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
     marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (!observed?.owned || !observed.complete || observed.generating) return;
   const index=status.index, stage=record.protocol.stages[index];
@@ -84,7 +92,7 @@ async function continueUploadStages(local, status) {
   const operation={tab:local.chatTab,staffJob:local.id,receipt:local.receipt,reference:record.reference,
     roomStage,chatUrl:record.chatUrl,sending:false};
   if (pending.has(stage.id) || staffStops.has(local.id)) return;
-  await chrome.storage.local.set({[key]:{...record,index,state:'opening',completeSince:null,time:Date.now()}});
+  await chrome.storage.local.set({[key]:{...record,index,state:'opening',retriedBeforeSend:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {

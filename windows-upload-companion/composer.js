@@ -15,6 +15,8 @@
   function literalText(node) {
     if (!node?.childNodes) return node?.innerText || '';
     const read = part => {
+      // ChatGPT renders a suggested follow-up as a non-editable widget.
+      if (!design && !ad && part.matches?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')) return '';
       if (part.nodeType === 3) return part.textContent;
       if (part.nodeName === 'BR') return '\n';
       const text = Array.from(part.childNodes || [], read).join('');
@@ -22,6 +24,8 @@
     };
     return Array.from(node.childNodes, read).join('');
   }
+  const hasDraft = node => node.querySelector?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')
+    ? literalText(node).trim() : node.innerText.trim();
   const exactText = (node, text) => normalize(node?.innerText || '') === normalize(text) ||
     normalize(literalText(node)) === normalize(text);
   let busy = false;
@@ -141,20 +145,20 @@
       const data = new DataTransfer();
       data.setData('text/plain', prompt);
       node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
-      const pasted = await waitFor(() => node.innerText.trim() || promptAttachments().length, 1200);
+      const pasted = await waitFor(() => hasDraft(node) || promptAttachments().length, 1200);
       if (pasted) return;
     }
-    if (destination() && document.activeElement === node && !node.innerText.trim() && !promptAttachments().length) {
+    if (destination() && document.activeElement === node && !hasDraft(node) && !promptAttachments().length) {
       document.execCommand('insertText', false, prompt);
     }
   }
 
   const sentReference=(body,reference)=>!reference || Boolean(body &&
     (body.innerText?.includes(reference.name) || body.querySelector('img, [data-testid*="image-attachment"]')));
-  function submittedPrompt(prompt, sentAsAttachment, reference, stage, shopifyFiles) {
+  function submittedPrompt(prompt, sentAsAttachment, reference, stage, shopifyFiles, chatUrl) {
     if (!inProject() && !conversation.test(location.href)) return false;
     if(stage){
-      const state=roomState(stage.marker,undefined,stage.anchor);
+      const state=roomState(stage.marker,undefined,stage.anchor,chatUrl);
       return state.owned && state.sent && sentReference(state.userBody,reference)&&(!shopifyFiles||
         state.userBody?.querySelectorAll('img').length>=shopifyFiles.length);
     }
@@ -230,7 +234,7 @@
     return Boolean(await waitFor(()=>destination()&&shopifyControls(formFor(input()),files).length===8,120000));
   }
   async function preserveRestoredDraft(id, node, form, freshUpload) {
-    if (!node.innerText.trim()) return true;
+    if (!hasDraft(node)) return true;
     if ((!design && !ad && !freshUpload) || existingTurn() || attachments(form).length) return false;
     const text=node.innerText;
     const saved=await chrome.runtime.sendMessage({type:'project:backup-draft',id,text});
@@ -258,7 +262,17 @@
     return Boolean(await waitFor(()=>inProject() && !existingTurn() && input() &&
       !input().innerText.trim() && !attachments(formFor(input())).length,1500));
   }
-  function roomState(marker,complete,anchor) {
+  function separateRoomImage(userBody, receipt) {
+    // ChatGPT can place the generated card outside both message bodies.
+    // Bound it to this prompt and receipt so earlier rooms cannot count.
+    if (!userBody || !receipt) return false;
+    return Array.from(document.querySelectorAll('img[alt^="Generated image" i]')).some(image =>
+      image.naturalWidth > 0 && !userBody.contains(image) &&
+      (userBody.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      (receipt.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_PRECEDING));
+  }
+
+  function roomState(marker,complete,anchor,chatUrl) {
     if(design || ad || !conversation.test(location.href) ||
         !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(marker||'') ||
         !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(anchor||''))return {owned:false};
@@ -272,11 +286,16 @@
     const first=users.find(turn=>hasLine(turn.body,anchor));
     const current=users.filter(turn=>hasLine(turn.body,marker));
     const user=current[0];
-    if(!first || current.length!==1 || users.at(-1)!==user ||
-        turns.indexOf(first)>turns.indexOf(user))return {owned:false};
+    // Long chats unmount earlier turns. Only the already bound conversation
+    // can substitute for a hidden first marker, never for the current turn.
+    if (chatUrl && chatUrl!==location.href) return {owned:false};
+    if (!first && !chatUrl) return {owned:false};
+    if (current.length!==1 || users.at(-1)!==user ||
+        (first && turns.indexOf(first)>turns.indexOf(user))) return {owned:false};
     const replies=turns.slice(turns.indexOf(user)+1).filter(turn=>turn.role==='assistant');
     const body=replies.at(-1)?.body;
-    const image=replies.some(turn=>Boolean(turn.body?.querySelector('img')));
+    const image=replies.some(turn=>Boolean(turn.body?.querySelector('img'))) ||
+      separateRoomImage(user.body,body);
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     return {owned:true,sent:true,generating,complete:!generating &&
       (/^SC_ROOM_SAVED: [a-f0-9]{64}$/.test(complete||'')||complete==='SC_UPLOAD_BLOCKED: SHOPIFY'||
@@ -288,7 +307,7 @@
     const shopifyStage=!design&&!ad&&continuation&&stage?.index===3;
     const controls=form=>shopifyStage?shopifyAttachments(form):attachments(form);
     const destination=()=>continuation ? (!design && !ad && location.href===chatUrl &&
-      roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor).complete) : inProject() && !existingTurn();
+      roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor,chatUrl).complete) : inProject() && !existingTurn();
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};
     busy = true;
     try {
@@ -296,12 +315,12 @@
       let form = formFor(node);
       if (!node || !form || !destination() || controls(form).length) return {sent:false,
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
-      if (continuation ? node.innerText.trim() : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
+      if (continuation ? hasDraft(node) : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
         reason:'The restored draft could not be saved safely. It was left untouched.'};
       if (!continuation && !await setThinkingLevel()) return thinkingUnavailable();
       node = input();
       form = formFor(node);
-      if (!node || !form || !destination() || controls(form).length || node.innerText.trim()) return {sent:false};
+      if (!node || !form || !destination() || controls(form).length || hasDraft(node)) return {sent:false};
 
       if(shopifyFiles&&!await attachShopifyFiles(node,form,shopifyFiles,destination))return {sent:false,
         reason:'The eight saved WebPs could not be attached. No Shopify prompt was sent and no image was generated.'};
@@ -312,7 +331,7 @@
       if(!node || !form || !destination())return {sent:false};
 
       node.focus();
-      if (!destination() || document.activeElement !== node || node.innerText.trim()) return {sent:false};
+      if (!destination() || document.activeElement !== node || hasDraft(node)) return {sent:false};
       await fill(node, form, prompt, reference,destination,continuation,shopifyFiles,shopifyStage);
       const promptText = normalize(prompt);
       const isWork = node.matches(workEditor) || continuation;
@@ -339,15 +358,15 @@
         // throughout readiness, including the recheck after the send permit.
         // Never paste the prompt again or overwrite nonempty user text.
         if(isWork && stage && files.length===1 && files[0].getAttribute('aria-label')===pastedText &&
-            !editor.innerText.trim()){
+            !hasDraft(editor)){
           editor.focus();
           if(!cancelled && destination() && input()===editor && document.activeElement===editor)
             document.execCommand('insertText',false,stage.marker);
           return waiting('visible stage marker beside the pasted prompt attachment');
         }
         if (!files.length && exactText(editor, promptText)) return {button, asAttachment:false};
-        if (!files.length && editor.innerText.trim()) return waiting('exact queued prompt text (inline draft differs)');
-        if (!isWork || (stage ? !exactText(editor,stage.marker) : editor.innerText.trim()) || files.length !== 1 ||
+        if (!files.length && hasDraft(editor)) return waiting('exact queued prompt text (inline draft differs)');
+        if (!isWork || (stage ? !exactText(editor,stage.marker) : hasDraft(editor)) || files.length !== 1 ||
           files[0].getAttribute('aria-label') !== pastedText) return waiting('one pasted prompt attachment and its exact stage marker');
         // This invocation started with an empty composer and pasted the exact
         // supplied prompt. The single pasted-text control is its upload receipt;
@@ -368,7 +387,7 @@
         reason:'ChatGPT submission stopped after reserving Send: waiting for ' + waitingFor + '.'};
       const {button, asAttachment:sentAsAttachment} = current;
       button.click();
-      const accepted = await waitFor(() => submittedPrompt(prompt, sentAsAttachment,reference,stage,shopifyFiles), 30000);
+      const accepted = await waitFor(() => submittedPrompt(prompt, sentAsAttachment,reference,stage,shopifyFiles,chatUrl), 30000);
       if (accepted && prompt.includes('SC_UPLOAD_BLOCKED: REFERENCE')) watchStaffResponse();
       return {sent:Boolean(accepted)};
     } finally {
@@ -492,7 +511,7 @@
       return;
     }
     if(message?.type==='project:room-state' && conversation.test(location.href)){
-      const state=roomState(message.marker,message.complete,message.anchor);
+      const state=roomState(message.marker,message.complete,message.anchor,message.chatUrl);
       const {userBody,...safe}=state;
       reply(safe);
       return;
@@ -503,8 +522,8 @@
       // completed predecessor in this exact conversation; leave drafts untouched.
       const markers=stage?.previousMarkers||[stage?.previousMarker];
       const marker=Array.isArray(markers)&&markers.length<=32&&markers.find(value=>
-        roomState(value,'SC_UPLOAD_BLOCKED: SHOPIFY',stage?.anchor).complete);
-      reply({ready:Boolean(!cancelled&&marker&&node&&!node.innerText.trim()&&
+        roomState(value,'SC_UPLOAD_BLOCKED: SHOPIFY',stage?.anchor,message.chatUrl).complete);
+      reply({ready:Boolean(!cancelled&&marker&&node&&!hasDraft(node)&&
         !shopifyAttachments(formFor(node)).length),marker});
       return;
     }

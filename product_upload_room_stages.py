@@ -11,9 +11,11 @@ MARKER_KEY = 'staff_upload_rooms:'
 
 def creative_text(text):
     """Keep creative requirements, replacing multi-card execution instead of appending rivals."""
-    from product_upload_lifestyle import unified_instructions
+    from product_upload_lifestyle import INSTRUCTIONS, unified_instructions
     from product_upload_scene_execution import CREATIVE_FEEDBACK
     text = unified_instructions(text)
+    menu = INSTRUCTIONS.partition('### Camera positions')[2].partition('### Composition rules')[0]
+    text = text.replace('### Camera positions' + menu, '')
     for block in ('AUTOMATIC START', 'FINISHED MOCKUPS ONLY', 'IMAGE GENERATION LIMIT'):
         text = re.sub(re.escape(block) + r'[^\n]*\n.*?END ' + re.escape(block), '', text, flags=re.S)
     # The November 24 libraries/sequence are authoring aids. The resolved card
@@ -46,13 +48,39 @@ def creative_text(text):
     return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
+def staged_views(texts):
+    """Resolve the camera once per card, retaining the job's shuffled order."""
+    import mockup_product_prompts as scenes
+    from product_upload_scene_execution import selected_value
+    presets = scenes.ANGLES[:3]
+    views = dict(zip(presets, (
+        'Front-on (0 degrees). Centre the lens directly opposite the frame at eye level. Both edges appear equally tall.',
+        'Camera 20 degrees LEFT of centre looking right. Show the left side of the frame nearer and taller, with the wall receding to the right.',
+        'Camera 20 degrees RIGHT of centre looking left. Show the right side of the frame nearer and taller, with the wall receding to the left.',
+    )))
+    selected = [selected_value(text, 'Selected camera angle') for text in texts]
+    spare = iter(angle for angle in presets if angle not in selected)
+    used = set()
+    for text, angle in zip(texts, selected):
+        choice = angle if angle and angle not in used else next(spare)
+        used.add(choice)
+        if angle in views or (choice != angle and angle in scenes.ANGLE_GUIDANCE):
+            text = text.replace(scenes.ANGLE_GUIDANCE[angle], '')
+        line = 'Selected camera angle: ' + views.get(choice, choice)
+        if angle:
+            text = re.sub(r'(?m)^Selected camera angle:[^\n]*$', lambda _: line, text)
+        else:
+            text += '\n' + line
+        yield text
+
+
 def build(product, instructions, texts, *, reference, files, finish):
     from product_upload_scene_execution import visual_brief
     import mockup_product_prompts as scenes
     if len(texts) != 3 or any(not str(text).strip() for text in texts):
         raise ValueError('Three saved room briefs are required for staged uploads.')
     stages = []
-    for index, (label, role, text) in enumerate(zip(LABELS, ROLES, texts), 1):
+    for index, (label, role, text) in enumerate(zip(LABELS, ROLES, staged_views(texts)), 1):
         filename = next(item['filename'] for item in files if item['role'] == role)
         body = (f'Run this Product Uploads workflow for {json.dumps(product, ensure_ascii=False)} — {label} only.\n\n'
                 'The Companion controls the stages in this SAME conversation. This message authorises ONE image-generation call for this room only, with one requested output. '

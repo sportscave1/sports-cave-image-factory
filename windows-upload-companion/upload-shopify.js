@@ -39,7 +39,7 @@ async function shopifyRecoveryPermit(job){
 async function shopifyRecoveryProgress(local,progress){
   if(!local?.shopifyResume)return progress;
   const state=await companionMessage(local.chatTab,{type:'project:room-state',marker:local.shopifyMarker,
-    anchor:local.shopifyAnchor},{frameId:0}).catch(()=>null);
+    anchor:local.shopifyAnchor,chatUrl:local.chatUrl},{frameId:0}).catch(()=>null);
   // The old blocked assistant response remains visible until the new reply starts.
   return state?.owned&&state.responded?{...progress,shopifyStageSubmitted:state.sent===true}:undefined;
 }
@@ -63,7 +63,7 @@ async function continueShopifyRecovery(job,local){
   const stage={index:3,id:resume.id,marker:resume.marker,anchor:resume.anchor,
     previousMarker:resume.previous_marker,previousMarkers:resume.previous_markers,
     previousComplete:'SC_UPLOAD_BLOCKED: SHOPIFY'};
-  const ready=await companionMessage(tab.id,{type:'project:shopify-ready',stage},{frameId:0}).catch(()=>null);
+  const ready=await companionMessage(tab.id,{type:'project:shopify-ready',stage,chatUrl:resume.chat_url},{frameId:0}).catch(()=>null);
   if(!ready?.ready){await staffDiagnostic('shopify-resume-refresh-existing-chat');return;}
   if(ready.marker)stage.previousMarker=ready.marker;
   staffStops.delete(job.id); // Only this explicit server-approved recovery clears the old stop.
