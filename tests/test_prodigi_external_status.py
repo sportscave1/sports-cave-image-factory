@@ -225,3 +225,27 @@ def test_external_download_progress_preserves_exact_asset_identity(external):
     sync.refresh(v,p.data,lambda _:None)
     assert v['status']=='Submitted' and v['submission']['supplier_status']=='in_production'
     assert not p.writes
+
+
+def test_acknowledged_external_replacement_only_matches_that_file(external):
+    _,_,p=external
+    sync.reconcile_external()
+    v=prep.read(1)
+    v.update(certificate_url='https://fixture/cert.pdf',external_certificate={'state':'Complete'})
+    asset=p.data['items'][0]['assets'][0]
+    asset.update(url='https://fixture/replacement',printArea='default',status='Success')
+    for status,issues in [('FailedToDownload',[]),('NotYetDownloaded',[]),('Success',['problem'])]:
+        asset['status']=status
+        p.data['issues']=issues
+        sync.refresh(v,p.data,lambda _:None)
+        assert 'replacement_assets_hash' not in v['supplier_sync']['artwork_issue']
+    p.data['issues']=[]
+    sync.refresh(v,p.data,lambda _:None)
+    assert v['status']=='Needs review'
+    v['submission']['assets_hash']=v['supplier_sync']['artwork_issue']['replacement_assets_hash']
+    sync.refresh(v,p.data,lambda _:None)
+    assert v['status']=='Submitted' and not v['supplier_sync'].get('artwork_issue')
+    assert v['certificate_url'].endswith('cert.pdf') and v['checks']=={}
+    asset['url']='https://fixture/another'
+    sync.refresh(v,p.data,lambda _:None)
+    assert v['status']=='Needs review' and not p.writes

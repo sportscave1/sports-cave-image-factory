@@ -151,7 +151,15 @@ def refresh(value, order, persist, *, poll_interval=60):
         # the submission fence and any issued certificate; never restart it.
         from prodigi_print_transport import reported_issue
         if state not in {'cancelled','failed'} and not external_assets_match(receipt,item['assets']):
-            value['supplier_sync']['artwork_issue']=dict(active=True,kind='external_artwork_changed',detected_at=prep.now())
+            # A reviewer can acknowledge this exact replacement without
+            # disabling future change detection or recording automatic QA.
+            issue=dict(active=True,kind='external_artwork_changed',detected_at=prep.now())
+            asset=item['assets'][0]
+            if (state in submission.FINALISED and not order.get('issues') and not reported_issue(order,item)
+                    and asset.get('printArea')=='default'
+                    and str(asset.get('status','')).casefold() in {'success','complete','downloaded'}):
+                issue['replacement_assets_hash']=prep.digest(item['assets'])
+            value['supplier_sync']['artwork_issue']=issue
             value.update(status='Needs review',message='Prodigi artwork details changed. Verify the attachment on this existing order. No repeat submission.')
             persist(value);return
         if state not in {'cancelled','failed'} and reported_issue(order,item):
