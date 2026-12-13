@@ -220,11 +220,32 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             receipt['lease_until']=prep.now()
             value.update(status='Submission uncertain',message='Submission not confirmed ('+str(state)+'). Open the same order for review; it will not be submitted again automatically.')
             persist(value);return value
-        require_artwork(order)
         from prodigi_order_group import manifest
         expected=receipt.get('items') or manifest(before)
         if not expected or manifest(order)!=expected:
             raise ValueError('Supplier items or artwork changed after QA. Check the order before release.')
+        # A real POST can start the edit window before Prodigi fetches the
+        # original. Track that acknowledgement without certifying a download.
+        from prodigi_client import ReadUnavailable
+        try:
+            require_artwork(order)
+        except ReadUnavailable:
+            items=order.get('items') or []
+            if (state not in ('submitted','paused','on_hold') or order.get('issues')
+                    or not receipt.get('attempted_at') or receipt.get('request_issue')
+                    or receipt.get('confirmed') or receipt.get('adopted_paused')
+                    or before.get('status')!='draft' or len(items)!=1
+                    or (value.get('api_artwork') or {}).get('phase')!='verified'
+                    or (value.get('browser') or {}).get('supplier_original_bytes_verified') is not True
+                    or (value.get('browser') or {}).get('api_artwork') is not True
+                    or value['dashboard_qa'].get('verified') is not True
+                    or prep.digest(items[0]['assets'][0]['url'])!=value.get('url_hash')):
+                raise
+            receipt.update(download_pending=True,lease_until=prep.now())
+            value.update(status='Submitted',message='Prodigi received the order. Artwork download and production are pending. Tracking only. Do not submit again.')
+            persist(value)
+            return value
+        receipt.pop('download_pending',None)
         receipt.update(confirmed=True,confirmed_at=receipt.get('confirmed_at') or prep.now())
         if state not in FINALISED:
             receipt['lease_until']=prep.now()

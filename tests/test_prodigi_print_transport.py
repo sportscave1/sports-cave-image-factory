@@ -267,5 +267,32 @@ def test_pending_api_original_freshly_hashed_before_reservation_and_again_before
     assert len(calls)==2 and provider.submits==['99']
     saved=prep.read(1)
     assert saved['submission']['attempted_at'] and not saved['submission'].get('confirmed')
+    assert saved['status']=='Submitted' and saved['submission']['download_pending']
     submission.tick()
     assert provider.submits==['99']
+
+
+@pytest.mark.parametrize('change',['pending','no_attempt','issue','different','missing','failed','production'])
+def test_posted_draft_tracks_supplier_hold_without_confirming_pending_download(change):
+    value,snap,provider,auth=pending_draft()
+    value.update(status='Submission uncertain',submission=dict(attempted_at=auth['changed_at']))
+    provider.data['status']='on_hold'
+    asset=provider.data['items'][0]['assets'][0]
+    if change=='no_attempt':value['submission'].pop('attempted_at')
+    if change=='issue':provider.data['issues']=[{'code':'failure'}]
+    if change=='different':asset['url']+='-other'
+    if change=='missing':provider.data['items'][0]['assets']=[]
+    if change=='failed':asset['status']='FailedToDownload'
+    if change=='production':provider.data['status']='in_production'
+    submission.run(value,provider,lambda _:snap,lambda _:None,certificate=None)
+    assert not value['submission'].get('confirmed') and not value.get('certificate_url')
+    assert not provider.submits
+    if change!='pending':
+        assert value['status']=='Submission uncertain'
+        return
+    assert value['status']=='Submitted' and value['submission']['download_pending']
+    provider.data['status']='in_production'
+    asset['status']='Complete'
+    sync.refresh(value,provider.data,lambda _:None)
+    assert value['status']=='Certificate pending' and value['submission']['finalised']
+    assert 'download_pending' not in value['submission'] and not provider.submits
