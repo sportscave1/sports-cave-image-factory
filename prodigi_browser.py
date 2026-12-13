@@ -1207,6 +1207,11 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
             retry_after=getattr(error,'retry_after',None)
             if isinstance(retry_after,(int,float)) and 0<=retry_after<86400:
                 value['api_rate_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=max(5,retry_after))).isoformat()
+            if stage=='save' and not sandbox and not value.get('submission'):
+                from prodigi_status_sync import recent_held_save
+                if recent_held_save(value):
+                    # An earlier empty-slot poll may still have a long backoff.
+                    value.setdefault('supplier_sync',{})['next_at']=prep.now()
             value['message']+=' Browser stage: '+stage+'.'
             if client_error:value['message']+=' '+str(client_error)[:240]
             from orders_execution_errors import AcknowledgementUnavailable
