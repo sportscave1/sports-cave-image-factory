@@ -200,36 +200,38 @@ def reviewed_missing_slot(value,order):
         and not (value.get('browser') or {}).get('started'))
 
 
-def checked(value, provider, resolver, sandbox):
+def held_save_receipt(value):
+    """Only a consumed, held, byte-bound permit can reconcile a stale issue."""
+    receipt=value.get('browser') or {}
+    api=value.get('api_artwork') or {}
+    sha=api.get('source_sha256')
+    return bool(receipt.get('started') is True and receipt.get('hold_verified_at')
+        and receipt.get('save_permitted_at') and receipt.get('api_original_fallback') is True
+        and api.get('phase')=='browser_fallback' and not value.get('submission')
+        and receipt.get('retained_asset_id')==api.get('asset_id') and api.get('asset_id')
+        and sha and sha==receipt.get('retained_original_sha256')==receipt.get('companion_sha256')
+        and sha==(value.get('snapshot') or {}).get('output',{}).get('sha256'))
+
+
+def checked(value, provider, resolver, sandbox, *, readback=False):
     snap = snapshot(value, resolver, sandbox)
     order = provider.order(value['order_id'])
     validation=order
     if not sandbox and order.get('issues') and (value.get('missing_save_recovery') or {}).get('recovered_at'):
         from prodigi_api_artwork import confirmed_empty_target,FALLBACK_POLICY
         api=value.get('api_artwork') or {}
-        if not missing_asset_hold(order,reviewed=reviewed_missing_slot(value,order)):
+        consumed=readback and held_save_receipt(value)
+        if not missing_asset_hold(order,reviewed=consumed or reviewed_missing_slot(value,order)):
             issues=order.get('issues')
             issue=issues[0] if isinstance(issues,list) and len(issues)==1 and isinstance(issues[0],dict) else {}
             category=issue.get('code')
             if category not in ('asset_missing','fulfilment_issue','payment_required'):category='other or multiple'
             marker='missing asset reference' if 'missingrequiredassets' in str(issue.get('message')).lower() else 'no missing asset reference'
-            if category=='fulfilment_issue' and marker=='missing asset reference':
-                # Report only structural diagnostics. Supplier text may contain personal data.
-                raw=str(issue.get('message') or '').lower()
-                known=set('order submission failed validationfailed detail details items assets value missingrequiredassets error validation field code reason the following for to submit was a an your has when submitting issue this'.split())
-                shape=' '.join(w if w in known else ('0' if w=='0' else ('number' if w.isdecimal() else 'word'+str(len(w)))) for w in re.findall('[a-z0-9]+',raw)[:32])
-                field='expected' if not issue.get('field') or str(issue['field']).lower() in ('order','items','items[0]','items[0].assets','items[0].assets.value','items[0].assets[0].url') else 'other'
-                area=str(issue.get('printArea') or '').lower() in ('','default')
-                suffix=re.findall('[a-z0-9]+',raw)[-1]
-                flag=re.search('payment|address|declin|charge|fraud|cancel|shipping|failed',suffix)
-                detail=dict(review=reviewed_missing_slot(value,order),area=area,items=len(order.get('items') or []),
-                            state=order.get('status'),flag=flag[0] if flag else '-',length=len(raw))
-                raise ValueError(f'Unrecognised supplier validation format ({shape}, {field} field). Check artwork before Save. {detail}')
             raise ValueError(f'Prodigi hold requires review ({category}, {marker}). No artwork Save authorised.')
         # Only the repair may address this exact issue. Keep the real response
         # intact for all verification, QA, submission and status tracking.
         if (api.get('phase')=='browser_fallback' and (api.get('browser_fallback') or {}).get('policy')==FALLBACK_POLICY
-                and confirmed_empty_target(value,api,order,order['items'][0])):
+                and (consumed or confirmed_empty_target(value,api,order,order['items'][0]))):
             validation={**order,'issues':[]}
         elif not (value.get('browser') or {}).get('started'):
             raise ValueError('Held artwork no longer matches the two empty checks. Review the same supplier item.')
@@ -809,6 +811,9 @@ def saved_readback_candidate(value):
                 if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
             except (TypeError,ValueError):return False
     if expired_save:return True
+    if (held_save_receipt(value) and receipt.get('last_stage')=='save'
+            and value.get('message','').startswith('Unrecognised supplier validation format (validationfailed items 0 assets value missingrequiredassets word16,')):
+        return True
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True
     # A failed GET or not-yet-visible original does not prove Save failed.
     # Re-enter verification only: _finish still checks the entire source,
@@ -1025,7 +1030,10 @@ def _recover_ready_editor(user,key,*,page_supported=False,processing_supported=F
             except (KeyError,TypeError,ValueError):pass
         if ((value.get('status')!='Needs review' and not stalled) or receipt.get('started') is not False
             or any(value.get(k) for k in ('submission','write_intent','document_write_intent','hidden'))):return False
-        if page_supported and (stalled or receipt.get('client_error') in (
+        fit_timeout=(receipt.get('last_stage')=='orientation' and not receipt.get('save_permitted_at')
+                     and receipt.get('client_error')=='The expected Prodigi control did not finish loading.'
+                     and value.get('api_attachment_recoveries',0)==0)
+        if page_supported and (stalled or fit_timeout or receipt.get('client_error') in (
                 'The supplier browser response was interrupted. Verify the saved order before continuing.',
                 'The uploaded image did not become available in the Prodigi picker.',
                 'Prodigi image selection did not finish after the verified library image became ready.')):
@@ -1098,7 +1106,7 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
             return {'status':value['status']}
         value.pop('upload_retry_pending',None)
         try:
-            snap,order,item=checked(value,provider,resolver,sandbox)
+            snap,order,item=checked(value,provider,resolver,sandbox,readback=True)
             # Saving the first artwork makes Prodigi calculate target-item prices.
             # Pre-Save checks stay strict; charges and every other item stay pinned.
             before=value['browser']['before']
@@ -1153,7 +1161,7 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
                 value['browser']['filename'],snap['output'],snap['dimensions'],
                 **({'asset_id':value['browser']['retained_asset_id']} if value['browser'].get('retained_asset_id') else {}))
             # A second read catches concurrent edits during the byte download.
-            _,latest,current=checked(value,provider,resolver,sandbox)
+            _,latest,current=checked(value,provider,resolver,sandbox,readback=True)
             if latest!=order:
                 # Download status may progress independently; artwork and business must not change.
                 if (business(latest,item['id'],after_save=True)!=business(order,item['id'],after_save=True) or
@@ -1181,7 +1189,9 @@ def _finish(key,read_receipt,stage,client_error='',client_error_code=''):
                 value['browser']['api_artwork']=True
             value.pop('last_failure',None)
             from prodigi_full_qa import enabled,live_enabled
-            if enabled() and (sandbox or live_enabled()):
+            if not sandbox and latest.get('issues'):
+                value.update(status='Needs review',message='Numbered artwork and fit verified. Prodigi still reports missing artwork. Keep paused and recheck supplier issues before final QA. Do not upload again.')
+            elif enabled() and (sandbox or live_enabled()):
                 if sandbox:
                     value.update(status='Checking QA',message='Artwork saved. Checking production evidence, certificate and packing slip.')
                 else:

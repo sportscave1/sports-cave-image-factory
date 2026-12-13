@@ -77,7 +77,7 @@ def claim_rejected(ready,monkeypatch,replace,quoted=False):
 
 
 @pytest.mark.parametrize('replace',[False,True])
-@pytest.mark.parametrize('restarted',[False,True])
+@pytest.mark.parametrize('restarted',[False,True,'orientation'])
 def test_api_rejection_hands_existing_original_to_capable_browser_without_upload(ready,monkeypatch,replace,restarted):
     import prodigi_browser as browser
     from test_prodigi_browser import render_url
@@ -85,7 +85,10 @@ def test_api_rejection_hands_existing_original_to_capable_browser_without_upload
     if restarted:
         original_plan=deepcopy(plan)
         unstarted=prep.read(1);unstarted['browser']['lease_required']=True;write(db,unstarted)
-        browser.finish(KEY,plan['token'],'open','The supplier browser response was interrupted. Verify the saved order before continuing.')
+        if restarted=='orientation':
+            browser.finish(KEY,plan['token'],'orientation','The expected Prodigi control did not finish loading.')
+        else:
+            browser.finish(KEY,plan['token'],'open','The supplier browser response was interrupted. Verify the saved order before continuing.')
         assert browser._recover_ready_editor({},KEY,page_supported=True)
         recovered=prep.read(1)
         assert recovered['status']==api.FALLBACK_WAITING and recovered['api_attachment_recoveries']==1
@@ -331,10 +334,19 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
         supplier.data['issues']=problem
     assert browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')=={'permitted':True}
     with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')
-    supplier.data['issues']=[]
+    if stranded!='reviewed':
+        supplier.data['issues']=[]
+    else:
+        receipt=prep.read(1)
+        assert browser.held_save_receipt(receipt)
+        receipt['browser']['retained_asset_id']='other'
+        assert not browser.held_save_receipt(receipt)
     supplier.data['items'][0]['assets']=[dict(printArea='default',url=render_url(image=supplier.original['url']))]
     browser.finish(KEY,plan['token'])
     result=prep.read(1)
+    if stranded=='reviewed':
+        assert result['status']=='Needs review' and not result['checks']['final_check']
+        assert not result.get('dashboard_qa') and result['browser']['verified']
     assert result['api_artwork']['phase']=='verified',result['message']
     assert not result.get('submission') and supplier.writes==['ingest','rejected_patch']
 
