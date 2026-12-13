@@ -195,3 +195,19 @@ def test_detect_inner_bevel_and_reject_blank():
     assert detect(gray, 1/1.4) is None
     assert not geometry(points[::-1], gray.shape, 1.4)
     assert not geometry(points, gray.shape, 1/1.4)
+
+
+def test_dark_opening_with_missing_edges_and_narrow_rails(monkeypatch):
+    cv = pytest.importorskip('cv2')
+    import numpy as np
+    from scripts.mockup_corners import detect
+    monkeypatch.setattr(cv, 'Canny', lambda gray, *args, **kw: np.zeros_like(gray))
+    gray = np.full((1024, 1024), 180, dtype=np.uint8)
+    cv.rectangle(gray, (120, 175), (890, 735), 60, -1)
+    cv.rectangle(gray, (130, 185), (880, 725), 2, -1)
+    expected = np.array([[130, 185], [880, 185], [880, 725], [130, 725]])
+    points = detect(gray, 1.4)
+    assert points is not None and np.max(abs(points - expected)) < 2
+    assert detect(gray, 1/1.4) is None
+    gray[gray == 60] = 180
+    assert detect(gray, 1.4) is None

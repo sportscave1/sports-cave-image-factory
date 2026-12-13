@@ -59,6 +59,12 @@ def detect(gray, ratio):
     candidates = _candidates(gray, ratio, False)
     if not candidates:
         candidates = _candidates(gray, ratio, True)
+    if not candidates:
+        # Specular highlights can split even a closed edge map. The black
+        # opening must agree at multiple levels before accepting this fallback.
+        candidates = _candidates(gray, ratio, False, dark=True)
+        if len(candidates) < 2:
+            return None
     band = max(6, round(min(gray.shape)*.014))
     if not candidates or any(np.abs(candidates[0]-q).max() > band for q in candidates):
         return None
@@ -66,13 +72,17 @@ def detect(gray, ratio):
     return points if geometry(points, gray.shape, ratio) else None
 
 
-def _candidates(gray, ratio, bridge):
+def _candidates(gray, ratio, bridge, dark=False):
     h, w = gray.shape
     band = max(6, round(min(w, h)*.014))
     candidates = []
     seen = set()
-    for low in (10, 22, 45, 6, 70):
-        edges = cv.Canny(gray, low, low*2, L2gradient=True)
+    levels = (4, 8, 12, 16, 24, 32, 48) if dark else (10, 22, 45, 6, 70)
+    for low in levels:
+        if dark:
+            edges = cv.threshold(gray, low, 255, cv.THRESH_BINARY_INV)[1]
+        else:
+            edges = cv.Canny(gray, low, low*2, L2gradient=True)
         if bridge:
             edges = cv.morphologyEx(edges, cv.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         contours = cv.findContours(edges, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)[0]
@@ -83,9 +93,9 @@ def _candidates(gray, ratio, bridge):
             if len(poly) != 4:
                 continue
             p = np.roll(poly, -poly.sum(axis=1).argmin(), axis=0).astype(float)
-            if not geometry(p, gray.shape, ratio) or p.tobytes() in seen:
+            if not geometry(p, gray.shape, ratio) or (low if dark else None, p.tobytes()) in seen:
                 continue
-            seen.add(p.tobytes())
+            seen.add((low if dark else None, p.tobytes()))
             lines = [_boundary(gray, p[i], p[(i+1)%4], band) for i in range(4)]
             if any(line is None for line in lines):
                 continue
@@ -105,8 +115,11 @@ def _candidates(gray, ratio, bridge):
                 continue
             sides = q[:, None] + grid[None, :, None]*(np.roll(q, -1, axis=0)-q)[:, None]
             vectors = (sides-centre) / np.linalg.norm(sides-centre, axis=2, keepdims=True)
-            border = _sample(gray, sides + vectors*band*.86)
-            if np.median(border, axis=1).max() > 110:
+            # On a receding frame the far rail may be narrower than one
+            # sample offset. Require dark support along each of the four rails.
+            offsets = (.35, .55, .86) if dark else (.86,)
+            rails = [np.median(_sample(gray, sides + vectors*band*d), axis=1) for d in offsets]
+            if np.median(rails, axis=0).max() > 110:
                 continue
             candidates.append(q)
     return candidates
