@@ -54,12 +54,27 @@ def _boundary(gray, start, end, band):
 
 
 def detect(gray, ratio):
+    # Fine highlights break the long bevel into open contours. Join only
+    # tiny gaps for discovery; always fit and validate on the original pixels.
+    candidates = _candidates(gray, ratio, False)
+    if not candidates:
+        candidates = _candidates(gray, ratio, True)
+    band = max(6, round(min(gray.shape)*.014))
+    if not candidates or any(np.abs(candidates[0]-q).max() > band for q in candidates):
+        return None
+    points = np.median(candidates, axis=0).round(2)
+    return points if geometry(points, gray.shape, ratio) else None
+
+
+def _candidates(gray, ratio, bridge):
     h, w = gray.shape
     band = max(6, round(min(w, h)*.014))
     candidates = []
     seen = set()
     for low in (10, 22, 45, 6, 70):
         edges = cv.Canny(gray, low, low*2, L2gradient=True)
+        if bridge:
+            edges = cv.morphologyEx(edges, cv.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         contours = cv.findContours(edges, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)[0]
         for contour in contours:
             if cv.contourArea(contour) < w*h*.08:
@@ -94,9 +109,7 @@ def detect(gray, ratio):
             if np.median(border, axis=1).max() > 110:
                 continue
             candidates.append(q)
-    if not candidates or any(np.abs(candidates[0]-q).max() > band for q in candidates):
-        return None
-    return np.median(candidates, axis=0).round(2)
+    return candidates
 
 
 def adjust(path, ratio, number, points=None):
@@ -107,12 +120,12 @@ def adjust(path, ratio, number, points=None):
     root.title(f'Mockup Studio • Check glass corners • Room {number}')
     with Image.open(path) as original:
         width, height = original.size
-        scale = min(1., (root.winfo_screenwidth()-120)/width, (root.winfo_screenheight()-200)/height)
+        scale = min(1., (root.winfo_screenwidth()-120)/width, (root.winfo_screenheight()-270)/height)
         photo = ImageTk.PhotoImage(original.resize((round(width*scale), round(height*scale))))
     hint = tk.StringVar(value='Click inner corners clockwise from top left. Drag to adjust. Right-click to undo.')
     tk.Label(root, textvariable=hint, pady=10).pack()
     canvas = tk.Canvas(root, width=photo.width(), height=photo.height(), highlightthickness=0, cursor='crosshair')
-    canvas.pack()
+    canvas.pack(side='bottom')
     canvas.create_image(0, 0, anchor='nw', image=photo)
     handles = [] if points is None else (points*scale).tolist()
     selected = None
@@ -152,7 +165,8 @@ def adjust(path, ratio, number, points=None):
     canvas.bind('<Button-1>', click)
     canvas.bind('<B1-Motion>', drag)
     canvas.bind('<Button-3>', lambda e: (handles and handles.pop(), draw()))
-    tk.Button(root, text='Use these corners in Photoshop', command=accept, pady=8).pack()
+    tk.Button(root, text='Use these corners in Photoshop', command=accept, pady=8).pack(side='top')
+    root.bind('<Return>', lambda event: accept())
     draw()
     root.lift()
     root.mainloop()

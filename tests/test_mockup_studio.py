@@ -44,7 +44,7 @@ def test_prompts(mode):
                 assert 'or footer' in text
 
 
-def test_admin_page_uses_mapped_product_and_stable_preview(monkeypatch):
+def test_admin_page_one_click_for_mapped_product(monkeypatch):
     assert os_accounts.can_access_page(ADMIN, 'Mockup Studio')
     assert not os_accounts.can_access_page({'role':'worker'}, 'Mockup Studio')
     monkeypatch.setattr(studio, 'current', lambda _: {})
@@ -55,13 +55,36 @@ def test_admin_page_uses_mapped_product_and_stable_preview(monkeypatch):
     page = AppTest.from_string("from mockup_studio_page import render_page\nrender_page({'id':'admin','role':'admin'})")
     page.run()
     assert not page.exception and not page.warning and len(page.selectbox[0].options)==1
+    assert len(page.selectbox) == len(page.button) == 1 and page.button[0].disabled
+    assert not page.checkbox and not page.code and not page.expander
+    starts = []
+    monkeypatch.setattr(studio, 'start', lambda *args, **kw: starts.append((args, kw)))
     page.selectbox[0].set_value(PID).run()
-    assert not page.exception and not page.warning and len(page.code)==3
-    text = page.code[0].value
-    page.run()
-    assert page.code[0].value == text
-    page.selectbox[1].select(prompts.UPLOADS).run()
-    assert len(page.code)==3 and page.code[0].value != text
+    assert not page.exception and not page.warning and not starts
+    assert page.button[0].label == 'Create 3 mockups'
+    page.button[0].click().run()
+    assert len(starts) == 1 and starts[0][0][1] == PID and starts[0][1]['expected_master'] == MASTER['id']
+
+
+@pytest.mark.parametrize('width,height,portrait', [(870,620,False), (620,870,True), (0,0,None)])
+def test_verified_header_only(monkeypatch, width, height, portrait):
+    import struct
+    header = b'8BPS\x00\x01' + bytes(8) + struct.pack('>II', height, width) + bytes(4)
+    def chunks(chunk_size):
+        assert chunk_size == 26
+        yield header[:4]
+        yield header[4:]
+        pytest.fail('Read beyond PSD header')
+    closed = []
+    response = SimpleNamespace(iter_content=chunks, close=lambda: closed.append(True))
+    monkeypatch.setattr(dbx, 'get_psd_file_response', lambda *args: (MASTER, response))
+    store = SimpleNamespace(api=dbx, token='fixture')
+    if portrait is None:
+        with pytest.raises(ValueError):
+            studio._portrait(store, MASTER)
+    else:
+        assert studio._portrait(store, MASTER) is portrait
+    assert closed == [True]
 
 
 def test_three_rooms_before_native_handoff_and_durable_receipts(monkeypatch, store):
@@ -90,7 +113,10 @@ def test_three_rooms_before_native_handoff_and_durable_receipts(monkeypatch, sto
     seed = uuid4().hex
     token = staff.pair(ADMIN)
     texts = [f'SC_STUDIO_{seed}_{i} test' for i in (1,2,3)]
-    studio.start(ADMIN, PID, prompts.ADS, seed, texts, False, False, None, expected_master=MASTER['id'])
+    monkeypatch.setattr(studio, '_portrait', lambda *_: True)
+    monkeypatch.setattr(prompts, 'build', lambda record, mode, key, portrait: texts if portrait else [])
+    studio.start(ADMIN, PID, ROW, seed, None, expected_master=MASTER['id'])
+    assert studio.current(ADMIN)['portrait'] and not studio.current(ADMIN)['review']
     with pytest.raises(PermissionError):
         studio.tick('unpaired', dict(action='poll'))
 
@@ -162,5 +188,10 @@ def test_detect_inner_bevel_and_reject_blank():
     expected = np.array([[162,262],[861,262],[861,761],[162,761]])
     points = detect(gray, 1.4)
     assert points is not None and np.max(abs(points-expected)) < 2
+    # A narrow break in the top rail must not force a manual corner review.
+    gray[:380, 500:502] = 195
+    recovered = detect(gray, 1.4)
+    assert recovered is not None and np.max(abs(recovered-expected)) < 2
+    assert detect(gray, 1/1.4) is None
     assert not geometry(points[::-1], gray.shape, 1.4)
     assert not geometry(points, gray.shape, 1/1.4)

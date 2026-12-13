@@ -66,19 +66,46 @@ def _identity(meta):
     return record
 
 
-def start(user, pid, mode, seed, prompts, portrait, review, expected, *, expected_master):
+def _portrait(store, source):
+    import struct
+    meta, response = store.api.get_psd_file_response(store.token, source['id'], source['rev'])
+    try:
+        if _identity(meta) != source:
+            raise ValueError('The linked PSD changed. Select the product again.')
+        header = bytearray()
+        for chunk in response.iter_content(chunk_size=26):
+            header.extend(chunk)
+            if len(header) >= 26:
+                break
+        if len(header) < 26 or header[:6] != b'8BPS\x00\x01':
+            raise ValueError('The linked file is not a readable PSD.')
+        height, width = struct.unpack('>II', header[14:22])
+        if not width or not height:
+            raise ValueError('The linked PSD has invalid dimensions.')
+        return height > width
+    finally:
+        response.close()
+
+
+def start(user, pid, record, seed, expected, *, expected_master):
+    from mockup_studio_prompts import ADS, build
     from product_upload_services import Dropbox
     admin(user)
-    if mode not in LABELS or len(prompts) != 3 or not re.fullmatch('[a-f0-9]{32}', seed):
+    if not re.fullmatch('[a-f0-9]{32}', seed):
         raise ValueError('Choose a new Studio set.')
     store = Dropbox()
     source = _master(store, pid)
     if source['id'] != expected_master:
         raise ValueError('The linked master changed. Refresh the product before starting.')
+    portrait = _portrait(store, source)
+    mode = ADS
+    prompts = build(record, mode, seed, portrait)
+    if len(prompts) != 3:
+        raise ValueError('Could not prepare three rooms.')
     title = store.api.sanitize_path_component(source['name'][:-4])[:80].strip(' .') or 'Edition'
     folder = store.context['root_path'].rstrip('/') + '/Mockup Studio/' + title + '/' + mode + ' ' + seed
     job = dict(id=seed, requester=str(user['id']), pid=pid, mode=mode, title=title, prompts=prompts,
-               source=source, folder=folder, portrait=portrait, review=review, rooms=[], outputs=[],
+               source=source, folder=folder, portrait=portrait, review=False, rooms=[], outputs=[],
                state='running', sent=False, detail='Waiting for the paired Companion', attempt=0)
     with connect() as conn, conn.cursor() as cur:
         cur.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) '
