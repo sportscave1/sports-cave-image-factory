@@ -56,6 +56,7 @@ def tick():
         order=prep.Client().order(value['order_id'])
         if order.get('status') not in FINALISED:raise ValueError('Supplier production is no longer confirmed.')
         refresh(value,order,lambda _:None)
+        if value['status']!='Submitted':raise ValueError('Supplier issue requires review before certificate upload.')
         validate_allocation(value)
         url=complete_certificate(value,record_qa=False)
         validate_allocation(value)
@@ -65,7 +66,8 @@ def tick():
     except Exception as error:
         value['external_certificate'].update(state='Retry pending',next_at=after(300),
             error_type=type(error).__name__,error=str(error)[:240] if isinstance(error,ValueError) else 'Certificate service temporarily unavailable.')
-        value['message']='Supplier order is already in production. Customer certificate recovery will retry; fulfilment will not repeat.'
+        if value['status']=='Submitted':
+            value['message']='Certificate verification or upload pending. The existing order will be checked again without resubmission.'
     value['submission']['lease_until']=prep.now()
     with prep.connect() as c,c.cursor() as q:
         q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE',(row['key'],))

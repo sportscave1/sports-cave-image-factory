@@ -116,3 +116,10 @@ test('a supplier pause adopted after QA is distinct from a companion submission'
    assert.equal(core.fulfilmentLabel({review:{status:'Submitted',adopted_paused:true,supplier_status}}),'QA passed · paused');
  }
 });
+
+test('supplier progress, qualification and delayed tracking remain distinct',()=>{
+ const review={status:'Submission uncertain',has_error:true,supplier_status:'in_production'};
+ assert.equal(core.fulfilmentLabel({review}),'In production · verify artwork');
+ assert.equal(core.fulfilmentLabel({review:{...review,supplier_delayed:true}}),'In production · sync delayed');
+ assert.equal(core.fulfilmentLabel({review:{...review,status:'Needs review',supplier_status:'on_hold'}}),'On hold · needs review');
+});

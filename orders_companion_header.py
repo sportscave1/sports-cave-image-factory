@@ -61,9 +61,26 @@ def snapshot(connect):
                 else 'waiting' if status in ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment') else 'failed')
             snap=v.get('snapshot') or {}
             signin=not closed and (v.get('signin_wait') or {}).get('state')=='waiting'
+            receipt=v.get('submission') or {}
+            label='JPG ready' if status=='Ready' else status
+            detail=''
+            if receipt and not closed:
+                from prodigi_status_sync import LABELS
+                supplier=LABELS.get(receipt.get('supplier_status'))
+                if supplier:
+                    label=supplier
+                    if state=='failed' and status=='Submission uncertain':
+                        label+=' · verify artwork'
+                    elif state=='failed' and status not in ('Cancelled','Refunded'):
+                        label+=' · needs review'
+                    elif status=='Certificate pending':
+                        label+=' · certificate pending'
+                    if (v.get('supplier_sync') or {}).get('delayed'):
+                        label+=' · sync delayed'
+                    detail=v.get('message','')
             jobs.append(dict(id=str(v.get('allocation_id')),title=(snap.get('order_reference') or v.get('order_reference') or '')+' · '+(snap.get('product') or v.get('title') or 'Order'),
-                state='waiting' if signin or recovering else state,can_restart=state=='failed' and not signin and not recovering,label='Prodigi sign-in needed' if signin else 'Recovering artwork' if recovering else 'JPG ready' if status=='Ready' else status,
-                detail='Sign into Prodigi in Edge. Waiting orders resume automatically after sign-in.' if signin else '',
+                state='waiting' if signin or recovering else state,can_restart=state=='failed' and not receipt and not signin and not recovering,label='Prodigi sign-in needed' if signin else 'Recovering artwork' if recovering else label,
+                detail='Sign into Prodigi in Edge. Waiting orders resume automatically after sign-in.' if signin else detail,
                 crossed_out=closed,updated_at=str(row['updated_at']),percent=100 if state=='complete' else 0,estimated=False))
         return dict(enabled=prep.enabled(),automation_enabled=bool(rows and rows[0]['automatic']),online=bool(rows and rows[0]['online']),waiting=rows[0]['waiting'] if rows else 0,jobs=jobs)
     except Exception:return dict(enabled=prep.enabled(),online=False,waiting=0,jobs=[],unavailable=True)

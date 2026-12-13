@@ -116,6 +116,17 @@ def test_orders_header_is_bounded_local_and_exposes_real_status(database,monkeyp
     assert value['jobs'][0]['title']=='#TEST1 · Artwork'
 
 
+def test_orders_header_preserves_production_and_warning(database):
+    from orders_companion_header import snapshot
+    jobs,sql=database;tables(sql)
+    sql.execute('CREATE TABLE product_upload_desktop(singleton bool,seen_at timestamptz)')
+    v=dict(allocation_id=1,status='Submission uncertain',submission=dict(supplier_status='in_production'),supplier_sync=dict(delayed=True))
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',('prodigi_prepare:1',json.dumps(v)))
+    job=snapshot(jobs.connect)['jobs'][0]
+    assert job['label']=='In production · verify artwork · sync delayed'
+    assert job['state']=='failed' and not job['can_restart']
+
+
 def test_fresh_ready_jpg_bypasses_waiting_cooldown_and_queues_only_once(database,monkeypatch):
     import prodigi_preparation as prep,orders_automatic as automatic
     jobs,sql=database;tables(sql);calls=[]

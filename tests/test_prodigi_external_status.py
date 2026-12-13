@@ -114,7 +114,12 @@ def test_tracking_external_shipping_never_runs_submit_qa_or_certificate(external
 def test_changed_external_artwork_cannot_silently_pass_tracking(external):
     _,_,p=external;sync.reconcile_external();value=prep.read(1)
     p.data['items'][0]['assets'][0]['url']='https://fixture/different'
-    with pytest.raises(ValueError,match='changed'):sync.refresh(value,p.data,lambda _:None)
+    original=value['submission']['assets_hash']
+    p.data['status']='on_hold'
+    sync.refresh(value,p.data,lambda _:None)
+    assert value['status']=='Needs review' and value['submission']['supplier_status']=='on_hold'
+    assert value['supplier_sync']['artwork_issue']['active'] and value['submission']['assets_hash']==original
+    assert not p.writes
     assert value['checks']=={} and not value.get('certificate_url')
 
 
@@ -204,3 +209,19 @@ def test_recent_held_save_tracks_manual_release_without_replay(external,state):
 def test_no_fast_tracking_for_other_failures(change):
     receipt=dict(started=True,hold_verified_at=prep.now(),last_stage='save',save_permitted_at=prep.now())
     assert not sync.recent_held_save(dict(browser={**receipt,**change}))
+
+
+def test_external_download_progress_preserves_exact_asset_identity(external):
+    _,_,p=external
+    p.data['items'][0]['assets'][0]['status']='NotYetDownloaded'
+    sync.reconcile_external()
+    v=prep.read(1)
+    p.data['items'][0]['assets'][0]['status']='FailedToDownload'
+    p.data['status']='on_hold'
+    sync.refresh(v,p.data,lambda _:None)
+    assert v['status']=='Needs review' and v['supplier_sync']['artwork_issue']['active']
+    p.data['items'][0]['assets'][0]['status']='Downloaded'
+    p.data['status']='in_production'
+    sync.refresh(v,p.data,lambda _:None)
+    assert v['status']=='Submitted' and v['submission']['supplier_status']=='in_production'
+    assert not p.writes

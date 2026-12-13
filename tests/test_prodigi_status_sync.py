@@ -140,3 +140,32 @@ def test_tracking_budget_scales_without_repeating_submission(store,monkeypatch,p
     delay=(datetime.fromisoformat(row['supplier_sync']['next_at'])-datetime.now(timezone.utc)).total_seconds()
     assert delay>=max(60,population*9)-10
     assert not p.submits
+
+
+@pytest.mark.parametrize('state',['in_production','partially_shipped','shipped','completed'])
+def test_production_downloaded_reconciles_existing_submission_only(state):
+    v,p=submitted()
+    v.update(status='Submission uncertain')
+    v['submission'].update(attempted_at=prep.now(),download_pending=True)
+    p.data['status']=state
+    p.data['items'][0]['assets'][0]['status']='Downloaded'
+    submission.run(v,p,lambda _:pytest.fail('No new QA'),lambda _:None,certificate=None)
+    assert v['status']=='Certificate pending' and v['submission']['finalised']
+    assert v['submission']['supplier_status']==state and not v['submission'].get('download_pending')
+    assert not p.submits
+
+
+@pytest.mark.parametrize('asset',['unknown',None,'FailedToDownload','NotYetDownloaded'])
+def test_production_alone_never_issues_a_certificate(asset):
+    v,p=submitted()
+    p.data['items'][0]['assets'][0]['status']=asset
+    submission.run(v,p,lambda _:None,lambda _:None,certificate=lambda _:pytest.fail('No certificate'))
+    assert not v['submission'].get('finalised') and not p.submits
+    assert v['submission']['supplier_status']=='in_production'
+
+
+def test_downloaded_does_not_relax_draft_gate():
+    v,s,p,a=ready()
+    p.data['items'][0]['assets'][0]['status']='Downloaded'
+    with pytest.raises(ValueError):submission.checked(v,p,lambda _:s,a)
+    assert not p.submits

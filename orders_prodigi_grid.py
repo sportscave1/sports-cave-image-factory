@@ -103,6 +103,7 @@ def batch_status(ids,*,summary=False,read_connection=None):
                        'adopted_paused',value#>'{submission,adopted_paused}','checked_at',value#>'{submission,checked_at}') ELSE null END,
                    'write_intent',CASE WHEN coalesce(value->'write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
                    'document_write_intent',CASE WHEN coalesce(value->'document_write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
+                   'supplier_sync',jsonb_build_object('delayed',value#>'{supplier_sync,delayed}'),
                    'external_certificate',jsonb_build_object('state',value#>'{external_certificate,state}'),
                    'upload_recovery',jsonb_build_object('retry_at',value#>'{upload_recovery,retry_at}'))"""
             from prodigi_dashboard_qa import CHECKS
@@ -215,6 +216,8 @@ def review(saved,row,jpg,*,summary=False):
     from prodigi_upload_recovery import pending
     if not customer_hold and pending(saved or {}):state='Recovering artwork'
     runtime=(saved or {}).get('_runtime') or {}
+    submitted=bool((saved or {}).get('submission'))
+    delayed=((saved or {}).get('supplier_sync') or {}).get('delayed') is True
     stopped=state in ('Needs QA','Needs review','Submission uncertain','Status unavailable')
     snap=(saved or {}).get('snapshot') or {}
     if re.fullmatch('[a-f0-9]{64}',str(snap.get('job_id') or '')) and snap.get('output',{}).get('sha256'):
@@ -231,6 +234,9 @@ def review(saved,row,jpg,*,summary=False):
     timestamps=[str(v) for v in (runtime.get('seen_at'),((saved or {}).get('_execution') or {}).get('seen_at'),(saved or {}).get('updated_at'),
         ((saved or {}).get('last_failure') or {}).get('at'),artwork.get('updated_at'),inbox.get('updated_at')) if v]
     message=(artwork.get('message') if repairing else None) or runtime.get('label') or (saved or {}).get('message') or 'Waiting for automatic artwork preparation.'
+    if submitted:
+        message=saved.get('message') or message
+        if delayed:message='Supplier sync delayed. Showing last known status. '+message
     if customer_hold:
         reason='Address-change request needs review in Inbox Companion.' if inbox.get('kind')=='address' else 'Customer request needs review in Inbox Companion.'
         message=('Artwork QA passed. '+reason+' This is a submission hold; Reset is not needed.') if hold_only else reason+' '+message
@@ -238,8 +244,8 @@ def review(saved,row,jpg,*,summary=False):
     if summary:
         return dict(status=state,message=str(message)[:512],
             preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '',
-            customer_hold=customer_hold,has_error=stopped,
-            can_restart=stopped and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
+            customer_hold=customer_hold,has_error=stopped,submission_recorded=submitted,supplier_delayed=delayed,
+            can_restart=stopped and not submitted and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
             updated_at=latest_update(timestamps),order_url=supplier_link((saved or {}).get('order_id')),
             submission_enabled=(saved or {}).get('_submit_enabled'),
             adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
@@ -262,7 +268,7 @@ def review(saved,row,jpg,*,summary=False):
         supplier_checked_at=((saved or {}).get('submission') or {}).get('checked_at'),
         supplier_delayed=((saved or {}).get('supplier_sync') or {}).get('delayed',False),
         can_merge_restart=stopped and not customer_hold and bool((saved or {}).get('merge_pending')),
-        items=items,can_restart=stopped and not customer_hold,can_reset=stopped and not customer_hold and not bool((saved or {}).get('submission')) and not bool((saved or {}).get('merge_pending')),allocation_id=str(row.get('edition_order_id') or ''),
+        items=items,can_restart=stopped and not submitted and not customer_hold,can_reset=stopped and not customer_hold and not bool((saved or {}).get('submission')) and not bool((saved or {}).get('merge_pending')),allocation_id=str(row.get('edition_order_id') or ''),
         order_url=supplier_link((saved or {}).get('order_id')),
         preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '')
 

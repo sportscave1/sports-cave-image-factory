@@ -41,7 +41,7 @@ def test_uncertain_submission_keeps_warning_but_never_offers_full_reset():
     saved=dict(status='Submission uncertain',submission={'intent_at':'recorded'})
     result=grid.review(saved,{'edition_order_id':1},'')
     assert result['submission_recorded'] is True
-    assert result['can_restart'] is True and result['can_reset'] is False
+    assert result['can_restart'] is False and result['can_reset'] is False
     saved.pop('submission');saved['status']='Needs review'
     assert grid.review(saved,{'edition_order_id':1},'')['can_reset'] is True
 

@@ -287,6 +287,9 @@ def test_posted_draft_tracks_supplier_hold_without_confirming_pending_download(c
     submission.run(value,provider,lambda _:snap,lambda _:None,certificate=None)
     assert not value['submission'].get('confirmed') and not value.get('certificate_url')
     assert not provider.submits
+    if change=='production':
+        assert value['status']=='Submitted' and value['submission']['download_pending']
+        return
     if change!='pending':
         assert value['status']=='Submission uncertain'
         return

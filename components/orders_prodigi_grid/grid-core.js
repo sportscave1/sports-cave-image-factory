@@ -14,10 +14,14 @@
     if(closedLabel(row))return closedLabel(row);
     const q=row.review||{},s=row.state||{};
     if(q.status==='Customer hold')return 'Customer hold';
-    if(q.status==='Submitted'&&q.adopted_paused&&['paused','on_hold'].includes(q.supplier_status))return 'QA passed · paused';
-    const supplier={in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed',cancelled:'Cancelled',failed:'Failed',on_hold:'On hold'};
+    if(q.status==='Submitted'&&q.adopted_paused&&['paused','on_hold'].includes(q.supplier_status))return 'QA passed · paused'+(q.supplier_delayed?' · sync delayed':'');
+    const supplier={paused:'Paused',submitted:'Submitted',in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed',cancelled:'Cancelled',failed:'Failed',on_hold:'On hold'};
     const label=q.status==='Complete'||s.tone==='complete'?'✓ Complete':q.status==='Submitted'?'Submitted':(q.has_error??q.can_restart)?'× Needs attention':q.status==='Waiting for order'?'Waiting for other items':['Waiting','Queued','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Checking QA','Awaiting certificate browser'].includes(q.status)?'Queued':q.status==='Ready for manual payment'?(q.submission_enabled?'Submitting':'Ready · submit paused'):q.status||'Queued';
-    return q.status==='Submitted'&&q.supplier_status==='on_hold'?'Submitted · on hold':supplier[q.supplier_status]||label;
+    const current=q.status==='Submitted'&&q.supplier_status==='on_hold'?'Submitted · on hold':supplier[q.supplier_status]||label;
+    if(q.supplier_delayed&&supplier[q.supplier_status])return current+' · sync delayed';
+    if(q.has_error&&['in_production','partially_shipped','shipped','completed','on_hold'].includes(q.supplier_status))
+      return current+(q.status==='Submission uncertain'?' · verify artwork':' · needs review');
+    return current;
   }
   function filtered(rows,filter){return filter==='all'?rows:rows.filter(r=>category(r)===filter);}
   function pageRows(rows,page){return rows.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE);}

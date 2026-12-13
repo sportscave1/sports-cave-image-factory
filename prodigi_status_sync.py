@@ -15,7 +15,7 @@ LOCK = 19721130
 _gate = threading.Lock()
 _start_gate = threading.Lock()
 _thread = None
-LABELS = {'submitted':'Submitted','paused':'Submitted','on_hold':'On hold',
+LABELS = {'submitted':'Submitted','paused':'Paused','on_hold':'On hold',
           'in_production':'In production','partially_shipped':'Partially shipped',
           'shipped':'Shipped','completed':'Completed','cancelled':'Cancelled','failed':'Failed'}
 TERMINAL = {'completed','cancelled','failed'}
@@ -47,6 +47,16 @@ def external_item(value,order):
     if len(assets)!=1 or not isinstance(assets[0].get('url'),str) or not assets[0]['url'].startswith('https://'):
         raise ValueError('Production artwork is missing; manual review required.')
     return item
+
+
+def external_assets_match(receipt,assets):
+    # Older tracking receipts hashed the volatile download state along with
+    # the URL. Reconstruct only that field, preserving every other attribute.
+    if prep.digest(assets)==receipt.get('assets_hash'):return True
+    if len(assets)!=1:return False
+    for status in ('NotYetDownloaded','InProgress','Downloaded','Complete','FailedToDownload','Error'):
+        if prep.digest([{**assets[0],'status':status}])==receipt.get('assets_hash'):return True
+    return False
 
 
 def observe_external(q,value,order):
@@ -131,17 +141,28 @@ def refresh(value, order, persist, *, poll_interval=60):
     """Observe only the pinned supplier identity; never repeat submission/PDF."""
     if (value.get('submission') or {}).get('observed_external'):
         item=external_item(value,order)
+        previous_external_issue=((value.get('supplier_sync') or {}).get('artwork_issue') or {}).get('active')
         receipt=value['submission'];state=order.get('status')
-        if (state not in submission.ACCEPTED|{'cancelled','failed'} or str(order.get('merchantReference'))!=receipt['merchant_reference']
-                or prep.digest(item['assets'])!=receipt['assets_hash']):
+        if (state not in submission.ACCEPTED|{'cancelled','failed'} or str(order.get('merchantReference'))!=receipt['merchant_reference']):
             raise ValueError('Externally fulfilled supplier identity/artwork changed.')
         receipt.update(supplier_status=state,checked_at=prep.now())
         value['supplier_sync']=dict(checked_at=prep.now(),status=state,next_at=after(86400 if state in TERMINAL else max(300,poll_interval)))
         # A later hold/cancellation is a supplier fact, not a failed GET. Keep
         # the submission fence and any issued certificate; never restart it.
+        from prodigi_print_transport import reported_issue
+        if state not in {'cancelled','failed'} and not external_assets_match(receipt,item['assets']):
+            value['supplier_sync']['artwork_issue']=dict(active=True,kind='external_artwork_changed',detected_at=prep.now())
+            value.update(status='Needs review',message='Prodigi artwork details changed. Verify the attachment on this existing order. No repeat submission.')
+            persist(value);return
+        if state not in {'cancelled','failed'} and reported_issue(order,item):
+            value['supplier_sync']['artwork_issue']=dict(active=True,kind=reported_issue(order,item),detected_at=prep.now())
+            value.update(status='Needs review',message='Prodigi reports an issue on this existing order. Review the artwork and production status. No repeat submission.')
+            persist(value);return
         if state in {'cancelled','failed'}:
             value.update(status='Needs review',message='Prodigi reports '+state+'. Review this existing order; fulfilment will not repeat.')
             persist(value);return
+        if value.get('status')=='Needs review' and previous_external_issue:
+            value['status']='Submitted'
         value['message']='Prodigi reports '+LABELS[state].lower()+'. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.'
         if (value.get('external_certificate') or {}).get('state')=='Complete' and value.get('certificate_url'):
             value['message']='Prodigi reports '+LABELS[state].lower()+'. Customer certificate uploaded. Historical automatic print QA remains unconfirmed.'

@@ -63,7 +63,7 @@ def pending_original(value,order,item,snap):
     return (order['id'],item['id'],proof['url_hash'])
 
 
-def require_artwork(order,*,original=None):
+def require_artwork(order,*,original=None,production_readback=False):
     """Asset status is volatile and excluded from the QA hash. Check every current slot."""
     from urllib.parse import urlsplit
     from prodigi_client import ReadUnavailable
@@ -86,6 +86,10 @@ def require_artwork(order,*,original=None):
             continue
         if state in ('inprogress','notyetdownloaded'):
             raise ReadUnavailable('Waiting for Prodigi to finish downloading every print image. Keep this order paused.')
+        # Only a verified post-submit production read can use a downloaded
+        # original. Draft, paused and pre-POST gates remain strict.
+        if production_readback and order.get('status') in FINALISED and state=='downloaded':
+            continue
         if state!='complete':
             raise ValueError('Prodigi has not confirmed every print image. Keep this order paused.')
 
@@ -211,11 +215,12 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         order=provider.order(value['order_id'])
         if str(order.get('id'))!=str(value['order_id']):raise ValueError('Supplier returned a different order.')
         state=order.get('status')
-        receipt.update(supplier_status=state,checked_at=prep.now())
         # Match identity even after the provider has moved beyond editable draft.
         before=value['dashboard_qa'].get('before') or {}
         if str(order.get('merchantReference'))!=str(before.get('merchantReference')):
             raise ValueError('Supplier order reference changed; review this exact order.')
+        if state in ACCEPTED or state in ('failed','cancelled'):
+            receipt.update(supplier_status=state,checked_at=prep.now())
         if state not in ACCEPTED:
             receipt['lease_until']=prep.now()
             value.update(status='Submission uncertain',message='Submission not confirmed ('+str(state)+'). Open the same order for review; it will not be submitted again automatically.')
@@ -227,10 +232,30 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         # A real POST can start the edit window before Prodigi fetches the
         # original. Track that acknowledgement without certifying a download.
         from prodigi_client import ReadUnavailable
+        if state in FINALISED:
+            import re
+            from prodigi_print_transport import reported_issue
+            # Preserve supplier production independently of artwork readiness.
+            # Store only short status codes, never URLs or provider messages.
+            receipt['asset_states']=[s if re.fullmatch('[a-zA-Z_]{1,48}',s) else 'unknown'
+                for item in order['items'] for asset in item.get('assets',[])
+                for s in [str(asset.get('status') or 'missing')]]
+            if order.get('issues') or any(reported_issue(order,i) for i in order['items']):
+                value.setdefault('supplier_sync',{}).update(artwork_issue=dict(active=True,
+                    kind='supplier_reported_issue',detected_at=prep.now(),previous_status='Submitted'))
+                receipt['lease_until']=prep.now()
+                value.update(status='Needs review',message='Prodigi reports a supplier issue after submission. Check the existing order before issuing a certificate.')
+                persist(value)
+                return value
         try:
-            require_artwork(order)
+            require_artwork(order,production_readback=True)
         except ReadUnavailable:
             items=order.get('items') or []
+            if state in FINALISED and receipt.get('attempted_at') and not receipt.get('request_issue'):
+                receipt.update(download_pending=True,lease_until=prep.now())
+                value.update(status='Submitted',message='Prodigi reports production. Waiting for artwork download confirmation before issuing the certificate.')
+                persist(value)
+                return value
             if (state not in ('submitted','paused','on_hold') or order.get('issues')
                     or not receipt.get('attempted_at') or receipt.get('request_issue')
                     or receipt.get('confirmed') or receipt.get('adopted_paused')
@@ -272,7 +297,10 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         persist(value)
     except Exception as error:
         receipt['lease_until']=prep.now()
-        value.update(status='Submission uncertain',message=str(error) if isinstance(error,ValueError) else 'Supplier readback unavailable. The same order will be checked without resubmitting.')
+        if isinstance(error,ValueError) and receipt.get('supplier_status') in FINALISED:
+            value.update(status='Submission uncertain',message='Production reported. Certificate verification blocked. '+str(error).split(' Keep this order paused.')[0])
+        else:
+            value.update(status='Submission uncertain',message=str(error) if isinstance(error,ValueError) else 'Supplier readback unavailable. The same order will be checked without resubmitting.')
         persist(value);return value
     # Passive status reconciliation validates production without waiting for a
     # PDF upload. The existing leased certificate worker finishes that job.
