@@ -143,12 +143,13 @@ def test_tracking_budget_scales_without_repeating_submission(store,monkeypatch,p
 
 
 @pytest.mark.parametrize('state',['in_production','partially_shipped','shipped','completed'])
-def test_production_downloaded_reconciles_existing_submission_only(state):
+@pytest.mark.parametrize('asset',['Success','Downloaded'])
+def test_production_downloaded_reconciles_existing_submission_only(state,asset):
     v,p=submitted()
     v.update(status='Submission uncertain')
     v['submission'].update(attempted_at=prep.now(),download_pending=True)
     p.data['status']=state
-    p.data['items'][0]['assets'][0]['status']='Downloaded'
+    p.data['items'][0]['assets'][0]['status']=asset
     submission.run(v,p,lambda _:pytest.fail('No new QA'),lambda _:None,certificate=None)
     assert v['status']=='Certificate pending' and v['submission']['finalised']
     assert v['submission']['supplier_status']==state and not v['submission'].get('download_pending')
@@ -164,8 +165,9 @@ def test_production_alone_never_issues_a_certificate(asset):
     assert v['submission']['supplier_status']=='in_production'
 
 
-def test_downloaded_does_not_relax_draft_gate():
+@pytest.mark.parametrize('asset',['Success','Downloaded'])
+def test_downloaded_does_not_relax_draft_gate(asset):
     v,s,p,a=ready()
-    p.data['items'][0]['assets'][0]['status']='Downloaded'
+    p.data['items'][0]['assets'][0]['status']=asset
     with pytest.raises(ValueError):submission.checked(v,p,lambda _:s,a)
     assert not p.submits

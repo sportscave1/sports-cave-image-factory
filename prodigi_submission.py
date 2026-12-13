@@ -88,7 +88,7 @@ def require_artwork(order,*,original=None,production_readback=False):
             raise ReadUnavailable('Waiting for Prodigi to finish downloading every print image. Keep this order paused.')
         # Only a verified post-submit production read can use a downloaded
         # original. Draft, paused and pre-POST gates remain strict.
-        if production_readback and order.get('status') in FINALISED and state=='downloaded':
+        if production_readback and order.get('status') in FINALISED and state in ('downloaded','success'):
             continue
         if state!='complete':
             raise ValueError('Prodigi has not confirmed every print image. Keep this order paused.')

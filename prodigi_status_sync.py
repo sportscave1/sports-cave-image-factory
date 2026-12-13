@@ -54,7 +54,7 @@ def external_assets_match(receipt,assets):
     # the URL. Reconstruct only that field, preserving every other attribute.
     if prep.digest(assets)==receipt.get('assets_hash'):return True
     if len(assets)!=1:return False
-    for status in ('NotYetDownloaded','InProgress','Downloaded','Complete','FailedToDownload','Error'):
+    for status in ('NotYetDownloaded','InProgress','Downloaded','Success','Complete','FailedToDownload','Error'):
         if prep.digest([{**assets[0],'status':status}])==receipt.get('assets_hash'):return True
     return False
 
