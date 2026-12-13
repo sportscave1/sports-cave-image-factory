@@ -811,7 +811,9 @@ def saved_readback_candidate(value):
                 if datetime.fromisoformat(retry_at)>datetime.now(timezone.utc):return False
             except (TypeError,ValueError):return False
     if expired_save:return True
-    if (held_save_receipt(value) and receipt.get('last_stage')=='save'
+    # An in-flight worker from before a rolling deploy may record the old
+    # validation stop on either the initial Save or its first readback.
+    if (held_save_receipt(value) and receipt.get('last_stage') in ('save','readback')
             and value.get('message','').startswith('Unrecognised supplier validation format (validationfailed items 0 assets value missingrequiredassets word16,')):
         return True
     if receipt.get('client_error')=='The expected Prodigi control did not finish loading.':return True

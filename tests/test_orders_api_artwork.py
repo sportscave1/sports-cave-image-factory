@@ -339,6 +339,12 @@ def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypa
     else:
         receipt=prep.read(1)
         assert browser.held_save_receipt(receipt)
+        receipt.update(status='Needs review',message='Unrecognised supplier validation format (validationfailed items 0 assets value missingrequiredassets word16, expected field).')
+        for stage in ('save','readback'):
+            receipt['browser']['last_stage']=stage
+            assert browser.saved_readback_candidate(receipt)
+        receipt['browser']['last_stage']='orientation'
+        assert not browser.saved_readback_candidate(receipt)
         receipt['browser']['retained_asset_id']='other'
         assert not browser.held_save_receipt(receipt)
     supplier.data['items'][0]['assets']=[dict(printArea='default',url=render_url(image=supplier.original['url']))]
