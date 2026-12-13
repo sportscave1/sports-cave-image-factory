@@ -1,4 +1,4 @@
-"""Explicit two-ad completion, preserving missing-route evidence and idempotency."""
+"""Explicit partial completion, preserving missing-route evidence and idempotency."""
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -14,31 +14,41 @@ from test_ads_companion_transfer import batch, send
 from test_product_upload_staff_queue import database, store
 
 
-def test_two_cover_pack_is_explicit_and_legacy_default_stays_three():
+def test_partial_pack_is_explicit_and_legacy_default_stays_three():
     request = request_for()
     two = replace(request, creatives=(request.creatives[0],request.creatives[2]))
     with pytest.raises(PostingValidationError):
         validate_posting_request(two)
     assert len(validate_posting_request(replace(two,partial_pack=True))['creatives']) == 2
+    one = replace(two, creatives=two.creatives[:1])
     with pytest.raises(PostingValidationError):
-        validate_posting_request(replace(two,creatives=two.creatives[:1],partial_pack=True))
+        validate_posting_request(one)
+    assert len(validate_posting_request(replace(one, partial_pack=True))['creatives']) == 1
+    for creatives in ((), request.creatives):
+        with pytest.raises(PostingValidationError):
+            validate_posting_request(replace(request, creatives=creatives, partial_pack=True))
+    assert len(posting_ad_results([{'index':1}])) == 3
+    assert len(posting_ad_results([{'index':1, 'expected_ad_count':2}])) == 3
+    assert len(posting_ad_results([{'index':1, 'expected_ad_count':True}])) == 3
+    assert len(posting_ad_results(posting_ad_results([], expected_count=1))) == 1
     assert len(posting_ad_results([{'index':1},{'index':2}])) == 3
     marked = posting_ad_results([], expected_count=2)
     assert len(posting_ad_results(marked)) == 2
 
 
-def test_real_posting_service_creates_only_two_paused_ads_and_reuses_receipt():
+@pytest.mark.parametrize('slots', [(1,), (0, 2)])
+def test_real_posting_service_creates_only_approved_paused_ads_and_reuses_receipt(slots):
     request = request_for()
-    request = replace(request, creatives=(request.creatives[0],request.creatives[2]),partial_pack=True)
+    request = replace(request, creatives=tuple(request.creatives[i] for i in slots),partial_pack=True)
     client, ledger = FakePostingClient(), FakePostingStore()
     service = MetaPostingService(client=client,store=ledger)
     first = service.create_paused_campaign(request)
-    assert confirmed_ads(first) == (2, 2)
-    assert len(client.copy_ads) == 2
+    assert confirmed_ads(first) == (len(slots), len(slots))
+    assert len(client.copy_ads) == len(slots)
     ids = [row['meta_ad_id'] for row in first['ad_results']]
     again = service.create_paused_campaign(request)
     assert [row['meta_ad_id'] for row in again['ad_results']] == ids
-    assert len(client.copy_ads) == 2
+    assert len(client.copy_ads) == len(slots)
 
 
 @pytest.mark.parametrize('reason', ['moderation_blocked: architectural-wall.jpg missing',
@@ -88,6 +98,53 @@ def test_review_label_for_historical_failures_does_not_reactivate_them():
     assert value == frozen and not ads.public(value)['active']
 
 
+def test_only_explicit_play_continues_the_same_saved_middle_cover(batch, monkeypatch):
+    import ads_companion_controls
+    import ads_attachment_repair
+    import meta_posting_jobs
+    value = batch.read()
+    value.update(cover_index=4, unavailable_covers={'0':'review failed','2':'not returned'},
+                 blocked_collection=dict(state='saved', review_only=True, reason='Unavailable: image 1 and 3',
+                                         excluded=['collector-hallway.jpg','man-cave.jpg']))
+    ads.write(ads.PREFIX+batch.job, value)
+    for name in ('ad_copy.csv','architectural-wall.jpg'):
+        send(batch,name)
+    value = batch.read()
+    assert partial.advance(value, {}) == {}
+    assert value['stage'] == 'failed' and not value.get('partial_posting')
+    ads_companion_controls.action({'id':'admin'}, batch.job, 'play')
+    resumed = batch.read()
+    assert resumed['collect_only'] and resumed['stage'] == 'generating'
+    assert resumed['artifacts'] == value['artifacts'] and resumed['chat_url'] == batch.chat
+    monkeypatch.setattr(ads_attachment_repair, 'advance', lambda *_: pytest.fail('repair not expected'))
+    calls = []
+    def request(job):
+        assert partial.posting_routes(job) == [list(ads.COVERS.items())[1]]
+        return SimpleNamespace(submission_id=ads._posting_id(job['upload']))
+    monkeypatch.setattr(ads, '_post_request', request)
+    monkeypatch.setattr(meta_posting_jobs, 'JOBS', SimpleNamespace(
+        submit=lambda r: calls.append(r.submission_id) or r.submission_id,
+        snapshot=lambda _: dict(status='CREATING')))
+    for _ in range(2):
+        ads._step(ads.PREFIX+batch.job, batch.read(), {}, {}, 0)
+    assert calls == [ads._posting_id(batch.job)]
+    assert ads.public(batch.read())['label'] == 'Creating 1 Meta ad'
+
+
+def test_missing_or_inconsistent_approval_evidence_cannot_shrink_the_run():
+    value = dict(cover_index=4, unavailable_covers={'0':'rejected'},
+                 blocked_collection=dict(state='saved', excluded=['collector-hallway.jpg']),
+                 artifacts={n:dict(id=n,rev='1',hash=n,size=100) for n in ['architectural-wall.jpg','ad_copy.csv']})
+    assert not partial.prepare_available(value)  # man-cave.jpg has no receipt
+    value['blocked_collection']['excluded'].append('man-cave.jpg')
+    assert not partial.prepare_available(value)  # third slot was not rejected
+    value['unavailable_covers']['2'] = 'unavailable'
+    assert partial.prepare_available(value)
+    value['artifacts'].pop('ad_copy.csv')
+    with pytest.raises(ValueError):
+        partial.posting_routes(value)
+
+
 def test_meta_reconciliation_is_visible_instead_of_masked_by_missing_cover():
     value = dict(stage='waiting',posting_id=str(uuid4()),partial_posting=True,
         blocked_collection={'reason':'moderation_blocked: collector-hallway.jpg missing'},
@@ -114,15 +171,19 @@ def test_two_ad_retry_preserves_first_ad_and_campaign():
     assert client.calls.count('campaign') == client.calls.count('adset') == 1
 
 
-def test_actual_post_request_uses_matching_copy_for_successful_original_routes(batch,monkeypatch):
+@pytest.mark.parametrize('slots', [(0,), (1,), (2,), (0,1), (0,2), (1,2)])
+def test_actual_post_request_uses_matching_copy_for_successful_original_routes(batch,monkeypatch,slots):
     import ads_direct_post
     import ads_companion_targeting
     import ads_page
     import ads_posting_page
     value = batch.read()
-    assert partial.begin(value, 'moderation_blocked: architectural-wall.jpg missing')
+    names = list(ads.COVERS.values())
+    unavailable = {str(i): 'unavailable' for i in range(3) if i not in slots}
+    value.update(cover_index=4, unavailable_covers=unavailable)
+    assert partial.begin(value, 'Unavailable: ' + ', '.join(names[int(i)] for i in unavailable))
     ads.write(ads.PREFIX+batch.job,value)
-    for name in ('ad_copy.csv','collector-hallway.jpg','man-cave.jpg'):
+    for name in ['ad_copy.csv', *(names[i] for i in slots)]:
         send(batch,name)
     value = batch.read()
     assert partial.advance(value,{}) is None
@@ -132,8 +193,10 @@ def test_actual_post_request_uses_matching_copy_for_successful_original_routes(b
     monkeypatch.setattr(ads_companion_targeting,'select',lambda *a,**kw:dict(product_set_id='20',audience={'type':'broad'}))
     monkeypatch.setattr(ads_posting_page,'MetaPostingClient',lambda:object())
     request = ads._post_request(value)
-    assert request.partial_pack and len(request.creatives) == 2
+    assert request.partial_pack and len(request.creatives) == len(slots)
+    assert [c.image_name for c in request.creatives] == [names[i] for i in slots]
     copy = ads_page.parse_instant_experience_copy_csv(batch.files['ad_copy.csv'],value['result'])
     for creative,(route,name) in zip(request.creatives,partial.posting_routes(value)):
         assert creative.image_name == name and creative.image_bytes == batch.files[name]
         assert creative.headline == copy[route][0]['headline']
+        assert creative.primary_text == copy[route][0]['primary_text']

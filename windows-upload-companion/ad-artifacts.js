@@ -99,7 +99,12 @@
       if(message.role==='user'){if(recover && !repair)continue;break;}
       if(message.role!=='assistant' || !message.body?.contains(selected.link))continue;
       for(const row of message.body.querySelectorAll('tr')) {
-        if(row.querySelector('td')?.textContent.trim()!==name)continue;
+        // Work may render Download before Filename. Require one unambiguous
+        // slot in this row and reject a preview that belongs to another slot.
+        const slots=new Set(Array.from(row.cells,cell=>cell.textContent.trim()).filter(n=>names.includes(n)));
+        if(slots.size!==1 || !slots.has(name))continue;
+        if([...row.querySelectorAll('[aria-label^="Open preview of "]')].some(
+          preview=>preview.getAttribute('aria-label')!=='Open preview of '+name))continue;
         for(const link of row.querySelectorAll('a[href]')) {
           const url=new URL(link.href,location.origin);
           if(url.origin==='https://chatgpt.com' && url.pathname==='/library' &&

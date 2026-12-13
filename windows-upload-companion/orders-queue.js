@@ -43,6 +43,7 @@ async function ordersQueueTick() {
         'X-Sports-Cave-Orders-Preserve-Editor':'1',
         'X-Sports-Cave-Orders-Retained-Original':'1',
         'X-Sports-Cave-Orders-API-Original-Fallback':'1',
+        'X-Sports-Cave-Orders-Artwork-Hold':'1',
         'X-Sports-Cave-Orders-API-Quality':'1',
         'X-Sports-Cave-Orders-Lease':'1',
         ...(signinWaiting?{'X-Sports-Cave-Orders-Signin-Waiting':'1'}:{}),

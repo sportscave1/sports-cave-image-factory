@@ -202,3 +202,97 @@ def test_processing_pixels_are_shown_as_waiting_without_a_restart_action():
     import orders_prodigi_grid as grid
     state=grid.action_state({'status':'Awaiting production image','message':'Checking the same saved original'})
     assert state['label']=='Waiting for production image' and state['tone']=='pending' and state['action']==''
+
+
+def pending_draft():
+    import hashlib
+    import prodigi_preparation as prep
+    import prodigi_dashboard_qa as qa
+    value,snap,provider,auth=ready()
+    item=provider.data['items'][0]
+    url='https://live-services.pwinty.com/image-library/synthetic/original'
+    item.update(sizing='fitPrintArea',assets=[dict(url=url,printArea='default',status='NotYetDownloaded')])
+    sha=hashlib.sha256(b'x'*100).hexdigest()
+    snap['output']['sha256']=sha
+    value.update(snapshot=snap,fingerprint=prep.digest(snap),url_hash=prep.digest(url),
+        api_artwork=dict(phase='verified',source_sha256=sha,asset_id='original'))
+    value['browser'].update(api_artwork=True,supplier_original_bytes_verified=True,
+                            original_asset_id='original',original_sha256=sha)
+    pinned=qa.pinned_order(provider.data);pinned['shippingMethod']=provider.data.get('shippingMethod')
+    value['dashboard_qa'].update(before=deepcopy(provider.data),validated_order_hash=prep.digest(pinned))
+    return value,snap,provider,auth
+
+
+@pytest.mark.parametrize('change',['valid','different','empty','missing','regression','changed_url','fallback','hold','inprogress','api_id'])
+def test_single_api_draft_requires_immediate_byte_proof_and_unchanged_final_get(monkeypatch,change):
+    value,snap,provider,auth=pending_draft()
+    asset=provider.data['items'][0]['assets'][0]
+    response=Response(b'y'*100 if change=='different' else b'x'*100,
+                      status={'empty':204,'missing':404}.get(change,200))
+    calls=fake(monkeypatch,response)
+    if change=='regression':value['dashboard_qa']['before']['items'][0]['assets'][0]['status']='Complete'
+    if change=='fallback':value['api_artwork']['browser_fallback']={'policy':'other'}
+    if change=='hold':provider.data['status']='on_hold'
+    if change=='inprogress':asset['status']='InProgress'
+    if change=='api_id':value['api_artwork']['asset_id']='other'
+    if change=='changed_url':
+        read=provider.order
+        def changed(key):
+            result=deepcopy(read(key))
+            asset['url']+='-other'
+            return result
+        provider.order=changed
+    value['submission']={'intent_at':auth['changed_at']}
+    submission.run(value,provider,lambda _:snap,lambda _:None,may_post=True,authorisation=auth)
+    assert provider.submits==(['99'] if change=='valid' else [])
+    assert not value['submission'].get('confirmed')  # post-submit pending is never accepted
+    if change=='valid':
+        assert len(calls)==1
+        asset['status']='Complete'
+        submission.run(value,provider,lambda _:snap,lambda _:None)
+        assert value['submission']['confirmed'] and provider.submits==['99']
+
+
+def test_pending_api_original_freshly_hashed_before_reservation_and_again_before_post(store,monkeypatch):
+    import json
+    import prodigi_preparation as prep
+    value,snap,provider,auth=pending_draft()
+    monkeypatch.setattr(prep,'Client',lambda:provider)
+    monkeypatch.setattr(prep,'resolve',lambda _:snap)
+    calls=fake(monkeypatch,Response(b'x'*100))
+    with store() as conn,conn.cursor() as q:
+        prep.save(q,value)
+        q.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',(submission.SETTING,json.dumps(auth)))
+    submission.tick()
+    assert len(calls)==2 and provider.submits==['99']
+    saved=prep.read(1)
+    assert saved['submission']['attempted_at'] and not saved['submission'].get('confirmed')
+    assert saved['status']=='Submitted' and saved['submission']['download_pending']
+    submission.tick()
+    assert provider.submits==['99']
+
+
+@pytest.mark.parametrize('change',['pending','no_attempt','issue','different','missing','failed','production'])
+def test_posted_draft_tracks_supplier_hold_without_confirming_pending_download(change):
+    value,snap,provider,auth=pending_draft()
+    value.update(status='Submission uncertain',submission=dict(attempted_at=auth['changed_at']))
+    provider.data['status']='on_hold'
+    asset=provider.data['items'][0]['assets'][0]
+    if change=='no_attempt':value['submission'].pop('attempted_at')
+    if change=='issue':provider.data['issues']=[{'code':'failure'}]
+    if change=='different':asset['url']+='-other'
+    if change=='missing':provider.data['items'][0]['assets']=[]
+    if change=='failed':asset['status']='FailedToDownload'
+    if change=='production':provider.data['status']='in_production'
+    submission.run(value,provider,lambda _:snap,lambda _:None,certificate=None)
+    assert not value['submission'].get('confirmed') and not value.get('certificate_url')
+    assert not provider.submits
+    if change!='pending':
+        assert value['status']=='Submission uncertain'
+        return
+    assert value['status']=='Submitted' and value['submission']['download_pending']
+    provider.data['status']='in_production'
+    asset['status']='Complete'
+    sync.refresh(value,provider.data,lambda _:None)
+    assert value['status']=='Certificate pending' and value['submission']['finalised']
+    assert 'download_pending' not in value['submission'] and not provider.submits

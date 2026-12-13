@@ -976,9 +976,15 @@ def posting_ad_results(value, *, ad_names=(), expected_count=None):
         except (TypeError, ValueError, json.JSONDecodeError):
             value = []
     if expected_count is None:
-        expected_count = 2 if (len(value or ()) == 2 and all(isinstance(row, dict) and row.get('expected_ad_count') == 2 for row in value)) else 3
-    if expected_count not in (2, 3):
-        raise PostingValidationError('The posting ledger requires two or three ads.')
+        # A short, unmarked or truncated ledger is still a three-ad run.
+        count = len(value or ())
+        marked = count in (1, 2) and all(
+            isinstance(row, dict) and type(row.get('expected_ad_count')) is int
+            and row['expected_ad_count'] == count for row in value
+        )
+        expected_count = count if marked else 3
+    if type(expected_count) is not int or expected_count not in (1, 2, 3):
+        raise PostingValidationError('The posting ledger requires one, two or three ads.')
     existing = {}
     for row in value or ():
         if not isinstance(row, dict):
@@ -993,8 +999,8 @@ def posting_ad_results(value, *, ad_names=(), expected_count=None):
     results = []
     for index in range(1, expected_count + 1):
         row = existing.get(index, {})
-        if expected_count == 2:
-            row['expected_ad_count'] = 2
+        if expected_count < 3:
+            row['expected_ad_count'] = expected_count
         row.setdefault("index", index)
         row.setdefault("ad_name", names[index - 1] if len(names) >= index else "")
         row.setdefault("instant_experience_name", f"{row['ad_name']} | Storefront" if row["ad_name"] else "")
@@ -1196,7 +1202,9 @@ def validate_posting_request(request):
     destination_url = validate_destination_url(request.destination_url)
     raw_creatives = tuple(request.creatives or ())
     partial_pack = getattr(request, 'partial_pack', False) is True
-    if len(raw_creatives) != (2 if partial_pack else 3):
+    if partial_pack and len(raw_creatives) not in (1, 2):
+        raise PostingValidationError("Provide one or two complete ads for a partial submission.")
+    if not partial_pack and len(raw_creatives) != 3:
         raise PostingValidationError("Provide exactly three complete ads.")
     creatives = []
     for index, creative in enumerate(raw_creatives, start=1):
@@ -3929,7 +3937,8 @@ class MetaPostingService:
             )
             self._checkpoint("final_persistence")
             result["performance_trace"] = tuple(self._performance_trace)
-            self._progress("Done — 3 Meta ads are PAUSED")
+            self._progress("Done — 1 Meta ad is PAUSED" if len(ad_results) == 1
+                           else f"Done — {len(ad_results)} Meta ads are PAUSED")
             return result
         except (
             PostingAbandonedError,

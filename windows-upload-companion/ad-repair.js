@@ -8,6 +8,22 @@
   // Work renders pasted newlines as paragraph spacing. Compare content, not
   // layout whitespace, while retaining every word and the exact job markers.
   const normalize=text=>String(text||'').replace(/\s+/g,' ').trim();
+  // Match the staged composer. A non-editable suggested follow-up is visible
+  // in innerText even when the user has typed nothing. Never edit that widget.
+  const suggestion='.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]';
+  function draftText(node) {
+    if(!node?.querySelector?.(suggestion))return normalize(node?.innerText);
+    const read=part=>{
+      if(part.matches?.(suggestion))return '';
+      if(part.nodeType===3)return part.textContent;
+      if(part.nodeName==='BR')return '\n';
+      const text=Array.from(part.childNodes,read).join('');
+      // Edge can leave the first line bare and wrap only subsequent lines.
+      return /^(P|DIV)$/.test(part.nodeName)?'\n'+text+'\n':text;
+    };
+    return normalize(read(node));
+  }
+  const clearForm=form=>Boolean(form) && !form.querySelector('button[aria-label^="Remove "],button[data-testid*="attachment"]');
   const keyFor=m=>'sc-ad-repair:'+m.repair;
   function promptFor(m) {
     if(!Array.isArray(m.names) || !m.names.length || m.names.some(n=>!files.includes(n)))return '';
@@ -36,12 +52,12 @@
     if(turns.some(t=>/Sports Cave automatic ad job [a-f0-9-]{36}/.test(t) && !t.includes('Sports Cave automatic ad job '+m.job)))throw Error('Different job in saved chat');
     const found=turns.some(t=>t.includes(marker) && t.includes('Sports Cave automatic ad job '+m.job));
     const node=editor(),form=node?.closest('form');
-    const available=!busy && !found && !generating() && Boolean(form) &&
-      !form.querySelector('button[aria-label^="Remove "],button[data-testid*="attachment"]');
+    const available=!busy && !found && !generating() && clearForm(form);
     const prompt=promptFor(m);
-    return {found,ready:available && !node.innerText.trim(),
+    const draft=available && draftText(node);
+    return {found,ready:available && !draft,
       staged:available && Boolean(prompt) && sessionStorage.getItem(keyFor(m))==='prepared' &&
-        normalize(node.innerText)===normalize(prompt)};
+        draft===normalize(prompt)};
   }
   chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     if(sender.id!==chrome.runtime.id || !['project:ad-repair-status','project:ad-repair-send'].includes(m?.type))return;
@@ -55,7 +71,7 @@
       try {
         if(!continuing) {
           const node=editor();node.focus();
-          if(document.activeElement!==node || node.innerText.trim())return {found:false};
+          if(document.activeElement!==node || node!==editor() || draftText(node) || !clearForm(node.closest('form')))return {found:false};
           sessionStorage.setItem(key,'prepared');
           document.execCommand('insertText',false,prompt);
         }
@@ -64,8 +80,9 @@
         do {
           const currentNode=editor();
           if(location.href!==m.chat || generating() || status(m).found)return {found:status(m).found};
-          if(normalize(currentNode?.innerText)!==normalize(prompt))return {found:false};
-          button=currentNode?.closest('form')?.querySelector('button[data-testid="send-button"],button[aria-label="Send"]');
+          const form=currentNode?.closest('form');
+          if(!clearForm(form) || draftText(currentNode)!==normalize(prompt))return {found:false};
+          button=form.querySelector('button[data-testid="send-button"],button[aria-label="Send"]');
           if(button && !button.disabled && button.getAttribute('aria-disabled')!=='true')break;
           button=null;await new Promise(resolve=>setTimeout(resolve,100));
         }while(Date.now()<end);

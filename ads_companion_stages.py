@@ -188,13 +188,16 @@ Use only the final approved original for each successful slot. Exclude rejected 
 Before export, recover the three copy records from turn 1. If a record was omitted, complete it from
 the first brief now. Display any missing copy and keep all existing text unchanged.
 Check each available cover against its original product and assigned footer at full and thumbnail size.
-Use the filenames below. The Companion handles storage, targeting and posting.
+Use the filenames below. The paths are for the Companion only. Export in this chat.
+The Companion handles storage, targeting and posting. Do not open or save to the destination folders.
 {paths}
 
 {export}
 
-Attach the full-resolution sRGB JPEGs and populated CSV together. List each exact filename with its download and original Library link
-when available. For missing files give the filename and reason. Never substitute a draft or another slot.
+Attach the full-resolution sRGB JPEGs and populated UTF-8 CSV together. Verify the attachments open.
+Use a table with columns Filename | Download | Original Library link. Put the exact filename first.
+Include the original Library link for each file, including ad_copy.csv, when available.
+For missing files give the filename and reason. Never substitute a draft or another slot.
 Only when all three verified JPEGs and the verified CSV are downloadable, end with this exact line:
 SC_AD_READY: {job}"""
     stages.append(dict(id=stage_id(job, 3), marker=marker, text_only=True, prompt=prompt))

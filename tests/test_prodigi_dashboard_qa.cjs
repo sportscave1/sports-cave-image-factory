@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-for(const opensAfter of [1,2,Infinity])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter,async()=>{
+for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinity]])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter+' and closes '+closesAfter,async()=>{
  const vm=require('node:vm'),fs=require('node:fs');let listener,opened=false,scrolled=false,down=false,clock=0,permits=0,clicks=0;
  const events=[],visible=text=>({innerText:text,textContent:text,isConnected:true,getClientRects:()=>[{}],getAttribute:()=>null});
  const heading=visible('Inserts'),card={innerText:'Inserts\nView & edit\nSome inserts are unavailable for this order. You will not be charged for unavailable inserts.',querySelectorAll:()=>[heading]};
@@ -7,7 +7,7 @@ for(const opensAfter of [1,2,Infinity])test('explicit unavailable summary inspec
  class InputEvent{constructor(type,options){this.type=type;Object.assign(this,options);}}
  const edit={...visible('View & edit'),getClientRects:()=>scrolled?[{}]:[],scrollIntoView(){scrolled=true;},focus(){},
   dispatchEvent(event){events.push(event.type);if(event.type==='pointerdown')down=true;},click(){assert(scrolled&&down);opened=++clicks>=opensAfter;}};
- const cancel={...visible('Cancel'),click(){opened=false;}};
+ let closes=0;const cancel={...visible('Cancel'),click(){opened=++closes<closesAfter;}};
  const modal={...visible(''),querySelectorAll(selector){if(selector==='h1,h2')return [visible('Inserts on this order')];if(selector==='button')return [cancel];if(selector.startsWith('[data-test'))return [visible('Packing slip (colour)'),visible('Round packaging sticker')];throw Error(selector);}};
  const main={...visible('REF-TEST '+card.innerText),querySelectorAll:()=>[heading]};
  const quotes={...visible(''),value:'standard',options:[{value:'standard',textContent:'Standard: $9.93',disabled:false}]};
@@ -21,8 +21,9 @@ for(const opensAfter of [1,2,Infinity])test('explicit unavailable summary inspec
   chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{permits++;return {permitted:true};}}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
  const result=await new Promise(resolve=>listener({type:'prodigi:qa',plan:{order_url:context.location.href,order_id:'99',reference:'REF-TEST',sku:'fixture',colour:'Natural',shipping_intent:'standard',api_quality_verified:true}},{id:'paired'},resolve));
+ if(closesAfter===Infinity){assert.match(result.error,/Saved inserts dialog did not close/);assert.equal(permits,0);assert.equal(closes,2);return;}
  assert.equal(opened,false);assert.equal(clicks,Math.min(opensAfter,2));assert.equal(events[0],'pointerdown');
- if(opensAfter<Infinity){assert.equal(result.error,undefined);assert.equal(result.evidence.inserts.saved.length,2);assert.equal(result.evidence.inserts.available,false);assert.equal(permits,1);assert.equal(clock,(opensAfter-1)*8000);}
+ if(opensAfter<Infinity){assert.equal(result.error,undefined);assert.equal(result.evidence.inserts.saved.length,2);assert.equal(result.evidence.inserts.available,false);assert.equal(permits,1);assert.equal(clock,(opensAfter-1)*8000+(closesAfter-1)*5000);}
  else{assert.match(result.error,/Saved inserts dialog did not open after two attempts/);assert.equal(permits,0);assert.equal(clock,16000);}
 });
 test('API item quality retains exact row identity without reading a missing dashboard badge',async()=>{

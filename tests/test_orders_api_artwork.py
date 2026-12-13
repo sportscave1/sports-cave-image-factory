@@ -46,13 +46,13 @@ def test_durable_worker_recovers_lost_response_without_duplicate_item_updates(re
     assert not worker.tick() and supplier.writes==['ingest','patch']
 
 
-@pytest.mark.parametrize('replace',[False,True])
-@pytest.mark.parametrize('restarted',[False,True])
-def test_api_rejection_hands_existing_original_to_capable_browser_without_upload(ready,monkeypatch,replace,restarted):
+def claim_rejected(ready,monkeypatch,replace,quoted=False):
     import prodigi_browser as browser
-    from test_prodigi_browser import render_url
     db,supplier=ready;supplier.mode='live'
     supplier.data.update(status='on_hold',allowedActions=['update','resume'])
+    if quoted:
+        price=dict(amount='12.50',currency='USD')
+        supplier.data['items'][0].update(unitPrice=price,lineTotal=price)
     if replace:
         supplier.data['items'][0]['assets']=[dict(printArea='default',url='https://synthetic.example/shopify-preview')]
         saved=prep.read(1);saved['reset_generation']='owner-reset'
@@ -68,23 +68,36 @@ def test_api_rejection_hands_existing_original_to_capable_browser_without_upload
     monkeypatch.setattr(browser,'context',lambda _:(supplier,lambda _:deepcopy(snap),lambda _:('https://fixture.invalid/source','a'*32),False))
     assert not worker.routed(saved) and worker.tick() is False
     assert browser.claim(exact_item_supported=True,retained_upload_supported=True) is None
-    options=dict(exact_item_supported=True,reset_supported=True,retained_upload_supported=True,api_fallback_supported=True)
+    options=dict(exact_item_supported=True,reset_supported=True,retained_upload_supported=True,api_fallback_supported=True,hold_supported=True)
     plan=browser.claim(**options)
     assert bool(plan.get('replace_artwork')) is replace
     assert plan['api_original_fallback'] and plan['library_asset_id']==saved['api_artwork']['asset_id']
     assert plan['filename']==saved['api_artwork']['name']
+    return db,supplier,plan,options
+
+
+@pytest.mark.parametrize('replace',[False,True])
+@pytest.mark.parametrize('restarted',[False,True,'orientation'])
+def test_api_rejection_hands_existing_original_to_capable_browser_without_upload(ready,monkeypatch,replace,restarted):
+    import prodigi_browser as browser
+    from test_prodigi_browser import render_url
+    db,supplier,plan,options=claim_rejected(ready,monkeypatch,replace)
     if restarted:
         original_plan=deepcopy(plan)
         unstarted=prep.read(1);unstarted['browser']['lease_required']=True;write(db,unstarted)
-        browser.finish(KEY,plan['token'],'open','The supplier browser response was interrupted. Verify the saved order before continuing.')
+        if restarted=='orientation':
+            browser.finish(KEY,plan['token'],'orientation','The expected Prodigi control did not finish loading.')
+        else:
+            browser.finish(KEY,plan['token'],'open','The supplier browser response was interrupted. Verify the saved order before continuing.')
         assert browser._recover_ready_editor({},KEY,page_supported=True)
         recovered=prep.read(1)
         assert recovered['status']==api.FALLBACK_WAITING and recovered['api_attachment_recoveries']==1
-        with pytest.raises((ValueError,PermissionError)):browser.permit(KEY,original_plan['token'],plan['sha256'],plan['library_asset_id'])
+        with pytest.raises((ValueError,PermissionError)):browser.permit(KEY,original_plan['token'],plan['sha256'],plan['library_asset_id'],held_order='99')
         plan=browser.claim(**options)
         assert plan['token']!=original_plan['token'] and plan['library_asset_id']==original_plan['library_asset_id']
-    assert browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'])=={'permitted':True}
-    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'])
+    assert browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'],held_order='99')=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'],plan['library_asset_id'],held_order='99')
+    supplier.data['issues']=[]
     supplier.data['items'][0]['assets']=[dict(printArea='default',url=render_url(image=supplier.original['url']))]
     browser.finish(KEY,plan['token'])
     result=prep.read(1)
@@ -249,3 +262,133 @@ def test_restart_reclaims_expired_order_lease_and_reconciles_existing_ingestion(
     supplier.lost=None
     assert worker.tick() and prep.read(1)['browser']['verified']
     assert supplier.writes==['ingest','patch']
+
+
+@pytest.mark.parametrize('stranded',[False,True,'missing','wrapped','reviewed'])
+def test_rejected_import_save_confirmed_empty_reuses_one_original(ready,monkeypatch,stranded):
+    import prodigi_browser as browser
+    from test_prodigi_missing_save_recovery import ago,observe_twice
+    from test_prodigi_browser import render_url
+    db,supplier,old,options=claim_rejected(ready,monkeypatch,True,quoted=True)
+    asset=old['library_asset_id']
+    browser.permit(KEY,old['token'],old['sha256'],asset,held_order='99')
+    item=supplier.data['items'][0]
+    item.pop('unitPrice')
+    item.pop('lineTotal')
+    item['assets']=[]
+    assert browser.finish(KEY,old['token'],'save')['status']=='Needs review'
+    saved=prep.read(1)
+    saved['browser']['save_permitted_at']=ago(120)
+    supplier.original.update(dimensions=dict(widthPx=4200,heightPx=5940),sizeBytes=saved['snapshot']['output']['bytes'])
+    write(db,saved)
+    observe_twice(db)
+    assert browser.recover_saved_uploads({'id':'owner'})==1
+    saved=prep.read(1)
+    assert saved['upload_recovery']['asset_id']==asset
+    # A late supplier attachment, a different retained file, or missing
+    # evidence must never grant a new Save, even with a matching error label.
+    for section,field,bad in [
+        ('upload_recovery','asset_id','other'),('upload_recovery','source_sha256','other'),
+        ('missing_save_recovery','slots_hash','other'),('missing_save_recovery','attempts',2),
+        ('missing_save_recovery','business_hash','other'),('reset_authorisation','generation','other'),
+        ('api_artwork','target_assets',[]),('api_artwork','item_update_rejected',500)]:
+        changed=deepcopy(saved)
+        changed[section][field]=bad
+        with pytest.raises(ValueError):
+            api.fallback_original(changed,supplier,saved['snapshot'],supplier.data,item)
+    late=dict(item,assets=[dict(url='https://fixture/late')])
+    with pytest.raises(ValueError):
+        api.fallback_original(saved,supplier,saved['snapshot'],dict(supplier.data,items=[late]),late)
+    if stranded:
+        saved.update(status='Needs review',message='Verified API original attachment changed; no Save was authorised.')
+        if stranded in ('missing','wrapped','reviewed'):
+            saved['message']=browser.EMPTY_HOLD_REVIEW
+            supplier.data['issues']=[dict(code='fulfilment_issue',message='ValidationFailed : items[0].assets.value: MissingRequiredAssets.')]
+            if stranded=='wrapped':
+                saved['message']=browser.MISSING_HOLD_REVIEW
+                supplier.data['issues'][0].update(field='order',message='Order submission failed. Detail: ValidationFailed : items[0].assets.value: MissingRequiredAssets.')
+            if stranded=='reviewed':
+                supplier.data['issues'][0]['message']+=' [abcdefghijklmnop]'
+                saved['missing_slot_review']=dict(at=prep.now(),reason='items[0].assets.value: MissingRequiredAssets',
+                    order_id='99',item_id='88',generation=saved['reset_generation'],asset_id=asset,source_sha256=old['sha256'])
+                assert browser.reviewed_missing_slot(saved,supplier.data)
+                for key in saved['missing_slot_review']:
+                    changed=deepcopy(saved)
+                    changed['missing_slot_review'][key]='other'
+                    assert not browser.reviewed_missing_slot(changed,supplier.data)
+        write(db,saved)
+    plan=browser.claim(**options,upload_recovery_supported=True)
+    assert plan,prep.read(1)['message']
+    assert plan['fresh_empty_item'] and plan['library_asset_id']==asset and not plan.get('replace_artwork')
+    assert plan['token']!=old['token']
+    with pytest.raises(PermissionError):browser.permit(KEY,old['token'],old['sha256'],asset,held_order='99')
+    with monkeypatch.context() as patch:
+        patch.setattr('prodigi_retained_original.verify',lambda *_:'different-original')
+        with pytest.raises(ValueError,match='selected original'):
+            browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')
+    if stranded in ('missing','wrapped','reviewed'):
+        problem=supplier.data['issues']
+        supplier.data['issues']=[dict(code='payment_required')]
+        with pytest.raises(ValueError,match='payment_required'):
+            browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')
+        supplier.data['issues']=problem
+    assert browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')=={'permitted':True}
+    with pytest.raises(ValueError):browser.permit(KEY,plan['token'],plan['sha256'],asset,held_order='99')
+    if stranded!='reviewed':
+        supplier.data['issues']=[]
+    else:
+        receipt=prep.read(1)
+        assert browser.held_save_receipt(receipt)
+        receipt.update(status='Needs review',message='Unrecognised supplier validation format (validationfailed items 0 assets value missingrequiredassets word16, expected field).')
+        for stage in ('save','readback'):
+            receipt['browser']['last_stage']=stage
+            assert browser.saved_readback_candidate(receipt)
+        receipt['browser']['last_stage']='orientation'
+        assert not browser.saved_readback_candidate(receipt)
+        receipt['browser']['retained_asset_id']='other'
+        assert not browser.held_save_receipt(receipt)
+    supplier.data['items'][0]['assets']=[dict(printArea='default',url=render_url(image=supplier.original['url']))]
+    browser.finish(KEY,plan['token'])
+    result=prep.read(1)
+    if stranded=='reviewed':
+        assert result['status']=='Needs review' and not result['checks']['final_check']
+        assert not result.get('dashboard_qa') and result['browser']['verified']
+    assert result['api_artwork']['phase']=='verified',result['message']
+    assert not result.get('submission') and supplier.writes==['ingest','rejected_patch']
+
+
+@pytest.mark.parametrize('issue',[
+    dict(code='payment_required',message='MissingRequiredAssets'),
+    dict(code='fulfilment_issue',message='items[1].assets.value: MissingRequiredAssets.'),
+    dict(code='fulfilment_issue',message='MissingRequiredAssets. Address invalid'),
+    dict(code='fulfilment_issue',message='Payment failed. items[0].assets.value: MissingRequiredAssets.'),
+    dict(code='asset_missing',field='items[1].assets'),dict(code='other'),None])
+def test_only_exact_missing_artwork_can_be_repaired_under_hold(issue):
+    from prodigi_browser import missing_asset_hold
+    order=dict(status='on_hold',items=[{}],issues=[issue])
+    assert not missing_asset_hold(order)
+    order['issues']=[dict(code='asset_missing')]
+    assert missing_asset_hold(order)
+    order['issues'].append(issue)
+    assert not missing_asset_hold(order)
+
+
+@pytest.mark.parametrize('suffix',[' (400)','\n','\\n',' [422].','<br/>',' (error)'])
+def test_missing_asset_validation_suffix(suffix):
+    from prodigi_browser import missing_asset_hold
+    detail='ValidationFailed : items[0].assets.value: MissingRequiredAssets.'
+    order=dict(status='on_hold',items=[{}],issues=[dict(code='fulfilment_issue',message=detail+suffix)])
+    assert missing_asset_hold(order)
+    order['issues'][0]['message']=detail+' Payment'
+    assert not missing_asset_hold(order)
+
+
+@pytest.mark.parametrize('suffix,expected',[
+    ('a12345c7d90123fe',True),('SubmissionFailed',True),('CardChargeFailed',False),('payment123456789',False),('address123456789',False),
+    ('a12345c7d90123fe. Payment failed',False),('a12345c7d90123fe items[1]',False)])
+def test_scoped_missing_image_reference(suffix,expected):
+    from prodigi_browser import missing_asset_hold
+    issue=dict(code='fulfilment_issue',message='ValidationFailed : items[0].assets.value: MissingRequiredAssets. '+suffix)
+    order=dict(status='on_hold',items=[{}],issues=[issue])
+    assert not missing_asset_hold(order)
+    assert missing_asset_hold(order,reviewed=True) is expected

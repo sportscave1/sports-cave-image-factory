@@ -34,7 +34,63 @@ def configure(user,enabled):
     return value
 
 
-def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None,units=None):
+def pending_original(value,order,item,snap):
+    """Prove a single API original directly when draft download has not begun."""
+    api=value.get('api_artwork') or {}
+    browser=value.get('browser') or {}
+    before=(value.get('dashboard_qa') or {}).get('before') or {}
+    prior=before.get('items') or []
+    assets=item.get('assets') or []
+    output=snap['output']
+    if (order.get('status')!='draft' or len(order.get('items') or [])!=1
+            or before.get('status')!='draft' or len(prior)!=1 or len(assets)!=1
+            or str(prior[0].get('id'))!=str(item['id']) or prior[0].get('assets')!=assets
+            or assets[0].get('status')!='NotYetDownloaded' or item.get('sizing')!='fitPrintArea'
+            or api.get('phase')!='verified' or api.get('browser_fallback')
+            or browser.get('api_artwork') is not True or browser.get('supplier_original_bytes_verified') is not True
+            or not api.get('asset_id') or api['asset_id']!=browser.get('original_asset_id')
+            or not output.get('sha256') or api.get('source_sha256')!=output['sha256']
+            or browser.get('original_sha256')!=output['sha256']):
+        return None
+    from prodigi_print_transport import approved,verify_item
+    url=assets[0]['url']
+    if approved(url).hostname=='productimagegenerator.services.prodigi.com':return None
+    # Direct originals require a full stream, archived byte count and SHA-256.
+    proof=verify_item(value,snap,item)
+    if (proof['source_sha256']!=output['sha256'] or proof['bytes']!=output['bytes']
+            or proof['url_hash']!=value['url_hash']):
+        raise ValueError('Draft print image proof differs from the numbered original.')
+    return (order['id'],item['id'],proof['url_hash'])
+
+
+def require_artwork(order,*,original=None):
+    """Asset status is volatile and excluded from the QA hash. Check every current slot."""
+    from urllib.parse import urlsplit
+    from prodigi_client import ReadUnavailable
+    items=order.get('items')
+    if not isinstance(items,list) or not items:
+        raise ValueError('No supplier items available for artwork verification.')
+    for item in items:
+        assets=item.get('assets') if isinstance(item,dict) else None
+        if not isinstance(assets,list) or len(assets)!=1 or not isinstance(assets[0],dict):
+            raise ValueError('Missing or ambiguous artwork. Check every supplier item before release.')
+        asset=assets[0]
+        url=asset.get('url')
+        if (asset.get('printArea')!='default' or not isinstance(url,str) or not url.startswith('https://')
+                or not urlsplit(url).hostname or any(c.isspace() for c in url)):
+            raise ValueError('A supplier item has no valid print image. Keep the order paused.')
+        state=str(asset.get('status','')).casefold().replace('_','')
+        if (original and order.get('status')=='draft' and len(items)==1
+                and asset.get('status')=='NotYetDownloaded'
+                and original==(order['id'],item['id'],prep.digest(url))):
+            continue
+        if state in ('inprogress','notyetdownloaded'):
+            raise ReadUnavailable('Waiting for Prodigi to finish downloading every print image. Keep this order paused.')
+        if state!='complete':
+            raise ValueError('Prodigi has not confirmed every print image. Keep this order paused.')
+
+
+def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None,units=None,proofs=None):
     from inbox_companion import submission_guard
     submission_guard(value)
     from prodigi_dashboard_qa import current,current_for_order,pinned_order,POLICY,CHECKS
@@ -56,8 +112,12 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
             raise StaleQA('Refreshing the saved sales-tax declaration before submission.')
     pinned=pinned_order(order);pinned['shippingMethod']=order.get('shippingMethod')
     if prep.digest(pinned)!=receipt.get('validated_order_hash'):
+        require_artwork(order)  # Report missing slots even when the order also changed.
         raise ValueError('The supplier order changed after QA. Recheck this exact order before submission.')
-    if (value.get('browser') or {}).get('api_artwork') or (value.get('browser') or {}).get('original_binding_policy'):
+    original=pending_original(value,order,item,snap)
+    require_artwork(order,original=original)
+    if original and proofs is not None:proofs.append(original)
+    if not original and ((value.get('browser') or {}).get('api_artwork') or (value.get('browser') or {}).get('original_binding_policy')):
         from prodigi_print_transport import verify_item
         verify_item(value,snap,item)
     if order.get('status')=='draft' and 'submit' not in order.get('allowedActions',[]):
@@ -125,10 +185,21 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         return value  # Observation never acquires submit, QA or certificate authority.
     if may_post and not receipt.get('adopted_paused'):
         try:
-            units=[]
-            current=checked(value,provider,resolver,authorisation or {},units=units)
+            units=[];proofs=[]
+            current=checked(value,provider,resolver,authorisation or {},units=units,proofs=proofs)
             if current.get('status') in ('paused','on_hold'):receipt['adopted_paused']=True
             else:
+                # Original downloads and sibling checks can take time. Read again
+                # before spending the durable POST permit, with no DB lock held.
+                from prodigi_dashboard_qa import pinned_order
+                latest=provider.order(value['order_id'])
+                require_artwork(latest,original=proofs[0] if proofs else None)
+                if (latest.get('status')!='draft' or not prep.editable_order(latest)
+                        or 'submit' not in latest.get('allowedActions',[])
+                        or latest.get('shippingMethod')!=current.get('shippingMethod')
+                        or latest.get('usSalesTaxAlreadyCollected')!=current.get('usSalesTaxAlreadyCollected')
+                        or pinned_order(latest)!=pinned_order(current)):
+                    raise ValueError('The supplier draft changed during final verification. Submission blocked.')
                 from prodigi_submission_recovery import POLICY
                 if receipt.get('policy')==POLICY:
                     if before_post is None:raise ValueError('The exact submission POST fence is required.')
@@ -149,14 +220,42 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             receipt['lease_until']=prep.now()
             value.update(status='Submission uncertain',message='Submission not confirmed ('+str(state)+'). Open the same order for review; it will not be submitted again automatically.')
             persist(value);return value
+        from prodigi_order_group import manifest
+        expected=receipt.get('items') or manifest(before)
+        if not expected or manifest(order)!=expected:
+            raise ValueError('Supplier items or artwork changed after QA. Check the order before release.')
+        # A real POST can start the edit window before Prodigi fetches the
+        # original. Track that acknowledgement without certifying a download.
+        from prodigi_client import ReadUnavailable
+        try:
+            require_artwork(order)
+        except ReadUnavailable:
+            items=order.get('items') or []
+            if (state not in ('submitted','paused','on_hold') or order.get('issues')
+                    or not receipt.get('attempted_at') or receipt.get('request_issue')
+                    or receipt.get('confirmed') or receipt.get('adopted_paused')
+                    or before.get('status')!='draft' or len(items)!=1
+                    or (value.get('api_artwork') or {}).get('phase')!='verified'
+                    or (value.get('browser') or {}).get('supplier_original_bytes_verified') is not True
+                    or (value.get('browser') or {}).get('api_artwork') is not True
+                    or value['dashboard_qa'].get('verified') is not True
+                    or prep.digest(items[0]['assets'][0]['url'])!=value.get('url_hash')):
+                raise
+            receipt.update(download_pending=True,lease_until=prep.now())
+            value.update(status='Submitted',message='Prodigi received the order. Artwork download and production are pending. Tracking only. Do not submit again.')
+            persist(value)
+            return value
+        receipt.pop('download_pending',None)
         receipt.update(confirmed=True,confirmed_at=receipt.get('confirmed_at') or prep.now())
         if state not in FINALISED:
             receipt['lease_until']=prep.now()
             value.update(status='Submitted',message=(
-                'Submitted to Prodigi · supplier reports on hold. Open Prodigi to review its current hold/countdown; payment and production are not confirmed.'
-                if state=='on_hold' else 'Existing Prodigi order verified · pause preserved; payment and production are not confirmed.'
+                'Artwork QA passed. An indefinite pause was verified before Save. Check the current hold and release manually in Prodigi.'
+                if state in ('paused','on_hold') and (value.get('browser') or {}).get('hold_verified_at')
+                else 'Submitted to Prodigi Â· supplier reports on hold. Open Prodigi to review its current hold/countdown; payment and production are not confirmed.'
+                if state=='on_hold' else 'Existing Prodigi order verified Â· pause preserved; payment and production are not confirmed.'
                 if state=='paused' and receipt.get('adopted_paused')
-                else 'Submitted to Prodigi · awaiting payment/production under your supplier countdown.'))
+                else 'Submitted to Prodigi Â· awaiting payment/production under your supplier countdown.'))
             persist(value);return value
         items=order.get('items') or []
         mapping=value['snapshot']['mapping']
@@ -330,7 +429,7 @@ def kick():
 def controls(user):
     import streamlit as st
     prep.require_user(user)
-    with st.expander('Orders companion · submission settings'):
+    with st.expander('Orders companion Â· submission settings'):
         current=setting()
         st.caption('After all QA passes, submit the existing Prodigi order and upload the customer certificate. Submit commits supplier charges and production under your Prodigi settings.')
         if current.get('enabled'):

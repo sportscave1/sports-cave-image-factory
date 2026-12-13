@@ -177,3 +177,30 @@ def test_normal_tracking_tick_also_reconciles_external_failures(external,monkeyp
     value=prep.read(1)
     assert value['status']=='Submitted' and value['submission']['observed_external']
     assert value['checks']=={} and not value.get('certificate_url')
+
+
+@pytest.mark.parametrize('state',['paused','on_hold','submitted'])
+def test_recent_held_save_tracks_manual_release_without_replay(external,state):
+    value,_,p=external
+    value.update(browser=dict(started=True,hold_verified_at=prep.now(),last_stage='readback',
+                              save_permitted_at=prep.now()),saved_readback_retry_at=sync.after(600))
+    with prep.connect() as c,c.cursor() as q:prep.save(q,value)
+    p.data['status']=state
+    sync.reconcile_external()
+    waiting=prep.read(1)
+    assert waiting['status']=='Needs review' and not waiting.get('submission')
+    assert sync.after(0)<waiting['supplier_sync']['next_at']<sync.after(65)
+    waiting['supplier_sync']['next_at']=sync.after(-1)
+    with prep.connect() as c,c.cursor() as q:prep.save(q,waiting)
+    p.data['status']='in_production'
+    sync.reconcile_external()
+    tracked=prep.read(1)
+    assert tracked['submission']['observed_external'] and tracked['checks']=={}
+    assert 'saved_readback_retry_at' not in tracked and not p.writes
+
+
+@pytest.mark.parametrize('change',[dict(started=False),dict(verified=True),dict(last_stage='orientation'),
+    dict(hold_verified_at=None),dict(save_permitted_at='invalid'),dict(save_permitted_at=sync.after(-3700))])
+def test_no_fast_tracking_for_other_failures(change):
+    receipt=dict(started=True,hold_verified_at=prep.now(),last_stage='save',save_permitted_at=prep.now())
+    assert not sync.recent_held_save(dict(browser={**receipt,**change}))

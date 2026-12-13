@@ -73,11 +73,26 @@ def observe_external(q,value,order):
     value.update(status='Submitted',submission=receipt,checks={},
         message='Already '+LABELS[order['status']].lower()+' in Prodigi. Tracking only; no repeat upload or submission. Earlier automatic QA and the customer certificate are not confirmed.')
     value.pop('last_failure',None)
+    value.pop('saved_readback_retry_at',None)
+    value.pop('upload_retry_pending',None)
     value['supplier_sync']=dict(checked_at=stamp,status=order['status'],next_at=after(86400 if order['status'] in TERMINAL else 300))
     prep.save(q,value)
     q.execute('UPDATE app_settings SET value=value || %s::jsonb,updated_at=now() WHERE key=%s',
         (json.dumps(dict(active=False,resolved_at=stamp)),prep.FAILURE_PREFIX+str(value['allocation_id'])))
     return value
+
+
+def recent_held_save(value):
+    """Watch for manual release while a recent held Save awaits verification."""
+    receipt=value.get('browser') or {}
+    if (receipt.get('started') is not True or not receipt.get('hold_verified_at')
+            or receipt.get('last_stage') not in ('save','readback') or receipt.get('verified')):
+        return False
+    try:
+        age=(datetime.now(timezone.utc)-datetime.fromisoformat(receipt['save_permitted_at'])).total_seconds()
+    except (KeyError,TypeError,ValueError):
+        return False
+    return 0<=age<3600
 
 
 def reconcile_external():
@@ -102,6 +117,13 @@ def reconcile_external():
         q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE NOWAIT',(row['key'],))
         current=q.fetchone()
         if not current or current['value']!=expected:return
+        if (order.get('status') in ('paused','on_hold','submitted') and recent_held_save(value)):
+            # Keep the ten-minute failure lease unless a fresh GET proves the
+            # exact product and attached image. No retry of Save or Send now.
+            external_item(value,order)
+            value['supplier_sync']['next_at']=after(60)
+            prep.save(q,value)
+            return
         observe_external(q,value,order)
 
 

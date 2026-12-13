@@ -896,7 +896,8 @@ def _posting_form_ready(
 ):
     return bool(
         product_title and product_url and country and sport and catalog_id and product_set_id
-        and dataset_id and identities_ready and expected_ads in (2, 3) and len(tuple(creatives or ())) == expected_ads
+        and dataset_id and identities_ready and type(expected_ads) is int and expected_ads in (1, 2, 3)
+        and len(tuple(creatives or ())) == expected_ads
         and all(
             creative.get("image") and not creative.get("image_error")
             and str(creative.get("primary_text") or "").strip()
@@ -1527,15 +1528,10 @@ def _render_success(result, *, compact=False):
             ("Ad status", "PAUSED — Ready for Review"),
         ))
     else:
-        st.success(
-            "1 Meta carousel ad added successfully — PAUSED"
-            if carousel_mode and is_existing_mode
-            else "1 Meta carousel ad created successfully — PAUSED"
-            if carousel_mode
-            else f"{len(posting_ad_results(result.get('ad_results')))} Meta ads added successfully — PAUSED"
-            if is_existing_mode
-            else '2 Meta ads created successfully — PAUSED' if len(posting_ad_results(result.get('ad_results'))) == 2 else SUCCESS_MESSAGE
-        )
+        count = 1 if carousel_mode else len(posting_ad_results(result.get('ad_results')))
+        label = '1 Meta carousel ad' if carousel_mode else '1 Meta ad' if count == 1 else f'{count} Meta ads'
+        action = 'added' if is_existing_mode else 'created'
+        st.success(SUCCESS_MESSAGE if count == 3 and not is_existing_mode else f'{label} {action} successfully — PAUSED')
         _render_object_result(
             result,
             title="Created Meta objects",

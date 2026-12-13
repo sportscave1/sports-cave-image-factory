@@ -146,6 +146,8 @@ def resume(job_id, user, settings=None):
         if not value.get('folder') or not ads.CHAT.fullmatch(value.get('chat_url', '')):
             raise ValueError('The original ad conversation and prepared folder are required.')
         from ads_auto_recovery import POLICY_BLOCK
+        from ads_partial_delivery import resume_saved_stages
+        resume_saved_stages(value)
         if POLICY_BLOCK.search(str(value.get('detail') or '')):
             from ads_partial_delivery import begin
             if not begin(value, str(value['detail'])):

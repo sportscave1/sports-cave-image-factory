@@ -71,6 +71,6 @@ def render(job_id, user):
                 resume(job_id,user,settings=settings)
                 st.rerun()
         else:
-            st.caption('The companion will continue to Post now when all four original files and targeting pass verification. Ads are created paused for review.')
+            st.caption('The Companion posts each approved cover with its matching copy once the files and targeting are verified. Ads are created paused for review.')
     except (ValueError,PermissionError) as error:
         st.error(str(error))

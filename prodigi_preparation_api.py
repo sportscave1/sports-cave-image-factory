@@ -151,6 +151,7 @@ async def _ready_handoff_inline(request, merge_supported):
         recovery={'upload_recovery_supported':True} if request.headers.get('x-sports-cave-orders-upload-recovery')=='1' else {}
         if request.headers.get('x-sports-cave-orders-preserve-editor')=='1':recovery['preserve_editor_supported']=True
         if request.headers.get('x-sports-cave-orders-retained-original')=='1':recovery['retained_upload_supported']=True
+        if request.headers.get('x-sports-cave-orders-artwork-hold')=='1':recovery['hold_supported']=True
         if request.headers.get('x-sports-cave-orders-api-original-fallback')=='1':recovery['api_fallback_supported']=True
         browser=await run_in_threadpool(claim,exact_item_supported=request.headers.get('x-sports-cave-orders-products')=='1',reset_supported=request.headers.get('x-sports-cave-orders-reset')=='1',**recovery,**priority)
     if browser is None and request.headers.get('x-sports-cave-orders-products')=='1' and __import__('os').getenv('SPORTS_CAVE_PRODIGI_BROWSER_ACCEPTED','').lower()=='true':
@@ -246,6 +247,12 @@ async def browser_action(request):
             if len(raw)>512: raise ValueError('Orders receipt is too large.')
         body=json.loads(raw)
         is_permit=request.url.path.endswith('/permit')
+        hold={}
+        if is_permit and isinstance(body,dict) and 'held_order' in body:
+            if (not re.fullmatch(r'prodigi_prepare:[1-9][0-9]*',str(body.get('key')))
+                    or not isinstance(body['held_order'],str) or not re.fullmatch(r'[A-Za-z0-9-]{1,100}',body['held_order'])):
+                raise ValueError('Invalid artwork pause receipt.')
+            hold['held_order']=body.pop('held_order')
         if (not isinstance(body,dict) or (set(body) not in ({'key','token','sha256'},{'key','token','sha256','asset_id'}) if is_permit else set(body) not in ({'key','token'},{'key','token','stage'},{'key','token','stage','error'},{'key','token','stage','error','error_code'})) or
             not all(isinstance(v,str) for v in body.values()) or
             len(body.get('error',''))>240 or
@@ -278,7 +285,7 @@ async def browser_action(request):
         stage=kind+('.permit' if is_permit else '.finish')
         extra={'error':body.get('error','')} if not body['key'].startswith('document:') else {}
         if 'error_code' in body:extra['error_code']=body['error_code']
-        result=await run_in_threadpool(permit,body['key'],body['token'],body['sha256'],**({'asset_id':body['asset_id']} if 'asset_id' in body else {})) if is_permit else await run_in_threadpool(finish,body['key'],body['token'],body.get('stage','readback'),**extra)
+        result=await run_in_threadpool(permit,body['key'],body['token'],body['sha256'],**hold,**({'asset_id':body['asset_id']} if 'asset_id' in body else {})) if is_permit else await run_in_threadpool(finish,body['key'],body['token'],body.get('stage','readback'),**extra)
         return JSONResponse(result,headers=HEADERS)
     except Exception as error:
         __import__('logging').getLogger(__name__).warning('Orders browser request stopped stage=%s kind=%s sqlstate=%s',stage,type(error).__name__,getattr(error,'sqlstate',''))

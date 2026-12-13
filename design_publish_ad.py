@@ -84,7 +84,9 @@ def public(value):
     generating = value['stage']=='generating' and value.get('chat_generating') and time.time()-value.get('chat_observed_at', 0)<120
     retry = value.get('auto_recovery') or {}
     from ads_partial_delivery import saved_count
-    needs_review = value.get('blocked_collection') or (value['stage'] == 'failed' and 'moderation_blocked' in str(value.get('detail') or '').casefold())
+    partial = bool(value.get('partial_posting'))
+    single = partial and len(value.get('partial_routes') or []) == 1
+    needs_review = (value.get('blocked_collection') and not partial) or (value['stage'] == 'failed' and 'moderation_blocked' in str(value.get('detail') or '').casefold())
     from ads_auto_recovery import POLICY_BLOCK
     reason = (value.get('blocked_collection') or {}).get('reason') or value.get('detail') or ''
     review_kind = 'provider' if POLICY_BLOCK.search(str(reason)) else 'delivery'
@@ -92,22 +94,22 @@ def public(value):
     detail = 'ChatGPT is still generating; waiting for finished attachments' if generating else str(value.get('detail') or '')
     if value['stage'] == 'failed' and 'moderation_blocked' in detail.casefold():
         detail += ' Reserve rooms apply only to retryable technical failures; this provider rejection requires review.'
-    if value['stage'] == 'complete' and value.get('partial_posting'):
-        detail = 'Two Meta ads created paused using the saved covers and matching copy. ' + value['blocked_collection']['reason']
     posting_label = None
-    if value.get('partial_posting') and value['stage'] == 'complete':
-        posting_label = '2 Meta ads created · paused for review'
+    if partial and value['stage'] == 'complete':
+        detail = ('One Meta ad created paused using the saved cover and matching copy. ' if single else
+                  'Two Meta ads created paused using the saved covers and matching copy. ') + value['blocked_collection']['reason']
+        posting_label = ('1 Meta ad' if single else '2 Meta ads') + ' created · paused for review'
     elif value.get('posting_id') and retry.get('code') == 'reconciliation' and value['stage'] in ('waiting','posting'):
-        posting_label = 'Meta Posting needs review · ' + str(saved_count(value)) + ' covers saved'
-    elif value.get('partial_posting') and value['stage'] == 'posting':
-        posting_label = 'Creating 2 Meta ads'
+        posting_label = 'Meta Posting needs review · ' + str(saved_count(value)) + (' cover saved' if single else ' covers saved')
+    elif partial and value['stage'] == 'posting':
+        posting_label = 'Creating 1 Meta ad' if single else 'Creating 2 Meta ads'
     return dict(label=posting_label or review_label or ('Companion update needed for product reference' if value.get('waiting_for_upload_companion') and value['stage']=='opening' else
                        'Companion update needed for refresh' if value.get('waiting_for_refresh_companion') and value['stage']=='opening' else
                        'Continuing updated ad workflow' if value.get('superseded_by') else
                        'Automatic recovery scheduled' if value['stage']=='waiting' and retry.get('state')=='scheduled' else
                        'Confirming the existing ChatGPT handoff' if value.get('handoff_pending') and value['stage']=='opening' else
                        'ChatGPT is thinking / generating' if generating else
-                       'Saving completed ad files' if value.get('blocked_collection') and value['stage']=='generating' else
+                       'Saving completed ad files' if value.get('blocked_collection') and not partial and value['stage']=='generating' else
                        'Waiting for Meta catalogue' if value.get('catalog_retry') and value['stage']=='generating' else
                        'Restoring missing ad attachments' if value.get('attachment_repair', {}).get('state') in ('ready','sending','submitted') and value['stage']=='generating' else
                        f"Collecting ad files · {sum(name in value['artifacts'] for name in COVERS.values())} of 3 covers" if value.get('artifacts') and value['stage']=='generating' else LABELS[value['stage']]), detail=detail,
@@ -383,7 +385,7 @@ def _post_request(value):
                 meta.get('path_display') == value['folder'] + '/' + name):
             raise ValueError('Dropbox returned an ad file outside this job’s exact delivery folder.')
     if len({meta['content_hash'] for meta in files[1:]}) != len(routes):
-        raise ValueError('The three ad routes need distinct covers.')
+        raise ValueError('The ad routes need distinct covers.')
     refs = ads_direct_post.references(posting.AD_TYPE, state={})
     from ads_companion_targeting import select
     targeting = select(refs, result, client=posting.MetaPostingClient(), saved=value.get('targeting'))
@@ -474,7 +476,7 @@ def _step(key, value, job, event, age):
                 raise ValueError(reason)
         elif event.get('state') == 'blocked':
             # A finished partial handoff names unavailable files. Collect its
-            # original successful exports before considering two-ad completion.
+            # original successful exports before considering partial completion.
             from ads_partial_delivery import begin
             begin(value, reason)
         if not value.get('collect_only'):
@@ -547,15 +549,14 @@ def _step(key, value, job, event, age):
                 return dict(id=value['upload'], stage='generating', cover_stage=dict(version=2, index=index))
             value['last_chat_activity_at'] = time.time()
             if missing:
-                # Reuse the existing file collector. Never repair a rejected slot
-                # or submit an incomplete staged package to Posting.
+                # Collect only successful originals. Rejected slots are never
+                # repaired or substituted, and keep their original CSV positions.
                 from ads_partial_delivery import advance as collect_available
                 names = list(COVERS.values())
                 excluded = [names[int(i)] for i in missing]
                 reason = 'Unavailable: ' + ', '.join(excluded) + '. See the saved ad chat.'
-                value.update(collect_only=True, blocked_collection=dict(
-                    excluded=excluded, reason=reason, review_only=True))
-                return collect_available(value, event)
+                value.update(collect_only=True, blocked_collection=dict(excluded=excluded, reason=reason))
+                return collect_available(value, event) or {}
             write(key, value)
         if (CHAT.fullmatch(str(event.get('chat_url') or '')) and event.get('chat_url') == value.get('chat_url')
                 and isinstance(event.get('generating'), bool)):
@@ -638,7 +639,7 @@ def _step(key, value, job, event, age):
             raise RetryAd('The three covers and ad copy did not arrive; retrying the saved chat.', code='generation', mode=None if value.get('collect_only') else 'complete_missing')
     if stage == 'posting':
         row = JOBS.snapshot(value['posting_id'])
-        expected_ads = 2 if value.get('partial_posting') else 3
+        expected_ads = len(value['partial_routes']) if value.get('partial_posting') else 3
         if row.get('status') == 'COMPLETE' and confirmed_ads(row) == (expected_ads, expected_ads):
             value.update(stage='complete', detail='')
             if value.get('auto_recovery'):

@@ -40,7 +40,7 @@ def download(url,*,dimensions=None):
         response=get(target)
     with response:
         if response.status_code!=200:
-            raise ReadUnavailable('Supplier production image is not download-ready; submission is blocked.')
+            raise ReadUnavailable(f'Supplier production image is not download-ready (HTTP {response.status_code}); submission is blocked.')
         content_type=response.headers.get('Content-Type','').split(';',1)[0].strip().lower()
         if content_type not in ('image/png','image/jpeg'):
             raise ReadUnavailable('Supplier production image returned no usable image; submission is blocked.')

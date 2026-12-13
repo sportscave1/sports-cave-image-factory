@@ -46,6 +46,8 @@ def action(user, job, operation):
             if value.get('posting_id'):
                 value['stage']='posting' # Observe the same durable posting job, never submit another.
             elif value.get('folder') and ads.CHAT.fullmatch(value.get('chat_url','')):
+                from ads_partial_delivery import resume_saved_stages
+                resume_saved_stages(value)
                 value.update(stage='generating',collect_only=True,resume_token=str(uuid4()),detail='Resuming saved chat and collected files')
             elif value['stage']=='opening' or value.get('folder'):
                 raise ValueError('The original chat has not been confirmed. Reopen it in Edge so the companion can report its saved conversation; do not generate again.')
