@@ -102,8 +102,19 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
       // Read the currently saved selection only. Never select, assign or save a set.
       saved=await wait(()=>{const rows=insertRows(modal);return rows.length?rows:null;},20000).catch(()=>{throw Error('Saved insert names did not finish loading.');});
     } finally {
-      const open=insertDialog();if(open)uniqueButton(open,'Cancel').click();
-      await wait(()=>!insertDialog(),15000).catch(()=>{throw Error('Saved inserts dialog did not close.');});
+      const open=insertDialog();
+      if(open){
+        pin(plan);
+        uniqueButton(open,'Cancel').click();
+        if(!await wait(()=>!insertDialog(),5000).catch(()=>false)){
+          // Retry only the same inspection dialog. Never dismiss another editor.
+          pin(plan);
+          const dialogs=Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
+          if(dialogs.length===1&&dialogs[0]===open&&insertDialog()===open)
+            uniqueButton(open,'Cancel').click();
+          await wait(()=>!insertDialog(),10000).catch(()=>{throw Error('Saved inserts dialog did not close.');});
+        }
+      }
     }
     pin(plan);
     const main=text(document.querySelector('main'));
