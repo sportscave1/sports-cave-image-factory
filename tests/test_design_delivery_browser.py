@@ -163,3 +163,56 @@ def test_library_download_fallback_matches_exact_named_original(detached):
         if detached:
             assert page.locator('a').count()==0
         browser.close()
+
+
+@pytest.fixture(scope='module')
+def library_browser():
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(channel=os.getenv('HOME_REFRESH_BROWSER_CHANNEL','msedge'), headless=True)
+        yield browser
+        browser.close()
+
+
+@pytest.mark.parametrize('mode', ['missing', 'html', 'loading', 'duplicate-id', 'denied', 'redirect', 'wrong-id', 'wrong-name', 'editable', 'ambiguous', 'truncated', 'oversize'])
+def test_private_library_readonly_json_viewer(mode, library_browser):
+    """Isolated Library layout with an extensionless header and named JSON editor."""
+    name='Fixture – Test Wall Art.upload.json'
+    title=name.removesuffix('.upload.json')
+    value=dict(morning_design_job_id=OUTPUT, design_title=title, review_status='needs_attention',
+               upload_intent='new_product', review_notes='Fixture')
+    page=library_browser.new_page()
+    def serve(route):
+        if route.request.url==LIB:
+            return route.fulfill(content_type='text/html',body="""<section><button aria-label="Download" onclick="window.clicked=true">Download</button>
+            <div role="textbox" aria-readonly="true" contenteditable="false"></div>
+            <div role="textbox" aria-label="Ask about this file" contenteditable="true"></div></section>""")
+        if mode=='redirect' and '/api/' in route.request.url:
+            return route.fulfill(status=302,headers={'Location':'/unrelated'})
+        return route.fulfill(status={'denied':403,'html':200,'redirect':200}.get(mode,404),
+                             content_type='text/html',body='<!doctype html><title>Library</title>')
+    page.route('**/*',serve)
+    page.goto(LIB)
+    if mode=='duplicate-id':
+        page.evaluate("history.replaceState(null,'',location.href+'&file_id=libfile_other1234')")
+    page.evaluate("""({name,value,mode})=>{
+      window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>window.listener=f}}};
+      const el=document.querySelector('[aria-readonly]');
+      el.ariaLabel=mode==='wrong-name'?'Other.upload.json':name;
+      if(mode==='editable')el.contentEditable='true';
+      if(mode==='wrong-id')value.morning_design_job_id='different';
+      if(mode==='oversize')value.review_notes='x'.repeat(33000);
+      el.innerText=JSON.stringify(value,null,2)+(mode==='truncated'?'...':'');
+      if(mode==='loading'){
+        const text=el.innerText;el.innerText='';setTimeout(()=>el.innerText=text,400);
+      }
+      if(mode==='ambiguous')el.after(el.cloneNode(true));
+    }""",dict(name=name,value=value,mode=mode))
+    page.add_script_tag(content=(ROOT/'windows-upload-companion/design-library.js').read_text(encoding='utf8'))
+    result=page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',
+        dict(type='project:design-library-json',url=page.url,name=name,output=OUTPUT))
+    assert not page.evaluate('Boolean(window.clicked)')
+    if mode in ('missing','html','loading'):
+        assert result=={'json':value}
+    else:
+        assert 'error' in result
+    page.close()

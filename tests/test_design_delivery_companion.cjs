@@ -22,6 +22,7 @@ function worker({wrongJson=false,missing=false,ambiguous=false}={}) {
         if(m.type==='project:design-links'){store.set('followups',(store.get('followups')||0)+1);return {sent:true};}
         if(m.type==='project:design-artifacts' && (missing||ambiguous))return {waiting:true,ambiguous};
         if(m.type==='project:design-artifacts')return {psd:{name,url:psdUrl},json:{name:'Original.upload.json',url:jsonUrl}};
+        if(m.type==='project:design-library-json')assert.equal(m.output,uuid);
         if(m.type==='project:design-library-json')return {json:{morning_design_job_id:wrongJson?'another':uuid,upload_intent:'new_product',review_status:'needs_attention'}};
         const sender={id:'companion',tab:{id},frameId:0,url:tabs.get(id).url};
         await vm.runInContext('designDeliveryMessage',ctx)({nonce:m.nonce,action:'start',payload:{name,size:30,content_hash:'a'.repeat(64)}},sender);
@@ -135,6 +136,7 @@ test('protected job reads only matching assets, streams from native host, and ve
     json:{name:uuid+'.upload.json',url:jsonUrl}};
   chrome.tabs.sendMessage=async(id,m)=>{
     if(m.type==='project:design-artifacts'){assert.ok(m.protected);return files;}
+    if(m.type==='project:design-library-json')assert.equal(m.output,uuid);
     if(m.type==='project:design-library-json')return {json:{morning_design_job_id:uuid,upload_intent:'new_product'}};
     assert.equal(m.type,'project:design-library-png');
     return {data:'YWJj'};
