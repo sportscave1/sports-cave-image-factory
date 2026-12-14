@@ -327,7 +327,7 @@ def _ranked_legends(items):
     return ranked + [(f"{rank}.", item) for rank, item in enumerate(other, 1)]
 
 
-def brief_html(edition, *, editions, today, allow_ads=False, design_statuses=None):
+def brief_html(edition, *, editions, today, allow_ads=False, design_statuses=None, ad_picks=None):
     from morning_design_queue import identity
     def status(section, item):
         if design_statuses is None or not edition:
@@ -382,5 +382,8 @@ def brief_html(edition, *, editions, today, allow_ads=False, design_statuses=Non
                       '<button type="button" hidden>Retry</button></div></details></article></div>'
                       '<div role="status"></div>'
                       '<button type="button" hidden>Reload Home</button></div></section>')
+    if ad_picks is not None:
+        from home_ad_recommendations import table_html
+        legend_section += table_html(ad_picks, allow_ads)
     return (_template().replace("<!-- CALENDARS -->", tables)
             .replace("<!-- LEGENDS -->", legend_section).replace("<!-- RECOMMENDATIONS -->", stories))

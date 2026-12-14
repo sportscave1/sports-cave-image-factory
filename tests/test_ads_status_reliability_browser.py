@@ -38,7 +38,11 @@ def test_picker_retries_load_preserves_early_search_and_does_not_move_submit(emp
                             route.fulfill(status=200 if empty_first else 503,json={'products':[]} if empty_first else {'error':'Catalog temporarily unavailable'})
                         elif len(reads)==2:held.append(route)
                         else:route.fulfill(json=catalog)
-                else:route.fulfill(json=status())
+                else:
+                    # Mobile rotates active queues only. Keep the Ads card visible.
+                    snapshot=status()
+                    snapshot['queues']['ads']['waiting']=1
+                    route.fulfill(json=snapshot)
             page.route('**/*',respond);page.goto('https://fixture.test/')
             page.locator('#sc-os-ads-status > summary').click()
             page.locator('#sc-ad-quick > summary').click()

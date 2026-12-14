@@ -2,7 +2,6 @@ import json
 from datetime import date
 from unittest.mock import MagicMock
 import pytest
-from playwright.sync_api import sync_playwright, expect
 import home_meta_morning_brief as meta
 import home_brief_opportunities as opportunities
 from home_brief_calendar import ScheduleEvent
@@ -54,34 +53,62 @@ def test_all_live_coverage_does_not_silently_omit_sports(monkeypatch):
     opportunities.validate_ad_products(meta._ad_recommendations(gaps,all_live=True),TODAY,require_all=True)
 
 
-def test_more_than_four_sports_are_compact_with_individual_read_more(monkeypatch,tmp_path):
-    from home_brief_calendar import load_schedule
-    events=opportunities.live_events(TODAY)
-    rows=[row()]
-    seen={'NBA'}
-    for event in events:
-        if event.sport not in seen:
-            rows.append(dict(sport=event.sport,market='USA',event_title=event.title,sport_summary='Live sport summary.',unavailable_reason='Catalogue review gap.'))
-            seen.add(event.sport)
-    value=dict(date=str(TODAY),report_date='2026-11-18',roas=None,orders=None,actions=[],summary='All live sports reviewed.',recommendations=[],ad_format_version=3,ad_recommendations=rows)
-    parsed=meta.parse_edition(json.dumps(value),TODAY)
-    markup=meta.ad_rows_html(parsed,TODAY)
-    assert len(rows)>4 and 'More recommendations' not in markup
-    with sync_playwright() as p:
-        browser=p.chromium.launch(channel='msedge',headless=True)
-        page=browser.new_page()
-        page.route('**/*',lambda route:route.fulfill(body='<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:14px Arial;overflow-wrap:anywhere}.sc-ad-sr{display:none}</style>'+markup,content_type='text/html'))
-        page.goto('http://fixture.test/')
-        expect(page.locator('.sc-ad-sport')).to_have_count(len({e.sport for e in events}))
-        expect(page.get_by_text('Another Star Wall Art',exact=True)).to_be_visible()
-        expect(page.get_by_text('Live basketball creates a timely collector opportunity.',exact=True)).not_to_be_visible()
-        page.locator('.sc-ad-detail summary').first.click()
-        expect(page.get_by_text('Live basketball creates a timely collector opportunity.',exact=True)).to_be_visible()
-        for width in (1600,820,390,320):
-            page.set_viewport_size(dict(width=width,height=900))
-            assert page.evaluate('document.documentElement.scrollWidth')<=width
-        page.screenshot(path=str(tmp_path/'all-live-ads.png'))
-        browser.close()
+def test_verified_home_picks_filter_before_cap_and_keep_rank(monkeypatch):
+    import home_ad_recommendations as home
+    rows, products = [], []
+    for event in opportunities.live_events(TODAY):
+        if event.sport in {r['sport'] for r in rows}:
+            continue
+        idx = len(rows)
+        market = {'Football':'UK', 'NBA':'USA'}.get(event.sport, 'AUS' if 'AUS' in event.markets else 'CA')
+        handle = f'pick-{idx}'
+        url = f'https://www.sportscaveshop.com/products/{handle}'
+        rows.append(dict(ad(), sport=event.sport, market=market, event_title=event.title,
+                         product_url=url, collection_url=f'https://www.sportscaveshop.com/collections/{handle}'))
+        products.append(dict(handle=handle, online_store_url=url, title=ad()['product_title'],
+                             status='ACTIVE', shopify_product_id=f'gid://shopify/Product/{100+idx}',
+                             raw_json=dict(collections=[dict(handle=handle, title=event.sport)])))
+    value = dict(date=str(TODAY), report_date='2026-11-18', roas=None, orders=None, actions=[],
+                 summary='All live sports reviewed.', recommendations=[], ad_recommendations=rows)
+    monkeypatch.setattr(meta, 'get_app_setting', lambda *a, **kw: value)
+    connection = MagicMock()
+    monkeypatch.setattr(home, 'connect', connection)
+    cursor = connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    products[0]['shopify_product_id'] = None
+    products[2]['status'] = 'DRAFT'
+    cursor.fetchall.return_value = [*products, products[4]]
+    picks = home.saved_picks(TODAY)
+    assert len(picks) == 5
+    assert [p['sport'] for p in picks] == [rows[i]['sport'] for i in (1, 5, 6, 7, 8)]
+    assert {p['market'] for p in picks} == {'USA', 'CA', 'AUS'}
+    assert '5. Test Star' in home.table_html(picks, True)
+    cursor.fetchall.return_value = products[:4]
+    assert [p['product_id'] for p in home.saved_picks(TODAY)] == ['101']
+    cursor.fetchall.return_value = []
+    assert not home.saved_picks(TODAY)
+
+
+def test_saved_secondary_is_a_distinct_verified_canadian_pick(database, monkeypatch):
+    import home_ad_recommendations as home
+    from home_brief_calendar import shop_product_handle
+    jobs, sql = database
+    main = row()
+    main['market'] = main['secondary_product']['market'] = 'CA'
+    saved = dict(date=str(TODAY), report_date='2026-11-18', roas=None, orders=None, actions=[],
+                 summary='Live basketball.', recommendations=[], ad_format_version=3, ad_recommendations=[main])
+    monkeypatch.setattr(meta, 'get_app_setting', lambda *a, **kw: saved)
+    monkeypatch.setattr(home, 'connect', jobs.connect)
+    sql.execute('''CREATE TABLE shopify_products(shopify_product_id text,handle text,title text,
+                   status text,online_store_url text,raw_json jsonb)''')
+    for pid, item in enumerate([main, main['secondary_product']], 1):
+        sql.execute('INSERT INTO shopify_products VALUES (%s,%s,%s,%s,%s,%s::jsonb)',
+                    (str(pid), shop_product_handle(item['product_url']), item['product_title'],
+                     'ACTIVE', item['product_url'], json.dumps(dict(collections=[dict(handle='nba',title='NBA')]))))
+    picks = home.saved_picks(TODAY)
+    assert [p['product_id'] for p in picks] == ['1', '2']
+    markup = home.table_html(picks, True)
+    assert markup.count('data-ad-country="Canada"') == 2
+    assert 'Secondary trial' in markup and main['secondary_product']['ad_coverage_evidence'] in markup
 
 
 def test_same_day_four_product_edition_upgrades_to_all_live_once(database,monkeypatch):

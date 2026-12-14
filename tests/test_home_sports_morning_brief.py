@@ -425,10 +425,10 @@ def test_meta_brief_publication_and_home_display(monkeypatch, database):
     meta.render(st, get_user.return_value, TODAY)
     markup = st.html.call_args.args[0]
     assert "The Final Lap leads recent performance." in markup
-    assert 'No verified product' in markup
+    assert 'No verified product' not in markup
     assert "Test &lt;creative&gt;" not in markup
-    assert '<dialog class="sc-meta-full"' in markup
-    assert '>See more</button>' in markup
+    assert '<dialog class="sc-meta-full"' not in markup
+    assert '>See more</button>' not in markup
     assert "Shopify · catalogue and storefront" in markup
     assert "Search Console · SEO opportunities" in markup
 

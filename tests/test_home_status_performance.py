@@ -106,9 +106,9 @@ def test_home_loaders_only_read_saved_sources(monkeypatch):
     monkeypatch.setattr(sports, 'archive_page', lambda *a, **k: ([], None))
     statuses = Mock(return_value=[])
     monkeypatch.setattr(morning_design_queue, 'list_jobs', statuses)
+    monkeypatch.setattr(meta, 'get_app_setting', lambda *a, **k: {'saved': True})
     assert home_fast.sports_data(today)['saved'] == saved
     statuses.assert_called_once_with(str(today), display_only=True)
-    monkeypatch.setattr(meta, 'get_app_setting', lambda *a, **k: {'saved': True})
     monkeypatch.setattr(meta.home_design_refresh, 'render_html', lambda *a: '<p>Saved</p>')
     monkeypatch.setattr(meta, 'account_roas', Mock(side_effect=AssertionError('live provider')))
     assert home_fast.meta_data(today)['refresh'] == '<p>Saved</p>'

@@ -169,7 +169,7 @@ def _ad_recommendations(items, *, all_live=False):
         gap_fields = {'sport', 'market', 'event_title', 'sport_summary', 'unavailable_reason'}
         if isinstance(item, dict) and set(item) == gap_fields:
             row = {field: _text(item[field], 800, field) for field in gap_fields}
-            if normalize_sport_category(row['sport']) != row['sport'] or row['market'] not in {'AUS', 'USA', 'UK'}:
+            if normalize_sport_category(row['sport']) != row['sport'] or row['market'] not in {'AUS', 'USA', 'CA', 'UK'}:
                 raise ValueError('Use a canonical ad sport and market.')
             if any(prior['sport'] == row['sport'] for prior in result):
                 raise ValueError('Recommend one row per distinct live sport.')
@@ -180,8 +180,8 @@ def _ad_recommendations(items, *, all_live=False):
         row = {field: _text(item[field], 1200 if field.endswith('_url') else 500, field) for field in fields}
         for field in ('rationale', 'performance_evidence', 'action'):
             row[field] = _home_text(row[field], 500, field)
-        if normalize_sport_category(row['sport']) != row['sport'] or row['market'] not in {'AUS', 'USA', 'UK'}:
-            raise ValueError("Use a canonical ad sport and AUS, USA or UK market.")
+        if normalize_sport_category(row['sport']) != row['sport'] or row['market'] not in {'AUS', 'USA', 'CA', 'UK'}:
+            raise ValueError("Use a canonical ad sport and AUS, USA or CA market for Home.")
         for field in ('product_url', 'collection_url'):
             _link(dict(label=field, url=row[field]))
         collection = urlsplit(row['collection_url'])
@@ -211,69 +211,6 @@ def _ad_recommendations(items, *, all_live=False):
             raise ValueError('Each live sport needs sport_summary and either secondary_product or secondary_reason.')
         result.append(row)
     return result
-
-
-def ad_rows_html(edition, today, *, compact=False):
-    from home_brief_opportunities import live_events
-    from home_brief_calendar import PRODUCT_QUERY, shop_product_handle
-    from urllib.parse import urlencode
-
-    def choice(item, label, sport_summary=''):
-        create_url = '/?' + urlencode(dict(page='ads', **{PRODUCT_QUERY: shop_product_handle(item['product_url'])}))
-        details = [sport_summary, item.get('event_title'), item['rationale'], item['performance_evidence'],
-                   item.get('ad_coverage_evidence'), item['action']]
-        paragraphs = ''.join(f'<p>{escape(text)}</p>' for text in details if text)
-        return (f'<div class="sc-ad-choice"><span class="sc-ad-label">{label}</span> '
-                f'<a href="{escape(item["product_url"], quote=True)}">{escape(item["product_title"])}</a>'
-                f'<details class="sc-ad-detail"><summary>Read more<span class="sc-ad-sr"> about {escape(item["product_title"])}</span></summary>'
-                f'{paragraphs}<a href="{escape(create_url, quote=True)}">Create Ad</a></details></div>')
-
-    current_events = live_events(today)
-    live_sports = {event.sport for event in current_events}
-    rows = [item for item in edition.get('ad_recommendations', []) if item['sport'] in live_sports]
-    present = {item['sport'] for item in rows}
-    # Older editions can be displayed immediately without hiding a live sport.
-    for event in current_events:
-        if event.sport not in present:
-            rows.append(dict(sport=event.sport, market=next((m for m in ('AUS', 'USA', 'UK') if m in event.markets or 'ALL' in event.markets), 'AUS'),
-                             event_title=event.title, sport_summary='Live sport; catalogue and advertising review pending.',
-                             unavailable_reason='No verified product recommendation has been supplied for this sport yet.'))
-            present.add(event.sport)
-    cards = []
-    for item in rows:
-        body = f'<h5>{escape(item["sport"])} · {escape(item["market"])}</h5>'
-        if 'unavailable_reason' in item:
-            body += ('<div class="sc-ad-choice">No verified product'
-                     f'<details class="sc-ad-detail"><summary>Read more<span class="sc-ad-sr"> about {escape(item["sport"])}</span></summary>'
-                     f'<p>{escape(item["sport_summary"])}</p><p>{escape(item["unavailable_reason"])}</p></details></div>')
-        else:
-            body += choice(item, 'Main', item.get('sport_summary', ''))
-            if item.get('secondary_product'):
-                body += choice(item['secondary_product'], 'Secondary trial')
-            else:
-                secondary_label = 'Secondary trial — no verified pick' if item.get('secondary_reason') else 'Secondary trial review pending'
-                body += (f'<div class="sc-ad-choice">{secondary_label}'
-                         '<details class="sc-ad-detail"><summary>Read more</summary>'
-                         f'<p>{escape(item.get("secondary_reason", "The catalogue and existing ad coverage need review before selecting a secondary product."))}</p></details></div>')
-        cards.append(f'<article class="sc-ad-sport">{body}</article>')
-    full = ''.join(cards) or '<p>No sports are currently Live on the Home calendar.</p>'
-    if not compact:
-        return full
-    previews = []
-    for market, label in (('AUS', 'Australia'), ('USA', 'USA'), ('UK', 'UK')):
-        candidates = [item for item in rows if item['market'] == market]
-        item = next((item for item in candidates if item.get('product_url')), None)
-        if item:
-            content = (f'<strong>{label} · {escape(item["sport"])}</strong>'
-                       f'<a href="{escape(item["product_url"], quote=True)}">{escape(item["product_title"])}</a>')
-        else:
-            content = f'<strong>{label}</strong><span>No verified recommendation available.</span>'
-        previews.append(f'<div class="sc-ad-preview">{content}</div>')
-    return (''.join(previews)
-            + '<button type="button" class="sc-meta-more" aria-haspopup="dialog">See more</button>'
-            + '<dialog class="sc-meta-full" aria-label="All ad recommendations">'
-            + '<header><h4>All ad recommendations</h4><form method="dialog"><button>Close</button></form></header>'
-            + full + '</dialog>')
 
 
 def account_roas(day, end=None):
@@ -399,7 +336,7 @@ def render(st, user, today, *, snapshot=None):
         review = (
             '<section class="sc-meta-review" aria-label="Daily ad review">'
             f'<p>{escape(edition["summary"])}</p>'
-            f'<details><summary>Ad recommendations</summary>{ad_rows_html(edition, today, compact=True)}</details></section>'
+            '</section>'
         )
     saved_seo = {}
     if os_accounts.can_access_page(user, 'seo'):
@@ -450,21 +387,6 @@ def render(st, user, today, *, snapshot=None):
         .sc-meta-review li {padding:.48rem 0 .48rem .15rem}
         .sc-meta-review li::marker {color:#8c601a;font-weight:650}
         .sc-meta-review li+li {border-top:1px solid var(--line)}
-        .sc-ad-sport {padding:.6rem 0;border-top:1px solid var(--line)}
-        .sc-ad-sport h5 {font-size:.85rem;margin:0 0 .35rem}
-        .sc-ad-choice {font-size:.82rem;margin:.3rem 0;line-height:1.45;overflow-wrap:anywhere}
-        .sc-ad-label {font-weight:600}
-        .sc-ad-detail summary {display:inline-block;color:#8c601a;text-decoration:underline;cursor:pointer;font-size:.76rem;margin:.15rem 0}
-        .sc-ad-detail p {margin:.3rem 0}
-        .sc-ad-sr {position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-        .sc-ad-preview {padding:.4rem 0;border-top:1px solid var(--line);font-size:.82rem;line-height:1.35}
-        .sc-ad-preview strong,.sc-ad-preview a,.sc-ad-preview span {display:block}
-        .sc-meta-more,.sc-meta-full button {margin-top:.35rem;padding:.3rem .6rem;font:inherit;font-weight:650;
-            border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;cursor:pointer}
-        .sc-meta-full {width:min(54rem,calc(100vw - 2rem));max-height:80dvh;padding:1rem;overflow-y:auto;overscroll-behavior:contain;
-            border:1px solid var(--line);border-radius:14px;background:var(--background-color,#fff);color:inherit}
-        .sc-meta-full::backdrop {background:#181512a0}
-        .sc-meta-full header {display:flex;justify-content:space-between;align-items:center;gap:.7rem;position:sticky;top:-1rem;padding:.4rem 0;background:inherit;z-index:1}
         .sc-meta-insight {margin-top:.45rem;border:1px solid var(--line);border-radius:12px;
             background:var(--background-color,#fff);overflow-wrap:anywhere}
         .sc-meta-insight summary {padding:.45rem .75rem;font-size:.8rem;font-weight:700;cursor:pointer}
@@ -473,14 +395,6 @@ def render(st, user, today, *, snapshot=None):
         .sc-meta-insight li+li {margin-top:.35rem}
         </style>"""
         '<section class="sc-meta-brief" aria-label="CRM daily review">'
-        + review + insight_cards + refresh + '</section>'
-        + """<script>{
-          const panel = [...document.querySelectorAll(".sc-meta-brief")].at(-1);
-          const button = panel?.querySelector(".sc-meta-more");
-          if (button && !button.dataset.ready) {
-            button.dataset.ready = "true";
-            button.addEventListener("click", () => panel.querySelector(".sc-meta-full").showModal());
-          }
-        }</script>""",
+        + review + insight_cards + refresh + '</section>',
         unsafe_allow_javascript=True,
     )
