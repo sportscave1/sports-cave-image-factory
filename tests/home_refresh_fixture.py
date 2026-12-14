@@ -7,12 +7,13 @@ from datetime import date
 import home_fast, os_accounts
 from home_morning_brief_actions import brief_html
 st.set_page_config(layout='wide')
+st.session_state['sports_cave_current_user'] = {'id':'fixture'}
 os_accounts.is_reporting_owner=lambda _:True
 os_accounts.can_access_reporting=lambda _:True
 os_accounts.can_access_page=lambda *args:True
 home_fast.SNAPSHOTS.ttl=.5
 original=st.fragment
-st.fragment=lambda **kwargs:original(run_every=.3)
+st.fragment=lambda **kwargs:original(run_every=3 if 'manual' in st.query_params else .3)
 @st.cache_resource
 def count():return {'n':0}
 def sports(today):
