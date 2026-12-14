@@ -81,9 +81,17 @@ def _output_key(job):
     return receipt[1] if receipt else str(job['id'])
 
 
+def _display_title(item):
+    for field in ("title", "subject"):
+        value = item.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    raise ValueError("A design recommendation needs a title or a verified subject.")
+
+
 def identity(day, section, item):
     # Editorial corrections and reordering do not repeat a design already claimed.
-    title = ' '.join(item['title'].split()).casefold()
+    title = ' '.join(_display_title(item).split()).casefold()
     return str(uuid5(NAMESPACE_URL, f'sports-cave-morning-design:{day}:{section}:{title}'))
 
 
@@ -116,12 +124,12 @@ def reconcile_published():
     return True
 
 
-def _job_prompt(key, title, recommendation, *, primary_market=""):
+def _job_prompt(key, title, recommendation, *, primary_market="", approved_display_title=None):
     from home_morning_brief_actions import _prompt
-    return _prompt(title, recommendation, primary_market=primary_market) + (
+    return _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title) + (
         '\n\nAUTOMATIC DESIGN QUEUE RECEIPT\n'
         f'Include morning_design_job_id = "{key}" in the final .upload.json handoff. '
-        'Keep this exact field even if the final title changes. Do not put it in the artwork. '
+        'Keep this receipt field exact. Do not put it in the artwork. '
         'Save only to Design Studio Review; do not publish a product. '
         'Report Review delivery and artwork quality separately. Mark unresolved identity or other visual '
         'concerns needs_attention in the matching JSON even if delivery succeeds. '
@@ -170,7 +178,7 @@ def _waiting_prompt(job):
     if prompt.startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n'):
         return _waiting_refresh_prompt(job)
     if '\n\n**Start the authorised new-design job**\n\n' in prompt:
-        from design_collector_titles import NEW_DESIGN_TITLE_GUIDANCE
+        from design_collector_titles import APPROVED_DISPLAY_TITLE, NEW_DESIGN_TITLE_GUIDANCE
         from design_new_composition import (PURPOSEFUL_ABSTRACT, COMPLEMENTARY_IMAGES, POSTER_IMAGE_SELECTION,
                                             COMPLETE_COMPOSITION, CREATIVE_REVIEW, REVIEW_RELATIONSHIPS)
         from design_collector_assets import NEW_BADGE_LAYOUT
@@ -183,7 +191,8 @@ def _waiting_prompt(job):
             MOTORSPORT_JSON, MOTORSPORT_ARTWORK, MOTORSPORT_PLACEMENT,
             MOTORSPORT_INTEGRATION, MOTORSPORT_FINISH_CHECK,
         )
-        if all(rule in prompt for rule in (CONTINUOUS_DESIGN_FLOW, NEW_DESIGN_TITLE_GUIDANCE, POSTER_IMAGE_SELECTION, PURPOSEFUL_ABSTRACT, COMPLEMENTARY_IMAGES, REVIEW_SAVE_NAMING,
+        has_title_guidance = APPROVED_DISPLAY_TITLE in prompt or NEW_DESIGN_TITLE_GUIDANCE in prompt
+        if has_title_guidance and all(rule in prompt for rule in (CONTINUOUS_DESIGN_FLOW, POSTER_IMAGE_SELECTION, PURPOSEFUL_ABSTRACT, COMPLEMENTARY_IMAGES, REVIEW_SAVE_NAMING,
                                           STORY_FIRST_CROP, GENERATE_PHOTOGRAPHIC_UNIT, FINAL_PHOTOGRAPHIC_REVIEW,
                                           COMPLETE_COMPOSITION, CREATIVE_REVIEW, REVIEW_RELATIONSHIPS, NEW_BADGE_LAYOUT,
                                           NEW_BACKGROUND_RESEARCH, NEW_COLLECTOR_BACKGROUND, CREATE_DESIGN_AUTHENTICITY_CHECK,
@@ -197,7 +206,8 @@ def _waiting_prompt(job):
             _, _, body = body.partition('\n\n')  # Legacy workflow introduction.
         brief, found, _ = body.partition('\n\n**1. Research the story, sources and master**')
         if found:
-            upgraded = _job_prompt(_output_key(job), job['title'], brief)
+            approved = job['title'] if APPROVED_DISPLAY_TITLE in prompt else None
+            upgraded = _job_prompt(_output_key(job), job['title'], brief, approved_display_title=approved)
             retry = re.search(r'\nQueue retry receipt: [a-f0-9-]{36}\n', prompt)
             output = re.search(r'\nQueue output receipt: [a-f0-9-]{36}\n', prompt)
             return upgraded + (retry[0] if retry else '') + (output[0] if output else '')
@@ -218,11 +228,12 @@ def insert_suggestion(cur, day, section, item, *, key=None):
     key = key or identity(day, section, item)
     from home_brief_calendar import display_markets
     markets = display_markets(item)
-    prompt = _job_prompt(key, item['title'], item['recommendation'],
+    title = _display_title(item)
+    prompt = _job_prompt(key, title, item['recommendation'], approved_display_title=title,
                          primary_market=markets[0] if markets else '')
     cur.execute('''INSERT INTO morning_design_jobs(id,edition_date,section,title,prompt)
         VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING''',
-        (key, day, section, item['title'], prompt))
+        (key, day, section, title, prompt))
 
 
 
