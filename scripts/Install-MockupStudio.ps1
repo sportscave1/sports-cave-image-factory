@@ -15,7 +15,7 @@ if ($TestOnly) {
     $root = Join-Path $env:LOCALAPPDATA 'SportsCave\Companion\MockupStudio'
 }
 New-Item -ItemType Directory -Path "$root\photoshop" -Force | Out-Null
-foreach ($file in 'mockup_host.py','mockup_corners.py','photoshop_dispatch.py','photoshop\mockup_studio.jsx') {
+foreach ($file in 'mockup_host.py','product_room_host.py','review_product_room.py','mockup_corners.py','photoshop_dispatch.py','photoshop\mockup_studio.jsx') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $root $file)
 }
 if ($VendorSource) {

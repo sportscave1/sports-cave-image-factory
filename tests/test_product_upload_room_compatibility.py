@@ -2,6 +2,17 @@
 from tests.test_product_upload_room_stages import database, env, setup_staged, ADMIN
 
 
+def test_room_capability_is_current_and_cannot_release_a_room(env, monkeypatch):
+    queue, token, job, key, result, _, verify = setup_staged(env, monkeypatch)
+    _, sql, _ = env
+    for event, expected in (({'room_recovery': 1}, {'room_recovery': 1}), ({}, True)):
+        status = queue.tick(token, dict(event, id=job, state='submitted'))['job']['room_stage']
+        assert status == dict(version=2, index=0)
+        sql.execute('SELECT value FROM app_settings WHERE key=%s', (queue.POLL_KEY,))
+        assert sql.fetchone()['value'] == expected
+    verify.assert_not_called()
+
+
 def test_existing_v2_dispatch_is_never_retrofitted(env, monkeypatch):
     queue, token, job, key, result, _, verify = setup_staged(env, monkeypatch)
     store, _, _ = env

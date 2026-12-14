@@ -241,8 +241,15 @@ async function staffQueueTick() {
       ? {id:local.id, state:'blocked', reason:failure}
       : {id:local?.id, state:report.state, reason:report.reason};
     event.chat_url = progress?.chat_url || local?.chatUrl;
+    // Studio pins the shared extension version. Report this controller separately.
+    if(typeof receiveProductRoom==='function')event.room_recovery=1;
     if(local?.shopifyResume)event.shopify_resume=local.shopifyResume;
     const roomCheckpoint=observing ? await observeUploadStage(local) : null;
+    if((roomCheckpoint?.settling || roomCheckpoint?.failure) &&
+       (!failure || failure==='ChatGPT reported an upload failure: MODERATION')){
+      event.state='submitted';
+      delete event.reason;
+    }
     if(roomCheckpoint)event.room_stage=roomCheckpoint;
     else if(observing&&local?.shopifyResume&&progress?.shopifyStageSubmitted)
       event.room_stage={id:local.shopifyResume,index:3,submitted:true};

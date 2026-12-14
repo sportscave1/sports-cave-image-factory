@@ -130,6 +130,11 @@ def main():
     sys.path[:0] = [str(HERE), str(HERE/'vendor')]
     try:
         plan = read()
+        if set(plan) == {'product_room'}:
+            from product_room_host import process as product_room
+            receipt = product_room(plan['product_room'], HERE.parent/'ProductUploadRooms', render)
+            send(type='product_room', receipt=receipt)
+            return
         if plan == {'ping': True}:
             import mockup_corners, requests, PIL, tkinter
             from photoshop_dispatch import photoshop_registration
