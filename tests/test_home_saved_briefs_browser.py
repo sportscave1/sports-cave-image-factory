@@ -24,7 +24,9 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
     st = Mock()
     st.columns.return_value = [Mock(), Mock()]
     saved_sports = dict(edition(), date=str(today))
-    sports.render(st, {}, today, snapshot=dict(saved=saved_sports, editions=[], statuses={}))
+    monkeypatch.setattr(os_accounts, 'can_access_reporting', lambda user: True)
+    sports.render(st, {}, today, snapshot=dict(saved=saved_sports, editions=[], statuses={},
+                  ad_picks=[dict(row(), product_id='123')]))
     # Old reporting data previously triggered provider reads automatically on Home.
     meta.render(st, {}, today, snapshot=dict(saved=dict(date='2026-11-16',report_date='2026-11-15',
         roas=None,orders=None,actions=[],summary='Review the saved recommendations.',
@@ -42,6 +44,9 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
             def route(request):
                 if request.request.url=='http://fixture.test/':
                     request.fulfill(body=html,content_type='text/html')
+                elif request.request.url == 'http://fixture.test/ops/home/manual-designs':
+                    assert request.request.method == 'GET'
+                    request.fulfill(json=dict(drafts=[]))
                 else:
                     requests.append(request.request.url)
                     request.fulfill(json=dict(state='ready',data=dict(start='2026-11-17',end='2026-11-17',checked_at='2026-11-18T00:00:00Z',
@@ -50,29 +55,16 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
             page.route('**/*',route)
             page.goto('http://fixture.test/')
             expect(page.locator('.sc-meta-review')).to_contain_text('Review the saved recommendations.')
-            expect(page.locator('.sc-legends .sc-brief-row')).to_have_count(4)
+            expect(page.locator('.sc-legends > .sc-brief-row')).to_have_count(4)
             expect(page.locator('.sc-daily-summary')).to_contain_text('A concise summary')
-            expect(page.locator('.sc-meta-review')).to_contain_text('Test Star Wall Art')
-            expect(page.locator('.sc-ad-preview')).to_have_count(3)
-            expect(page.locator('.sc-ad-preview').nth(0)).to_contain_text('Australia Top Design')
-            expect(page.locator('.sc-ad-preview').nth(1)).to_contain_text('Test Star Wall Art')
-            expect(page.locator('.sc-ad-preview').nth(2)).to_contain_text('UK Top Design')
-            expect(page.get_by_role('dialog',name='All ad recommendations')).not_to_be_visible()
-            page.locator('.sc-meta-review > details > summary').click()
-            page.get_by_role('button',name='See more',exact=True).click()
-            popup=page.get_by_role('dialog',name='All ad recommendations')
-            expect(popup).to_be_visible()
-            expect(popup.get_by_text('Lower-ranked USA Design',exact=True)).to_be_visible()
-            expect(popup.get_by_text('Another Star Wall Art',exact=True)).to_be_visible()
-            expect(popup.get_by_text('Live basketball creates a timely collector opportunity.',exact=True)).not_to_be_visible()
-            popup.locator('.sc-ad-detail summary').first.click()
-            expect(popup.get_by_text('Live basketball creates a timely collector opportunity.',exact=True)).to_be_visible()
-            for width in (1600,820,390,320):
-                page.set_viewport_size(dict(width=width,height=900))
-                assert page.evaluate('document.documentElement.scrollWidth')<=width
-                assert popup.evaluate('(e)=>e.scrollWidth<=e.clientWidth')
-            popup.get_by_role('button',name='Close',exact=True).click()
-            expect(popup).not_to_be_visible()
+            expect(page.locator('.sc-meta-review')).not_to_contain_text('Test Star Wall Art')
+            table = page.locator('.sc-legends + .sc-home-ads')
+            expect(table.locator('summary')).to_contain_text('1. Test Star Wall Art')
+            expect(table.locator('button')).to_have_count(1)
+            expect(table.locator('.sc-brief-body')).not_to_be_visible()
+            table.locator('summary').press('Enter')
+            expect(table.locator('.sc-brief-body')).to_be_visible()
+            expect(table).to_contain_text('Live basketball creates a timely collector opportunity.')
             page.get_by_role('button',name='Read the full Morning Brief').click()
             expect(page.get_by_role('dialog',name='Full Sports Morning Brief')).to_contain_text('Rivalries Brief')
             page.get_by_role('dialog',name='Full Sports Morning Brief').get_by_role('button',name='Close',exact=True).click()

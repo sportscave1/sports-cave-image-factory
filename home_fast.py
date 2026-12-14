@@ -30,7 +30,13 @@ def sports_data(today):
         statuses = {job['id']: job['label'] for job in list_jobs(edition['date'], display_only=True)} if edition else {}
     except Exception:
         statuses = None
-    return dict(saved=saved, editions=editions, statuses=statuses)
+    try:
+        from home_ad_recommendations import saved_picks
+        ads = saved_picks(today)
+    except Exception as error:
+        brief.LOG.warning("home_ad_picks_unavailable type=%s", type(error).__name__)
+        ads = []
+    return dict(saved=saved, editions=editions, statuses=statuses, ad_picks=ads)
 
 
 def meta_data(today):

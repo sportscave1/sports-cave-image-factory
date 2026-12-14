@@ -302,6 +302,7 @@ def render(st, user, today, *, snapshot=None):
         except Exception:
             pass
         st.html(brief_html(edition, editions=editions, today=today, design_statuses=statuses,
+                          ad_picks=(snapshot or {}).get("ad_picks") if os_accounts.can_access_reporting(user) else None,
                           allow_ads=os_accounts.can_access_page(user, "ads")), unsafe_allow_javascript=True)
     if snapshot is not None:
         live_brief()

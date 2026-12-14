@@ -1636,6 +1636,60 @@
       return read;
     };
     const openProducts=()=>{void loadAdProducts();showProducts();};
+    // Home can only select a catalogue entry. Submission stays in the form below.
+    let previewRevision=0, previewSource=null;
+    const adForm=root.querySelector('#sc-ad-form');
+    const adsPanel=companionPanels.ads.panel;
+    for(const eventName of ['input','change','submit']){
+      adForm.addEventListener(eventName,()=>{
+        previewRevision++;
+        adForm.dataset.edited='true';
+      },listenerOptions);
+    }
+    adsPanel.addEventListener('toggle',()=>{
+      if(adsPanel.open || !previewSource)return;
+      previewRevision++;
+      if(adsPanel.contains(doc.activeElement) || doc.activeElement===doc.body)previewSource.focus();
+      previewSource=null;
+      rotateMobileQueues();
+    },listenerOptions);
+    const previewAd=async source=>{
+      const {card,panel}=companionPanels.ads;
+      const status=source.closest('.sc-home-ads').querySelector('[role=status]');
+      if(card.hidden || companionStatus.hidden){
+        status.textContent='Ads status is unavailable. Try again when the Ads panel is ready.';
+        return;
+      }
+      status.textContent='';
+      previewSource=source;
+      const revision=++previewRevision, scope=state.config.uploadScope;
+      root.classList.remove('sc-mobile-idle');
+      for(const node of companionStatus.querySelectorAll('.sc-companion-card')){
+        node.classList.toggle('sc-mobile-current',node===card);
+      }
+      panel.open=true;
+      quick.open=true;
+      quick.querySelector('summary').focus();
+      const previous=adProduct.value;
+      await loadAdProducts();
+      if(listenerController.signal.aborted || scope!==state.config.uploadScope || revision!==previewRevision ||
+         !panel.open || !quick.open || previous!==adProduct.value || adCatalogError)return;
+      const id=source.dataset.adProduct, country=source.dataset.adCountry;
+      const matches=adProducts.filter(p=>p.id==='id::'+id || p.id==='id::gid://shopify/Product/'+id);
+      if(!/^[1-9][0-9]{0,19}$/.test(id) || matches.length!==1 ||
+         !['Australia','USA','Canada'].includes(country) ||
+         !Array.from(root.querySelector('#sc-ad-country').options).some(o=>o.value===country)){
+        adMessage.textContent='No unique product and market match. Nothing selected by Home. Check the form before queuing.';
+        return;
+      }
+      if(root.querySelector('#sc-ad-submit').disabled)return;
+      if((previous || adForm.dataset.edited) &&
+         !parentWindow.confirm('Replace the current Ads selection with '+matches[0].name+' for '+country+'?'))return;
+      chooseProduct({...matches[0],country});
+      adProduct.focus();
+      closeProducts();
+      adMessage.textContent='Review the product and market before adding to the queue.';
+    };
     adProduct.addEventListener('focus',openProducts,listenerOptions);
     adProduct.addEventListener('click',openProducts,listenerOptions);
     adProduct.addEventListener('blur',event=>{if(!adList.contains(event.relatedTarget))closeProducts();},listenerOptions);
@@ -1789,6 +1843,8 @@
       const path=event.composedPath?.() || [];
       if (staffProgress.open && !path.includes(staffProgress) && !staffProgress.contains(event.target)) staffProgress.open = false;
       for (const {panel} of Object.values(companionPanels)) if (panel.open && !path.includes(panel) && !panel.contains(event.target)) panel.open=false;
+      const source=event.target.closest?.('.sc-home-ads button[data-ad-product]');
+      if(source && !source.disabled)void previewAd(source);
     }, listenerOptions);
     for (const [name, {panel}] of Object.entries(companionPanels)) {
       panel.addEventListener('toggle',()=>{if(panel.open)uploadNotices.replaceChildren();},listenerOptions);

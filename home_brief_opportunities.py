@@ -69,28 +69,32 @@ def validate_ad_products(items, today, *, require_all=False):
             cur.execute("""SELECT title, status, online_store_url, raw_json FROM shopify_products
                            WHERE handle=%s""", (handle,))
             row = cur.fetchone()
-            if not row or (row.get('status') or '').upper() != 'ACTIVE' or not shop_product_handle(row.get('online_store_url') or ''):
-                raise ValueError("Ad product must be verified active and published in the Sports Cave catalogue.")
-            if shop_product_handle(row['online_store_url']) != handle or row['title'] != item['product_title']:
-                raise ValueError("Ad product title and URL must match the live catalogue.")
-            collections = (row.get('raw_json') or {}).get('collections', [])
-            product = row.get('raw_json') or {}
-            variants = product.get('variants', [])
-            if isinstance(variants, dict):
-                variants = variants.get('nodes', [])
-            if product.get('availableForSale') is False or (variants and all(
-                    variant.get('availableForSale') is False for variant in variants)):
-                raise ValueError("Ad product must have a purchasable variant.")
-            if isinstance(collections, dict):
-                collections = collections.get('nodes', [])
-            target = urlsplit(item['collection_url']).path.rstrip('/').split('/')[-1]
-            eligible = False
-            for collection in collections:
-                if not isinstance(collection, dict) or collection.get('handle') != target:
-                    continue
-                sports, _ = collection_sports(collection)
-                sports |= {normalize_sport_category(collection.get('title')),
-                           normalize_sport_category(collection.get('handle'))}
-                eligible |= item['sport'] in sports
-            if not eligible:
-                raise ValueError("Ad product must belong to the specified sport collection.")
+            _check_catalogue_product(item, handle, row)
+
+
+def _check_catalogue_product(item, handle, row):
+    if not row or (row.get('status') or '').upper() != 'ACTIVE' or not shop_product_handle(row.get('online_store_url') or ''):
+        raise ValueError("Ad product must be verified active and published in the Sports Cave catalogue.")
+    if shop_product_handle(row['online_store_url']) != handle or row['title'] != item['product_title']:
+        raise ValueError("Ad product title and URL must match the live catalogue.")
+    collections = (row.get('raw_json') or {}).get('collections', [])
+    product = row.get('raw_json') or {}
+    variants = product.get('variants', [])
+    if isinstance(variants, dict):
+        variants = variants.get('nodes', [])
+    if product.get('availableForSale') is False or (variants and all(
+            variant.get('availableForSale') is False for variant in variants)):
+        raise ValueError("Ad product must have a purchasable variant.")
+    if isinstance(collections, dict):
+        collections = collections.get('nodes', [])
+    target = urlsplit(item['collection_url']).path.rstrip('/').split('/')[-1]
+    eligible = False
+    for collection in collections:
+        if not isinstance(collection, dict) or collection.get('handle') != target:
+            continue
+        sports, _ = collection_sports(collection)
+        sports |= {normalize_sport_category(collection.get('title')),
+                   normalize_sport_category(collection.get('handle'))}
+        eligible |= item['sport'] in sports
+    if not eligible:
+        raise ValueError("Ad product must belong to the specified sport collection.")
