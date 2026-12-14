@@ -80,6 +80,23 @@ def checkpoint(value, event):
     return dict(id=value['upload'], stage='generating', studio=_step(value))
 
 
+def _ad_room(data):
+    """Keep the complete frame and footer when the provider returns a larger square."""
+    from io import BytesIO
+    from PIL import Image
+
+    if not 0 < len(data) <= 15 * 1024**2:
+        raise ValueError('Invalid room file size.')
+    with Image.open(BytesIO(data), formats=('JPEG', 'PNG', 'WEBP')) as room:
+        if room.width != room.height or not 768 <= room.width <= 4096 or getattr(room, 'is_animated', False):
+            raise ValueError('Ads require a single full-size square room.')
+        if room.width == 1024:
+            return data
+        out = BytesIO()
+        room.convert('RGB').resize((1024, 1024), Image.Resampling.LANCZOS).save(out, 'PNG')
+        return out.getvalue()
+
+
 def transfer(value, requester, event, data):
     from io import BytesIO
     from PIL import Image
@@ -108,10 +125,7 @@ def transfer(value, requester, event, data):
         job.update(sent=True, sent_at=int(time.time()))
         value['detail'] = f'Generating the black-frame room for image {index+1}'
     elif action == 'room' and not job['rooms'] and job['sent'] and event.get('marker') == job['marker']:
-        with Image.open(BytesIO(data)) as room:
-            if room.size != (1024, 1024):
-                raise ValueError('Ads require a 1024 pixel square room.')
-        job['rooms'].append(studio._file(job, data, False))
+        job['rooms'].append(studio._file(job, _ad_room(data), False))
         value['detail'] = f'Photoshop · placing the approved master in image {index+1}'
     elif action == 'review' and job.get('planned'):
         value['detail'] = f'Check the frame corners for image {index+1} on the paired desktop'
@@ -136,8 +150,11 @@ def transfer(value, requester, event, data):
                      detail=f'Photoshop image {index+1} verified and saved')
         return {}
     elif action == 'pause' and event.get('reason') in studio.ERRORS:
+        message = studio.ERRORS[event['reason']]
+        if event['reason'] == 'transfer' and not job['rooms']:
+            message = 'Room transfer or image validation failed. Keep the room chat open to retry.'
         value.update(stage='failed', recovery_checked_version=1,
-                     detail=f"Image {index+1} · " + studio.ERRORS[event['reason']])
+                     detail=f"Image {index+1} · " + message)
     else:
         raise ValueError('Unexpected Ads Studio event.')
     job['version'] = uuid4().hex

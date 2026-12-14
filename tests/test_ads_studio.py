@@ -16,6 +16,21 @@ from test_ads_companion_stages import fixture
 from test_product_upload_staff_queue import database, store
 
 
+@pytest.mark.parametrize('size', [(1254, 1254), (1024, 1024), (1254, 1024), (512, 512)])
+def test_ad_room_size(size):
+    from ads_studio import _ad_room
+    buf = BytesIO()
+    Image.new('RGB', size, 'grey').save(buf, 'JPEG')
+    data = buf.getvalue()
+    if size[0] != size[1] or size[0] < 768:
+        with pytest.raises(ValueError):
+            _ad_room(data)
+        return
+    result = _ad_room(data)
+    assert Image.open(BytesIO(result)).size == (1024, 1024)
+    assert (result == data) == (size == (1024, 1024))
+
+
 @pytest.mark.parametrize('prior_rejection', [False, True])
 def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection):
     from starlette.applications import Starlette
