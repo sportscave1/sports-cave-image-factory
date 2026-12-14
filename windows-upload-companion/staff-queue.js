@@ -241,6 +241,8 @@ async function staffQueueTick() {
       ? {id:local.id, state:'blocked', reason:failure}
       : {id:local?.id, state:report.state, reason:report.reason};
     event.chat_url = progress?.chat_url || local?.chatUrl;
+    // Studio pins the shared extension version. Report this controller separately.
+    if(typeof receiveProductRoom==='function')event.room_recovery=1;
     if(local?.shopifyResume)event.shopify_resume=local.shopifyResume;
     const roomCheckpoint=observing ? await observeUploadStage(local) : null;
     if((roomCheckpoint?.settling || roomCheckpoint?.failure) &&

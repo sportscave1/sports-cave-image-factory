@@ -14,6 +14,8 @@ Only an explicit failure on the current finished generation turn without an imag
 4. Inspect the exact WebP in the request's placement folder. Verify artwork, frame edges, perspective, glass, scene, orientation, dimensions and filename. Confirm the same request is still current. After QA, run `python review_product_room.py <request.json> --sync-root <Dropbox-root>`. The root must map the full reserved Dropbox path to the existing WEBP folder. Delivery refuses different existing bytes. Repeat only to reconcile an interrupted transfer of identical approved bytes.
 5. The server checks the remote revision, hash, size, decoded WebP and original PSD. Message four requires three completed rooms, the verified core files and exact replacement pins. Normal Shopify checks and mapping continue to apply. Review scratch copies under the site's local artwork retention procedure.
 
-## Release status
+## Release checks
 
-Local fixtures exercise the staff queue, browser controller, native messaging, frame detection, transfer and readback with synthetic inputs. Photoshop dispatch and cloud providers are simulated. Before release, reconcile concurrent native host changes, verify the exact candidate on an idle workstation and complete an isolated Product Uploads smoke test through Photoshop. Do not install over a shared active host or replay live jobs.
+The automated tests simulate Photoshop and cloud providers. Before release, reconcile concurrent native host changes, verify the exact candidate on an idle workstation and complete an isolated Product Uploads smoke test through Photoshop. Do not install over a shared active host or replay live jobs.
+
+Verify installed file hashes and check for a fresh authenticated `product_upload_queue_last_poll` with `room_recovery` equal to 1 after activation. The extension version alone cannot distinguish this update. The poll indicates browser capability only. It never authorizes a placement or substitutes for native testing or output QA.
