@@ -306,7 +306,7 @@
       (receipt.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_PRECEDING));
   }
 
-  function roomState(marker,complete,anchor,chatUrl) {
+  function roomState(marker,complete,anchor,chatUrl,detectRejection=true) {
     const pattern=ad ? /^SC_AD_STAGE: [a-f0-9]{64}$/ : /^SC_UPLOAD_STAGE: [a-f0-9]{64}$/;
     const handoff=ad && /^Sports Cave automatic ad job [a-f0-9-]{36}$/.test(marker||'');
     if(design || !conversation.test(location.href) || !pattern.test(anchor||'') ||
@@ -333,9 +333,26 @@
       separateRoomImage(user.body,body);
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     const id=marker.slice('SC_AD_STAGE: '.length);
-    const unavailable=ad && !handoff && !generating && complete==='SC_AD_GENERATED: '+id &&
-      !hasLine(body,complete) && text(body).trim().split('\n').at(-1).trim()==='SC_AD_UNAVAILABLE: '+id;
+    const eligible=ad && !handoff && !generating && complete==='SC_AD_GENERATED: '+id && !hasLine(body,complete);
+    const answer=text(body).trim();
+    const marked=answer.split('\n').at(-1).trim()==='SC_AD_UNAVAILABLE: '+id;
+    // Match an explicit provider outcome on this turn only. Missing files,
+    // timeouts, unverified sources and ordinary visual defects stay separate.
+    const refusal=[
+      /^(?:SC_AD_BLOCKED:\s*)?(?:rejected|blocked|refused|content policy|moderation)[.!\s]*$/im,
+      /\b(?:I|we) (?:had to )?(?:rejected|reject|declined) (?:this |the )?(?:cover|image|draft)\b/i,
+      /\b(?:moderation_blocked|content_policy_violation|safety rejection|policy rejection|provider refusal)\b/i,
+      /\b(?:image (?:tool|generation|provider|request|generator)|provider|image|cover|AI) (?:was |has been |is )?(?:blocked|refused|rejected|declined)\b/i,
+      /\b(?:blocked|rejected|refused) by (?:the )?(?:image tool|image provider|provider|AI|moderation|safety filter)\b/i,
+      /\b(?:violates?|violated|against) (?:our |the )?(?:content polic(?:y|ies)|safety guidelines)\b/i,
+      /\b(?:couldn['’]t|cannot|can['’]t|unable to|could not) (?:create|generate) [^.!?\n]{0,140}(?:policy|policies|guidelines)\b/i,
+    ];
+    const providerRejected=detectRejection && eligible && (marked || !image || /^SC_AD_BLOCKED:/m.test(answer)) &&
+      (marked || !/^SC_AD_(?:GENERATED|UNAVAILABLE):/m.test(answer)) &&
+      refusal.some(pattern=>pattern.test(answer));
+    const unavailable=eligible && (marked || providerRejected);
     return {owned:true,sent:true,generating,
+      ...(providerRejected?{providerRejected:true}:{}),
       ...(unavailable?{unavailable:true,reason:text(body).trim().split('\n').slice(0,-1).join('\n').trim().slice(-300)}:{}),
       complete:!generating &&
       (ad ? (image && complete==='SC_AD_GENERATED: '+marker.slice('SC_AD_STAGE: '.length)) :
@@ -602,7 +619,7 @@
       return true;
     }
     if(message?.type==='project:room-state' && conversation.test(location.href)){
-      const state=roomState(message.marker,message.complete,message.anchor,message.chatUrl);
+      const state=roomState(message.marker,message.complete,message.anchor,message.chatUrl,message.detectRejection);
       if (ad && state.owned && message.checkEditor) {
         const clear=()=>{
           const editor=input(), form=editor && formFor(editor);

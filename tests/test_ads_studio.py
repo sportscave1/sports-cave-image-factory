@@ -1,0 +1,113 @@
+from io import BytesIO
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from PIL import Image
+
+import ads_companion_stages as stages
+import ads_companion_transfer as receipts
+import design_publish_ad as ads
+import mockup_studio as studio
+import os_accounts
+import product_upload_staff_queue as staff
+from test_ads_companion_stages import fixture
+from test_product_upload_staff_queue import database, store
+
+
+def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    import dropbox_integration as dbx
+
+    admin = dict(id='admin', role='admin')
+    monkeypatch.setattr(ads, 'connect', store)
+    monkeypatch.setattr(os_accounts.DEFAULT_STORE, 'get_user', lambda _: admin)
+    monkeypatch.setattr(os_accounts, 'can_access_page', lambda *_: True)
+    monkeypatch.setattr(ads, '_post_request', lambda _: None)
+    token = staff.pair(admin)
+    path = '/api/mockup-studio/tick'
+    app = Starlette(routes=[Route(path, studio.route, methods=['POST'])])
+    client = TestClient(app, headers={'Authorization': 'Bearer ' + token})
+    source = dict(id='id:fixture', rev='v1', name='fixture.psd', size=123, content_hash='a'*64)
+    pid = 'gid://shopify/Product/123'
+    def master(_, product):
+        assert product == pid
+        return source
+    monkeypatch.setattr(studio, '_master', master)
+    monkeypatch.setattr(studio, '_portrait', lambda *_: False)
+    files = {}
+
+    def upload(data, dest, **kw):
+        assert dest not in files
+        files[dest] = dict(id='id:'+dest, rev='v1', name=dest.split('/')[-1],
+                           path_display=dest, size=len(data), content_hash=receipts.content_hash(data))
+        return files[dest]
+
+    def temporary(fid):
+        item = next(x for x in [source, *files.values()] if x['id'] == fid)
+        return SimpleNamespace(link='https://dl.dropboxusercontent.com/fixture', metadata=item)
+
+    remote = SimpleNamespace(files_upload=upload, files_get_temporary_link=temporary)
+    monkeypatch.setattr(dbx, 'team_space_client', lambda _: remote)
+    monkeypatch.setattr(dbx, 'ensure_folder_path', lambda *a, **kw: None)
+    monkeypatch.setattr(dbx, 'get_metadata_if_exists', lambda _, dest, **kw: files.get(dest))
+    monkeypatch.setattr(dbx, 'upload_file', lambda _, dest, data: upload(data, dest))
+    monkeypatch.setattr('product_upload_services.Dropbox', lambda: SimpleNamespace(
+        token='test', context={'root_path':'/Fixture'}, api=dbx, metadata_if_present=files.get))
+
+    value = dict(fixture(), requester='admin', sport='MMA', country='Australia',
+                 product_gid=pid, cover_index=0, folder='/Fixture/Ads')
+    job = value['upload']
+    chat = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)', (ads.PREFIX+job,json.dumps(value)))
+
+    def poll(index, **proof):
+        event = dict(id=job, state='submitted', chat_url=chat, finished=True, generating=False,
+                     staged_ads=True, ad_outcomes=True,
+                     cover_stage=dict(index=index, id=stages.stage_id(job,index), **proof))
+        return ads.tick(token,event)['job']
+
+    def send(step, action, data=b'', status=200, **kw):
+        params = dict(ad=job, id=step['id'], version=step['version'], action=action, **kw)
+        response = client.post(path, params=params, content=data)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def image(colour):
+        out = BytesIO()
+        Image.new('RGB',(1024,1024),colour).save(out,'JPEG')
+        return out.getvalue()
+
+    assert poll(0,image=True,complete=True)['cover_stage']['index'] == 1
+    blocked = dict(unavailable=True, complete=False, image=False, providerRejected=True)
+    step = poll(1,**blocked)['studio']
+    assert 'solid deep black' in step['prompt'] and 'SC_STUDIO_' in step['prompt']
+    visual = stages._standard(value['result']['master_prompt'])[1][1]
+    for key in ('SCENE: ', 'HEADLINE: ', 'FOOTER SECOND LINE ('):
+        line = next(x for x in visual.splitlines() if x.startswith(key))
+        assert line.split(': ',1)[1].split(' GLAZING:')[0] in step['prompt']
+    assert 'Verified original' not in step['prompt']
+    assert poll(1,image=True,complete=True)['studio'] == step
+    sent = send(step,'send')
+    send(step,'send',status=409)
+    assert poll(1,**blocked)['studio'] == sent
+    send(sent,'room',image('black'),marker='wrong',status=409)
+    room = send(sent,'room',image('black'),marker=sent['marker'])
+    plan = send(room,'plan')
+    assert plan['first'] == 2 and plan['rooms'][:2] == [None,None]
+    assert plan['rooms'][2]['hash'] == receipts.content_hash(image('black'))
+    review = send(room,'review')
+    send(review,'output',image('black'),slot=2,status=409)
+    send(review,'output',image('red'),slot=1,status=409)
+    assert poll(1,**blocked)['studio'] == review
+    assert send(review,'output',image('red'),slot=2) == {}
+    send(review,'output',image('red'),slot=2,status=409)
+    assert poll(1,**blocked)['cover_stage'] == dict(version=2,index=2,placed=['1'])
+    assert poll(2,image=True,complete=True)['cover_stage']['index'] == 3
+    names = list(ads.COVERS.values())
+    assert poll(3,submitted=True)['missing'] == ['ad_copy.csv',names[0],names[2]]
+    assert len(files) == 2 and '/Fixture/Ads/'+names[1] in files

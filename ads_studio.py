@@ -1,0 +1,134 @@
+"""One empty room for a rejected Auto Ads stage, under the existing Ads lease."""
+import time
+from uuid import uuid4
+
+from ads_companion_stages import stage_id
+
+
+def _step(value):
+    job = value['ad_studio']
+    step = dict(id=job['id'], ad=value['upload'], version=job['version'],
+                rooms=len(job['rooms']), outputs=2)
+    if not job['rooms']:
+        step.update(marker=job['marker'], prompt=job['prompt'], sent=job['sent'],
+                    sentAt=job.get('sent_at'))
+    return step
+
+
+def _start(value, index):
+    from mockup_studio import _master, _portrait, admin
+    from mockup_studio_prompts import ADS, ad_scene, room_prompt
+    from ads_companion_stages import _standard
+    from product_upload_services import Dropbox
+    from os_accounts import DEFAULT_STORE
+    from design_publish_ad import COVERS
+
+    try:
+        admin(DEFAULT_STORE.get_user(value['requester']))
+    except PermissionError as exc:
+        raise ValueError('An administrator is required for Photoshop placement.') from exc
+    pid = value.get('product_gid') or value['result']['product_id']
+    if str(pid).isdigit():
+        pid = 'gid://shopify/Product/' + str(pid)
+    store = Dropbox()
+    source = _master(store, pid)
+    portrait = _portrait(store, source)
+    visual = _standard(value['result']['master_prompt'])[1][index]
+    seed = uuid4().hex
+    marker = f'SC_STUDIO_{seed}_{index+1}_0'
+    folder = store.context['root_path'].rstrip('/') + '/Mockup Studio/Ads/' + seed
+    return dict(id=seed, version=uuid4().hex, index=index, name=list(COVERS.values())[index],
+                pid=pid, source=source, portrait=portrait, mode=ADS, review=False,
+                folder=folder, rooms=[], outputs=[], sent=False, marker=marker,
+                prompt=room_prompt(marker, ad_scene(visual, portrait), portrait))
+
+
+def checkpoint(value, event):
+    index = value['cover_index']
+    proof = event.get('cover_stage') or {}
+    bound = (isinstance(proof, dict) and proof.get('index') == index
+             and proof.get('id') == stage_id(value['upload'], index)
+             and value.get('chat_url') and event.get('chat_url') == value['chat_url'])
+    if not value.get('ad_studio'):
+        if (value.get('source') == 'creative_refresh' or not bound
+                or event.get('state') not in ('submitted', 'blocked')
+                or event.get('ad_outcomes') is not True or event.get('finished') is not True
+                or event.get('generating') is not False or proof.get('unavailable') is not True
+                or proof.get('complete') is not False or proof.get('providerRejected') is not True):
+            return None
+        now = time.time()
+        if value['stage'] == 'opening':
+            value.pop('prompt', None)
+            value.pop('handoff_pending', None)
+            value.update(stage='generating', generation_started_at=now,
+                         timed_stage='generating', stage_started_at=now)
+        value['ad_studio'] = _start(value, index)
+        value.update(last_chat_activity_at=now, detail=f'Image {index+1} blocked · preparing black frame')
+        value.pop('draft_blocked', None)
+    job = value['ad_studio']
+    if job['index'] != index:
+        raise ValueError('The Photoshop checkpoint does not match this cover.')
+    if time.time() - value['last_chat_activity_at'] > 3600:
+        raise ValueError('Check the saved room and Photoshop before resuming this cover.')
+    value['cover_alert'] = f'Image {index+1} of 3 · Photoshop fallback'
+    return dict(id=value['upload'], stage='generating', studio=_step(value))
+
+
+def transfer(value, requester, event, data):
+    from io import BytesIO
+    from PIL import Image
+    import mockup_studio as studio
+    from ads_companion_transfer import save_artifact, content_hash
+    from design_publish_ad import COVERS
+    from product_upload_services import Dropbox
+
+    studio.admin(requester)
+    job = value['ad_studio']
+    studio._match(job, event)
+    index = value['cover_index']
+    if (event['ad'] != value['upload'] or job['index'] != index or value.get('posting_id')
+            or job['name'] != list(COVERS.values())[index] or value['stage'] != 'generating'):
+        raise ValueError('The active cover changed.')
+    action = event['action']
+    if action == 'poll':
+        return _step(value)
+    if action == 'plan':
+        plan = studio._plan(job, single=True)
+        job['planned'] = True
+        return plan
+    if action == 'send' and not job['rooms'] and not job['sent']:
+        job.update(sent=True, sent_at=int(time.time()))
+        value['detail'] = f'Generating the black-frame room for image {index+1}'
+    elif action == 'room' and not job['rooms'] and job['sent'] and event.get('marker') == job['marker']:
+        with Image.open(BytesIO(data)) as room:
+            if room.size != (1024, 1024):
+                raise ValueError('Ads require a 1024 pixel square room.')
+        job['rooms'].append(studio._file(job, data, False))
+        value['detail'] = f'Photoshop · placing the approved master in image {index+1}'
+    elif action == 'review' and job.get('planned'):
+        value['detail'] = f'Check the frame corners for image {index+1} on the paired desktop'
+    elif action == 'output' and job.get('planned') and event.get('slot') == 2:
+        with Image.open(BytesIO(data)) as output:
+            if output.size != (1024, 1024) or output.format != 'JPEG':
+                raise ValueError('Invalid Photoshop cover.')
+        digest = content_hash(data)
+        if (not data or digest == job['rooms'][0]['content_hash']
+                or any(r['hash'] == digest for r in value.get('artifacts', {}).values())
+                or studio._master(Dropbox(), job['pid']) != job['source']):
+            raise ValueError('Duplicate image or changed master.')
+        save_artifact(value, job['name'], 'studio-' + job['id'], data)
+        value.setdefault('studio_covers', {})[str(index)] = dict(
+            room=job['rooms'][0]['id'], source=job['source']['id'], rev=job['source']['rev'])
+        value.pop('ad_studio')
+        value.pop('cover_alert', None)
+        value.update(cover_index=index+1, last_chat_activity_at=time.time(),
+                     detail=f'Photoshop image {index+1} verified and saved')
+        return {}
+    elif action == 'pause' and event.get('reason') in studio.ERRORS:
+        value.update(stage='failed', recovery_checked_version=1,
+                     detail=f"Image {index+1} · " + studio.ERRORS[event['reason']])
+    else:
+        raise ValueError('Unexpected Ads Studio event.')
+    job['version'] = uuid4().hex
+    value['last_chat_activity_at'] = time.time()
+    return {} if value['stage'] == 'failed' else _step(value)

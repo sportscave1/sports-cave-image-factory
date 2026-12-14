@@ -20,10 +20,7 @@ def content_hash(data):
 
 
 def receive(token, job_id, name, chat_url, response_id, data):
-    from product_upload_services import Dropbox
     from os_accounts import DEFAULT_STORE
-    import ads_page
-    import ads_image_workflow
 
     key = ads.PREFIX + str(UUID(job_id))
     if name not in FILES or not data or len(data) > (2 if name.endswith('.csv') else 20)*1024**2:
@@ -72,27 +69,9 @@ def receive(token, job_id, name, chat_url, response_id, data):
             raise ValueError('The ad checkpoint changed; refresh its import status.')
         if (value.get('response_ids') or {}).get(name, response_id) != response_id:
             raise ValueError('The file belongs to a different response.')
-        if name.endswith('.csv'):
-            ads_page.parse_instant_experience_copy_csv(data, value['result'])
-        else:
-            ads_image_workflow.inspect_instant_experience_original(data, original_name=name)
-            record = ads_image_workflow.build_meta_posting_image_record(data, original_name=name)
-            if not record['valid'] or record['source_format'] != 'JPEG':
-                raise ValueError('Ad covers must be full-resolution JPEGs.')
-        dbx = Dropbox()
-        path = value['folder'] + '/' + name
-        if not dbx.api.path_is_within_root(path, dbx.context['root_path']):
-            raise ValueError('Ad destination is outside the Files root.')
-        existing = dbx.metadata_if_present(path)
-        if not existing:
-            existing = dbx.api.upload_file(dbx.token, path, data)
-        if (existing.get('path_display') != path or existing.get('content_hash') != digest
-                or existing.get('size') != len(data) or not existing.get('id') or not existing.get('rev')):
-            raise ValueError('A different file already occupies this ad slot. Existing files were preserved.')
-        value.setdefault('artifacts', {})[name] = dict(id=existing['id'], rev=existing['rev'], hash=digest, size=len(data))
-        value.setdefault('response_ids', {})[name] = response_id
-        value['last_artifact_at'] = time.time()
-        value['detail'] = progress(value)
+        if value.get('ad_studio'):
+            raise ValueError('Finish the blocked cover before collecting attachments.')
+        save_artifact(value, name, response_id, data)
         ads.write(key, value)
         return dict(received=name, ready=all(filename in value['artifacts'] for filename in FILES), detail=value['detail'])
     finally:
@@ -197,3 +176,32 @@ async def file_route(request):
         return JSONResponse(result, headers=HEADERS)
     except Exception as error:
         return failure(error)
+
+
+def save_artifact(value, name, response_id, data):
+    """Shared verified receipt path. Caller holds the Ads lease."""
+    from product_upload_services import Dropbox
+    import ads_page
+    import ads_image_workflow
+    digest = content_hash(data)
+    if name.endswith('.csv'):
+        ads_page.parse_instant_experience_copy_csv(data, value['result'])
+    else:
+        ads_image_workflow.inspect_instant_experience_original(data, original_name=name)
+        record = ads_image_workflow.build_meta_posting_image_record(data, original_name=name)
+        if not record['valid'] or record['source_format'] != 'JPEG':
+            raise ValueError('Ad covers must be full-resolution JPEGs.')
+    dbx = Dropbox()
+    path = value['folder'] + '/' + name
+    if not dbx.api.path_is_within_root(path, dbx.context['root_path']):
+        raise ValueError('Ad destination is outside the Files root.')
+    existing = dbx.metadata_if_present(path)
+    if not existing:
+        existing = dbx.api.upload_file(dbx.token, path, data)
+    if (existing.get('path_display') != path or existing.get('content_hash') != digest
+            or existing.get('size') != len(data) or not existing.get('id') or not existing.get('rev')):
+        raise ValueError('A different file already occupies this ad slot. Existing files were preserved.')
+    value.setdefault('artifacts', {})[name] = dict(id=existing['id'], rev=existing['rev'], hash=digest, size=len(data))
+    value.setdefault('response_ids', {})[name] = response_id
+    value['last_artifact_at'] = time.time()
+    value['detail'] = progress(value)

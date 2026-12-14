@@ -115,7 +115,7 @@ def public(value):
                        'Saving completed ad files' if value.get('blocked_collection') and not partial and value['stage']=='generating' else
                        'Waiting for Meta catalogue' if value.get('catalog_retry') and value['stage']=='generating' else
                        'Restoring missing ad attachments' if value.get('attachment_repair', {}).get('state') in ('ready','sending','submitted') and value['stage']=='generating' else
-                       f"Collecting ad files · {sum(name in value['artifacts'] for name in COVERS.values())} of 3 covers" if value.get('artifacts') and value['stage']=='generating' else LABELS[value['stage']]), detail=detail,
+                       f"Collecting ad files · {sum(name in value['artifacts'] for name in COVERS.values())} of 3 covers" if value.get('artifacts') and value['stage']=='generating' and value.get('cover_index', 4) >= 4 else LABELS[value['stage']]), detail=detail,
                 active=value['stage'] not in ('complete', 'failed', 'cancelled'),
                 posting_id=value.get('posting_id'))
 
@@ -452,6 +452,12 @@ def _step(key, value, job, event, age):
             and event.get('state') in ('submitted', 'blocked') and not value.get('chat_url')):
         value['chat_url'] = chat_url
         write(key, value)
+    if stage in ('opening', 'generating') and value.get('cover_index', 4) < 3:
+        from ads_studio import checkpoint
+        recovery = checkpoint(value, event)
+        if recovery is not None:
+            write(key, value)
+            return recovery
     if stage == 'opening' and event.get('state') == 'submitted':
         value.pop('prompt', None)
         stage, age = 'generating', 0
@@ -574,7 +580,10 @@ def _step(key, value, job, event, age):
                 if time.time() - value['last_chat_activity_at'] > 3600 and not event.get('generating'):
                     raise ValueError(f"Ad message {index+1}/4 could not be confirmed. Check the saved chat before resuming.")
                 write(key, value)
-                return dict(id=value['upload'], stage='generating', cover_stage=dict(version=2, index=index))
+                status = dict(version=2, index=index)
+                if value.get('studio_covers'):
+                    status['placed'] = list(value['studio_covers'])
+                return dict(id=value['upload'], stage='generating', cover_stage=status)
             value['last_chat_activity_at'] = time.time()
             if missing:
                 # Collect only successful originals. Rejected slots are never
@@ -701,7 +710,7 @@ def _step(key, value, job, event, age):
     return dict(id=value['upload'], stage=stage)
 
 
-def tick(token, event):
+def tick(token, event, *, studio_event=None):
     from os_accounts import DEFAULT_STORE, can_access_page
     from companion_poll_transaction import connection
     from ads_companion_liveness import heartbeat
@@ -756,6 +765,11 @@ def tick(token, event):
                        FROM app_settings WHERE key=%s""", (job['key'],))
         current = cur.fetchone()
         key, value, age = job['key'], current['value'], float(current['age'])
+        if studio_event and (reported != value['upload'] or value['stage'] != 'generating'
+                             or not value.get('ad_studio')):
+            cur.execute('DELETE FROM app_settings WHERE key=%s AND value=%s::jsonb',
+                        (lease_key, json.dumps(lease)))
+            return {}
         # Repair overlapping checkpoints from older schedulers without losing
         # their saved chats/files. The selected job owns the slot until terminal.
         cur.execute('''UPDATE app_settings a SET value=jsonb_set(
@@ -794,6 +808,17 @@ def tick(token, event):
         requester = DEFAULT_STORE.get_user(value['requester'])
         if not requester or not all(can_access_page(requester, page) for page in ('Ads', 'Posting', 'Files')):
             raise ValueError('The requesting account no longer has Ads, Posting and Files access.')
+        if studio_event:
+            from ads_studio import transfer
+            try:
+                result = transfer(value, requester, *studio_event)
+            except Exception:
+                LOG.warning('Ads Studio transfer interrupted', exc_info=True)
+                return {}
+            if stopped(value['upload']):
+                return {}
+            write(key, value)
+            return {'studio': result}
         delivered = event if event.get('id') == value['upload'] and not recovering else {}
         delivered = {**delivered, 'ad_outcomes': event.get('ad_outcomes') is True,
                      'staged_ads': event.get('staged_ads') is True, 'product_upload_reference': event.get('product_upload_reference') is True}

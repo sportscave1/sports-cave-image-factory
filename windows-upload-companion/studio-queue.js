@@ -1,4 +1,5 @@
-// Independent Studio checkpoint. Uses only the paired device identity and alarm.
+// Ads use the same helper, with a separate tab and versioned Ads checkpoint.
+
 (() => {
   'use strict';
   const key = 'mockupStudioTabV1';
@@ -9,6 +10,7 @@
   async function request(token, action, step, params={}, body) {
     const query = new URLSearchParams({action, ...params});
     if (step) {
+      if (step.ad) query.set('ad',step.ad);
       query.set('id', step.id);
       query.set('version', step.version);
     }
@@ -38,7 +40,7 @@
           else resolve();
         };
         const next = async () => {
-          const check = await request(token, 'poll');
+          const check = await request(token, 'poll', step.ad ? step : undefined);
           if (!step.id || check.version !== step.version) return finish();
           port.postMessage({next:step.outputs});
         };
@@ -82,7 +84,8 @@
     } finally { port.disconnect(); }
   }
   async function room(token, step) {
-    let tab = await staffRead(key);
+    const tabKey = step.ad ? 'adsStudioTabV1' : key;
+    let tab = await staffRead(tabKey);
     if (tab?.marker !== step.marker) {
       if (step.sent) return pause(token, step, 'chat');
       if (!step.rooms) {
@@ -91,7 +94,7 @@
       }
       const created = await chrome.tabs.create({url:'https://chatgpt.com/?sc_studio='+step.marker, active:true});
       tab = {marker:step.marker, id:created.id, opened:Date.now()};
-      await staffWrite(key, tab);
+      await staffWrite(tabKey, tab);
       return;
     }
     const message = op => chrome.tabs.sendMessage(tab.id,
@@ -100,7 +103,7 @@
       const prepared = await message('prepare');
       if (prepared?.state !== 'prepared') {
         if (Date.now()-tab.opened > 120000) {
-          await chrome.storage.local.remove(key);
+          await chrome.storage.local.remove(tabKey);
           await pause(token, step, 'chat');
         }
         return;
@@ -119,6 +122,22 @@
       await pause(token, step, 'chat');
     }
   }
+  globalThis.runAdStudio = async (token, step) => {
+    if (running) {
+      setTimeout(()=>void adQueueTick(), 6000);
+      return;
+    }
+    running = true;
+    try {
+      if (step.rooms === 1) await desktop(token, step);
+      else await room(token, step);
+    } catch {
+      await pause(token, step, 'transfer');
+    } finally {
+      running = false;
+      setTimeout(()=>void adQueueTick(), 6000);
+    }
+  };
   async function tick() {
     if (running) return;
     running = true;

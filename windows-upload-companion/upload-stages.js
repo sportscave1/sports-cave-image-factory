@@ -49,7 +49,7 @@ async function observeUploadStage(local) {
   if (!stageChat(local).test(tab?.url||'') || (record.chatUrl && record.chatUrl!==tab.url)) return null;
   const stage=record.protocol.stages[record.index];
   const result=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
-    marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+    detectRejection:!record.refresh,marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (!result?.owned || result.chat_url!==tab.url || stageStopped(local)) {
     if(local.adJob && record.state==='attention' && record.index>0){
       const failed=await staffRead(keyFor(stage.id));
@@ -64,13 +64,16 @@ async function observeUploadStage(local) {
   if (current?.index!==record.index || current.job!==local.id) return null;
   const unavailable=Boolean(local.adJob && record.index<3 && result.unavailable && !result.complete);
   const settled=(result.complete || unavailable) && !result.generating;
-  const since=settled ? (Boolean(record.unavailable)===unavailable && record.completeSince || Date.now()) : null;
+  const rejected=unavailable && result.providerRejected===true;
+  const since=settled ? (Boolean(record.unavailable)===unavailable &&
+    Boolean(record.providerRejected)===rejected && record.completeSince || Date.now()) : null;
   await chrome.storage.local.set({[key]:{...current,chatUrl:tab.url,
-    state:result.sent?'submitted':current.state,completeSince:since,unavailable}});
+    state:result.sent?'submitted':current.state,completeSince:since,unavailable,providerRejected:rejected}});
   if(record.protocol.version===2&&record.index===3&&result.sent)
     return {id:stage.id,index:3,submitted:true};
   if(unavailable && settled && Date.now()-since>=1500)
     return {id:stage.id,index:record.index,complete:false,image:Boolean(result.image),
+      ...(result.providerRejected?{providerRejected:true}:{}),
       unavailable:true,reviewFailed:Boolean(result.image),reason:result.reason};
   // Wait for the owned response to settle. V2 requires an actual returned image;
   // legacy V1 markers still follow their Dropbox saves.
@@ -103,7 +106,7 @@ async function continueUploadStages(local, status) {
   // the checkpoint. Never paste into somebody's draft or a different chat.
   const prior=record.protocol.stages[status.index-1];
   const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
-    checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+    detectRejection:!record.refresh,checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (local.adJob && retry && (observed?.editorClear!==true || observed.chat_url!==record.chatUrl)) return;
   const previousUnavailable=Boolean(local.adJob && (retry ? record.previousUnavailable : record.unavailable));
   if (!observed?.owned || observed.generating ||
@@ -121,12 +124,19 @@ async function continueUploadStages(local, status) {
   if(!latestRecord || latestRecord.retired || latestRecord.job!==local.id || latestRecord.index!==record.index ||
       latestRecord.state!==record.state || latestRecord.time!==record.time || pending.has(stage.id))return;
   const draftSince=retry ? record.draftSince||record.time : null;
-  await chrome.storage.local.set({[key]:{...record,index,draftSince,state:'opening',previousUnavailable,unavailable:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
+  await chrome.storage.local.set({[key]:{...record,index,draftSince,state:'opening',previousUnavailable,unavailable:false,providerRejected:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {
     if (stageStopped(local)) return;
-    const result=await companionMessage(local.chatTab,{type:'project:send',id:stage.id,prompt:stage.prompt,
+    let prompt=stage.prompt;
+    if(local.adJob && index===3 && status.placed?.length){
+      const slots=status.placed.map(i=>Number(i)+1).join(', ');
+      prompt=prompt.replace('Export the approved JPEGs and the three-row ad_copy.csv.',
+        'The Companion already saved image slot(s) '+slots+' in Photoshop. Skip those JPEGs entirely. Export only the other approved JPEGs and all three rows of ad_copy.csv. Do not report locally saved slots as blocked or missing.')
+        .replace('all three verified JPEGs','all requested chat JPEGs');
+    }
+    const result=await companionMessage(local.chatTab,{type:'project:send',id:stage.id,prompt,
       continuation:true,chatUrl:record.chatUrl,stage:roomStage,
       reference:index<3?record.reference:undefined,shopifyFiles},{frameId:0});
     if(!operation.cancelled && !stageStopped(local))

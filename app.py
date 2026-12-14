@@ -7425,7 +7425,7 @@ def _render_sidebar_create_growth(current_page, allowed_routes, history_routes):
         children = st.container(key="sidebar-email-children")
         for route in email_routes:
             child_button(children, route, crm_navigation.EMAIL_LABELS[route])
-    if {'Worker Health', 'Upload Companion', 'Mockup Studio'}.intersection(allowed_routes) and disclosure(
+    if {'Worker Health', 'Upload Companion'}.intersection(allowed_routes) and disclosure(
         'companion', 'Companion', ':material/smart_toy:', 'Upload Companion',
         can_open_overview='Upload Companion' in allowed_routes,
     ):
@@ -7434,8 +7434,6 @@ def _render_sidebar_create_growth(current_page, allowed_routes, history_routes):
             child_button(children, 'Upload Companion', 'Companion Queues', icon=SIDEBAR_ICON_BY_ROUTE['Upload Companion'])
         if 'Worker Health' in allowed_routes:
             child_button(children, 'Worker Health', 'Editions Companion', icon=SIDEBAR_ICON_BY_ROUTE['Worker Health'])
-        if 'Mockup Studio' in allowed_routes:
-            child_button(children, 'Mockup Studio', 'Mockup Studio  :blue-badge[BETA]', icon=SIDEBAR_ICON_BY_ROUTE['Mockup Studio'])
     if ({'Task Recorder', 'Developer', 'Developer Studio', 'Speed Optimisation'}.intersection(allowed_routes) or 'Image Protection' in history_routes) and disclosure(
         'developer','Developer',':material/developer_mode:','Developer',
         can_open_overview='Developer' in allowed_routes,

@@ -223,7 +223,7 @@ async function startAd(job) {
     if(await staffRead(key))return;
     operation.receipt=job.receipt;
     operation.roomStage={index:0,id:stage.id,marker:stage.marker,anchor:stage.marker};
-    await staffWrite(key,{job:job.id,protocol,reference:operation.reference,index:0,state:'opening',time:Date.now()});
+    await staffWrite(key,{job:job.id,protocol,refresh:job.workflow_mode==='creative_refresh',reference:operation.reference,index:0,state:'opening',time:Date.now()});
   }
   await save(job.receipt, 'opening');
   pending.set(job.receipt, operation);
@@ -257,10 +257,11 @@ async function adHeartbeat() {
 
 // Keep local recovery copies outside the verified posting path. Backfill already
 // confirmed stages after an update, with one durable download per stage.
-async function saveAdCards(local,journal,count){
+async function saveAdCards(local,journal,count,placed=[]){
   if(!chrome.downloads?.download || !journal || journal.retired || journal.job!==local.id ||
       journal.chatUrl!==local.chat_url || !queueId.test(local.id))return;
   for(let i=0;i<Math.min(count,3);i++){
+    if(placed.includes(String(i)))continue; // A refused draft is never a backup of the Photoshop output.
     const id=journal.protocol.stages[i]?.id;
     if(!suppliedReceipt.test(id))continue;
     const key='adCard:'+id, saved=await staffRead(key);
@@ -313,7 +314,7 @@ async function adQueueTick() {
     const response = await pollAdCheckpoint(token, {
                           staged_ads:true, ad_outcomes:true, cover_stage:proof,
                           id:local?.id, creative_refresh_reference:true, product_upload_reference:true,
-                          state:matched && progress.blocked ? 'blocked' : report.state,
+                          state:matched && progress.blocked && !journal?.providerRejected ? 'blocked' : report.state,
                           reason:matched && progress.reason || report.reason, chat_url:matched ? progress.chat_url : undefined,
                           generating:matched ? progress.generating : undefined,
                           finished:matched ? progress.finished : undefined, activity:matched ? progress.activity : undefined,
@@ -336,9 +337,14 @@ async function adQueueTick() {
       await chrome.storage.local.remove(adStorage);
     }
     else if (job.stage === 'opening') await startAd(job);
+    else if (job.studio) {
+      if(staged && matched && job.id===local.id && job.studio.ad===local.id &&
+          journal?.job===local.id && !journal.retired && journal.providerRejected && !progress.generating)
+        await runAdStudio(token,job.studio);
+    }
     else if (job.cover_stage) {
       if(staged && matched && job.id===local.id){
-        await saveAdCards(staged,journal,job.cover_stage.index).catch(()=>{});
+        await saveAdCards(staged,journal,job.cover_stage.index,job.cover_stage.placed).catch(()=>{});
         await continueUploadStages(staged,job.cover_stage);
       }
     } else if (job.stage === 'generating') {

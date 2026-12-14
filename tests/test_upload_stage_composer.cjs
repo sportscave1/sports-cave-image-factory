@@ -322,3 +322,28 @@ test('Ads requires a clear editor but ignores hidden dialog shells',async()=>{
     assert.equal(result.editorClear,expected);
   }
 });
+
+test('Ads detects a refusal only on the finished, owned image turn',async()=>{
+  const id='a'.repeat(64), marker='SC_AD_STAGE: '+id, done='SC_AD_GENERATED: '+id;
+  const unavailable='\nSC_AD_UNAVAILABLE: '+id;
+  for(const [assistantMarker,returnedImage,generating,expected] of [
+    ['SC_AD_BLOCKED: moderation_blocked',false,false,true],
+    ['Rejected'+unavailable,false,false,true],
+    ['I rejected this cover because the footer is wrong.'+unavailable,true,false,true],
+    ['The image tool rejected this request.'+unavailable,false,false,true],
+    ['This request violates our content policies.',false,false,true],
+    ['The image was rejected during review.'+unavailable,true,false,true],
+    ['The original could not be verified'+unavailable,false,false,false],
+    ['Tool timed out'+unavailable,false,false,false],
+    ['Image blocked'+unavailable,false,true,false],
+    ['Image blocked\nSC_AD_UNAVAILABLE: '+'b'.repeat(64),false,false,false],
+    ['Image blocked earlier\n'+done,true,false,false],
+    ['Image blocked earlier but recovered',true,false,false],
+    ['Network request rejected by browser'+unavailable,false,false,false],
+  ]){
+    const f=fixture({ads:true,assistantMarker,returnedImage,generating});
+    const state=await f.invoke({type:'project:room-state',marker,anchor:marker,complete:done});
+    assert.equal(Boolean(state.providerRejected),expected,assistantMarker);
+    if(expected)assert.equal(state.unavailable,true);
+  }
+});

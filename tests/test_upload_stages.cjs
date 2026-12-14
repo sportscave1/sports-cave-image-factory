@@ -388,3 +388,88 @@ test('local cover backups use a job-specific filename and never repeat a complet
   context.companionMessage=async(_,m)=>({id:m.id,data:'data:image/png;base64,PHNjcmlwdD4='});
   await context.saveAdCards(local,journal,3);assert.equal(downloads.length,2);
 });
+
+test('Auto Ads waits for one Photoshop receipt and resumes the original conversation',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent,chat}=f;
+  records.staffQueueCredential='paired';
+  const original=context.chrome.tabs.sendMessage;
+  let phase=0, sends=0, placements=0, confirmed=false;
+  const step=()=>({id:'seed',ad:job,marker:'room',prompt:'empty room',sent:phase>0,
+    rooms:phase>=2?1:0,outputs:2,version:String(phase)});
+  const chrome=context.chrome;
+  Object.assign(context,{URLSearchParams,Blob,setTimeout:()=>0});
+  chrome.tabs.sendMessage=async(tab,m)=>{
+    if(m.type==='studio:room'){
+      if(m.op==='prepare')return {state:'prepared'};
+      if(m.op==='send'){assert.equal(phase,1);sends++;throw Error('lost acknowledgement');}
+      return {state:'image',bytes:btoa('black room')};
+    }
+    const result=await original(tab,m);
+    if(m.type==='project:room-state' && result.unavailable)result.providerRejected=true;
+    if(m.type==='project:progress')result.blocked=true;
+    return result;
+  };
+  chrome.runtime.sendNativeMessage=async()=>({type:'ready',version:1});
+  chrome.runtime.connectNative=()=>{
+    assert.equal(phase,2);
+    let reply;
+    return {onMessage:{addListener(fn){reply=fn;}},onDisconnect:{addListener(){}},disconnect(){},
+      postMessage(message){
+        if(message.source){assert.deepEqual(message.rooms,[null,null,'room']);return;}
+        if(message.done)return;
+        assert.equal(message.next,2);
+        placements++;
+        reply({type:'chunk',slot:2,data:btoa('finished')});
+        reply({type:'ready',slot:2});
+      }};
+  };
+  context.fetch=async(url,options)=>{
+    const q=new URL(url).searchParams;
+    if(!q.has('action')){
+      const event=JSON.parse(options.body);
+      assert.equal(event.state,'submitted');
+      assert.equal(event.chat_url,chat);
+      if(event.cover_stage?.providerRejected)confirmed=true;
+      const status=confirmed && phase<3?{studio:step()}:{cover_stage:{version:2,index:phase===3?1:0}};
+      return {ok:true,json:async()=>({job:{stage:'generating',id:job,...status}})};
+    }
+    assert.equal(q.get('ad'),job);
+    assert.equal(q.get('version'),String(phase));
+    switch(q.get('action')){
+      case 'send': assert.equal(phase++,0);break;
+      case 'room': assert.equal(phase++,1);break;
+      case 'plan': return {ok:true,json:async()=>({rooms:[null,null,'room'],source:{},first:2})};
+      case 'poll': break;
+      case 'output': assert.equal(await options.body.text(),'finished');assert.equal(phase++,2);break;
+      default: throw Error('unexpected '+q);
+    }
+    return {ok:true,json:async()=>phase===3?{}:step()};
+  };
+  f.setUnavailable();
+  for(let i=0;i<5;i++){
+    await context.adQueueTick();f.advance();
+    assert.equal(sent.length,1);
+  }
+  assert.equal(phase,3,records.publishAdJob.transferError);
+  assert.equal(sends,1);
+  assert.equal(placements,1);
+  await context.adQueueTick();
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].stage.previousUnavailable,true);
+  assert.equal(sent[1].chatUrl,chat);
+});
+
+test('Ads final export skips only locally placed slots and retains all copy rows',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent}=f;
+  const local={...records.publishAdJob,chatTab:10,adJob:job};
+  records['uploadStages:'+receipt].protocol.stages[3].prompt+=' Export the approved JPEGs and the three-row ad_copy.csv.';
+  for(let i=0;i<3;i++){
+    if(i===1)f.setComplete();else f.setUnavailable();
+    await context.observeUploadStage(local);f.advance();
+    await context.observeUploadStage(local);
+    await context.continueUploadStages(local,{version:2,index:i+1,placed:i===2?['0','2']:['0']});
+  }
+  assert.equal(sent.length,4);
+  assert.match(sent[3].prompt,/slot\(s\) 1, 3 in Photoshop/);
+  assert.match(sent[3].prompt,/all three rows of ad_copy.csv/);
+});

@@ -167,9 +167,9 @@ def _step(job):
     return info
 
 
-def _plan(job):
+def _plan(job, *, single=False):
     from product_upload_services import Dropbox
-    if len(job['rooms']) != 3:
+    if len(job['rooms']) != (1 if single else 3):
         raise ValueError('All three rooms must be received before compositing.')
     store = Dropbox()
     if _master(store, job['pid']) != job['source']:
@@ -182,8 +182,11 @@ def _plan(job):
             raise ValueError('A saved file changed.')
         return dict(url=response.link, hash=item['content_hash'], size=item['size'])
 
-    return dict(source=link(job['source']), rooms=[link(room) for room in job['rooms']],
-                first=len(job['outputs']), review=job['review'], portrait=job['portrait'])
+    rooms = [link(room) for room in job['rooms']]
+    # Installed v1 helpers iterate from first to slot 2. Only the last slot
+    # is reachable for a single Ads placement. No other files are supplied.
+    return dict(source=link(job['source']), rooms=[None, None, *rooms] if single else rooms,
+                first=2 if single else len(job['outputs']), review=job['review'], portrait=job['portrait'])
 
 
 def _file(job, data, output):
@@ -287,7 +290,15 @@ async def route(request):
             data.extend(chunk)
         if 'slot' in event:
             event['slot'] = int(event['slot'])
-        result = await run_in_threadpool(tick, auth[7:], event, bytes(data))
+        if 'ad' in event:
+            from design_publish_ad import tick as ad_tick
+            result = await run_in_threadpool(ad_tick, auth[7:], {'id': event['ad']},
+                                             studio_event=(event, bytes(data)))
+            if 'studio' not in result:
+                return JSONResponse({}, 409, headers=HEADERS)
+            result = result['studio']
+        else:
+            result = await run_in_threadpool(tick, auth[7:], event, bytes(data))
         return JSONResponse(result, headers=HEADERS)
     except PermissionError:
         return JSONResponse({}, 403, headers=HEADERS)
