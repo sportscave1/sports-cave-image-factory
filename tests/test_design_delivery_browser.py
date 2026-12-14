@@ -120,7 +120,8 @@ def test_link_recovery_preserves_drafts_and_only_requests_existing_files():
         browser.close()
 
 
-def test_library_download_fallback_matches_exact_named_original():
+@pytest.mark.parametrize("detached", [False, True])
+def test_library_download_fallback_matches_exact_named_original(detached):
     with pw.sync_playwright() as p:
         browser=p.chromium.launch(channel=os.getenv('HOME_REFRESH_BROWSER_CHANNEL','msedge'),headless=True)
         page=browser.new_page()
@@ -133,10 +134,16 @@ def test_library_download_fallback_matches_exact_named_original():
           a.click()
           URL.revokeObjectURL(a.href)
         }</script>"""
+        if detached:
+            html=html.replace("document.body.appendChild(a)", "")
+        page.add_init_script(path=ROOT/'windows-upload-companion/design-download.js')
         page.route('**/*',lambda r:r.fulfill(status=404) if '/api/' in r.request.url else r.fulfill(content_type='text/html',body=html))
         page.goto(LIB)
         page.evaluate("window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>window.listener=f}}}")
         page.add_script_tag(content=(ROOT/'windows-upload-companion/design-library.js').read_text(encoding='utf8'))
         result=page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',dict(type='project:design-library-json',url=LIB,name='Original.upload.json'))
         assert result==dict(json=dict(saved=True))
+        assert not page.evaluate("Object.hasOwn(HTMLAnchorElement.prototype,'click')")
+        if detached:
+            assert page.locator('a').count()==0
         browser.close()

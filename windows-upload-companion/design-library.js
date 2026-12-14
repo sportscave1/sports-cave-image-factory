@@ -30,7 +30,7 @@
         const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].map(n=>n.getAttribute('aria-label')||n.textContent.trim());
         if(controls.length===1 && names.includes(m.name)) {
           return new Promise((resolve,reject)=>{
-            const done=()=>{clearTimeout(timer);document.removeEventListener('click',capture,true);};
+            const done=()=>{clearTimeout(timer);document.removeEventListener('click',capture,true);document.dispatchEvent(new CustomEvent('sc-design-original'));};
             const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},45000);
             function capture(event) {
               const a=event.target.closest?.('a[download]');
@@ -44,7 +44,8 @@
               }).catch(reject);
             }
             document.addEventListener('click',capture,true);
-            controls[0].click();
+            document.dispatchEvent(new CustomEvent('sc-design-original',{detail:m.name}));
+            try{controls[0].click();}catch(e){done();reject(e);}
           });
         }
         await new Promise(resolve=>setTimeout(resolve,250));
