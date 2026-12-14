@@ -20488,6 +20488,28 @@ ORDER_ACTION_ROWS_SQL = """
           ON pd.line_id = REGEXP_REPLACE(li.shopify_line_item_id, '^gid://shopify/LineItem/', '', 'i')
         WHERE LOWER(BTRIM(COALESCE(pd.prodigi_status, ''))) NOT IN
               ('complete', 'completed', 'fulfilled', 'fulfilled in shopify')
+    ), supplier_units AS MATERIALIZED (
+        -- The dispatch ledger may stay empty until certificate upload, or
+        -- indefinitely for a support replacement. Match actual supplier
+        -- progress by order, line and copy, never by artwork or order alone.
+        SELECT regexp_replace(value#>>'{snapshot,identity,order_id}', '^.*/', '') AS order_id,
+               regexp_replace(value#>>'{snapshot,identity,line_id}', '^.*/', '') AS line_id,
+               CASE WHEN value#>>'{snapshot,identity,ordinal}' ~ '^[1-9][0-9]{0,8}$'
+                    THEN (value#>>'{snapshot,identity,ordinal}')::integer END AS ordinal,
+               COALESCE(value->>'status' IN ('Submitted','Certificate pending','Complete')
+                   AND value#>>'{submission,supplier_status}' IN ('in_production','partially_shipped','shipped','completed')
+                   AND NULLIF(value#>>'{submission,checked_at}', '') IS NOT NULL
+                   AND COALESCE(value#>>'{supplier_sync,artwork_issue,active}', 'false') <> 'true'
+                   AND COALESCE(value#>>'{supplier_sync,delayed}', 'false') <> 'true', false) AS progressed
+        FROM app_settings
+        WHERE key LIKE 'prodigi_prepare:%%' AND COALESCE(value->>'hidden','false') <> 'true'
+          AND value#>>'{snapshot,identity,line_id}' <> ''
+          AND value#>>'{snapshot,identity,order_id}' <> ''
+    ), progressed_lines AS (
+        SELECT order_id,line_id,count(*) AS copies
+        FROM supplier_units
+        GROUP BY order_id,line_id
+        HAVING bool_and(progressed) AND count(DISTINCT ordinal)=count(*) AND max(ordinal)=count(*)
     ), candidate_orders AS MATERIALIZED (
         SELECT o.shopify_order_id, o.order_name, o.financial_status,
                o.cancelled_at, o.fulfillment_status, o.raw_json
@@ -20495,7 +20517,7 @@ ORDER_ACTION_ROWS_SQL = """
         JOIN (SELECT DISTINCT shopify_order_id FROM candidate_lines) ids USING (shopify_order_id)
     )
     SELECT
-        o.shopify_order_id,
+        regexp_replace(o.shopify_order_id, '^.*/', '') AS shopify_order_id,
         o.order_name,
         o.financial_status,
         o.cancelled_at,
@@ -20525,6 +20547,15 @@ ORDER_ACTION_ROWS_SQL = """
       AND COALESCE((o.raw_json->'_orders_refund'->'line_current_quantities'->>
           REGEXP_REPLACE(li.shopify_line_item_id, '^gid://shopify/LineItem/', '', 'i'))::integer,
           li.quantity, 1) > 0
+      AND NOT EXISTS (
+          SELECT 1 FROM progressed_lines u
+          WHERE u.order_id=regexp_replace(o.shopify_order_id, '^.*/', '')
+            AND u.line_id=regexp_replace(li.shopify_line_item_id, '^.*/', '')
+            AND u.copies=COALESCE(li.quantity,1)
+            AND lower(btrim(li.prodigi_status)) IN ('','submitted','in production','submitted to prodigi','awaiting tracking','shipped')
+            AND NOT EXISTS (SELECT 1 FROM app_settings h
+                WHERE h.key='inbox_companion_order:'||u.order_id AND h.value->>'blocking'='true')
+      )
 """
 
 
