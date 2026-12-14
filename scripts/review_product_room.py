@@ -36,6 +36,11 @@ def deliver(root, ticket, sync):
     target = sync.joinpath(*folder.parts[1:])
     if target.resolve(strict=True) != target or not target.is_relative_to(sync):
         raise ValueError('Unverified sync location')
+    # Use the verified absolute path for both sides of the atomic rename.
+    # A synced folder can fit MAX_PATH while its temporary or final filename does not.
+    if os.name == 'nt' and not str(target).startswith('\\\\?\\'):
+        path = str(target)
+        target = Path('\\\\?\\UNC\\' + path[2:] if path.startswith('\\\\') else '\\\\?\\' + path)
     original = result/name
     expected = receipt['content_hash']
     if digest(original, True) != expected:
