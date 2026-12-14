@@ -175,6 +175,7 @@ async def refresh_history(request):
 
 async def manual_ads(request):
     import home_manual_ads as manual
+    queueing = False
     if not _same_origin(request) or (request.method == "POST" and not request.headers.get("origin")):
         return JSONResponse({"error": "Invalid request origin."}, status_code=403, headers=HEADERS)
     try:
@@ -195,14 +196,18 @@ async def manual_ads(request):
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError("Expected an ad draft.")
-            result = await run_in_threadpool(manual.save, user, data)
+            queueing = data.get("action") == "queue_pick"
+            operation = manual.queue_pick if queueing else manual.save
+            result = await run_in_threadpool(operation, user, data)
         return JSONResponse(result, headers=HEADERS)
     except ValueError as error:
         return JSONResponse({"error": str(error)}, status_code=409 if isinstance(error, manual.Conflict) else 400,
                             headers=HEADERS)
     except Exception as error:
         LOG.warning("home_manual_ad_unavailable type=%s", type(error).__name__)
-        return JSONResponse({"error": "Could not confirm ad drafts. Retry to check."}, status_code=503, headers=HEADERS)
+        message = ("Queue status unknown. Retry this row to check." if queueing
+                   else "Could not confirm ad drafts. Retry to check.")
+        return JSONResponse({"error": message}, status_code=503, headers=HEADERS)
 
 
 async def manual_designs(request):

@@ -47,7 +47,7 @@ def catalog(user=None, *, refresh=False):
                 sports=[s for s in ads.CATEGORY_OPTIONS if s!='Select category'],types=['Instant Experience'])
 
 
-def enqueue(user, body):
+def enqueue(user, body, *, verified_choices=None):
     import ads_page as ads
     from ads_companion_queue import enqueue as submit
     from product_upload_staff_queue import can_control_queues
@@ -55,7 +55,7 @@ def enqueue(user, body):
     request_id=str(UUID(body.get('request_id','')))
     kind=body.get('type','Instant Experience')
     if kind!='Instant Experience': raise ValueError('Automatic ads currently support Instant Experience.')
-    choices=records(user)
+    choices=records(user) if verified_choices is None else verified_choices
     if 'home_draft' in body:
         import home_manual_ads as manual
         if not manual.permitted(user):

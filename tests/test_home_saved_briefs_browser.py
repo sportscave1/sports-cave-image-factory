@@ -26,7 +26,7 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
     saved_sports = dict(edition(), date=str(today))
     monkeypatch.setattr(os_accounts, 'can_access_reporting', lambda user: True)
     sports.render(st, {}, today, snapshot=dict(saved=saved_sports, editions=[], statuses={},
-                  ad_picks=[dict(row(), product_id='123')]))
+                  ad_picks=[dict(row(), product_id='123', edition_date=str(today))]))
     # Old reporting data previously triggered provider reads automatically on Home.
     meta.render(st, {}, today, snapshot=dict(saved=dict(date='2026-11-16',report_date='2026-11-15',
         roas=None,orders=None,actions=[],summary='Review the saved recommendations.',

@@ -67,58 +67,48 @@ def test_manual_form_after_streamlit_mount(home_url):
         browser.close()
 
 
-def test_ad_preview_after_streamlit_mount(home_url):
+def test_direct_ad_after_streamlit_mount(home_url):
     from tests.test_ads_status_reliability_browser import status
     pw = pytest.importorskip("playwright.sync_api")
-    products = [dict(id="id::" + key, name="Same title", sport="Basketball", country="USA")
-                for key in ("999", "gid://shopify/Product/101", "102", "gid://shopify/Product/102")]
-    posts = []
+    posts, pending = [], []
 
     def intercept(route):
         if route.request.method == "POST":
             posts.append(route.request.post_data_json)
-            return route.fulfill(json={"ok": True})
-        if "ad-quick-add" in route.request.url:
-            return route.fulfill(json=dict(products=products, countries=["USA", "Canada"],
-                                           sports=["Basketball"]))
-        route.fulfill(json=status())
+            pending.append(route)
+            return
+        route.fulfill(json=dict(drafts=[]))
 
     with pw.sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome")
         page = browser.new_page()
-        page.route("**/api/staff-product-uploads/**", intercept)
+        page.route("**/api/staff-product-uploads/**", lambda r: r.fulfill(json=status()))
         page.route("**/ops/home/manual-designs", lambda route: route.fulfill(json=dict(drafts=[])))
-        page.route("**/ops/home/manual-ads", lambda route: route.fulfill(json=dict(drafts=[])))
+        page.route("**/ops/home/manual-ads", intercept)
         page.goto(home_url + "/?manual=1&ads=1")
         table = page.locator(".sc-legends + .sc-home-ads")
         buttons = table.get_by_role("button", name="Add to Queue")
         pw.expect(buttons).to_have_count(5, timeout=15000)
         pw.expect(page.locator(".sc-legends > article")).to_have_count(4)
-        pw.expect(page.locator("#sc-os-ads-card")).to_be_visible()
         for width in (1440, 820, 390, 320):
             page.set_viewport_size(dict(width=width, height=900))
             assert table.evaluate("e=>e.scrollWidth<=e.clientWidth")
         table.locator("summary").first.press("Space")
         pw.expect(table.locator(".sc-brief-body").first).to_be_visible()
-        field = page.locator("#sc-ad-product")
-        for i in (1, 2):
-            buttons.nth(i).press("Enter")
-            pw.expect(page.locator("#sc-ad-message")).to_contain_text("No unique")
-            pw.expect(field).to_have_value("")
-            page.locator("#sc-os-ads-close").click()
-        buttons.first.press("Enter")
-        pw.expect(field).to_be_focused()
-        pw.expect(field).to_have_attribute("data-selected-product", products[1]["id"])
-        pw.expect(page.locator("#sc-ad-country")).to_have_value("Canada")
-        pw.expect(page.locator("#sc-ad-sport")).to_have_value("Basketball")
-        pw.expect(page.locator("#sc-ad-type")).to_have_value("Instant Experience")
         assert not posts
-        page.locator("#sc-ad-submit").click()
-        pw.expect(page.locator("#sc-ad-message")).to_have_text("Added to Ads queue")
-        assert len(posts) == 1 and posts[0]["product"] == products[1]["id"]
-        field.fill("Unfinished search")
-        page.locator("#sc-os-ads-close").click()
-        buttons.first.click()
-        pw.expect(field).to_have_value("Unfinished search")
-        assert len(posts) == 1
+        buttons.first.dblclick()
+        pw.expect(buttons.first).to_be_disabled()
+        pw.expect(table).to_contain_text("Adding to Ads queue")
+        assert len(posts) == 1 and set(posts[0]) == {"action", "pick"}
+        pending.pop().abort()
+        pw.expect(table).to_contain_text("Queue status unknown")
+        buttons.first.press("Enter")
+        pw.expect(buttons.first).to_be_disabled()
+        pw.expect(table).to_contain_text("Adding to Ads queue")
+        assert posts == [posts[0], posts[0]]
+        pending.pop().fulfill(json=dict(id="synthetic", pick=posts[0]["pick"]))
+        pw.expect(table).to_contain_text("Added to Ads queue")
+        pw.expect(buttons.first).to_be_disabled()
+        pw.expect(buttons).to_have_count(5)
+        pw.expect(page.locator("#sc-ad-product")).not_to_be_visible()
         browser.close()

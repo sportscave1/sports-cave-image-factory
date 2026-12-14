@@ -30,7 +30,7 @@ if 'ads' in st.query_params:
         revision='fixture', searchIndex=[], navigationRouteLabels={}, navigationRouteKeys={})), height=0)
     def sports(today):
         return dict(saved=dict(edition(), date=str(today)), editions=[], statuses={},
-                    ad_picks=[dict(ad(), product_id=str(i), market='CA') for i in range(101,106)])
+                    ad_picks=[dict(ad(), product_id=str(i), market='CA', edition_date=str(today)) for i in range(101,106)])
 home_fast.sports_data=sports
 home_fast.meta_data=meta
 home_fast.render_briefs(st,{'id':'fixture'},date(2026,11,18))
