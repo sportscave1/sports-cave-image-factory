@@ -338,6 +338,13 @@ def _posted_designs(cur, jobs, published):
     return published | {job['id'] for job in saved if job['file_id'] in posted}
 
 
+def incomplete_deliveries():
+    """List unresolved delivery incidents for backend diagnostics only."""
+    return [job for job in list_jobs(display_only=True)
+            if job['stage'] == 5 and not job.get('file_path') and not job.get('cancelled')
+            and job['label'] == 'Delivery incomplete · needs attention']
+
+
 def list_jobs(day=None, *, display_only=False):
     from companion_read_connection import read_connection
     with (read_connection(connect) if display_only else connect()) as conn, conn.cursor() as cur:

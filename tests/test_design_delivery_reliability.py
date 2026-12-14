@@ -1,4 +1,4 @@
-"""Synthetic incidents: unfinished delivery must stay visible without duplicating work."""
+"""Synthetic incidents: unfinished delivery stays available to backend diagnostics without duplicating work."""
 from unittest.mock import Mock
 
 import design_review_page as gallery
@@ -32,7 +32,7 @@ def test_old_snapshot_gets_transfer_recovery_without_changing_receipts():
     assert queue._waiting_prompt(dict(job, prompt=upgraded)) == upgraded
 
 
-def test_gallery_separates_missing_delivery_from_delivered_artwork_and_user_deferral(monkeypatch):
+def test_backend_separates_missing_delivery_from_delivered_artwork_and_user_deferral(monkeypatch):
     jobs = [dict(id='blocked', title='Missing PSD', stage=5, file_path='', cancelled=False,
                  label='Delivery incomplete · needs attention', detail='Master PSD download failed.'),
             dict(id='delivered', stage=5, file_path='/Review/Final.psd', label='Uploaded · needs review'),
@@ -42,19 +42,23 @@ def test_gallery_separates_missing_delivery_from_delivered_artwork_and_user_defe
             dict(id='waiting', stage=0, file_path='', label='Pending')]
     listing = Mock(return_value=jobs)
     monkeypatch.setattr(queue, 'list_jobs', listing)
-    assert gallery._incomplete_deliveries.__wrapped__() == [jobs[0]]
+    assert queue.incomplete_deliveries() == [jobs[0]]
     listing.assert_called_once_with(display_only=True)
 
 
-def test_gallery_explains_why_successful_folder_sync_has_no_new_design(monkeypatch):
+def test_gallery_skips_delivery_diagnostics_but_retains_folder_errors(monkeypatch):
+    from datetime import datetime, timezone
     from streamlit.testing.v1 import AppTest
-    monkeypatch.setattr(gallery, '_incomplete_deliveries', lambda: [dict(
-        id='fixture', title='Collector', detail='Master PSD download failed.',
-        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/00000000-0000-0000-0000-000000000001')])
-    ui = AppTest.from_string('import design_review_page as g; g._delivery_alerts()').run()
-    assert not ui.exception
-    assert 'stopped before a verified Review PSD arrived' in ui.warning[0].value
-    assert any('Master PSD download failed.' in item.value for item in ui.caption)
-    link = ui.get('link_button')[0].proto
-    assert link.label == 'Open saved design conversation'
-    assert link.url.endswith('/00000000-0000-0000-0000-000000000001')
+
+    listing = Mock(side_effect=AssertionError('Gallery queried delivery history'))
+    monkeypatch.setattr(queue, 'list_jobs', listing)
+    folder = Mock(return_value=([], datetime.now(timezone.utc)))
+    monkeypatch.setattr(gallery, '_folder', folder)
+    ui = AppTest.from_string("import design_review_page as g; g._gallery(None, {'id':'test'})").run()
+    assert not ui.exception and not ui.warning and not ui.expander
+    assert ui.info[0].value == 'No PSDs match this view.'
+    folder.side_effect = RuntimeError('Dropbox unavailable')
+    ui.button[0].click().run()
+    assert not ui.exception and not ui.expander
+    assert ui.warning[0].value == 'Review folder sync failed. Select Refresh to try again.'
+    listing.assert_not_called()
