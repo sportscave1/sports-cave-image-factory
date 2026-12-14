@@ -214,8 +214,8 @@ def _waiting_prompt(job):
     raise ValueError('The original design brief could not be recovered from the waiting prompt.')
 
 
-def insert_suggestion(cur, day, section, item):
-    key = identity(day, section, item)
+def insert_suggestion(cur, day, section, item, *, key=None):
+    key = key or identity(day, section, item)
     from home_brief_calendar import display_markets
     markets = display_markets(item)
     prompt = _job_prompt(key, item['title'], item['recommendation'],

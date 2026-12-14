@@ -26,6 +26,7 @@ from crm_growth_reporting import growth_report, published_sports_edition, refres
 import daily_brief_worker as briefs
 import google_ads_reviews
 import google_ads_reporting
+import home_manual_designs as manual_designs
 from supabase_backend import connect
 
 ISSUER = "https://sports-cave-image-factory.onrender.com"
@@ -46,7 +47,8 @@ GROWTH_SCOPE = "growth:analytics"
 SPORTS_SCOPE = "sports:brief"
 PUBLISH_SCOPE = "briefs:submit"
 READ_SCOPES = (SCOPE, ORDERS_SCOPE, META_SCOPE, META_HISTORY_SCOPE, GROWTH_SCOPE, SPORTS_SCOPE)
-SCOPES = (*READ_SCOPES, PUBLISH_SCOPE)
+DRAFT_SCOPE = "designs:draft"
+SCOPES = (*READ_SCOPES, PUBLISH_SCOPE, DRAFT_SCOPE)
 DATE_PROPERTY = {"type": "string", "format": "date"}
 DAILY_INPUT = {"type": "object", "properties": {"date": DATE_PROPERTY},
                "required": ["date"], "additionalProperties": False}
@@ -69,6 +71,11 @@ OUTREACH_INPUT = {"type": "object", "properties": {"edition": {"type": "object"}
 OUTREACH_HISTORY = {"type": "object", "properties": {"offset": {"type": "integer", "minimum": 0}},
                     "required": [], "additionalProperties": False}
 BRIEF_TOOLS = {
+    "create_home_design_draft": (DRAFT_SCOPE, "dashboard", "Save a manual Home design",
+        "Only when explicitly asked, append a draft without queueing or publishing. Use a fresh UUID "
+        "for request_id and reuse it for retries. Returns the saved draft.", manual_designs.CREATE_INPUT),
+    "get_home_design_drafts": (DRAFT_SCOPE, "dashboard", "Read manual Home designs",
+        "Read saved manual drafts in Home order. Match by draft id.", EMPTY_INPUT),
     "get_marketplace_outreach": (PUBLISH_SCOPE, "marketplace", "Read Marketplace Outreach",
         "Read private seller history. Start at offset 0 and follow next_offset until null.",
         OUTREACH_HISTORY),
@@ -318,14 +325,18 @@ async def authorize(request):
                       META_HISTORY_SCOPE: "live daily performance and identity of individual Meta ads",
                       GROWTH_SCOPE: "aggregate GA4 and Search Console reports",
                       SPORTS_SCOPE: "the published Sports Morning Brief",
+                      DRAFT_SCOPE: "permission to read and append manual Home design drafts only",
                       PUBLISH_SCOPE: "permission to submit completed briefs to Sports Cave OS Home"}
+            button = "Allow reporting and brief submission" if PUBLISH_SCOPE in values["scope"].split() else "Allow read-only access"
+            if DRAFT_SCOPE in values["scope"].split():
+                button = "Allow listed permissions including design drafts"
             summary = ", ".join(labels[scope] for scope in values["scope"].split())
             return _page(
                 "<h1>Connect Sports Cave CRM to ChatGPT</h1>"
                 f"<p>Authorize {html.escape(summary)} for the private ChatGPT connector.</p>"
                 f"<form method=post action='{AUTH_PATH}'>"
                 f"<input type=hidden name=consent value='{consent}'>"
-                f"<button type=submit>{'Allow reporting and brief submission' if PUBLISH_SCOPE in values['scope'].split() else 'Allow read-only access'}</button></form>"
+                f"<button type=submit>{button}</button></form>"
             )
         if request.headers.get("origin") != ISSUER:
             raise ValueError("invalid consent origin")
@@ -466,6 +477,8 @@ async def mcp(request):
         return Response(status_code=405, headers={**HEADERS, "Allow": "POST"})
     try:
         limit = 640000 if briefs.enabled() and PUBLISH_SCOPE in granted else 16384
+        if DRAFT_SCOPE in granted:
+            limit = max(limit, 65536)
         message = json.loads(await _read_body(request, limit))
     except (ValueError, UnicodeError):
         return _rpc_error(None, -32700, "Parse error")
@@ -489,7 +502,7 @@ async def mcp(request):
             {
                 "name": name, "title": title, "description": description,
                 "inputSchema": schema,
-                "annotations": {"readOnlyHint": schema not in (BRIEF_SUBMIT, GOOGLE_SUBMIT, OUTREACH_INPUT),
+                "annotations": {"readOnlyHint": schema not in (BRIEF_SUBMIT, GOOGLE_SUBMIT, OUTREACH_INPUT, manual_designs.CREATE_INPUT),
                                 "destructiveHint": False, "openWorldHint": False,
                                 "idempotentHint": True},
                 "securitySchemes": [{"type": "oauth2", "scopes": [scope]}],
@@ -523,7 +536,11 @@ async def mcp(request):
         try:
             if not await run_in_threadpool(_active_owner, claims, page):
                 return _challenge()
-            if name == "submit_marketplace_outreach":
+            if name == "create_home_design_draft":
+                summary = await run_in_threadpool(manual_designs.create, arguments)
+            elif name == "get_home_design_drafts":
+                summary = await run_in_threadpool(manual_designs.read)
+            elif name == "submit_marketplace_outreach":
                 from marketplace_outreach import OutreachStore
                 summary = await run_in_threadpool(OutreachStore().submit, arguments["edition"])
             elif name == "get_marketplace_outreach":
@@ -611,7 +628,7 @@ async def mcp(request):
         except ValueError as error:
             if scope != PUBLISH_SCOPE:
                 LOG.warning("chatgpt_crm_mcp_unavailable type=%s", type(error).__name__)
-            description = str(error) if scope == PUBLISH_SCOPE else "Reporting summary unavailable."
+            description = str(error) if scope in (PUBLISH_SCOPE, DRAFT_SCOPE) else "Reporting summary unavailable."
             result = {"isError": True, "content": [{"type": "text", "text": description}]}
         except Exception as error:
             LOG.warning("chatgpt_crm_mcp_unavailable type=%s", type(error).__name__)

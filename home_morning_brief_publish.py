@@ -173,6 +173,43 @@ async def refresh_history(request):
     return JSONResponse({"excluded_product_ids": ids}, headers=HEADERS)
 
 
+async def manual_designs(request):
+    import home_manual_designs as manual
+    if not _same_origin(request) or (request.method == "POST" and not request.headers.get("origin")):
+        return JSONResponse({"error": "Invalid request origin."}, status_code=403, headers=HEADERS)
+    try:
+        user = await run_in_threadpool(_request_user, request, required_page="dashboard")
+    except FilesUploadError:
+        user = None
+    if not os_accounts.is_reporting_owner(user):
+        return JSONResponse({"error": "Owner access required."}, status_code=403, headers=HEADERS)
+    try:
+        if request.method == "POST":
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > 65536:
+                    raise ValueError("Draft too large.")
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a draft.")
+            action = data.pop("action", None)
+            if action == "create":
+                result = await run_in_threadpool(manual.create, data, include_list=True)
+            else:
+                result = await run_in_threadpool(manual.change, action, data)
+        else:
+            result = await run_in_threadpool(manual.read)
+        return JSONResponse(result, headers=HEADERS)
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=409 if isinstance(error, manual.Conflict) else 400,
+                            headers=HEADERS)
+    except Exception as error:
+        LOG.warning("home_manual_design_unavailable type=%s", type(error).__name__)
+        return JSONResponse({"error": "Status unknown. Reload Home to check before retrying."},
+                            status_code=503, headers=HEADERS)
+
+
 async def enqueue_design(request):
     if not request.headers.get('origin') or not _same_origin(request):
         return JSONResponse({'error': 'Invalid request origin.'}, status_code=403, headers=HEADERS)
@@ -199,6 +236,7 @@ from home_refresh_queue import api as refresh_queue_api
 
 ROUTES = [('/ops/design-refresh/queue', refresh_queue_api, ('GET', 'POST')),
           (PATH, publication, ("GET", "POST")),
+          ("/ops/home/manual-designs", manual_designs, ("GET", "POST")),
           ('/ops/morning-brief/designs/{key}/enqueue', enqueue_design, ('POST',)),
           (meta.PATH, publication, ("GET", "POST")),
           (refresh.PATH, publication, ("GET", "POST")),

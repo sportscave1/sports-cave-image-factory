@@ -202,7 +202,8 @@ Display the reopened saved PSD render as **Final artwork · rendered from the sa
 
 @lru_cache(maxsize=1)
 def _template():
-    return TEMPLATE.read_text(encoding="utf-8")
+    manual = TEMPLATE.with_name("home_manual_designs.js").read_text(encoding="utf-8")
+    return TEMPLATE.read_text(encoding="utf-8").replace("// MANUAL_DESIGNS", manual)
 
 
 def article_html(item, *, heading=None, allow_ads=False, legend=False, design_status=None, design_key=None):
@@ -373,6 +374,9 @@ def brief_html(edition, *, editions, today, allow_ads=False, design_statuses=Non
     if not legend_rows:
         legend_rows = '<p class="sc-legends-empty">Fresh design recommendations are pending for this edition.</p>'
     legend_section = ('<section class="sc-sports-stories sc-legends" aria-label="Design recommendations">'
-                      f'<h3>Design recommendations</h3>{legend_rows}</section>')
+                      f'<h3>Design recommendations</h3>{legend_rows}'
+                      '<div class="sc-manual"><div class="sc-manual-list"></div>'
+                      '<div role="status">Loading manual designs...</div>'
+                      '<button type="button" hidden>Reload Home</button></div></section>')
     return (_template().replace("<!-- CALENDARS -->", tables)
             .replace("<!-- LEGENDS -->", legend_section).replace("<!-- RECOMMENDATIONS -->", stories))
