@@ -51,8 +51,9 @@ def request(connect,pid,actor,request_id,allocation_id=None):
             if allocation_id:
                 detail={**previous['detail'],'allocation_id':allocation_id,'user_requested':True,
                         'allocation_ids':sorted(set(previous['detail'].get('allocation_ids') or
-                            ([previous['detail']['allocation_id']] if previous['detail'].get('allocation_id') else []))|{allocation_id}),
-                        'next_check':datetime.now(timezone.utc).isoformat()}
+                            ([previous['detail']['allocation_id']] if previous['detail'].get('allocation_id') else []))|{allocation_id})}
+                # Use the same clock as the worker's due-time query.
+                detail.pop('next_check',None)
                 cur.execute('UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s',(encode(detail),previous['id']))
                 return {**detail,'duplicate':True}
             return {**previous['detail'],'duplicate':True}
@@ -250,8 +251,9 @@ def run_one(connect):
             from auto_editions_technical import Technical
             Technical(connect).seed()
             checkpoint(connect,record,'Waiting','Uploaded package is queued for technical validation.',technical_seed_hash=row['preparation_hash']);return True
+        from auto_editions_technical import reviewed_remap
         if (code=='RETAINED_LAYOUT_CONFLICT' and row.get('technical_state')=='Failed'
-                and pending.get('stage')=='Complete' and row.get('preparation_hash')
+                and (pending.get('stage')=='Complete' or reviewed_remap(row,d)) and row.get('preparation_hash')
                 and d.get('layout_retry_hash')!=row['preparation_hash']):
             # Recheck the uploaded package once, not another Photoshop export.
             # Technical commit still validates every byte/source/scope fence.
@@ -260,6 +262,9 @@ def run_one(connect):
             checkpoint(connect,record,'Waiting','Rechecking the uploaded source replacement and retained layout.',
                 layout_retry_hash=row['preparation_hash']);return True
         from auto_editions_role_evidence import resolution
+        if row.get('technical_state') in ('Pending','Processing') and row.get('preparation_hash'):
+            checkpoint(connect,record,'Waiting','Checking the prepared artwork and source before order JPGs.')
+            return True
         if d['state']=='Waiting' and not resolution(row.get('source')):
             handoff(connect,record,row,d.get('handoff_message') or
                 ('Companion returned without repairing the PSD. '+str(row.get('reason') or 'Inspect the retained diagnosis.')

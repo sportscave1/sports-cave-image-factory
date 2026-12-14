@@ -550,6 +550,43 @@
       },
       "source_sha256": "d8a9896c1ba3f47f5614d94a07098dd32bd25b73761fa31a8fb4069fc691af91",
       "evidence": "6 December 2026: exact native source inspection and merged-composite review identify the sole editable lower-right edition text and its existing full-width collector footer. No PSD, font, colour, backing or artwork change. Full-range native fit and independent unchanged-artwork proofs remain mandatory."
+    },
+    {
+      "source": {
+        "file_id": "id:u1tYiAa2O-AAAAAAAAABJQ",
+        "revision": "0165da1c6eabf77000000036d367e13",
+        "product_gid": "gid://shopify/Product/8941737443635",
+        "content_hash": "a323000235928c70ec42ec0a334e72c1970b13af9a4469c43c39a1e4cddb7e15"
+      },
+      "source_dimensions": [
+        2835,
+        2004
+      ],
+      "exact_role_ids": true,
+      "number": {
+        "name": "001 / 100",
+        "layer_id": 39,
+        "bounds_px": [
+          612,
+          1775,
+          837,
+          1799
+        ],
+        "kind": "text"
+      },
+      "plaque": {
+        "name": "limited-edition-plaque",
+        "layer_id": 37,
+        "bounds_px": [
+          252,
+          1628,
+          1002,
+          1873
+        ],
+        "kind": "smart_object"
+      },
+      "source_sha256": "d76ca98c7929e0a672e2c41ab5c175c7bafc52ffebaf36341612903248bafebd",
+      "evidence": "14 December 2026. Merged plaque and layer 37 visually matched. Layer 19 is below the artwork. Sole editable number above the backing. Require native fit and pixel checks."
     }
   ]
 }

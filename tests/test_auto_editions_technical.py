@@ -539,3 +539,34 @@ def test_heartbeat_preserves_active_validation_and_cannot_revive_expired_token(f
     assert (row['lease_until']-row['updated_at']).total_seconds()==90
     sql.execute("UPDATE auto_edition_technical_checks SET lease_until=now()-interval '1 second'")
     assert not t.renew(job)
+
+
+def test_reviewed_file_change_requires_live_order_and_exact_technical_pair(flow,monkeypatch):
+    d,sql,original,assets,root=flow
+    assert technical.Technical(d.connect).run_one(assets,local_root=root)=='Cloud Ready'
+    old=rows(sql,'auto_edition_layouts')[0]
+    q=rows(sql,'auto_edition_onboarding')[0]
+    record=deepcopy(original)
+    source={**q['source'],'file_id':'id:new','content_hash':'b'*64}
+    record['manifest']['source']=source
+    digest=record['hash']=ae.fingerprint(record['manifest'])
+    for proof in record['proofs']:proof['preparation_hash']=digest
+    record['receipts']['preparation_hash']=digest
+    Preparations(d.connect).save(record["manifest"],record["proofs"],record["receipts"],"host")
+    monkeypatch.setitem(technical.REVIEWED_REMAPS,digest,(old['preparation_hash'],source,q['source']))
+    q.update(source=source,file_id=source['file_id'],preparation_hash=digest,replacement=None,status='Blocked')
+    detail=dict(product_gid=PID,file_id=source['file_id'],source=source,state='Queued',
+        allocation_id=9,request_id='explicit',user_requested=True)
+    value=technical.certificate(record)
+    def replace():
+        technical.supersede_replaced_test_layout(sql,q,record,[old],value)
+    with pytest.raises(ValueError,match='Conflicting'):replace()
+    sql.execute("INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,detail) VALUES(%s,'owner','edition_repair_request',%s::jsonb)",(PID,json.dumps(detail)))
+    sql.execute("CREATE TEMP TABLE edition_orders(id int,shopify_product_gid text,status text,allocation_valid boolean,identity_enforced boolean,invalidated_at timestamptz)")
+    with pytest.raises(ValueError,match='Conflicting'):replace()
+    sql.execute("INSERT INTO edition_orders VALUES(9,%s,'assigned',true,true,null)",(PID,))
+    assert not technical.reviewed_remap(q,{**detail,'user_requested':False})
+    assert not technical.reviewed_remap(q,{**detail,'source':{**source,'revision':'other'}})
+    replace()
+    assert rows(sql,'auto_edition_layouts')[0]['approval']==value
+    assert rows(sql,'auto_edition_onboarding_audit')[-1]['detail']['previous']['approval']==old['approval']

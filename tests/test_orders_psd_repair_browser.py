@@ -24,7 +24,7 @@ def test_both_row_buttons_submit_without_a_status_page_or_second_click():
         for i in range(2):
             row=frame.locator('tr[data-unit-id="allocation:'+str(i+1)+'"]')
             row.get_by_role('button',name='PSD repair',exact=True).click()
-            expect(row.get_by_role('button',name='PSD repairing',exact=True)).to_be_disabled()
+            expect(row.get_by_role('button',name='PSD queued',exact=True)).to_be_disabled()
         assert len(requests)==2 and [r['allocation_id'] for r in requests]==[1,2]
         assert len({r['product_gid'] for r in requests})==2 and len({r['request_id'] for r in requests})==2
         assert page.url=='http://fixture.test/' and not errors

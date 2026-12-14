@@ -111,6 +111,42 @@ def current_identity(value,digest,source,colour_evidence):
     return True
 
 
+# Reviewed file changes only. A title or product match alone never authorises a move.
+REVIEWED_REMAPS = {
+    'dabf80ee369b7fc979250ec39a90e1c8bd8c5327e733e954e7d4d42ff7c34f3b': (
+        'd9a1b0edafe15502f437bb5da0cdfe39047ad9c5c0a43630ff472e0ca8899895',
+        {"file_id":"id:u1tYiAa2O-AAAAAAAADHxg","revision":"0166185dc89742a000000036d367e13","product_gid":"gid://shopify/Product/10176601555251","content_hash":"a1da0558457d6ad24a848cee7adbd2c12dcf9e246e89b543bd58fbea3b6f5550"},
+        {"file_id":"id:u1tYiAa2O-AAAAAAAAAnDA","revision":"0165da2486fc2fb000000036d367e13","product_gid":"gid://shopify/Product/10176601555251","content_hash":"b58e25381ded08e91708ae77b4d412231c571ea3006c1190734664f029202a3f"}),
+}
+
+
+def reviewed_remap(row, detail):
+    pair = REVIEWED_REMAPS.get(row.get('preparation_hash'))
+    return bool(pair and not row.get('replacement') and row.get('source') == pair[1]
+        and detail.get('source') == pair[1] and detail.get('user_requested') is True
+        and detail.get('product_gid') == pair[1]['product_gid']
+        and detail.get('file_id') == pair[1]['file_id'] and detail.get('allocation_id')
+        and detail.get('state') in ('Queued', 'Waiting', 'Diagnosing'))
+
+
+def remap_request(cur, q, layouts, manifest, digest):
+    if (digest not in REVIEWED_REMAPS or len(layouts) != 1 or layouts[0]['variant_id'] != '*'
+            or layouts[0]['preparation_hash'] != REVIEWED_REMAPS[digest][0]
+            or manifest.get('reset_request_id') or ae.fingerprint(manifest) != digest
+            or q['preparation_hash'] != digest or q['source'] != manifest['source']):
+        return None
+    from auto_editions_repair import latest
+    request = latest(cur, q['product_gid'])
+    if not request or not request['actor_id'] or not reviewed_remap(q, request['detail']):
+        return None
+    cur.execute("""SELECT 1 FROM edition_orders e WHERE id=%s AND shopify_product_gid=%s
+        AND status='assigned' AND allocation_valid AND identity_enforced AND invalidated_at IS NULL
+        AND to_jsonb(e)->>'cancelled_at' IS NULL
+        AND COALESCE(to_jsonb(e)->>'duplicate_allocation_warning','') IN ('','false') FOR SHARE""",
+        (request['detail']['allocation_id'], q['product_gid']))
+    return request if cur.fetchone() else None
+
+
 def supersede_replaced_test_layout(cur,q,record,layouts,value):
     """Only a completed, audited replacement may move an unrestricted TEST layout.
 
@@ -131,7 +167,11 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
         and previous.get('file_id')==q['file_id']
         and previous.get('edition_total') in (None,m['edition_total'])
         and previous.get('preparation_hash')==layouts[0]['preparation_hash'])
-    if not allowed:raise ValueError('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
+    remap=remap_request(cur,q,layouts,m,digest) if not allowed else None
+    if remap:
+        previous={'source':REVIEWED_REMAPS[digest][2]}
+        pending={'actor':remap['actor_id'],'id':remap['detail']['request_id']}
+    elif not allowed:raise ValueError('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
     old=layouts[0];approval=old['approval']
     cur.execute('SELECT * FROM auto_edition_preparations WHERE hash=%s',(old['preparation_hash'],))
     retained=cur.fetchone()
@@ -151,10 +191,11 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
             or not (automatic or legacy)
             or ae.status(retained['manifest'],approval)!='TEST READY'):
         raise ValueError('Retained layout is restricted or its technical evidence changed; explicit review is required.')
-    cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s AND actor_id=%s
-        AND event='reset_requested' AND detail->>'request_id'=%s AND detail->'previous'=%s::jsonb LIMIT 1""",
-        (q['product_gid'],pending['actor'],pending['id'],json.dumps(previous)))
-    if not cur.fetchone():raise ValueError('Retained layout replacement has no matching owner request.')
+    if not remap:
+        cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s AND actor_id=%s
+            AND event='reset_requested' AND detail->>'request_id'=%s AND detail->'previous'=%s::jsonb LIMIT 1""",
+            (q['product_gid'],pending['actor'],pending['id'],json.dumps(previous)))
+        if not cur.fetchone():raise ValueError('Retained layout replacement has no matching owner request.')
     from auto_editions_onboarding_store import Queue
     Queue.audit(cur,q['product_gid'],ACTOR,'technical_layout_superseded',dict(request_id=pending['id'],
         requested_by=pending['actor'],previous=json.loads(json.dumps(dict(old),default=str)),
@@ -483,7 +524,8 @@ class Technical:
             cur.execute('LOCK TABLE auto_edition_layouts IN SHARE ROW EXCLUSIVE MODE')
             cur.execute('SELECT * FROM auto_edition_layouts WHERE product_gid=%s',(pid,));layouts=cur.fetchall()
             if any(l['preparation_hash']!=digest for l in layouts):
-                layouts=supersede_replaced_test_layout(cur,q,record,layouts,value)
+                with colour_snapshot(self.connect):
+                    layouts=supersede_replaced_test_layout(cur,q,record,layouts,value)
             old=next((l for l in layouts if l['variant_id']=='*'),None)
             if old:
                 if old['approval'].get('allocation_ids') is not None:raise ValueError('Restricted TEST layout retained. Explicit scope correction is required; its allowlist was not broadened.')

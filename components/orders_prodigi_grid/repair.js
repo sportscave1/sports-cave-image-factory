@@ -9,7 +9,9 @@
     if(a.active)errors.delete(a.product_gid);
     const active=a.active||pending.has(a.product_gid);
     if(!a.repairable&&!active)return null;
-    return {...a,active,canSubmit:!active&&a.repairable,label:active?'PSD repairing':'PSD repair',
+    const stage={'Queued':'PSD queued','Codex queued':'Diagnosis queued','Codex repairing':'Diagnosing PSD',
+      'Diagnosing':'Diagnosing PSD','Waiting':'PSD checks'}[a.state];
+    return {...a,active,canSubmit:!active&&a.repairable,label:active?(pending.has(a.product_gid)?'Queueing PSD':stage||'PSD repairing'):'PSD repair',
       message:errors.get(a.product_gid)||(pending.has(a.product_gid)?'PSD repair is being added to the queue.':a.message)};
   }
   async function submit(row,changed){
