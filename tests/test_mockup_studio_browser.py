@@ -57,8 +57,12 @@ def test_ads_room_stays_after_its_rejected_turn_without_consuming_prior_images()
     chat = 'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/11111111-1111-4111-8111-111111111111'
     buf = BytesIO()
     Image.new('RGB', (1024, 1024), 'black').save(buf, 'PNG')
-    html = f"""<div data-message-author-role="user">{stage}<br>Fixture</div>
-        <div data-message-author-role="assistant">moderation_blocked</div>
+    html = f"""<div data-message-author-role="user">SC_AD_STAGE: {'a'*64}<br>Image one</div>
+        <div data-message-author-role="assistant">SC_AD_GENERATED: {'a'*64}</div>
+        <div data-message-author-role="user"><div>Pasted text(20261214-232452).txt<br>Document</div>
+        <div>{stage}<br>Read the attached brief. Companion message 2/4.</div></div>
+        <div data-message-author-role="assistant">Image 2 was blocked by the image provider’s safety system
+        (moderation_blocked). No image was returned for review.<br>SC_AD_UNAVAILABLE: {'b'*64}</div>
         <form><div id="prompt-textarea" contenteditable="true"></div>
         <button type="button" aria-label="Send" onclick="sent++">Send</button></form>"""
     with pw.sync_playwright() as p:
@@ -77,7 +81,13 @@ def test_ads_room_stays_after_its_rejected_turn_without_consuming_prior_images()
         def call(message):
             return page.evaluate('m=>new Promise(r=>listeners.forEach(fn=>fn(m,{id:"fixture"},r)))', message)
 
-        room = dict(type='studio:room', marker=MARKER, chat=chat, stage=stage, prompt=MARKER+' synthetic fixture')
+        prior=dict(type='project:room-state',chatUrl=chat,anchor='SC_AD_STAGE: '+'a'*64,
+                   marker=stage,complete='SC_AD_GENERATED: '+'b'*64)
+        assert call(prior)['providerRejected']
+        from mockup_studio_prompts import room_prompt
+        marker = MARKER.replace('_1_0', '_2_0')
+        room = dict(type='studio:room', marker=marker, chat=chat, stage=stage,
+                    prompt=room_prompt(marker, 'Collector hallway. Only 100 Will Ever Exist. CLAIM YOUR EDITION', False))
         assert call(dict(room, op='prepare', chat=chat+'x'))['state']=='waiting'
         assert call(dict(room, op='prepare'))['state']=='prepared'
         assert call(dict(room, op='send'))['state']=='clicked'
@@ -85,7 +95,10 @@ def test_ads_room_stays_after_its_rejected_turn_without_consuming_prior_images()
         page.evaluate("""prompt=>{
           editor.textContent='';
           document.body.insertAdjacentHTML('afterbegin','<img src="/generated" alt="Generated image">');
-          document.body.insertAdjacentHTML('beforeend','<div data-message-author-role="user">'+prompt+'</div>');
+          const turn=document.createElement('div');
+          turn.setAttribute('data-message-author-role','user');
+          turn.innerText=prompt;
+          document.body.append(turn);
         }""", room['prompt'])
         assert call(dict(type='studio:bind',chat=chat,rooms={'one':room}))['ok']
         assert call(dict(room, op='collect'))['state']=='working'
@@ -93,10 +106,9 @@ def test_ads_room_stays_after_its_rejected_turn_without_consuming_prior_images()
           '<div data-message-author-role="assistant"><img src="/generated" alt="Generated image"></div>')""")
         page.wait_for_function("document.querySelectorAll('img')[1].naturalWidth===1024")
         assert base64.b64decode(call(dict(room,op='collect'))['bytes'])==buf.getvalue()
-        prior=dict(type='project:room-state',chatUrl=chat,anchor=stage,marker=stage,complete='SC_AD_GENERATED: '+'b'*64)
         proof=call(prior)
         assert proof['providerRejected'] and not proof['complete'] and not proof['image']
-        page.evaluate("""document.querySelectorAll('[data-message-author-role=assistant]')[1].append('moderation_blocked')""")
+        page.evaluate("""document.querySelectorAll('[data-message-author-role=assistant]')[2].append('moderation_blocked')""")
         assert call(dict(room,op='collect'))['state']=='blocked'
         page.evaluate("""document.body.insertAdjacentHTML('beforeend','<div data-message-author-role="user">other</div>')""")
         assert call(dict(room,op='check'))['state']=='waiting'

@@ -77,7 +77,8 @@ async function collectAd(job, token) {
   if(pinned && (pinned.id!==job.id || local.tab!==pinned.tab || local.windowId!==pinned.windowId ||
       job.chat_url!==pinned.chat_url || !local.adRooms))return;
   let tab=local.tab ? await chrome.tabs.get(local.tab).catch(()=>null) : null;
-  if(local.adRooms && (!adTabMatches(local,tab) || job.chat_url!==local.chat_url))return;
+  // Staged ads must never adopt a duplicate chat or open a replacement tab.
+  if((local.staged || local.adRooms) && (!adTabMatches(local,tab) || job.chat_url!==local.chat_url))return;
   if(tab?.url!==job.chat_url) {
     tab=(await chrome.tabs.query({url:'https://chatgpt.com/*'})).find(item=>item.url===job.chat_url);
     if(!tab)tab=await chrome.tabs.create({url:job.chat_url,active:false});
