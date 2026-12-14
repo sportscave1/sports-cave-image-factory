@@ -36,7 +36,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
     onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
     alarms:{get:async()=>null,create:async()=>{},onAlarm:{addListener(){}}},tabs:{
       create:async options=>{opened.push(options);return {id:10};},
-      get:async()=>({url:inPermit?permitTabUrl:tabUrl}),
+      get:async id=>({id,windowId:7,url:inPermit?permitTabUrl:tabUrl}),
       sendMessage:async (_tab,message)=>{
         if(message.type==='project:cancel')return {stopped:true};
         if(message.type==='project:progress')return {chat_url:chat,finished:true,generating:false};
@@ -216,6 +216,28 @@ test('new uploads attach the eight saved files only after all three individual r
   }
 });
 
+test('First room refusal stays on the original window and tab without resending the source',async()=>{
+  const f=await workerFixture({version:2}),local=f.records.staffQueueJob,c=f.context;
+  c.roomFailure='refusal';
+  await c.observeUploadStage(local);f.advanceTime(2000);
+  const failed=await c.observeUploadStage(local);
+  const ticket={nonce:'first',stage:failed.id,index:0,job,role:'man-cave',filename:'man-cave.webp',failure:'refusal'};
+  const held={version:2,index:0,hold:true,room_ticket:ticket};
+  let count=0;
+  c.chrome.runtime.sendNativeMessage=async()=>{count++;return {type:'product_room',receipt:{ticket,qa:true}};};
+  const get=c.chrome.tabs.get;
+  c.chrome.tabs.get=async id=>({...await get(id),windowId:8});
+  await c.continueUploadStages(local,held);
+  assert.equal(count,0);
+  c.chrome.tabs.get=get;
+  await c.continueUploadStages(local,held);
+  assert.equal(count,1);
+  assert.equal((await c.observeUploadStage(local)).receipt.ticket.nonce,'first');
+  await c.continueUploadStages(local,{version:2,index:1,recovered:[failed.id]});
+  assert.equal(f.sent.length,1);
+  assert.equal(f.opened.length,1);
+});
+
 test('Product Uploads native ticket binds the failed slot and only permits a verified text finish',async()=>{
   const f=await workerFixture({version:2}),local=f.records.staffQueueJob,c=f.context;
   for(let index=0;index<2;index++){
@@ -236,7 +258,28 @@ test('Product Uploads native ticket binds the failed slot and only permits a ver
   };
   const held={version:2,index:2,hold:true,room_ticket:ticket};
   await c.continueUploadStages(local,{...held,room_ticket:{...ticket,job:'wrong'}});
+  const tabs=c.chrome.tabs,original=tabs.get;
+  for(const change of [{windowId:8},{url:chat.slice(0,-36)+job},
+                        {discarded:true},{pendingUrl:chat},{windowId:undefined}]){
+    tabs.get=async id=>({...await original(id),...change});
+    await c.continueUploadStages(local,held);
+  }
+  tabs.get=original;
+  local.chatTab=11;
+  await c.continueUploadStages(local,held);
+  local.chatTab=10;
+  f.foreign(true);await c.continueUploadStages(local,held);f.foreign(false);
+  f.setGenerating(true);await c.continueUploadStages(local,held);f.setGenerating(false);
   assert.equal(calls,0);
+  const native=c.chrome.runtime.sendNativeMessage;
+  c.chrome.runtime.sendNativeMessage=async()=>{
+    tabs.get=async id=>({...await original(id),windowId:8});
+    return {type:'product_room',receipt:{ticket,qa:true}};
+  };
+  await c.continueUploadStages(local,held);
+  assert.equal(f.records['uploadStages:'+receipt].roomReceipt,undefined);
+  tabs.get=original;
+  c.chrome.runtime.sendNativeMessage=native;
   await c.continueUploadStages(local,held);
   await c.continueUploadStages(local,held);
   assert.equal(calls,1);
@@ -245,6 +288,10 @@ test('Product Uploads native ticket binds the failed slot and only permits a ver
   await c.continueUploadStages(local,finish);
   assert.equal(f.sent.length,3);
   finish.recovery_finish=protocol.stages[3].marker+'\nVerify the pinned room.';
+  tabs.get=async id=>({...await original(id),windowId:8});
+  await c.continueUploadStages(local,finish);
+  assert.equal(f.sent.length,3);
+  tabs.get=original;
   await c.continueUploadStages(local,finish);
   await c.continueUploadStages(local,finish);
   assert.equal(f.sent.length,4);

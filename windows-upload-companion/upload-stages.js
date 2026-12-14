@@ -24,6 +24,11 @@ async function stagePermit(job) {
   if (!record || record.job !== (job.adJob || job.staffJob) || record.index !== job.roomStage.index ||
       record.protocol.stages[record.index].id !== job.roomStage.id ||
       record.state !== 'opening' || (!job.adJob && staffStops.has(job.staffJob))) return false;
+  if(!job.adJob && record.protocol.version===2 && (record.index===0 || record.roomReceipt)){
+    const tab=await chrome.tabs.get(job.tab).catch(()=>null);
+    if(record.index===0) record.roomOrigin={tab:job.tab,window:tab?.windowId};
+    else if(!sameRoomOrigin(record,job.tab,tab))return false;
+  }
   await chrome.storage.local.set({[key]:{...record,state:'sending',time:Date.now()}});
   return true;
 }
@@ -71,6 +76,8 @@ async function observeUploadStage(local) {
   const unavailable=Boolean(local.adJob && record.index<3 && result.unavailable && !result.complete);
   const failure=!local.adJob && record.protocol.version===2 && record.index<3 && !result.image &&
     !result.complete && ['refusal','fault'].includes(result.roomFailure) ? result.roomFailure : null;
+  if((failure || (!local.adJob && record.roomReceipt)) &&
+     !sameRoomOrigin({...record,chatUrl:tab.url},local.chatTab,await chrome.tabs.get(local.chatTab).catch(()=>null)))return null;
   const settled=(result.complete || unavailable || failure) && !result.generating;
   const rejected=unavailable && result.providerRejected===true;
   const since=settled ? (Boolean(record.unavailable)===unavailable &&
@@ -93,6 +100,27 @@ async function observeUploadStage(local) {
     {id:stage.id,index:record.index,complete:true,...(record.protocol.version===2?{image:result.image===true}:{})} : null;
 }
 const placingRooms=new Set();
+function sameRoomOrigin(record,id,tab){
+  return Number.isInteger(record.roomOrigin?.window) && record.roomOrigin.tab===id &&
+    tab?.id===id && tab.windowId===record.roomOrigin.window && !tab.pendingUrl && !tab.discarded &&
+    uploadChat.test(record.chatUrl) && tab.url===record.chatUrl;
+}
+async function ownedRoomFailure(local,record,key){
+  const stage=record.protocol.stages[record.index];
+  const active=await staffRead(staffJobKey);
+  if(active?.id!==local.id || active.stopRequested || active.receipt!==local.receipt ||
+     active.chatTab!==local.chatTab || (active.chatUrl && active.chatUrl!==record.chatUrl) ||
+     !sameRoomOrigin(record,local.chatTab,await chrome.tabs.get(local.chatTab).catch(()=>null)))return;
+  const view=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
+    marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+  const current=await staffRead(key);
+  if(view?.owned && view.sent && !view.generating && !view.complete && !view.image &&
+     view.chat_url===record.chatUrl && view.roomFailure===record.roomFailure &&
+     current?.job===local.id && current.index===record.index && current.state==='submitted' &&
+     current.roomFailure===record.roomFailure && current.chatUrl===record.chatUrl &&
+     !current.retired && !stageStopped(local) &&
+     sameRoomOrigin(current,local.chatTab,await chrome.tabs.get(local.chatTab).catch(()=>null)))return current;
+}
 async function receiveProductRoom(local,record,key,ticket) {
   const stage=record.protocol.stages[record.index];
   if(record.protocol.version!==2 || record.index>=3 || ticket.job!==local.id || ticket.index!==record.index ||
@@ -101,10 +129,11 @@ async function receiveProductRoom(local,record,key,ticket) {
      record.roomReceipt?.ticket?.nonce===ticket.nonce)return;
   placingRooms.add(ticket.nonce);
   try {
+    if(!await ownedRoomFailure(local,record,key))return;
     const result=await chrome.runtime.sendNativeMessage('au.com.sportscave.mockup_studio',{product_room:ticket});
     if(result?.type!=='product_room' || result.receipt?.ticket?.nonce!==ticket.nonce)return;
-    const current=await staffRead(key);
-    if(current?.job===local.id && current.index===record.index && !current.retired && !stageStopped(local))
+    const current=await ownedRoomFailure(local,record,key);
+    if(current)
       await chrome.storage.local.set({[key]:{...current,roomReceipt:result.receipt}});
   } catch { await staffDiagnostic('room-native-review-required',{room:record.index}); }
   finally { placingRooms.delete(ticket.nonce); }
@@ -116,7 +145,7 @@ async function continueUploadStages(local, status) {
   if (!record || record.protocol?.version!==status.version || record.retired || record.job!==local.id ||
       !record.chatUrl) return;
   if(!local.adJob && status.hold){
-    if(status.room_ticket)await receiveProductRoom(local,record,key,status.room_ticket);
+    if(status.room_ticket && status.index===record.index)await receiveProductRoom(local,record,key,status.room_ticket);
     return;
   }
   if(status.index===0)return;
@@ -136,6 +165,8 @@ async function continueUploadStages(local, status) {
   if (fresh?.id!==local.id || fresh.stopRequested || (local.adJob ? fresh.tab : fresh.chatTab)!==local.chatTab) return;
   const tab=await chrome.tabs.get(local.chatTab).catch(()=>null);
   if (tab?.url!==record.chatUrl || !stageChat(local).test(tab.url)) return;
+  if(!local.adJob && (record.roomReceipt || status.recovered?.length) &&
+     (!record.roomReceipt || !sameRoomOrigin(record,local.chatTab,tab)))return;
   // Recheck that the user has not added a turn or started another response since
   // the checkpoint. Never paste into somebody's draft or a different chat.
   const prior=record.protocol.stages[status.index-1];
