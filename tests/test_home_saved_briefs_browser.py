@@ -42,9 +42,9 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
             page=browser.new_page()
             requests=[]
             def route(request):
-                if request.request.url=='http://fixture.test/':
+                if request.request.url=='https://fixture.test/':
                     request.fulfill(body=html,content_type='text/html')
-                elif request.request.url == 'http://fixture.test/ops/home/manual-designs':
+                elif request.request.url == 'https://fixture.test/ops/home/manual-designs':
                     assert request.request.method == 'GET'
                     request.fulfill(json=dict(drafts=[]))
                 else:
@@ -53,7 +53,7 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
                         ledger=dict(rows=[dict(channel='Google paid',mobile=1,desktop=2,other=0,total=3)],orders=3,matched=3,unmatched=0),
                         roas=dict(facebook=2.0,google=3.5),coverage={},basis='Synthetic order matches')))
             page.route('**/*',route)
-            page.goto('http://fixture.test/')
+            page.goto('https://fixture.test/')
             expect(page.locator('.sc-meta-review')).to_contain_text('Review the saved recommendations.')
             expect(page.locator('.sc-legends > .sc-brief-row')).to_have_count(4)
             expect(page.locator('.sc-daily-summary')).to_contain_text('A concise summary')
