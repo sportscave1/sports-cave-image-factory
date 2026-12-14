@@ -97,9 +97,11 @@ async function designQueueTick() {
         chat_url:progress?.chat_url || tab?.url || ''});
     }
     const recovery=await staffRead('designRecoveryReport');
+    const approval=typeof designSourceOffer==='function' ? await designSourceOffer() : null;
     const response = await fetch(osOrigin + '/api/morning-designs/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
-      body:JSON.stringify({events, recovery, capacity:1,library_transfer:true,version:chrome.runtime.getManifest().version}), credentials:'omit', signal:AbortSignal.timeout(25000),
+      body:JSON.stringify({events, recovery, capacity:1,library_transfer:true,version:chrome.runtime.getManifest().version,
+        ...(approval ? {protected:approval} : {})}), credentials:'omit', signal:AbortSignal.timeout(25000),
     });
     if (!response.ok) return;
     const result = await response.json();
@@ -138,7 +140,11 @@ async function ensureDesignAlarm() {
 }
 chrome.alarms.onAlarm.addListener(alarm => {if (alarm.name === designAlarm) void designQueueTick();});
 chrome.runtime.onStartup.addListener(() => {void ensureDesignAlarm().then(designQueueTick);});
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async details => {
+  // This additive design update must not reopen any previously submitted chat.
+  if(details?.reason==='update' && chrome.runtime.getManifest().version==='1.7.114') {
+    await ensureDesignAlarm();return;
+  }
   // Existing saved chats still hold the previous content scripts after an
   // extension update. Reload only submitted chats, never a pending Send tab.
   const jobs=await staffRead(designStorage)||{};

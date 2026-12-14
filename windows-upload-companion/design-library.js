@@ -82,11 +82,18 @@
     return {complete:true};
   }
   chrome.runtime.onMessage.addListener((m,sender,reply)=>{
-    if(sender.id!==chrome.runtime.id || !['project:design-library-json','project:design-library-psd'].includes(m?.type))return;
+    if(sender.id!==chrome.runtime.id || !['project:design-library-json','project:design-library-psd','project:design-library-png'].includes(m?.type))return;
     if(busy){reply({error:'Original Library transfer already running'});return;}
     busy=true;
     (async()=>{
       if(m.type==='project:design-library-json')return {json:JSON.parse(await (await readOriginal(m,32768)).text())};
+      if(m.type==='project:design-library-png') {
+        if(!/^[a-f0-9-]{36}\.(plate|mask)\.png$/.test(m.name))throw Error('Invalid protected filename');
+        const bytes=new Uint8Array(await (await readOriginal(m,24*1024*1024)).arrayBuffer());
+        let binary='';
+        for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+        return {data:btoa(binary)};
+      }
       if(!/^[a-f0-9-]{36}$/.test(m.nonce||'') || typeof m.name!=='string' || !m.name.endsWith('.psd'))throw Error('Invalid original PSD transfer');
       return transfer(m);
     })().then(reply,e=>reply({error:String(e.message).slice(0,300)})).finally(()=>{busy=false;});return true;

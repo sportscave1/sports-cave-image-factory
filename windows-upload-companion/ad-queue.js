@@ -47,6 +47,14 @@ const nextAdFile=(job,deferred=[])=>adFiles.find(name=>job.missing?.includes(nam
 const repairDetail='Attachment download failed after three attempts; requesting automatic repair in the saved chat.';
 
 async function failedAdDownload(job,local,tab,reason) {
+  if(job.preflight) {
+    const t=local.transfer;
+    reason=t.name+': '+reason;
+    if(t.library && !t.libraryTab && !t.restore) {
+      await staffWrite(adStorage,{...local,transfer:{...t,restore:true},transferError:reason});
+      return;
+    }
+  }
   const failures=(local.downloadFailures||0)+1;
   const failed=failures>=3;
   // Preserve readable originals before asking for repair. The server derives
@@ -56,7 +64,7 @@ async function failedAdDownload(job,local,tab,reason) {
   const more=failed && Boolean(nextAdFile(job,deferred));
   await staffWrite(adStorage,{...local,transfer:null,deferredDownloads:deferred,
     downloadFailures:more?0:failures,transferFailed:failed && !more,
-    transferError:more ? 'Collecting remaining files before repairing '+deferred.join(', ') :
+    transferError:job.preflight ? reason : more ? 'Collecting remaining files before repairing '+deferred.join(', ') :
       failed ? repairDetail : reason+'. Refreshing the saved chat and retrying the same attachment.'});
   if(!failed)await chrome.tabs.reload(tab.id);
 }
@@ -90,26 +98,53 @@ async function collectAd(job, token) {
   const maxBytes=(name.endsWith('.csv')?2:20)*1024*1024;
   let transfer=local.transfer;
   if(transfer?.name!==name)transfer=null;
+  if(job.preflight && transfer && (transfer.chat!==job.chat_url || transfer.repair!==job.repair?.id ||
+      (job.response_ids?.[name] && job.response_ids[name]!==transfer.response)))transfer=null;
+  if(!transfer && job.preflight) {
+    const saved=local.originals?.[name];
+    if(saved?.job===job.id && saved.chat===job.chat_url && saved.repair===job.repair?.id &&
+        adLibrary.test(saved.library) && (!job.response_ids?.[name] || job.response_ids[name]===saved.response)) {
+      transfer={...saved,restore:true,started:new Date().toISOString()};
+      local={...local,transfer};
+      await staffWrite(adStorage,local);
+    }
+  }
   if(!transfer) {
     const started=new Date().toISOString();
-    const result=await companionMessage(tab.id,{type:'project:ad-artifact',job:job.id,name,response:job.response_ids?.[name],recover:job.recover,repair:job.repair?.id,chat:job.chat_url},{frameId:0});
-    if(!result?.clicked) {
-      await staffWrite(adStorage,{...local,transfer:null,transferError:result?.reason||'Waiting for downloadable attachments'});return;
+    const result=await companionMessage(tab.id,{type:'project:ad-artifact',job:job.id,name,response:job.response_ids?.[name],recover:job.recover,strict:job.preflight,repair:job.repair?.id,chat:job.chat_url},{frameId:0});
+    if(job.preflight && (result?.clicked || result?.restore) &&
+        (result.chat!==job.chat_url || !/^[A-Za-z0-9_-]{1,160}$/.test(result.response||'') ||
+        (job.response_ids?.[name] && job.response_ids[name]!==result.response)))throw Error(name+': Wrong conversation or response');
+    if(!result?.clicked && !(job.preflight && result?.restore && adLibrary.test(result.library))) {
+      const reason=result?.reason||'Waiting for downloadable attachments';
+      if(job.preflight) {
+        const waiting=local.waiting?.name===name && local.waiting.repair===job.repair?.id
+          ? local.waiting : {name,repair:job.repair?.id,since:Date.now()};
+        if(!/still generating/i.test(reason) && Date.now()-waiting.since>120000) {
+          return failedAdDownload(job,{...local,waiting:null,transfer:{name}},tab,reason);
+        }
+        await staffWrite(adStorage,{...local,waiting,transfer:null,transferError:name+': '+reason});return;
+      }
+      await staffWrite(adStorage,{...local,transfer:null,transferError:reason});return;
     }
-    transfer={name,started,response:result.response,library:adLibrary.test(result.library||'')?result.library:undefined};
-    await staffWrite(adStorage,{...local,transfer,transferError:''});return 'download-started';
+    transfer={name,started,chat:job.chat_url,repair:job.repair?.id,restore:!!result.restore,response:result.response,library:adLibrary.test(result.library||'')?result.library:undefined};
+    if(job.preflight && transfer.library) {
+      local={...local,originals:{...local.originals,[name]:{...transfer,job:job.id}}};
+    }
+    await staffWrite(adStorage,{...local,waiting:null,transfer,transferError:''});return 'download-started';
   }
   const downloads=await chrome.downloads.search({startedAfter:transfer.started,limit:30});
   // Cross-origin downloads may reduce the native referrer to the ChatGPT origin.
   // Require a unique named download after our recorded click in either case.
-  const candidates=downloads.filter(item=>[job.chat_url,'https://chatgpt.com/',...(transfer.libraryTab?[transfer.library]:[])].includes(item.referrer) &&
+  const candidates=transfer.restore && !transfer.librarySent ? [] : downloads.filter(item=>[job.chat_url,'https://chatgpt.com/',...(transfer.libraryTab?[transfer.library]:[])].includes(item.referrer) &&
     item.filename.replaceAll('\\','/').split('/').pop().replace(/ \(\d+\)(?=\.[^.]+$)/,'')
       .replace(transfer.libraryTab?/\(\d{8}-\d{6}\)(?=\.[^.]+$)/:/$^/,'')===name);
   if(candidates.length!==1) {
     const status=await companionMessage(tab.id,{type:'project:ad-download-status',job:job.id,name,
       response:transfer.response,chat:job.chat_url},{frameId:0}).catch(()=>null);
-    if(status?.error || Date.now()-Date.parse(transfer.started)>120000) {
+    if((transfer.restore && !transfer.librarySent) || ((!job.preflight || !transfer.librarySent) && status?.error) || Date.now()-Date.parse(transfer.started)>120000) {
       if(adLibrary.test(transfer.library||'') && !transfer.librarySent) {
+        if(job.preflight)transfer={...transfer,restore:true};
         // A Library viewer can load without a usable Download button.
         // Bound that wait so this branch also spends its retry budget.
         if(transfer.libraryTab && Date.now()-Date.parse(transfer.libraryOpenedAt||transfer.started)>120000) {
@@ -151,7 +186,7 @@ async function collectAd(job, token) {
   if(url.protocol==='blob:' && url.origin==='https://chatgpt.com') {
     const result=transfer.librarySent
       ? await companionMessage(transfer.libraryTab,{type:'project:ad-library-blob',job:job.id,name,url:transfer.library,blob:url.href},{frameId:0})
-      : await companionMessage(tab.id,{type:'project:ad-blob',job:job.id,name,response:transfer.response,recover:job.recover,repair:job.repair?.id,chat:job.chat_url,url:url.href},{frameId:0});
+      : await companionMessage(tab.id,{type:'project:ad-blob',job:job.id,name,response:transfer.response,recover:job.recover,strict:job.preflight,repair:job.repair?.id,chat:job.chat_url,url:url.href},{frameId:0});
     if(!result?.data) {
       await failedAdDownload(job,local,tab,result?.error||'Original download expired');return;
     }
@@ -160,14 +195,21 @@ async function collectAd(job, token) {
     if(data.length>maxBytes)throw Error('Ad file exceeds transfer limit');
   } else {
     if(url.protocol!=='https:' || url.username || url.password ||
-      !(url.hostname==='chatgpt.com'||url.hostname.endsWith('.oaiusercontent.com')))throw Error('Unapproved artifact download host');
-    const response=await fetch(url.href,{credentials:'include',signal:AbortSignal.timeout(25000)});
+      !(url.hostname==='chatgpt.com'||url.hostname.endsWith('.oaiusercontent.com'))){
+      if(job.preflight)return failedAdDownload(job,local,tab,'Unapproved artifact download host');
+      throw Error('Unapproved artifact download host');
+    }
+    const response=await fetch(url.href,{credentials:'include',signal:AbortSignal.timeout(25000)})
+      .catch(error=>{if(!job.preflight)throw error;return {ok:false};});
     if(!response.ok){
       await failedAdDownload(job,local,tab,'Download link expired');
       return;
     }
     const finalURL=new URL(response.url||url.href);
-    if(finalURL.protocol!=='https:' || !(finalURL.hostname==='chatgpt.com'||finalURL.hostname.endsWith('.oaiusercontent.com')))throw Error('Unapproved artifact redirect');
+    if(finalURL.protocol!=='https:' || !(finalURL.hostname==='chatgpt.com'||finalURL.hostname.endsWith('.oaiusercontent.com'))){
+      if(job.preflight)return failedAdDownload(job,local,tab,'Unapproved artifact redirect');
+      throw Error('Unapproved artifact redirect');
+    }
     const reader=response.body.getReader(),chunks=[];let size=0;
     while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;
       if(size>maxBytes){await reader.cancel();throw Error('Ad file exceeds transfer limit');}chunks.push(value);}
@@ -182,6 +224,9 @@ async function receiveAdFile(job,token,local,name,responseId,data) {
     method:'POST',credentials:'omit',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'},
     body:data,signal:AbortSignal.timeout(60000)});
   const receipt=await response.json();
+  if(job.preflight && response.status===409 && !/busy|retry|cancel|changed/i.test(receipt.error||'')) {
+    return failedAdDownload(job,local,{id:local.tab},receipt.error||'Invalid original');
+  }
   if(!response.ok)throw Error(receipt.error||'Ad file receipt was not confirmed');
   if(receipt.received!==name)throw Error('Ad file receipt mismatch');
   await staffWrite(adStorage,{...local,transfer:null,transferError:'',downloadFailures:0,transferFailed:false});

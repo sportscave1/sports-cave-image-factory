@@ -77,6 +77,7 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     value = dict(fixture('Canada' if prior_rejection else 'Australia'), requester='admin', sport='MMA', country='Australia',
                  product_gid=pid, cover_index=0, folder='/Fixture/Ads')
     job = value['upload']
+    value['folder'] += '/new-ads-' + job
     chat = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
     with store() as conn, conn.cursor() as cur:
         cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)', (ads.PREFIX+job,json.dumps(value)))
@@ -146,7 +147,7 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     assert poll(2,image=True,complete=True)['cover_stage']['index'] == 3
     names = list(ads.COVERS.values())
     assert poll(3,submitted=True)['missing'] == ['ad_copy.csv', *([] if prior_rejection else names[:1]), names[2]]
-    assert len(files) == (4 if prior_rejection else 2) and '/Fixture/Ads/'+names[1] in files
+    assert len(files) == (4 if prior_rejection else 2) and value['folder']+'/'+names[1] in files
 
 
 @pytest.mark.parametrize('country', ['USA', 'Canada', 'UK', 'Australia', 'New Zealand'])
