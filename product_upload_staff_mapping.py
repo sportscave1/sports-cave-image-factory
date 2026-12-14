@@ -167,6 +167,9 @@ def verify_webps(provider, saved):
             raise ValueError('A saved Dropbox WebP does not match the exact upload package.')
         ids.add(file_id)
         pinned = saved['originals'].get(item['role'])
+        if not pinned:
+            pinned = next((room['pin'] for room in saved.get('room_stages', {}).get('completed', [])
+                           if room['role'] == item['role'] and 'pin' in room), None)
         if pinned and any(current.get(k) != pinned[field] for k, field in
                           (('id','file_id'), ('rev','revision'), ('content_hash','content_hash'), ('size','size_bytes'))):
             raise ValueError('An original Dropbox WebP changed after approval. The PSD stayed in place.')
