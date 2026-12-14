@@ -104,7 +104,8 @@ def record_attempt(cur, report):
                           due=int(time.time())+delay))
 
 
-def pending_deliveries(cur):
+def pending_deliveries(cur, offer=None):
+    from design_protected_contract import binding, matches
     from morning_design_queue import _output_key
     # Keep enrolled work until verified. Do not re-open unrelated historical chats on upgrade.
     cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_path,j.message,r.value AS recovery FROM morning_design_jobs j
@@ -122,8 +123,9 @@ def pending_deliveries(cur):
         ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""")
     jobs = []
     for job in cur.fetchall():
-        if eligible(job):
+        if eligible(job) and matches(job, offer):
             jobs.append(dict(id=str(job['id']), stage=job['stage'], output=_output_key(job), chat=job['chat_url'],
+                             **({"protected": binding(job)} if binding(job) else {}),
                              revision=(job['recovery'] or {}).get('revision', 0),
                              request_links=(job['recovery'] or {}).get('code') == 'links'
                                 and (job['recovery'] or {}).get('attempts') == 2,
@@ -170,6 +172,8 @@ def diagnostics(cur, jobs):
 def companion_prompt(job):
     """Adapt only the outbound new-design copy. Keep the original snapshot and receipt."""
     prompt = job['prompt']
+    if prompt.startswith("SC_PROTECTED_V1 "):
+        return prompt.partition("\n")[2]
     if job.get('stage') != 1:
         return without_instructions(prompt) if '**DIRECT APP REVIEW DELIVERY' in prompt else prompt
     handoff = instructions(job)
@@ -245,6 +249,8 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
         # Read authorization under the same lock as writes, so a concurrent
         # cancellation/retry cannot leave a previously read grant usable.
         job = _authorize(cur, token, lock=True)
+        from design_protected_contract import binding, verify_start, check_review
+        protected = binding(job)
         key = PREFIX + _output_key(job)
         state = _load(cur, key)
         if job['file_id'] and (not state or state.get('metadata', {}).get('id') != job['file_id']):
@@ -262,6 +268,21 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                     not isinstance(content_hash, str) or not re.fullmatch('[a-f0-9]{64}', content_hash)):
                 raise ValueError('Choose one bounded, named PSD with its exact byte size and Dropbox hash.')
             descriptor = dict(path=REVIEW + '/' + name, size=size, content_hash=content_hash)
+            if protected:
+                review_hash = verify_start(job, payload)
+                if state:
+                    descriptor["path"] = state["path"]
+                else:
+                    for version in range(1, 101):
+                        stem = name[:-4] + (f" - v{version}" if version > 1 else "")
+                        candidate = REVIEW + "/" + stem + ".psd"
+                        if not any(provider.metadata_if_present(p) for p in (candidate, *handoff_paths(candidate))):
+                            descriptor["path"] = candidate
+                            break
+                    else:
+                        raise ValueError("No available Review pair")
+                descriptor.update(binding=protected, review_hash=review_hash)
+                name = PurePosixPath(descriptor["path"]).name
             if state and any(state.get(k) != v for k, v in descriptor.items()):
                 raise ValueError('This job already has a different transfer. Original files are preserved.')
             state = state or descriptor
@@ -294,6 +315,8 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             if state.get('state') != 'complete':
                 state.update(UPLOAD_MANAGER.status(state['upload_id'], state['upload_secret']))
         elif action == 'receipt':
+            if protected:
+                check_review(state, payload)
             if not isinstance(payload, dict) or payload.get('morning_design_job_id') != _output_key(job):
                 raise ValueError('The matching original job receipt is required.')
             if payload.get('upload_intent') != 'new_product' or payload.get('existing_shopify_product_id'):
@@ -324,6 +347,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             if not state.get('receipt') and job['stage'] == 5 and not job['file_id']:
                 # Bring older recoveries back into the normal bounded verifier scan.
                 cur.execute('UPDATE morning_design_jobs SET updated_at=now() WHERE id=%s', (job['id'],))
+            if protected and (not receipt.get("id") or not receipt.get("rev")
+                              or receipt.get("path_display") != path):
+                raise ValueError("Missing protected sidecar readback")
             state.update(receipt=receipt, metadata=meta, state='complete', offset=state['size'])
         else:
             raise ValueError('Unknown design delivery action.')

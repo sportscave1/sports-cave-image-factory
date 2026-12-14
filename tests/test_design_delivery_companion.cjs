@@ -127,3 +127,46 @@ test('missing links report a retry, ask once in the bound chat and never upload 
   assert.equal(other.store.get('followups'),undefined);
   assert.equal(other.requests.length,0);
 });
+
+test('protected job reads only matching assets, streams from native host, and verifies both revisions', async()=>{
+  const f=worker(), {chrome}=f.ctx;
+  const binding='c'.repeat(64), actions=[];
+  const files={mask:{name:uuid+'.mask.png',url:psdUrl},plate:{name:uuid+'.plate.png',url:psdUrl.replace('aaaaaaaa','dddddddd')},
+    json:{name:uuid+'.upload.json',url:jsonUrl}};
+  chrome.tabs.sendMessage=async(id,m)=>{
+    if(m.type==='project:design-artifacts'){assert.ok(m.protected);return files;}
+    if(m.type==='project:design-library-json')return {json:{morning_design_job_id:uuid,upload_intent:'new_product'}};
+    assert.equal(m.type,'project:design-library-png');
+    return {data:'YWJj'};
+  };
+  let answer;
+  chrome.runtime.connectNative=()=>({
+    onMessage:{addListener:f=>{answer=f;}},onDisconnect:{addListener:()=>{}},disconnect:()=>{},
+    postMessage:m=>{
+      actions.push(m.action);
+      if(m.action==='read')return answer({offset:m.offset,data:Buffer.alloc(30).toString('base64')});
+      assert.equal(m.output,uuid);assert.equal(m.binding,binding);
+      if(m.action==='assemble')return answer({descriptor:{name,size:30,content_hash:'a'.repeat(64)},
+        review:{morning_design_job_id:uuid,review_status:'needs_attention'}});
+      answer({accepted:m.action});
+    }
+  });
+  const original=f.ctx.fetch;
+  let stale=true;
+  f.ctx.fetch=async(url,options)=>{
+    const r=await original(url,options),v=await r.json();
+    if(v.receipt){
+      Object.assign(v.metadata,{name,size:30,content_hash:'a'.repeat(64)});
+      v.receipt.name=stale?'Wrong.upload.json':'Original.upload.json';
+    }
+    return {...r,json:async()=>v};
+  };
+  const run=()=>f.run('designDeliveryTick')([{...job,protected:binding}]);
+  await run();
+  assert.deepEqual(actions,['mask','plate','assemble','read']);
+  assert.equal(f.store.get('designDelivered:'+uuid),undefined);
+  stale=false;f.store.delete('designRecoveryReport');
+  await run();
+  assert.equal(f.store.get('designDelivered:'+uuid).receipt_revision,'receipt-revision');
+  assert.equal(f.tabs.size,1);
+});

@@ -100,7 +100,7 @@ async function designDeliveryTick(jobs) {
     }
     if(!tab){tab=await chrome.tabs.create({url:job.chat,active:false});await staffWrite(sourceKey,tab.id);await new Promise(r=>setTimeout(r,1500));}
     let found;
-    try{found=await chrome.tabs.sendMessage(tab.id,{type:'project:design-artifacts',chat:job.chat,output:job.output});}
+    try{found=await chrome.tabs.sendMessage(tab.id,{type:'project:design-artifacts',chat:job.chat,output:job.output,protected:!!job.protected});}
     catch {
       // A completed, saved chat may still have pre-update content scripts.
       if(job.stage===5 && !await staffRead('designReloaded:106:'+job.output)) {
@@ -110,6 +110,15 @@ async function designDeliveryTick(jobs) {
     }
     if(found?.generating)return;
     if(found?.ambiguous)throw Error('Ambiguous original files');
+    if(job.protected) {
+      if(!found?.mask || !found?.plate || !found?.json) {
+        if(job.stage!==5)return;
+        throw Error('Missing Library links');
+      }
+      const verified=await deliverProtected(job,found,temporary);
+      await staffWrite(key,verified);
+      return;
+    }
     if(!found?.psd || !found?.json) {
       if(job.stage!==5)return;
       const asked='designLinksRequested:'+job.output;
@@ -159,4 +168,90 @@ async function designDeliveryTick(jobs) {
     for(const id of temporary)await chrome.tabs.remove(id).catch(()=>{});
     clearInterval(keepAlive);designDeliveryRunning=false;
   }
+}
+
+const designSourceHost='au.com.sportscave.protected_design';
+let nextSourceProbe=0;
+async function designSourceOffer() {
+  if(Date.now()<nextSourceProbe || !chrome.runtime.sendNativeMessage ||
+      chrome.runtime.getManifest().version!=='1.7.114')return null;
+  let timer;
+  try {
+    const offer=await Promise.race([chrome.runtime.sendNativeMessage(designSourceHost,{action:'offer'}),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve(null),3000);})]);
+    if(offer?.value?.version==='1.7.114' && /^[a-f0-9]{128}$/.test(offer.signature))return offer;
+  } catch {} finally {clearTimeout(timer);}
+  nextSourceProbe=Date.now()+60000;
+  return null;
+}
+
+function protectedPort(port) {
+  let current=null;
+  port.onMessage.addListener(value=>current?.(value));
+  port.onDisconnect.addListener(()=>current?.({error:'Protected host disconnected'}));
+  return params=>new Promise((resolve,reject)=>{
+    if(current)return reject(Error('Overlapping native requests'));
+    const timer=setTimeout(()=>current?.({error:'Protected host timed out'}),180000);
+    current=value=>{
+      current=null;clearTimeout(timer);
+      if(!value || value.error)reject(Error('Native protected original check failed'));
+      else resolve(value);
+    };
+    try{port.postMessage(params);}catch{current({error:true});}
+  });
+}
+
+async function deliverProtected(job,files,temporary) {
+  if(!/^[a-f0-9]{64}$/.test(job.protected))throw Error('Invalid protected binding');
+  const seen=new Set();
+  async function original(role,suffix) {
+    const entry=files[role],url=designLibraryUrl(entry.url);
+    if(!url || seen.has(url) || entry.name!==job.output+'.'+suffix)throw Error('Invalid protected asset');
+    seen.add(url);
+    const tab=await designDeliveryTab(url);temporary.push(tab.id);
+    const value=await designDeliveryCall(tab.id,{type:'project:design-library-'+(role==='json'?'json':'png'),
+      url,name:entry.name},150000);
+    if(!value || value.error)throw Error('Protected Library read failed');
+    return value;
+  }
+  const {json}=await original('json','upload.json');
+  if(json?.morning_design_job_id!==job.output || json.upload_intent!=='new_product')
+    throw Error('Protected JSON does not match the original job');
+  const port=chrome.runtime.connectNative(designSourceHost),call=protectedPort(port);
+  const bound={output:job.output,binding:job.protected};
+  try {
+    for(const role of ['mask','plate']) {
+      const {data}=await original(role,role+'.png');
+      if(!data || data.length>33554432 || (await call({...bound,action:role,data})).accepted!==role)
+        throw Error('Invalid original asset response');
+    }
+    const {descriptor,review}=await call({...bound,action:'assemble',metadata:json});
+    if(!descriptor || !Number.isSafeInteger(descriptor.size) || descriptor.size<26 ||
+       descriptor.size>512*1024*1024 || review?.morning_design_job_id!==job.output ||
+       review.review_status!=='needs_attention')throw Error('Invalid protected assembly');
+    let result=await designDeliveryRequest(job,'start',descriptor);
+    while(result.state!=='complete') {
+      let pos=result.offset;
+      if(!Number.isSafeInteger(pos) || pos<0 || pos>=descriptor.size)throw Error('Invalid protected offset');
+      const bytes=new Uint8Array(Math.min(descriptor.size-pos,4194304));
+      let used=0;
+      while(used<bytes.length) {
+        const raw=await call({action:'read',offset:pos+used});
+        if(raw.offset!==pos+used || !raw.data)throw Error('Incomplete native read');
+        const part=Uint8Array.from(atob(raw.data),c=>c.charCodeAt(0));
+        if(!part.length || part.length>bytes.length-used)throw Error('Invalid native chunk');
+        bytes.set(part,used);used+=part.length;
+      }
+      result=await designDeliveryRequest(job,'chunk',bytes,{'X-Upload-Offset':String(pos),
+        'X-Upload-Final':String(pos+used===descriptor.size)});
+      if(result.offset!==pos+used)throw Error('Protected upload stalled');
+    }
+    const receipt=await designDeliveryRequest(job,'receipt',review);
+    const psd=receipt.metadata,sidecar=receipt.receipt;
+    if(receipt.state!=='complete' || !psd?.id || !psd.rev || !sidecar?.id || !sidecar.rev ||
+       psd.content_hash!==descriptor.content_hash || psd.size!==descriptor.size ||
+       !psd.name?.endsWith('.psd') || sidecar.name!==psd.name.slice(0,-4)+'.upload.json')
+      throw Error('Protected pair receipts unavailable');
+    return {file_id:psd.id,revision:psd.rev,receipt_id:sidecar.id,receipt_revision:sidecar.rev,time:Date.now()};
+  } finally {port.disconnect();}
 }

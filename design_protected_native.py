@@ -1,0 +1,151 @@
+"""Private Windows Native Messaging host. No remote paths, scripts or credentials."""
+import base64
+from dataclasses import asdict
+from hashlib import sha256
+import json
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+from uuid import UUID
+
+from design_protected_contract import VERSION, canonical, fingerprint, signed, source_from
+from design_protected_handoff import ApprovedAssets, review_pair
+
+HOME = Path.home() / "AppData/Local/SportsCave/DesignSources"
+MASTER_PATH = Path.home() / "Sportscave Dropbox/Sportscave Team Folder/03_ASSETS/designs-canvas.psd"
+BLOCK = 4194304
+MAX_MESSAGE = 40 * 1024 * 1024
+
+
+def inspect_native(path):
+    from scripts.photoshop_dispatch import run
+    jsx = Path(__file__).parent / "scripts/photoshop/verify_design_original.jsx"
+    result = run("var SC_PSD_INSPECT_REQUEST = " + json.dumps({"path": str(path)}) +
+                 ";\n" + jsx.read_text(encoding="utf-8"))
+    parts = result.split("|")
+    if len(parts) != 5 or parts[0] != "verified" or parts[2:] != ["72", "sRGB IEC61966-2.1", "001 / 100"]:
+        raise ValueError("Native inspection incomplete")
+    return result
+
+
+def png(raw, mode):
+    from io import BytesIO
+    from PIL import Image
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or raw[24:26] != bytes((8, 2 if mode == "RGB" else 0)):
+        raise ValueError("Unexpected PNG channels")
+    with Image.open(BytesIO(raw), formats=["PNG"]) as image:
+        if (image.size != (2835, 2004) or image.mode != mode or image.n_frames != 1
+                or image.info.get("transparency") is not None or image.getexif().get(274, 1) != 1):
+            raise ValueError("Use an unrotated opaque master-sized PNG")
+        image.load()
+
+
+def read_approval(home):
+    value = json.loads((home / "approved.json").read_text(encoding="utf-8-sig"))
+    if set(value) != {"version", "issued", "source", "source_verified", "rights_confirmed"}:
+        raise ValueError("Unexpected approval fields")
+    source = source_from(value)
+    if (str(UUID(source.output)) != source.output or value["version"] != VERSION
+            or type(value["issued"]) is not int):
+        raise ValueError("Invalid local approval")
+    return value, source
+
+
+class Host:
+    def __init__(self, home, template, key, inspect=inspect_native):
+        self.home, self.template, self.key, self.inspect = home, template, key, inspect
+        self.inputs = {}
+        self.psd = None
+
+    def handle(self, request):
+        action = request["action"]
+        if action == "read":
+            offset = request["offset"]
+            if not self.psd or type(offset) is not int or not 0 <= offset < len(self.psd):
+                raise ValueError("Invalid offset")
+            return dict(offset=offset, data=base64.b64encode(self.psd[offset:offset+524288]).decode())
+        approval, src = read_approval(self.home)
+        if action == "offer":
+            if not self.template.is_file() or self.template.stat().st_size != 239615904:
+                raise ValueError("Missing design master")
+            original = (self.home / src.output / "original.png").read_bytes()
+            png(original, "RGB")
+            if sha256(original).hexdigest() != src.original_hash:
+                raise ValueError("Approved original changed")
+            return signed(self.key, "source-v1", approval)
+        if (request["binding"] != fingerprint(approval) or request["output"] != src.output
+                or self.psd is not None):
+            raise ValueError("Unbound request")
+        if action in ("plate", "mask") and action not in self.inputs:
+            data = base64.b64decode(request["data"], validate=True)
+            png(data, "RGB" if action == "plate" else "L")
+            self.inputs[action] = data
+            return {"accepted": action}
+        if action != "assemble" or set(self.inputs) != {"plate", "mask"}:
+            raise ValueError("Incomplete assets")
+        metadata = request["metadata"]
+        if not isinstance(metadata, dict) or len(canonical(metadata)) > 22000:
+            raise ValueError("Invalid metadata")
+        if (not all(isinstance(metadata.get(k), str) and metadata[k].strip()
+                    for k in ("review_notes", "design_story", "sport"))
+                or metadata.get("athletes") != [src.subject]
+                or not all(isinstance(metadata.get(k), list) for k in ("teams", "intended_collections"))
+                or any(metadata.get(k) for k in ("existing_shopify_product_id", "review_edit_job_id",
+                    "design_origin", "dropbox_revision", "dropbox_path", "dropbox_file_id"))):
+            raise ValueError("Incomplete or incompatible Review evidence")
+        # Never copy arbitrary chat-provided workflow flags into a Review sidecar.
+        allowed = {"morning_design_job_id", "upload_intent", "design_story", "sport", "league",
+                   "athletes", "teams", "intended_collections", "primary_market", "review_notes",
+                   "review_status", "mask_sha256", "plate_sha256", "findings", "rights_notes"}
+        if set(metadata) - allowed:
+            raise ValueError("Unexpected Review fields")
+        original = (self.home / src.output / "original.png").read_bytes()
+        png(original, "RGB")
+        if src.original_hash == metadata["plate_sha256"]:
+            raise ValueError("An original cannot serve as the background")
+        job = ApprovedAssets(**asdict(src), mask_hash=metadata["mask_sha256"],
+                             plate_hash=metadata["plate_sha256"])
+        bundle = dict(self.inputs, original=original, template=self.template.read_bytes())
+        names, raw, review = review_pair(job, bundle, metadata, [])
+        with TemporaryDirectory(prefix="sc-design-") as temp:
+            copy = Path(temp) / (src.output + ".psd")
+            copy.write_bytes(raw)
+            review["native_inspection"] = self.inspect(copy)
+            if sha256(copy.read_bytes()).hexdigest() != review["psd_sha256"]:
+                raise ValueError("Inspection changed PSD")
+        review["review_notes"] = ("Manual review required: check identity, rights and final composite. " +
+                                  metadata["review_notes"])
+        digest = sha256()
+        for start in range(0, len(raw), BLOCK):
+            digest.update(sha256(raw[start:start+BLOCK]).digest())
+        descriptor = dict(size=len(raw), content_hash=digest.hexdigest())
+        proof = dict(descriptor, approval=approval, review_hash=fingerprint(review))
+        self.psd = raw
+        return dict(descriptor=dict(descriptor, name=names[0],
+                    attestation=signed(self.key, "assembly-v1", proof)), review=review)
+
+
+def main():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    if sys.argv[1:] != ["chrome-extension://cakljpcnjfimphkifglkhhilafmkpnmc/"]:
+        raise SystemExit(2)
+    host = Host(HOME, MASTER_PATH, Ed25519PrivateKey.from_private_bytes((HOME / "signing.key").read_bytes()))
+    while header := sys.stdin.buffer.read(4):
+        size, = struct.unpack("<I", header)
+        if not 0 < size <= MAX_MESSAGE:
+            break
+        try:
+            request = json.loads(sys.stdin.buffer.read(size))
+            if request == {"action": "ping"}:
+                answer = canonical({"version": VERSION, "protocol": "SC_PROTECTED_V1"})
+            else:
+                answer = canonical(host.handle(request))
+        except Exception:
+            answer = canonical({"error": "Protected asset or Photoshop verification failed"})
+        sys.stdout.buffer.write(struct.pack("<I", len(answer)) + answer)
+        sys.stdout.buffer.flush()
+
+
+if __name__ == "__main__":
+    main()

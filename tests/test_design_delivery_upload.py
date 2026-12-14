@@ -11,10 +11,15 @@ from test_auto_editions_jobs import database
 
 
 @pytest.fixture
-def setup(store, monkeypatch):
+def setup(store, monkeypatch, request):
     cur, desktop = store
-    publish(cur, count=1)
-    job = queue.tick(desktop, [])['jobs'][0]
+    if hasattr(request, "param"):
+        key, approval = request.param
+        signed_offer = stage_approved(cur, monkeypatch, key, approval)
+        job = queue.tick(desktop, [], version="1.7.114", protected=signed_offer)['jobs'][0]
+    else:
+        publish(cur, count=1)
+        job = queue.tick(desktop, [])['jobs'][0]
     assert 'Bearer ' not in job['prompt']
     token = delivery.capability(job, cur)
     import files_upload_api as files
@@ -82,6 +87,37 @@ def test_create_resume_verify_receipt_and_idempotent_retry(setup):
     # Delivery itself never forges a completed queue row: normal receipt scanner owns that.
     cur.execute('SELECT file_id FROM morning_design_jobs WHERE id=%s',(job['id'],))
     assert cur.fetchone()['file_id'] == ''
+
+
+@pytest.mark.parametrize("sport", ["NFL", "Tennis"])
+def test_protected_pair_through_home_and_delivery(setup, sport):
+    from dataclasses import replace
+    from test_design_protected_handoff import assets
+    from design_protected_handoff import creative_prompt, review_pair
+    from design_review_metadata import _handoff_details
+
+    _, job, token, _, _, saved, _, review = setup
+    approval, bundle = assets(sport)
+    approval = replace(approval, output=job["id"], title="Design 0")
+    prompt = creative_prompt(approval, job)
+    assert "Create a collector design." in prompt and job["id"] in prompt
+    metadata = dict(morning_design_job_id=job["id"], sport=sport, upload_intent="new_product",
+                    review_notes="Synthetic only. Likeness and licensing unresolved.")
+    names, raw, value = review_pair(approval, bundle, metadata, [])
+    digest = hashlib.sha256(hashlib.sha256(raw).digest()).hexdigest()
+    descriptor = dict(name=names[0], size=len(raw), content_hash=digest)
+    delivery.transfer(token, "start", descriptor)
+    delivery.transfer(token, "chunk", chunk=raw, offset=0, final=True)
+    assert len(saved) == 1
+    assert delivery.transfer(token, "start", descriptor)["state"] == "complete"
+    result = delivery.transfer(token, "receipt", value)
+    assert delivery.transfer(token, "receipt", value) == result and len(saved) == 2
+    sidecar = json.loads(saved[review + "/JSON/" + names[1]]["raw"])
+    assert sidecar["review_status"] == "needs_attention"
+    assert sidecar["psd_sha256"] == hashlib.sha256(saved[review + "/" + names[0]]["raw"]).hexdigest()
+    assert sidecar["dropbox_revision"] == result["metadata"]["rev"]
+    with pytest.raises(ValueError):
+        _handoff_details(sidecar, dict(result["metadata"], rev="stale"))
 
 
 def test_conflict_hash_and_job_receipt_fences(setup):
@@ -298,3 +334,125 @@ def test_admin_saved_pair_uses_same_receipt_and_refuses_mismatches(setup, monkey
     assert not saved
     assert run(job['id'])['receipt']['rev']
     assert saved[review+'/Original.psd']['raw']==raw and len(saved)==2
+
+# All keys, permissions and files below are synthetic. No desktop state is read
+# except the explicitly requested read-only master in the native integration test.
+def make_approval(sport):
+    from dataclasses import asdict
+    from time import time
+    from uuid import uuid4
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from design_protected_contract import VERSION
+    from design_protected_handoff import MASTER, ApprovedSource
+    source = ApprovedSource(str(uuid4()), "Fixture", sport, "fixture://local", "Synthetic test only",
+                            MASTER, hashlib.sha256(fixture_image("original", sport)).hexdigest())
+    return Ed25519PrivateKey.generate(), dict(version=VERSION, issued=int(time())-10, source=asdict(source),
+                                              source_verified=True, rights_confirmed=True)
+
+
+def fixture_image(role, sport):
+    from PIL import Image, ImageDraw
+    from io import BytesIO
+    image = Image.new("L" if role == "mask" else "RGB", (2835, 2004),
+                      {"original": "navy" if sport == "NFL" else "green", "plate":"gold", "mask":0}[role])
+    if role == "original":
+        ImageDraw.Draw(image).rectangle((1250, 200, 1450, 500), fill="white")
+    if role == "mask":
+        ImageDraw.Draw(image).ellipse((900, 100, 2300, 1900), fill=255)
+    buf = BytesIO()
+    image.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def stage_approved(cur, monkeypatch, key, approval):
+    from design_protected_contract import KEY, signed
+    monkeypatch.setenv(KEY, key.public_key().public_bytes_raw().hex())
+    src = approval["source"]
+    queue.insert_suggestion(cur, "2026-12-14", "manual",
+        dict(title=src["title"], recommendation="Dated fixture", markets=["USA"]), key=src["output"])
+    return signed(key, "source-v1", approval)
+
+
+@pytest.mark.parametrize("version", ["1.7.112", "1.7.113", "1.7.114"])
+def test_no_short_prompt_without_matching_host(store, monkeypatch, version):
+    cur, desktop = store
+    key, approval = make_approval("NFL")
+    offer = stage_approved(cur, monkeypatch, key, approval)
+    if version == "1.7.114":
+        offer["value"]["source"]["subject"] = "substitution"
+    job = queue.tick(desktop, [], version=version, protected=offer)["jobs"][0]
+    assert "COMPANION REVIEW HANDOFF" in job["prompt"]
+
+
+def test_protected_negotiation_and_readback(store, monkeypatch):
+    from design_protected_contract import VERSION, fingerprint, signed
+    cur, desktop = store
+    key, approval = make_approval("NFL")
+    offer = stage_approved(cur, monkeypatch, key, approval)
+    job = queue.tick(desktop, [], version=VERSION, protected=offer)["jobs"][0]
+    assert ".mask.png" in job["prompt"] and "COMPANION REVIEW HANDOFF" not in job["prompt"]
+    held = queue.tick(desktop, [], version="1.7.113")["jobs"][0]
+    assert not held["prompt"] and held["receipt"] == job["receipt"]
+    assert queue.tick(desktop, [], version=VERSION, protected=offer)["jobs"] == [job]
+    assert fingerprint(approval) not in job["prompt"]
+
+
+@pytest.mark.parametrize("setup", [make_approval("NFL"), make_approval("Tennis")], indirect=True,
+                         ids=["NFL", "Tennis"])
+def test_attested_upload(setup, request):
+    import os
+    from design_protected_contract import signed, fingerprint, saved_pair
+    from product_upload_lifecycle import filename
+    cur, job, token, raw, descriptor, saved, _, review = setup
+    key, approval = request.node.callspec.params["setup"]
+    sport = approval["source"]["subject"]
+    assert ".plate.png" in job["prompt"] and "Generate the subject" not in job["prompt"]
+    value = dict(morning_design_job_id=job["id"], sport=sport, review_status="needs_attention",
+                 review_notes="Synthetic only", design_story="Fixture", upload_intent="new_product",
+                 teams=[], intended_collections=[], athletes=[sport])
+    if os.getenv("SC_TEST_NATIVE_DESIGN") == "1":
+        import base64
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from design_protected_native import Host, MASTER_PATH
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "approved.json").write_text(json.dumps(approval))
+            (folder / job["id"]).mkdir()
+            (folder / job["id"] / "original.png").write_bytes(fixture_image("original", sport))
+            host = Host(folder, MASTER_PATH, key)
+            assert host.handle({"action":"offer"}) == signed(key, "source-v1", approval)
+            bound = dict(output=job["id"], binding=fingerprint(approval))
+            for role in ("mask", "plate"):
+                png = fixture_image(role, sport)
+                value[role+"_sha256"] = hashlib.sha256(png).hexdigest()
+                host.handle(dict(bound, action=role, data=base64.b64encode(png).decode()))
+            answer = host.handle(dict(bound, action="assemble", metadata=value))
+            descriptor, value, raw = answer["descriptor"], answer["review"], host.psd
+            assert value["native_inspection"].startswith("verified|")
+            assert base64.b64decode(host.handle(dict(action="read", offset=0))["data"]) == raw[:524288]
+    else:
+        proof = dict(size=len(raw), content_hash=descriptor["content_hash"], approval=approval,
+                     review_hash=fingerprint(value))
+        descriptor.update(name=filename("Fixture – "+sport+" Wall Art"),
+                          attestation=signed(key, "assembly-v1", proof))
+    with pytest.raises(ValueError):
+        delivery.transfer(token, "start", dict(descriptor, content_hash="b"*64))
+    assert not saved
+    path = review+"/"+descriptor["name"]
+    saved[path] = dict(meta=dict(id="id:existing"))
+    delivery.transfer(token, "start", descriptor)
+    for offset in range(0, len(raw), delivery.CHUNK):
+        part = raw[offset:offset+delivery.CHUNK]
+        delivery.transfer(token, "chunk", chunk=part, offset=offset, final=offset+len(part)==len(raw))
+    assert delivery.transfer(token, "start", descriptor)["offset"] == len(raw)
+    with pytest.raises(ValueError):
+        delivery.transfer(token, "receipt", dict(value, review_status="ready_for_review"))
+    result = delivery.transfer(token, "receipt", value)
+    assert result == delivery.transfer(token, "receipt", value)
+    assert result["metadata"]["path_display"] == path[:-4]+" - v2.psd"
+    assert result["receipt"]["name"] == descriptor["name"][:-4]+" - v2.upload.json"
+    cur.execute("SELECT * FROM morning_design_jobs WHERE id=%s", (job["id"],))
+    record = cur.fetchone()
+    assert saved_pair(record, result["metadata"], result["receipt"], value)
+    assert not saved_pair(record, result["metadata"], dict(result["receipt"], rev="wrong"), value)

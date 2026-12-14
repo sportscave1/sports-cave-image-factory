@@ -26,7 +26,9 @@
       const line=link.closest('li,p');
       if(line && line.querySelectorAll('a[href]').length===1)
         names.push(line.textContent.replace(link.textContent,'').trim().replace(/\s*[:–—-]\s*$/,''));
-      const matches=[...new Set(names.map(n=>n?.trim()).filter(n=>n && /^[^\\/\r\n]+(?:\.psd|\.upload\.json)$/.test(n)))];
+      const matches=[...new Set(names.map(n=>n?.trim()).filter(n=>n && (m.protected ?
+        ['mask.png','plate.png','upload.json'].some(end=>n===m.output+'.'+end) :
+        /^[^\\/\r\n]+(?:\.psd|\.upload\.json)$/.test(n))))];
       if(!matches.length)continue;
       let url;
       try{url=new URL(link.href,location.origin);}catch{continue;}
@@ -35,6 +37,10 @@
       const name=matches[0],old=rows.get(name);
       if(old && old.url!==url.href){reply({ambiguous:true});return;}
       rows.set(name,{name,url:url.href});
+    }
+    if(m.protected) {
+      const [mask,plate,json]=['mask.png','plate.png','upload.json'].map(end=>rows.get(m.output+'.'+end));
+      reply(mask && plate && json ? {mask,plate,json} : {waiting:true});return;
     }
     const psds=[...rows.values()].filter(r=>r.name.endsWith('.psd'));
     if(psds.length>1 || rows.size>2){reply({ambiguous:true});return;}
