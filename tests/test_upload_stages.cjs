@@ -35,7 +35,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
     set:async values=>Object.assign(records,copy(values))}},runtime:{id:'fixture',getManifest:()=>({version:'1.7.85'}),
     onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
     alarms:{get:async()=>null,create:async()=>{},onAlarm:{addListener(){}}},tabs:{
-      create:async options=>{opened.push(options);return {id:10};},
+      create:async options=>{opened.push(options);return {id:10,windowId:7};},
       get:async id=>({id,windowId:7,url:inPermit?permitTabUrl:tabUrl}),
       sendMessage:async (_tab,message)=>{
         if(message.type==='project:cancel')return {stopped:true};
@@ -478,12 +478,16 @@ test('Auto Ads waits for one Photoshop receipt and resumes the original conversa
   records.staffQueueCredential='paired';
   const original=context.chrome.tabs.sendMessage;
   let phase=0, sends=0, placements=0, confirmed=false;
-  const step=()=>({id:'seed',ad:job,marker:'room',prompt:'empty room',sent:phase>0,
+  const seed='a'.repeat(32),marker='SC_STUDIO_'+seed+'_1_0';
+  const step=()=>({id:seed,ad:job,marker,prompt:marker+' empty room',sent:phase>0,
     rooms:phase>=2?1:0,outputs:2,version:String(phase)});
   const chrome=context.chrome;
   Object.assign(context,{URLSearchParams,Blob,setTimeout:()=>0});
   chrome.tabs.sendMessage=async(tab,m)=>{
+    if(m.type==='studio:bind')return {ok:m.chat===chat && tab===10};
     if(m.type==='studio:room'){
+      assert.equal(tab,10);assert.equal(m.chat,chat);
+      if(m.op==='check')return {state:'bound'};
       if(m.op==='prepare')return {state:'prepared'};
       if(m.op==='send'){assert.equal(phase,1);sends++;throw Error('lost acknowledgement');}
       return {state:'image',bytes:btoa('black room')};
@@ -530,13 +534,13 @@ test('Auto Ads waits for one Photoshop receipt and resumes the original conversa
     return {ok:true,json:async()=>phase===3?{}:step()};
   };
   f.setUnavailable();
-  for(let i=0;i<5;i++){
+  for(let i=0;i<5 && phase<3;i++){
     await context.adQueueTick();f.advance();
     assert.equal(sent.length,1);
   }
   assert.equal(phase,3,records.publishAdJob.transferError);
   assert.equal(sends,1);
-  assert.equal(placements,1);
+  assert.equal(placements,1);assert.equal(f.opened.length,1);
   await context.adQueueTick();
   assert.equal(sent.length,2);
   assert.equal(sent[1].stage.previousUnavailable,true);
@@ -547,6 +551,7 @@ test('Photoshop receipt rides the next original Ads turn once, including duplica
   const f=await workerFixture({ads:true}),{context,records,chat,sent}=f;
   const local={...records.publishAdJob,chatTab:10,adJob:job,chat_url:chat};
   f.setUnavailable();
+  records.publishAdJob.chat_url=chat;
   await context.observeUploadStage(local);
   const recovery={url:chat,files:{0:'collector-hallway.jpg'}};
   const status={version:2,index:1,placed:['0','0'],recovery};
@@ -574,15 +579,15 @@ test('Unreachable original stays pending and cannot open a new chat or repeat an
   context.chrome.tabs.query=async()=>[];
   context.chrome.tabs.create=async o=>{urls.push(o.url);throw Error('offline');};
   for(let i=0;i<2;i++)assert.equal(await context.originalAdRoute(local,response,false),false);
-  assert.deepEqual(urls,[chat]);
+  assert.deepEqual(urls,[]);
   assert.equal(records['adReturn:'+receipt].state,'pending-original');
   context.chrome.tabs.query=async()=>[{id:77,url:chat}];
   assert.equal(await context.originalAdRoute(local,response,false),false);
-  assert.equal(records.publishAdJob.tab,77);
+  assert.equal(records.publishAdJob.tab,10);
   response.recovery_chat.url=chat.replace(job,'00000000-0000-0000-0000-000000000000');
   assert.equal(await context.originalAdRoute(local,response,true),false);
   assert.equal(sent.length,1);
-  assert.deepEqual(urls,[chat]);
+  assert.deepEqual(urls,[]);
 });
 
 test('Ads final export skips only locally placed slots and retains all copy rows',async()=>{
@@ -598,4 +603,36 @@ test('Ads final export skips only locally placed slots and retains all copy rows
   assert.equal(sent.length,4);
   assert.match(sent[3].prompt,/slot\(s\) 1, 3 in Photoshop/);
   assert.match(sent[3].prompt,/all three rows of ad_copy.csv/);
+});
+
+
+test('Ads room never follows another window, tab, or conversation, including a move during prepare',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,chat,opened}=f;
+  const owner=records.publishAdJob;
+  owner.chat_url=chat;
+  const journal=records['uploadStages:'+receipt];
+  Object.assign(journal,{providerRejected:true,chatUrl:chat});
+  const id='b'.repeat(32),marker='SC_STUDIO_'+id+'_1_0';
+  const step={id,ad:job,marker,prompt:marker+' fixture',sent:false,rooms:0};
+  const original={id:owner.tab,url:chat,windowId:owner.windowId};
+  let current=original, messages=0, requests=0;
+  context.setTimeout=()=>0;
+  context.URLSearchParams=URLSearchParams;
+  context.fetch=async()=>{requests++;throw Error('No network permitted');};
+  context.chrome.tabs.get=async()=>current;
+  context.chrome.runtime.sendNativeMessage=async()=>({type:'ready',version:1});
+  context.chrome.tabs.sendMessage=async(tab,msg)=>{
+    messages++;current={...original,windowId:17};
+    assert.equal(msg.op,'prepare');return {state:'prepared'};
+  };
+  for(const diff of [{id:77},{windowId:17},{url:chat+'x'},{pendingUrl:chat+'x'}]){
+    current={...original,...diff};
+    await context.runAdStudio('fixture',step,owner,journal);
+  }
+  assert.equal(messages,0);
+  current=original;
+  await context.runAdStudio('fixture',step,owner,journal);
+  assert.equal(messages,1);
+  assert.equal(requests,0);
+  assert.equal(opened.length,1);
 });

@@ -1,9 +1,12 @@
-// One empty ordinary chat per room. No project instructions, artwork or Dropbox links.
+// Standalone rooms require empty chats. Ads require the exact owned project turn.
 (() => {
   'use strict';
   const initial = new URL(location.href);
   const owner = initial.pathname === '/' && initial.searchParams.get('sc_studio');
-  if (!owner && !initial.pathname.startsWith('/c/')) return;
+  const project='/g/g-p-6a6bd98cd6f081918788b544dcdecfc2';
+  const ad=initial.pathname.startsWith(project);
+  const adChat=/^https:\/\/chatgpt\.com\/g\/g-p-6a6bd98cd6f081918788b544dcdecfc2(?:-[a-z0-9-]+)?\/c\/[a-f0-9-]{36}$/;
+  if (!ad && !owner && !initial.pathname.startsWith('/c/')) return;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const select = selector => document.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
@@ -17,6 +20,38 @@
     copy.querySelectorAll('br, p, div').forEach(el => el.append(' '));
     return clean(copy.textContent);
   }
+  const stagePattern=/^SC_AD_STAGE: [a-f0-9]{64}$/;
+  const roomPattern=/^SC_STUDIO_[a-f0-9]{32}_[123]_\d+$/;
+  let bindings=[];
+  function users() {
+    const headers=all('h4[data-conversation-role="user"]');
+    return headers.length ? headers.map(el=>el.nextElementSibling) : all('[data-message-author-role="user"]');
+  }
+  // Exclude only the recorded auxiliary turns when evaluating the previous
+  // cover. Never let an empty-frame image satisfy an ad image receipt.
+  function boundary(stage, turns=users()) {
+    const anchors=turns.filter(node=>clean(node?.innerText).startsWith(stage+' ') || clean(node?.innerText)===stage);
+    if(anchors.length!==1)return null;
+    const tail=turns.slice(turns.indexOf(anchors[0])+1);
+    const markers=bindings.filter(b=>b.stage===stage && b.chat===location.href).map(b=>b.marker);
+    if(tail.length>markers.length || tail.some((node,i)=>!clean(node?.innerText).startsWith(markers[i]+' ')))return null;
+    return {anchor:anchors[0],tail};
+  }
+  if(ad)globalThis.adRoomBoundary=(stage,turns)=>boundary(stage,turns)?.tail[0];
+  const busy=()=>select('[data-testid="stop-button"],button[aria-label^="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop response"],button[aria-label="Stop"]');
+  function ownedTurn(m) {
+    if(!ad || !adChat.test(m.chat||'') || location.href!==m.chat || !stagePattern.test(m.stage||''))return null;
+    const turns=boundary(m.stage);
+    const turn=turns?.tail.at(-1);
+    return turn && clean(turn.innerText).startsWith(m.marker+' ') ? turn : null;
+  }
+  function allowed(m,node) {
+    if(!ad)return emptyChat(m.marker,node);
+    const form=node?.closest('form');
+    return adChat.test(m.chat||'') && m.chat===location.href && stagePattern.test(m.stage||'') &&
+      boundary(m.stage) && !users().some(el=>clean(el?.innerText).startsWith(m.marker+' ')) &&
+      node.isConnected && form && !busy() && !form.querySelector('button[aria-label^="Remove "],button[data-testid*="attachment"]');
+  }
   function emptyChat(marker, node) {
     const form = node?.closest('form');
     return owner === marker && location.pathname === '/' && node.isConnected && form &&
@@ -26,38 +61,45 @@
   const button = node => Array.from(node.closest('form').querySelectorAll(
     'button[data-testid="send-button"],button[aria-label="Send"],button[aria-label="Send prompt"]'))
     .find(el => el.getClientRects().length && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-  let clicked = false;
-  async function compose({op, marker, prompt}) {
+  const clicked=new Set();
+  async function compose(m) {
+    const {op,marker,prompt}=m;
     const node = editor();
-    if (!node || clicked || !emptyChat(marker, node)) return {state:'waiting'};
+    if (!node || clicked.has(marker) || !allowed(m,node)) return {state:'waiting'};
     if (op === 'prepare' && !draft(node)) {
       node.focus();
       const data = new DataTransfer();
       data.setData('text/plain', prompt);
       node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
       await sleep(500);
-      if (emptyChat(marker, node) && !draft(node) && document.activeElement === node)
+      if (allowed(m,node) && !draft(node) && document.activeElement === node)
         document.execCommand('insertText', false, prompt);
       await sleep(450);
     }
-    if (!emptyChat(marker, node) || draft(node) !== clean(prompt) || !button(node))
+    if (!allowed(m,node) || draft(node) !== clean(prompt) || !button(node))
       return {state:'waiting'};
     if (op === 'prepare') return {state:'prepared'};
-    clicked = true;
+    clicked.add(marker);
     button(node).click();
     return {state:'clicked'};
   }
-  async function collect(marker) {
-    if (!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname)) return {state:'waiting'};
-    const headers = all('h4[data-conversation-role="user"]');
-    const turns = headers.length ? headers.map(el => el.nextElementSibling) : all('[data-message-author-role="user"]');
-    const turn = turns[0];
-    if (turns.length !== 1 || !turn?.textContent.includes(marker)) return {state:'waiting'};
-    if (select('button[data-testid="stop-button"],button[aria-label^="Stop generating"],button[aria-label="Stop"]')) return {state:'working'};
+  async function collect(m) {
+    const turns=users();
+    const turn=ad ? ownedTurn(m) : turns[0];
+    if(!turn || (!ad && (!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) ||
+        turns.length!==1 || !turn.textContent.includes(m.marker))))return {state:'waiting'};
+    if(busy())return {state:'working'};
+    const answer=all('[data-message-author-role="assistant"],h4[data-conversation-role="assistant"]')
+      .filter(el=>turn.compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)
+      .map(el=>(el.matches('h4')?el.nextElementSibling:el)?.textContent||'').join(' ');
+    if(ad && /moderation_blocked|content_policy_violation|SC_AD_BLOCKED:|unable to generate|could(n’t|n't| not) generate|content polic|provider refusal|safety rejection/i.test(answer))
+      return {state:'blocked'};
     const images = all('img[alt^="Generated image" i]').filter(img =>
       img.complete && img.naturalWidth >= 768 && img.naturalHeight >= 768 &&
       (turn.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING) && !turn.contains(img));
     const sources = [...new Set(images.map(el => el.currentSrc || el.src))];
+    if(ad && m.op==='check')return {state:sources.length===1?'bound':'waiting'};
+    if(ad && !sources.length)return {state:'working'};
     if (!sources.length) {
       const response = all('[data-message-author-role="assistant"],h4[data-conversation-role="assistant"]')
         .map(el => (el.matches('h4') ? el.nextElementSibling : el)?.textContent || '').join(' ');
@@ -78,12 +120,20 @@
       reader.onerror = reject;
       reader.readAsDataURL(blob);
     });
+    if(ad && (ownedTurn(m)!==turn || busy()))return {state:'waiting'};
     return {state:'image', bytes};
   }
   chrome.runtime.onMessage.addListener((m, sender, respond) => {
+    if(sender.id===chrome.runtime.id && ad && m?.type==='studio:bind') {
+      const entries=Object.values(m.rooms||{});
+      const ok=adChat.test(m.chat||'') && m.chat===location.href && entries.length>0 && entries.length<=3 &&
+        entries.every(b=>b.chat===m.chat && stagePattern.test(b.stage) && roomPattern.test(b.marker));
+      bindings=ok?entries.sort((a,b)=>a.order-b.order):[];
+      respond({ok});return;
+    }
     if (sender.id !== chrome.runtime.id || m?.type !== 'studio:room' ||
         !/^SC_STUDIO_[a-f0-9]{32}_[123]_\d+$/.test(m.marker)) return;
-    const operation = m.op === 'collect' ? collect(m.marker) :
+    const operation = ['collect','check'].includes(m.op) ? collect(m) :
       ['prepare','send'].includes(m.op) && m.prompt?.startsWith(m.marker+' ') && compose(m);
     if (!operation) return;
     operation.then(respond, () => respond({state:'waiting'}));
