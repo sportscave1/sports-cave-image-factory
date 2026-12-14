@@ -7377,9 +7377,6 @@ def _render_sidebar_create_growth(current_page, allowed_routes, history_routes):
     for route in ("Product Uploads", "Design Studio", "Prompts", "Marketplace"):
         _sidebar_route_button(route, current_page, allowed_routes, root=st)
 
-    for route in ("AI Assistant", "AI Daily Brief", "AI Automations"):
-        _sidebar_route_button(route, current_page, allowed_routes, root=st)
-
     if ads_nav.ADS_CREATE_ROUTE in allowed_routes:
         if disclosure(
             "ads",
