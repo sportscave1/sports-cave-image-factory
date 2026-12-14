@@ -221,3 +221,24 @@ test('a readable Library original without a Download button uses the same verifi
   assert.deepEqual(Array.from(upload.options.body),[255,216,255,1,2,3]);
   assert.equal(f.records.get('publishAdJob').transfer,null);
 });
+
+test('preflight restores a failed URL from the pinned Library original across worker restart',async()=>{
+  const f=fixture();f.job.preflight=true;
+  const library='https://chatgpt.com/library?file_id=libfile_123abc';
+  f.library(library);await f.run();await f.run();
+  f.downloads([{referrer:chat,filename:'ad_copy.csv',state:'complete',url:'https://files.oaiusercontent.com/broken'}]);
+  f.valid(false);await f.run();
+  assert.equal(f.calls.length,1);
+  const resumed=fixture(f.records);resumed.job.preflight=true;
+  resumed.opens.push({url:chat});resumed.libraryBytes('AQID');await resumed.run();await resumed.run();
+  assert.equal(resumed.opens[1].url,library);
+  assert.equal(resumed.calls.length,1);
+  assert.equal(new URL(resumed.calls[0].url).searchParams.get('response'),'response-1');
+  assert.equal(resumed.reloads.length,0);
+});
+
+test('preflight rejects another response before accepting bytes',async()=>{
+  const f=fixture();f.job.preflight=true;f.job.response_ids={'ad_copy.csv':'wrong'};
+  await f.run();await assert.rejects(f.run(),/Wrong conversation/);
+  assert.equal(f.calls.length,0);
+});

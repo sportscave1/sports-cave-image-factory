@@ -53,6 +53,16 @@ def test_edge_attachment_matching_waits_and_isolates_the_original_turn():
         assert not request('ad_copy.csv',recover=True,response='wrong')['clicked']
         page.evaluate("""() => document.body.insertAdjacentHTML('afterbegin','<div data-message-author-role="user">Sports Cave automatic ad job 00000000-0000-0000-0000-000000000099</div>')""")
         assert 'different queued job' in request('ad_copy.csv',recover=True)['reason']
+        page.evaluate("""job=>document.body.innerHTML=`
+          <div data-message-author-role="user">Sports Cave automatic ad job ${job}</div>
+          <div data-message-author-role="assistant" data-message-id="bound">
+          <table><tr><td>ad_copy.csv</td><td><a href="/library?file_id=libfile_abcd">Original</a></td></tr></table></div>`""",job)
+        restored=request('ad_copy.csv',strict=True,chat=url)
+        assert restored['restore'] and restored['response']=='bound'
+        assert restored['library']=='https://chatgpt.com/library?file_id=libfile_abcd'
+        assert not request('man-cave.jpg',strict=True,chat=url)['clicked']
+        page.evaluate("document.querySelector('[data-message-author-role=user]').remove()")
+        assert not request('ad_copy.csv',strict=True,chat=url,recover=True)['clicked']
         browser.close()
 
 

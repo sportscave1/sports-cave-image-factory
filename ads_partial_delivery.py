@@ -48,6 +48,8 @@ def posting_routes(value):
 
 
 def prepare_available(value):
+    if value.get('source') == 'new_ads':
+        return False  # Keep completed exports for review. Never submit a partial New Ads pack.
     routes = _available_routes(value)
     if not routes or value.get('posting_id'):
         return False

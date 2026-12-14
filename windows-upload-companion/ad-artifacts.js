@@ -29,7 +29,29 @@
     });
   }
   const chat=/^https:\/\/chatgpt\.com\/g\/g-p-6a6bd98cd6f081918788b544dcdecfc2(?:-[a-z0-9-]+)?\/c\/[a-f0-9-]{36}$/;
-  async function locate(job,name,response,recover=false,boundChat='',repair='') {
+  function libraryLinks(message,name) {
+    const libraries=new Set();
+    for(const row of message.body.querySelectorAll('tr')) {
+      // Work may render Download before Filename. Require one unambiguous
+      // slot in this row and reject a preview that belongs to another slot.
+      const slots=new Set(Array.from(row.cells,cell=>cell.textContent.trim()).filter(n=>names.includes(n)));
+      if(slots.size!==1 || !slots.has(name))continue;
+      if([...row.querySelectorAll('[aria-label^="Open preview of "]')].some(
+        preview=>preview.getAttribute('aria-label')!=='Open preview of '+name))continue;
+      for(const link of row.querySelectorAll('a[href]')) {
+        const url=new URL(link.href,location.origin);
+        if(url.origin==='https://chatgpt.com' && url.pathname==='/library' &&
+          /^libfile_[a-f0-9]+$/.test(url.searchParams.get('file_id')||'') &&
+          [...url.searchParams.keys()].every(k=>['file_id','account_id'].includes(k)) &&
+          (!url.searchParams.has('account_id') || url.searchParams.get('account_id')==='personal')) {
+          url.searchParams.delete('account_id');libraries.add(url.href);
+        }
+      }
+    }
+    return libraries;
+  }
+  async function locate(job,name,response,recover=false,boundChat='',repair='',strict=false) {
+    if(strict && location.href!==boundChat)throw Error('Wrong original ad conversation');
     if(!chat.test(location.href)||!names.includes(name)||!/^[a-f0-9-]{36}$/.test(job))throw Error('Invalid ad artifact request');
     const messages=[...document.querySelectorAll('[data-message-author-role],h4[data-conversation-role]')]
       .filter(node=>!node.matches('h4') || !node.closest('[data-message-author-role]'))
@@ -51,14 +73,14 @@
     const users=messages.filter(turn=>turn.role==='user');
     if(start<0 && boundChat===location.href && users.length===1 &&
       users[0].body?.querySelector('button[aria-label^="Pasted text("]'))start=messages.indexOf(users[0]);
-    if(start<0 && !recover)throw Error('Original queued prompt is not loaded. Press Play to resume this saved chat.');
+    if(start<0 && (strict || !recover))throw Error('Original queued prompt is not loaded. Press Play to resume this saved chat.');
     if(messages.some(turn=>turn.role==='user' &&
       /Sports Cave automatic ad job [a-f0-9-]{36}/.test(turn.body?.textContent||'') && !turn.body.textContent.includes('Sports Cave automatic ad job '+job)))throw Error('This chat contains a different queued job; review its attachments.');
     if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop response"],button[aria-label="Stop"]'))
       throw Error('ChatGPT is still generating; waiting for finished attachments');
-    const matches=[],seen=new Set();
+    const matches=[],originals=[],seen=new Set();
     for(const message of messages.slice(start+1)) {
-      if(message.role==='user'){if(recover && !repair)continue;break;}
+      if(message.role==='user'){if(recover && !repair && !strict)continue;break;}
       if(message.role!=='assistant' || !message.body)continue;
       // Work's headings have no message ID. Pin a content fingerprint rather
       // than a positional index, which changes when history is virtualized.
@@ -66,6 +88,7 @@
         new TextEncoder().encode(message.body.textContent.replace(/\s+/g,' ').trim()));
       const id=message.node.dataset.messageId || 'work-'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
       if(!id || (response && response!==id))continue;
+      if(strict)for(const library of libraryLinks(message,name))originals.push({library,response:id,restore:true});
       const container=message.node.matches('h4') ? message.body : message.node.closest('article') || message.body;
       for(const link of container.querySelectorAll('a,button')) {
         const labels=[link.getAttribute('download'),link.textContent,link.getAttribute('aria-label'),link.getAttribute('title')].filter(Boolean).map(text=>text.trim());
@@ -87,6 +110,7 @@
         }
       }
     }
+    if(!matches.length && originals.length===1)return originals[0];
     if(matches.length!==1){
       if(!matches.length && recover && messages[0])messages[0].node.scrollIntoView({block:'start'});
       throw Error(matches.length?'Ambiguous ad attachment; original files retained':'Waiting for '+name+' in the saved chat');
@@ -96,25 +120,9 @@
     // within the same pinned assistant response, never an arbitrary Library file.
     const selected=matches[0],libraries=new Set();
     for(const message of messages.slice(start+1)) {
-      if(message.role==='user'){if(recover && !repair)continue;break;}
+      if(message.role==='user'){if(recover && !repair && !strict)continue;break;}
       if(message.role!=='assistant' || !message.body?.contains(selected.link))continue;
-      for(const row of message.body.querySelectorAll('tr')) {
-        // Work may render Download before Filename. Require one unambiguous
-        // slot in this row and reject a preview that belongs to another slot.
-        const slots=new Set(Array.from(row.cells,cell=>cell.textContent.trim()).filter(n=>names.includes(n)));
-        if(slots.size!==1 || !slots.has(name))continue;
-        if([...row.querySelectorAll('[aria-label^="Open preview of "]')].some(
-          preview=>preview.getAttribute('aria-label')!=='Open preview of '+name))continue;
-        for(const link of row.querySelectorAll('a[href]')) {
-          const url=new URL(link.href,location.origin);
-          if(url.origin==='https://chatgpt.com' && url.pathname==='/library' &&
-            /^libfile_[a-f0-9]+$/.test(url.searchParams.get('file_id')||'') &&
-            [...url.searchParams.keys()].every(k=>['file_id','account_id'].includes(k)) &&
-            (!url.searchParams.has('account_id') || url.searchParams.get('account_id')==='personal')) {
-            url.searchParams.delete('account_id');libraries.add(url.href);
-          }
-        }
-      }
+      for(const url of libraryLinks(message,name))libraries.add(url);
     }
     return {...selected,library:libraries.size===1?[...libraries][0]:undefined};
   }
@@ -127,7 +135,7 @@
     if(sender.id===chrome.runtime.id && message?.type==='project:ad-blob') {
       if(!String(message.url).startsWith('blob:https://chatgpt.com/'))return;
       (async()=>{
-        await locate(message.job,message.name,message.response,message.recover,message.chat,message.repair);
+        await locate(message.job,message.name,message.response,message.recover,message.chat,message.repair,message.strict);
         let response;
         try {response=await fetch(message.url);} catch(error) {
           reply(await downloadBridge('read',message.job,message.name,message.url));return;
@@ -142,7 +150,8 @@
     }
     if(sender.id!==chrome.runtime.id || message?.type!=='project:ad-artifact')return;
     (async()=>{
-      const found=await locate(message.job,message.name,message.response,message.recover,message.chat,message.repair);
+      const found=await locate(message.job,message.name,message.response,message.recover,message.chat,message.repair,message.strict);
+      if(found.restore){reply({...found,chat:location.href});return;}
       await downloadBridge('arm',message.job,message.name);
       downloadAttempt={job:message.job,name:message.name,response:found.response};
       // Use the site's existing authenticated download action, including sandbox links.

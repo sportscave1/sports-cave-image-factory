@@ -19,6 +19,12 @@ def content_hash(data):
         for i in range(0, len(data), 4*1024**2))).hexdigest()
 
 
+def ready(value):
+    if value.get('source') == 'new_ads':
+        return value.get('preflight', {}).get('state') == 'verified'
+    return all(filename in value['artifacts'] for filename in FILES)
+
+
 def receive(token, job_id, name, chat_url, response_id, data):
     from os_accounts import DEFAULT_STORE
 
@@ -38,15 +44,18 @@ def receive(token, job_id, name, chat_url, response_id, data):
         if not row:
             raise ValueError('Ad job not found.')
         value = row['value']
+        if value.get('source') == 'new_ads' and (value.get('upload') != job_id or response_id.startswith('studio-')):
+            raise ValueError('Invalid job or reserved Photoshop response.')
         user = DEFAULT_STORE.get_user(value['requester'])
         ads.check_request(user, value['sport'], value['country'])
         # A lost HTTP acknowledgement must not reconvert or reupload a verified file.
         receipt = (value.get('artifacts') or {}).get(name)
         if receipt and value.get('chat_url') == chat_url and (value.get('response_ids') or {}).get(name) == response_id:
-            if receipt.get('hash') != digest or receipt.get('size') != len(data):
+            receipt_bytes = receipt.get('original', receipt)
+            if receipt_bytes.get('hash') != digest or receipt_bytes.get('size') != len(data):
                 raise ValueError('A different file already occupies this ad slot. Existing files were preserved.')
             if receipt.get('id') and receipt.get('rev'):
-                return dict(received=name, ready=all(filename in value['artifacts'] for filename in FILES),
+                return dict(received=name, ready=ready(value),
                             detail=progress(value), reused=True)
         if value['stage'] != 'generating' or value.get('posting_id'):
             raise ValueError('This job is not accepting creative files.')
@@ -71,9 +80,16 @@ def receive(token, job_id, name, chat_url, response_id, data):
             raise ValueError('The file belongs to a different response.')
         if value.get('ad_studio'):
             raise ValueError('Finish the blocked cover before collecting attachments.')
-        save_artifact(value, name, response_id, data)
+        try:
+            save_artifact(value, name, response_id, data)
+        except ValueError as error:
+            if value.get('source') == 'new_ads':
+                value['detail'] = f'{name}: {error}'[:500]
+                value.setdefault('transfer_errors', {})[name] = value['detail']
+                ads.write(key, value)
+            raise
         ads.write(key, value)
-        return dict(received=name, ready=all(filename in value['artifacts'] for filename in FILES), detail=value['detail'])
+        return dict(received=name, ready=ready(value), detail=value['detail'])
     finally:
         with ads.connect() as conn, conn.cursor() as cur:
             cur.execute('DELETE FROM app_settings WHERE key=%s AND value=%s::jsonb', (ads.PREFIX+'lease', json.dumps(lease)))
@@ -85,7 +101,7 @@ def progress(value):
 
 
 def delivery(value):
-    return dict(id=value['upload'], stage=value['stage'], receipt=ads._source_token(value['upload']),
+    return dict(id=value['upload'], stage=value['stage'], preflight=value.get('source') == 'new_ads', receipt=ads._source_token(value['upload']),
                 repair=None if value.get('blocked_collection') else value.get('attachment_repair'),
                 recover=bool(value.get('collect_only')),resume_token=value.get('resume_token'),response_ids=value.get('response_ids') or {},
                 chat_url=value.get('chat_url'),
@@ -180,6 +196,9 @@ async def file_route(request):
 
 def save_artifact(value, name, response_id, data):
     """Shared verified receipt path. Caller holds the Ads lease."""
+    if value.get('source') == 'new_ads':
+        from ads_preflight import save
+        return save(value, name, response_id, data)
     from product_upload_services import Dropbox
     import ads_page
     import ads_image_workflow

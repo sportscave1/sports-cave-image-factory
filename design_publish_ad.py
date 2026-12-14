@@ -373,23 +373,30 @@ def _post_request(value):
 
     result = value['result']
     dbx = Dropbox()
-    filenames = ['ad_copy.csv', *(name for _, name in routes)]
-    receipts = value.get('artifacts') or {}
-    if receipts and any(name not in receipts for name in filenames):
-        return None
-    files = [dbx.metadata_if_present(value['folder'] + '/' + name) for name in filenames]
-    if not all(files):
-        return None
-    for name, meta in zip(filenames, files):
-        receipt = receipts.get(name)
-        if receipt and any(meta.get(field) != receipt[saved] for field, saved in
-                           (('id','id'),('rev','rev'),('content_hash','hash'),('size','size'))):
-            raise ValueError('A collected ad file changed after its receipt. Review the imported draft before posting.')
-        if not (meta.get('id') and meta.get('rev') and meta.get('content_hash') and
-                meta.get('path_display') == value['folder'] + '/' + name):
-            raise ValueError('Dropbox returned an ad file outside this job’s exact delivery folder.')
-    if len({meta['content_hash'] for meta in files[1:]}) != len(routes):
-        raise ValueError('The ad routes need distinct covers.')
+    preflight = value.get('source') == 'new_ads'
+    if preflight:
+        from ads_preflight import verify
+        creatives = verify(value, dbx)
+        if not creatives:
+            return None
+    else:
+        filenames = ['ad_copy.csv', *(name for _, name in routes)]
+        receipts = value.get('artifacts') or {}
+        if receipts and any(name not in receipts for name in filenames):
+            return None
+        files = [dbx.metadata_if_present(value['folder'] + '/' + name) for name in filenames]
+        if not all(files):
+            return None
+        for name, meta in zip(filenames, files):
+            receipt = receipts.get(name)
+            if receipt and any(meta.get(field) != receipt[saved] for field, saved in
+                               (('id','id'),('rev','rev'),('content_hash','hash'),('size','size'))):
+                raise ValueError('A collected ad file changed after its receipt. Review the imported draft before posting.')
+            if not (meta.get('id') and meta.get('rev') and meta.get('content_hash') and
+                    meta.get('path_display') == value['folder'] + '/' + name):
+                raise ValueError('Dropbox returned an ad file outside this job’s exact delivery folder.')
+        if len({meta['content_hash'] for meta in files[1:]}) != len(routes):
+            raise ValueError('The ad routes need distinct covers.')
     refs = ads_direct_post.references(posting.AD_TYPE, state={})
     from ads_companion_targeting import select
     targeting = select(refs, result, client=posting.MetaPostingClient(), saved=value.get('targeting'))
@@ -397,15 +404,16 @@ def _post_request(value):
     if value.get('targeting') != targeting:
         value['targeting'] = targeting
         write(PREFIX+value['upload'], value)
-    copy = ads_page.parse_instant_experience_copy_csv(_download(dbx, files[0], 2 * 1024**2), result)
-    creatives = []
-    for (route, name), meta in zip(routes, files[1:]):
-        data = _download(dbx, meta, 20 * 1024**2)
-        ads_image_workflow.inspect_instant_experience_original(data, original_name=name)
-        record = ads_image_workflow.build_meta_posting_image_record(data, original_name=name)
-        if not record['valid'] or record['source_format'] != 'JPEG':
-            raise ValueError(f'{name} must be a valid full-resolution JPEG.')
-        creatives.append(dict(copy[route][0], image=record))
+    if not preflight:
+        copy = ads_page.parse_instant_experience_copy_csv(_download(dbx, files[0], 2 * 1024**2), result)
+        creatives = []
+        for (route, name), meta in zip(routes, files[1:]):
+            data = _download(dbx, meta, 20 * 1024**2)
+            ads_image_workflow.inspect_instant_experience_original(data, original_name=name)
+            record = ads_image_workflow.build_meta_posting_image_record(data, original_name=name)
+            if not record['valid'] or record['source_format'] != 'JPEG':
+                raise ValueError(f'{name} must be a valid full-resolution JPEG.')
+            creatives.append(dict(copy[route][0], image=record))
     catalog_id = str(refs['catalog_resolution']['id'])
     if not posting._posting_form_ready(product_title=result['product_name'], product_url=result['product_url'],
             country=result['country'], sport=result['category'], creatives=creatives, catalog_id=catalog_id,
@@ -625,6 +633,11 @@ def _step(key, value, job, event, age):
             write(key, value)
             return {}
         transfer_detail = str(event.get('transfer_detail') or '')[:600]
+        if transfer_detail and value.get('source') == 'new_ads':
+            from ads_companion_transfer import FILES
+            for filename in FILES:
+                if transfer_detail.startswith(filename + ':'):
+                    value.setdefault('transfer_errors', {})[filename] = transfer_detail
         from ads_attachment_repair import advance as advance_repair
         # A desktop can wait forever without reporting a failed download.
         # Restore originals only, in the saved chat, without regenerating art.

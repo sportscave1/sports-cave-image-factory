@@ -29,12 +29,15 @@ def advance(value, event):
         mode = event.get('complete_missing') is True or (repair or {}).get('mode') == 'complete_missing'
         repair = dict(id=str(uuid4()), attempt=attempt, state='ready', names=missing,
                       start_activity=value.get('chat_activity'), created_at=time.time())
-        if mode:
+        if mode and value.get('source') != 'new_ads':
             repair['mode'] = 'complete_missing'
         value['attachment_repair'] = repair
         value['detail'] = 'Automatically restoring broken attachments in the saved chat'
     if not repair:
         return False
+    if value.get('source') == 'new_ads' and repair['state'] == 'ready':
+        repair['names'] = missing
+        repair.pop('mode', None)
     if repair['state'] in ('ready', 'sending') and time.time() - repair.get('observation_started_at', repair['created_at']) > 300:
         raise RetryAd('Could not confirm the attachment repair message. Checking the saved chat; no duplicate repair was sent.', code='handoff')
     if repair['state'] == 'submitted' and time.time() - repair['submitted_at'] > 1800:

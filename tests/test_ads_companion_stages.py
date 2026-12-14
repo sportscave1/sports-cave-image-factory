@@ -99,7 +99,8 @@ def test_only_the_assigned_visual_and_applicable_copy_rules(market, sport):
 
 @pytest.mark.parametrize("returned", [False, True])
 @pytest.mark.parametrize("approved", [(1, 2), (1,), ()])
-def test_staged_handoff_posts_only_approved_slots_with_verified_receipts(monkeypatch, returned, approved):
+@pytest.mark.parametrize("source", ["new_ads", "creative_refresh"])
+def test_staged_handoff_requires_full_new_ads_pack(monkeypatch, returned, approved, source):
     from types import SimpleNamespace
     import ads_companion_controls
     import ads_attachment_repair
@@ -107,7 +108,7 @@ def test_staged_handoff_posts_only_approved_slots_with_verified_receipts(monkeyp
     import meta_posting_jobs
     value = fixture("Canada")
     url = ads.PROJECT.removesuffix("/project") + "/c/" + str(uuid4())
-    value.update(chat_url=url, cover_index=0, stage="generating", last_chat_activity_at=10**10, folder="/fixture")
+    value.update(source=source, chat_url=url, cover_index=0, stage="generating", last_chat_activity_at=10**10, folder="/fixture")
     monkeypatch.setattr(ads, "write", lambda *_: None)
     monkeypatch.setattr(ads, "_post_request", lambda *_: pytest.fail("no incomplete posting"))
     monkeypatch.setattr(ads_companion_controls, "stopped", lambda *_: False)
@@ -140,7 +141,7 @@ def test_staged_handoff_posts_only_approved_slots_with_verified_receipts(monkeyp
             snapshot=lambda _: dict(status='COMPLETE', ad_type='Instant Experience', ad_results=results)))
     assert run(3, submitted=True) == {}
     assert value["blocked_collection"]["state"] == "saved"
-    if not approved:
+    if not approved or source == "new_ads":
         assert value['stage'] == 'failed' and not value.get("partial_posting") and not posted
     else:
         assert value['stage'] == 'complete' and value['partial_posting']
