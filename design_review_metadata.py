@@ -75,7 +75,10 @@ def _handoff_details(value, source):
     collections = _strings(value.get('intended_collections'))
     sport = handoff_sport(value)
     checks_passed = bool(title and collections and value.get('review_status') == 'ready_for_review')
-    ready = checks_passed and bool(sport)
+    # Dropbox delivery does not imply publication approval. Preserve explicit legacy flags.
+    status = 'delivered'
+    if value.get('review_status') not in (None, ''):
+        status = 'ready_for_review' if checks_passed and sport else 'needs_attention'
     return dict(design_name=title, product_context=_text(value.get('design_story'), 3000),
                 sport=sport, athletes=_strings(value.get('athletes')),
                 morning_design_job_id=_text(value.get('morning_design_job_id'), 36),
@@ -83,7 +86,7 @@ def _handoff_details(value, source):
                 verified_collection_facts=dict(sport=sport, league=_text(value.get('league')),
                                                teams=_strings(value.get('teams'))),
                 intended_collections=collections, upload_intent=intent,
-                shopify_product_id=target, review_status='ready_for_review' if ready else 'needs_attention',
+                shopify_product_id=target, review_status=status,
                 review_notes=_text(value.get('review_notes'), 1000) or
                              ' '.join(_strings(value.get('review_notes')))[:1000],
                 source_photographs=_strings(value.get('source_photographs')),

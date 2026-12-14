@@ -14,12 +14,8 @@ listing and live PSD mapping untouched.
 1. Reopen the replacement saved under its unique staging filename and verify its contents
    and Dropbox file ID, revision and path. Save a matching staging .upload.json under
    {REVIEW_METADATA_FOLDER}/ in create-only mode. Read back both files and verify the JSON
-   binds to that exact PSD and Shopify product. Track artwork review_status separately from
-   cleanup_status. Use cleanup_status pending until final promotion and cleanup are verified,
-   then set it to complete. Pending cleanup alone does not change an otherwise verified artwork
-   from ready_for_review to needs_attention. If a staged handoff was marked needs_attention
-   solely for pending cleanup, confirm the artwork and PSD checks and update the exact JSON
-   revision to ready_for_review before resuming. If any required artwork, PSD or new handoff
+   binds to that exact PSD and Shopify product. Use cleanup_status pending until final promotion
+   and cleanup are verified, then set it to complete. If any required artwork, PSD or new handoff
    check is unresolved, retain the previous refresh and its JSON and report the pending checks.
 2. List Review and Review/JSON, including all result pages. Identify superseded refreshes by
    matching handoffs with upload_intent existing_product_refresh, the exact Shopify product
@@ -34,7 +30,7 @@ listing and live PSD mapping untouched.
    PSD must be assessed against that PSD separately. Leave genuinely ambiguous files untouched.
    If an ambiguous file occupies a final path, keep the ready staged pair and report the conflict
    before removing any superseded files.
-3. Once the staged pair is verified and ready_for_review, recheck the two staged receipts and
+3. Once the staged pair is verified, recheck the two staged receipts and
    the identified superseded PSD and JSON receipts for changes. Recoverably delete only
    those superseded refresh PSDs and their verified matching JSON files. Use revision-aware
    deletion where available. Otherwise recheck the recorded ID, path and revision immediately

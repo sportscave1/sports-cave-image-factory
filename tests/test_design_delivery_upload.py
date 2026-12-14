@@ -113,7 +113,8 @@ def test_protected_pair_through_home_and_delivery(setup, sport):
     result = delivery.transfer(token, "receipt", value)
     assert delivery.transfer(token, "receipt", value) == result and len(saved) == 2
     sidecar = json.loads(saved[review + "/JSON/" + names[1]]["raw"])
-    assert sidecar["review_status"] == "needs_attention"
+    assert "review_status" not in sidecar and "review_notes" not in sidecar
+    assert _handoff_details(sidecar, result["metadata"])["review_status"] == "delivered"
     assert sidecar["psd_sha256"] == hashlib.sha256(saved[review + "/" + names[0]]["raw"]).hexdigest()
     assert sidecar["dropbox_revision"] == result["metadata"]["rev"]
     with pytest.raises(ValueError):
@@ -407,8 +408,8 @@ def test_attested_upload(setup, request):
     key, approval = request.node.callspec.params["setup"]
     sport = approval["source"]["subject"]
     assert ".plate.png" in job["prompt"] and "Generate the subject" not in job["prompt"]
-    value = dict(morning_design_job_id=job["id"], sport=sport, review_status="needs_attention",
-                 review_notes="Synthetic only", design_story="Fixture", upload_intent="new_product",
+    value = dict(morning_design_job_id=job["id"], sport=sport,
+                 design_story="Fixture", upload_intent="new_product",
                  teams=[], intended_collections=[], athletes=[sport])
     if os.getenv("SC_TEST_NATIVE_DESIGN") == "1":
         import base64

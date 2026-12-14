@@ -228,7 +228,7 @@ async function deliverProtected(job,files,temporary) {
     const {descriptor,review}=await call({...bound,action:'assemble',metadata:json});
     if(!descriptor || !Number.isSafeInteger(descriptor.size) || descriptor.size<26 ||
        descriptor.size>512*1024*1024 || review?.morning_design_job_id!==job.output ||
-       review.review_status!=='needs_attention')throw Error('Invalid protected assembly');
+       (review.review_status!==undefined && review.review_status!=='needs_attention'))throw Error('Invalid protected assembly');
     let result=await designDeliveryRequest(job,'start',descriptor);
     while(result.state!=='complete') {
       let pos=result.offset;

@@ -88,7 +88,7 @@ class Host:
         if not isinstance(metadata, dict) or len(canonical(metadata)) > 22000:
             raise ValueError("Invalid metadata")
         if (not all(isinstance(metadata.get(k), str) and metadata[k].strip()
-                    for k in ("review_notes", "design_story", "sport"))
+                    for k in ("design_story", "sport"))
                 or metadata.get("athletes") != [src.subject]
                 or not all(isinstance(metadata.get(k), list) for k in ("teams", "intended_collections"))
                 or any(metadata.get(k) for k in ("existing_shopify_product_id", "review_edit_job_id",
@@ -114,8 +114,6 @@ class Host:
             review["native_inspection"] = self.inspect(copy)
             if sha256(copy.read_bytes()).hexdigest() != review["psd_sha256"]:
                 raise ValueError("Inspection changed PSD")
-        review["review_notes"] = ("Manual review required: check identity, rights and final composite. " +
-                                  metadata["review_notes"])
         digest = sha256()
         for start in range(0, len(raw), BLOCK):
             digest.update(sha256(raw[start:start+BLOCK]).digest())

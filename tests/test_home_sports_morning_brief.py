@@ -565,7 +565,7 @@ def test_full_edition_and_selected_story_design_prompt(monkeypatch):
         "If it passes, proceed directly to the final save",
         "Correct only the border for a rule defect",
         "contact shadows only at actual points of contact",
-        "Record unresolved quality or identity as needs_attention",
+        "Continue the authorised Review handoff",
         "ORIGINAL EDITABLE ARTWORK", "FINAL POLISHED ARTWORK", "REVIEW NOTES",
         "create-only mode", "Reopen that saved revision", "parser plus a rendered preview",
         "99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/JSON/", "intended_collections", "dropbox_revision",

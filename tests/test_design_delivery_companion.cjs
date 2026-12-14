@@ -149,7 +149,7 @@ test('protected job reads only matching assets, streams from native host, and ve
       if(m.action==='read')return answer({offset:m.offset,data:Buffer.alloc(30).toString('base64')});
       assert.equal(m.output,uuid);assert.equal(m.binding,binding);
       if(m.action==='assemble')return answer({descriptor:{name,size:30,content_hash:'a'.repeat(64)},
-        review:{morning_design_job_id:uuid,review_status:'needs_attention'}});
+        review:{morning_design_job_id:uuid}});
       answer({accepted:m.action});
     }
   });

@@ -60,10 +60,10 @@ Use the exact display title on the artwork
 {job.title}
 
 {brief}
-Follow SPORTS-CAVE-LIMITED-EDITION-COLLECTOR-DESIGNS.txt. Keep the verified venue, sport-specific equipment, badge clearance and 3% inset. No signatures or invented markings. Retain the story, canonical sport, league, teams, athletes, collections and findings with the job.{market[0] if market else ''}
-Verify the dated story, {job.subject}, source {job.source_ref} and licensing. Keep source references, rights limits and outstanding findings in Review. Work continuously under the existing collector and visual QA standards. Compose a print-ready background plate with the approved typography, safe border and space for the original photograph and plaque. Generate surroundings only. Never generate, repaint or substitute an athlete. Supply the plate and separate editable grayscale mask for the approved source. Stop on missing assets and preserve completed work.
-Use the authorised 2835 × 2004 RGB PNG from the project with SHA-256 {job.original_hash}. Verify the digest before masking. Keep the source at its original position. Reserve x212–789, y1681–1869 for the plaque. Inspect a local composite at 100% and 250 px for likeness, pose, kit, contact, halos, text, hierarchy and clearance. Preserve findings for mandatory manual review of the reopened PSD. No publication or delivery claims.
-Return private Library links in a filename/link table for {job.output}.mask.png (8-bit grayscale), {job.output}.plate.png (opaque RGB, no people) and {job.output}.upload.json. Include morning_design_job_id, upload_intent="new_product", design_story, sport, league, teams, athletes, intended_collections, review_notes, mask_sha256 and plate_sha256 in JSON. Never invent IDs. If blocked, preserve work and report SC_DESIGN_BLOCKED: with the reason. Otherwise finish with
+Follow SPORTS-CAVE-LIMITED-EDITION-COLLECTOR-DESIGNS.txt. Keep the verified venue, sport-specific equipment, badge clearance and 3% inset. No signatures or invented markings. Retain the story, canonical sport, league, teams, athletes, and collections with the job.{market[0] if market else ''}
+Verify the dated story, {job.subject}, and source {job.source_ref}. Work continuously under the existing collector and visual QA standards. Compose a print-ready background plate with the approved typography, safe border and space for the original photograph and plaque. Generate surroundings only. Never generate, repaint or substitute an athlete. Supply the plate and separate editable grayscale mask for the approved source. Stop on missing assets and preserve completed work.
+Use the authorised 2835 × 2004 RGB PNG from the project with SHA-256 {job.original_hash}. Verify the digest before masking. Keep the source at its original position. Reserve x212–789, y1681–1869 for the plaque. Inspect a local composite at 100% and 250 px for likeness, pose, kit, contact, halos, text, hierarchy and clearance. Complete checks internally. Return only the file table and receipt on success.
+Return private Library links in a filename/link table for {job.output}.mask.png (8-bit grayscale), {job.output}.plate.png (opaque RGB, no people) and {job.output}.upload.json. Include morning_design_job_id, upload_intent="new_product", design_story, sport, league, teams, athletes, intended_collections, mask_sha256 and plate_sha256 in JSON. Never invent IDs. If blocked, preserve work and report SC_DESIGN_BLOCKED: with the reason. Otherwise finish with
 SC_DESIGN_FILES: {job.output}"""
 
 
@@ -160,9 +160,10 @@ def review_pair(job, bundle, metadata, occupied):
         names = (base + ".psd", base + ".upload.json")
         if taken.isdisjoint(name.casefold() for name in names):
             psd = assemble(job, output=metadata["morning_design_job_id"], **bundle)
-            return names, psd, dict(metadata, design_title=title, display_title=job.title,
+            # The model supplies design facts only. Neither delivery nor signing approves publication.
+            facts = {k: v for k, v in metadata.items() if k not in ("review_status", "review_notes", "rights_notes")}
+            return names, psd, dict(facts, design_title=title, display_title=job.title,
                                source_reference=job.source_ref, source_photographs=[job.source_ref],
                                rights_note=job.rights_note, master_sha256=job.template_hash,
-                               source_sha256=job.original_hash, psd_sha256=sha256(psd).hexdigest(),
-                               review_status="needs_attention")
+                               source_sha256=job.original_hash, psd_sha256=sha256(psd).hexdigest())
     raise ValueError("No free Review pair")

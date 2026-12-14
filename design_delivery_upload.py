@@ -180,7 +180,7 @@ def companion_prompt(job):
     if not handoff:
         return prompt
     prompt = without_instructions(prompt)
-    prompt = re.sub(r'For Dropbox uploads, discover and follow the actual tool input schema.*?without the saved files\.',
+    prompt = re.sub(r'For Dropbox uploads, discover and follow the actual tool input schema.*?(?:without the saved files|visual-quality concerns)\.',
                     'Preserve generation 1. Report any real assembly failure with SC_DESIGN_BLOCKED: and keep completed originals.',
                     prompt, count=1, flags=re.S)
     prompt = re.sub(r'Save just the final \*\*.\[Product Title\]\.psd.\*\* directly in [^\n]*?Reopen that saved revision',
@@ -190,6 +190,11 @@ def companion_prompt(job):
     prompt = prompt.replace('Verify filename, JSON, Dropbox ID, revision and path together.',
                             'Verify the filename and JSON stem. Companion binds the saved Dropbox revision.')
     prompt = prompt.replace('Save only to Design Studio Review;', 'Save privately for the Companion to deliver to Design Studio Review;')
+    prompt = prompt.replace('Return only the final artwork and file links on success.',
+                            'Use the final Companion response format on success.')
+    prompt = prompt.replace('On success, return only the artwork and verified PSD and JSON paths.',
+                            'Use the Companion response format below.')
+    prompt = prompt.replace('verified final Review PSD', 'verified final Library PSD')
     return prompt.replace('report verified PSD and JSON paths', 'report private PSD and JSON links') + handoff
 
 
@@ -202,7 +207,7 @@ def instructions(job):
 **COMPANION REVIEW HANDOFF**
 For this queued new design, these instructions replace all external save, upload and delivery steps above. Keep the creative brief, source checks, editable layers, PSD inspection unchanged. Do not upload files, call a delivery service or publish. The paired Companion handles Review delivery.
 Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Reopen and check the originals and display the final render.
-Return a two-column table with exact filenames and their persistent https://chatgpt.com/library?file_id=libfile_ links, one .psd and one matching .upload.json. Never invent IDs. If links are unavailable preserve the originals and report the missing step. Do not regenerate or claim Dropbox delivery. When both originals are available finish with this line
+Return a two-column table with exact filenames and their persistent https://chatgpt.com/library?file_id=libfile_ links, one .psd and one matching .upload.json. Never invent IDs. If links are unavailable preserve the originals and report the missing step. Do not regenerate or claim Dropbox delivery. On success return only the artwork, links table and this final Companion receipt line
 SC_DESIGN_FILES: {_output_key(job)}
 **END COMPANION REVIEW HANDOFF**
 """

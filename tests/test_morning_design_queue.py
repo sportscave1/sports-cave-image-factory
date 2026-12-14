@@ -526,6 +526,9 @@ def test_real_file_verification_rejects_wrong_revision_and_missing_metadata(monk
     assert queue.verify_outputs([repeated])[key]['stage'] == 4
     value['morning_design_job_id'] = key
 
+    del value['review_status']
+    delivered = queue.verify_outputs([{'id': key}])[key]
+    assert delivered['stage'] == 4 and delivered['message'] == 'Delivered to Dropbox'
     value['review_status'] = 'needs_attention'
     value['review_notes'] = 'Creative generation moderation-blocked; provisional photographic proof.'
     provisional = queue.verify_outputs([{'id': key}])[key]

@@ -25,11 +25,11 @@ Do not stop after research, an image, PSD assembly, staging or a replacement err
 
 _EDIT_CLOSEOUT = f"""**Complete the selected Review edit and clean up Dropbox**
 
-The finished edit must deliver the user-requested changes. Check them explicitly during the existing final inspection; use local corrections for remaining defects, without a second generation or three-design scorecard. Preserve the selected original until the staged PSD and its matching JSON are saved, reopened and verified. Keep inherited source limitations accurately marked needs_attention; never invent detail or claim missing verification passed.
+The finished edit must deliver the user-requested changes. Check them explicitly during the existing final inspection; use local corrections for remaining defects, without a second generation or three-design scorecard. Preserve the selected original until the staged PSD and its matching JSON are saved, reopened and verified. Never invent detail or claim missing verification passed.
 
 Recheck the selected original's exact Dropbox ID, path and expected revision. Create a recoverable BACKUP PSD for that revision and verify its ID, path, revision and content. Apply the verified staged contents by revision-aware update at the original Review path, keeping the original file ID. Never delete the original first to clear a path. Reopen the canonical PSD and verify its actual new revision, contents, master settings, hidden ORIGINAL REVIEW SOURCE and original editable collector layers against staging. Reconcile uncertain writes by ID before retrying; if this run's replacement fails verification, restore its verified backup only against the revision this run wrote.
 
-Bind the canonical [PSD stem].upload.json in {REVIEW_METADATA_FOLDER}/ to the actual final PSD ID, path and revision. Update the original matching JSON by expected revision, or create only from verified inherited metadata. Preserve upload_intent, exact existing_shopify_product_id where applicable, design_origin, morning_design_job_id, market, sport, collections and other confirmed linkage. Update design_title and design_story to the finished edit. Unknown upload intent or target remains needs_attention rather than becoming a new_product. Read back the PSD and JSON together. If the title changed, use the existing revision-checked Review title-sync protocol to rename this PSD and its matching JSON without overwriting a different file, and rebind the final Dropbox identity after the move.
+Bind the canonical [PSD stem].upload.json in {REVIEW_METADATA_FOLDER}/ to the actual final PSD ID, path and revision. Update the original matching JSON by expected revision, or create only from verified inherited metadata. Preserve upload_intent, exact existing_shopify_product_id where applicable, design_origin, morning_design_job_id, market, sport, collections and other confirmed linkage. Update design_title and design_story to the finished edit. Never infer new_product from unknown intent or a missing target. Read back the PSD and JSON together. If the title changed, use the existing revision-checked Review title-sync protocol to rename this PSD and its matching JSON without overwriting a different file, and rebind the final Dropbox identity after the move.
 
 After verifying the canonical replacement and matching JSON, recoverably delete only this run's exact staging PSD, staging JSON, rollback backup and any recorded superseded sidecar for this selected artwork. Match each recorded path, ID and unchanged revision immediately before deletion, and verify removal. Keep one current canonical PSD directly in {REVIEW_FOLDER}/ and one matching JSON in {REVIEW_METADATA_FOLDER}/. Leave unrelated files, other edits, Live PSDs, Shopify products and live mappings untouched.
 
@@ -50,7 +50,7 @@ def build_edit_prompt(title, story, source, details):
     )
     staged = str(path.with_name(f'{path.stem} - EDIT-{original["rev"]} - STAGING.psd'))
     target = product_id(details) if details.get('upload_intent') == 'existing_product_refresh' else ''
-    details = {k:v for k,v in details.items() if k not in ('review_notes','licensing','rights','copyright','legal','license','licence')}
+    details = {k:v for k,v in details.items() if k not in ('review_status','review_notes','rights_note','rights_notes','licensing','rights','copyright','legal','license','licence')}
     reference = json.dumps(dict(original=original, staging_path=staged, design_metadata=details), ensure_ascii=False)
     context = f"""EDIT THE SELECTED REVIEW ARTWORK
 
@@ -73,7 +73,7 @@ Open the exact selected revision and inspect its rendered artwork and layers as 
         ).replace(
             'A shared athlete or similar title alone does not make this a refresh.',
             "Preserve the selected artwork's original product linkage. If its intent or refresh target is unverified, "
-            'retain needs_attention and document the missing evidence; never default this edit to new_product.',
+            'preserve the staged files; never default this edit to new_product.',
         )
     prompt = prompt.replace(
         REVIEW_SAVE_NAMING,

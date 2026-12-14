@@ -33,7 +33,7 @@ def test_new_design_composes_sources_type_and_badge_without_extra_checkpoints():
     assert '65–85% of the main title block’s width' in prompt
     assert 'at least two badge arrangements that test different sizes and positions using PSD transforms only' in prompt
     assert prompt.count(COLLECTOR_LAYER_RULES) == 1
-    assert 'Record unresolved placement or legibility as needs_attention' in prompt
+    assert 'needs_attention' not in prompt and 'review_status' not in prompt
     assert 'one full generation, verified final Review PSD, matching JSON and final display' in prompt
     assert 'Retry image generation once only if a technical failure produced no usable output' in prompt
     assert 'Use abstract treatment selectively:' not in prompt

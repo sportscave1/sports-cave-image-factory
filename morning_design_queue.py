@@ -15,6 +15,7 @@ LABELS = ('Pending', 'Opening ChatGPT', 'Generating', 'Uploaded · checking revi
 CHAT = re.compile(r'https://chatgpt\.com/g/g-p-6a1e449948e881919c1e345006d63654(?:-[a-z0-9-]+)?/c/[a-f0-9-]{36}')
 LOG = logging.getLogger(__name__)
 CANCELLED = 'Cancelled by user.'
+DELIVERED = 'Delivered to Dropbox'
 
 # Dropbox scans can outlive the desktop's HTTP deadline. One bounded background
 # scan returns on a later poll; the existing prompt snapshot check rejects stale
@@ -131,8 +132,6 @@ def _job_prompt(key, title, recommendation, *, primary_market="", approved_displ
         f'Include morning_design_job_id = "{key}" in the final .upload.json handoff. '
         'Keep this receipt field exact. Do not put it in the artwork. '
         'Save only to Design Studio Review; do not publish a product. '
-        'Report Review delivery and artwork quality separately. Mark unresolved identity or other visual '
-        'concerns needs_attention in the matching JSON even if delivery succeeds. '
         'Always continue the complete design flow without a confirmation or approval pause. Report actual '
         'technical failures accurately and preserve completed work.\n')
 
@@ -385,6 +384,7 @@ def list_jobs(day=None, *, display_only=False):
                             and r['message'].startswith('Artwork saved in chat.') and str(r['id']) not in recovery
                             and datetime.now(timezone.utc) - r['updated_at'].astimezone(timezone.utc) < timedelta(minutes=5)
                             else 'Delivery incomplete · needs attention' if r['stage'] == 5 and not r['file_path']
+                            else DELIVERED if r['stage'] == 4 and r['message'] == DELIVERED
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
                      cancelled=r['message'].startswith(CANCELLED),
                      can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path']) and not r['message'].startswith(CANCELLED),
@@ -476,8 +476,8 @@ def verify_outputs(jobs):
             # where creative generation failed. Quality remains a review concern.
             try:
                 details = _handoff_details(value, source)
-                stage = 4 if details['review_status'] == 'ready_for_review' else 5
-                message = details.get('review_notes', '')
+                stage = 4 if details['review_status'] in ('delivered', 'ready_for_review') else 5
+                message = DELIVERED if details['review_status'] == 'delivered' else details.get('review_notes', '')
                 if stage == 5:
                     message = ('PSD delivered to Design Studio Review. Delivery is verified; '
                                'check artwork and upload metadata before publishing. ' + message).strip()

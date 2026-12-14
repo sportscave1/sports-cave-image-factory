@@ -102,8 +102,13 @@ def verify_start(job, payload):
     return proof["review_hash"]
 
 
+def delivery_metadata(value):
+    # Accept signed receipts from older installed helpers, never a publication verdict.
+    return "review_status" not in value or value["review_status"] == "needs_attention"
+
+
 def check_review(state, value):
-    if (value.get("review_status") != "needs_attention" or
+    if (not delivery_metadata(value) or
             fingerprint(value) != state.get("review_hash")):
         raise ValueError("Protected review metadata changed")
 
@@ -120,4 +125,4 @@ def saved_pair(job, source, sidecar, value):
                for k in ("id", "rev", "path_display")):
             return False
     return (source.get("content_hash") == state.get("content_hash")
-            and value.get("review_status") == "needs_attention")
+            and delivery_metadata(value))
