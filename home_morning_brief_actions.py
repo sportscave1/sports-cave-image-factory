@@ -375,8 +375,12 @@ def brief_html(edition, *, editions, today, allow_ads=False, design_statuses=Non
         legend_rows = '<p class="sc-legends-empty">Fresh design recommendations are pending for this edition.</p>'
     legend_section = ('<section class="sc-sports-stories sc-legends" aria-label="Design recommendations">'
                       f'<h3>Design recommendations</h3>{legend_rows}'
-                      '<div class="sc-manual"><div class="sc-manual-list"></div>'
-                      '<div role="status">Loading manual designs...</div>'
+                      '<div class="sc-manual"><div class="sc-manual-list">'
+                      '<article class="sc-brief-row sc-manual-new"><details>'
+                      '<summary aria-label="5. Add a new design"><span>5.</span> <b aria-hidden="true">+</b></summary>'
+                      '<div class="sc-brief-body"><div role="status"></div>'
+                      '<button type="button" hidden>Retry</button></div></details></article></div>'
+                      '<div role="status"></div>'
                       '<button type="button" hidden>Reload Home</button></div></section>')
     return (_template().replace("<!-- CALENDARS -->", tables)
             .replace("<!-- LEGENDS -->", legend_section).replace("<!-- RECOMMENDATIONS -->", stories))
