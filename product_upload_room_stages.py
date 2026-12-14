@@ -135,7 +135,7 @@ def arm(connect, key, actor, mapping, protocol):
             return old['protocol']
         if stage >= 4:
             return None
-        saved['room_stages'] = dict(protocol=protocol, completed=[])
+        saved['room_stages'] = dict(protocol=protocol, completed=[], recovery_enabled=protocol['version'] == 2)
         cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,'1'::jsonb,now())
             ON CONFLICT(key) DO NOTHING''', (MARKER_KEY + str(mapping['job']),))
     return protocol
@@ -159,6 +159,45 @@ def checkpoint(connect, job, event=None, *, provider=None):
     index = len(state['completed'])
     protocol = state['protocol']
     status = dict(version=protocol['version'], index=index)
+    recovery = state.get('recovery_enabled') and protocol['version'] == 2
+    if recovery:
+        from product_upload_room_recovery import ticket, verified_room, recovery_status, REVIEW
+        if any('pin' in item for item in state['completed']):
+            status = recovery_status(status, state, provider or Dropbox(), saved)
+            if status.get('hold'):
+                return status
+        if index < 3:
+            stage = protocol['stages'][index]
+            matching = isinstance(event, dict) and event.get('index') == index and event.get('id') == stage['id']
+            failure = event.get('failure') if matching else None
+            if ('held' not in state and failure in ('refusal', 'fault')
+                    and event.get('image') is False and event.get('complete') is False):
+                request = ticket(saved, index, failure)
+                if request and (provider or Dropbox()).metadata_if_present(saved['folder'] + '/' + stage['filename']):
+                    request = None  # An existing output must never become a replacement target.
+                with Intakes(connect).locked(str(row['id']), job['worker_actor']) as (current, cur):
+                    require_job(cur, job['id'], current, stages=(5,))
+                    latest = current['data']['staff_mapping']
+                    actual = latest['room_stages']
+                    if latest['version'] != saved['version'] or actual != state:
+                        return dict(status, hold=True)
+                    actual['held'] = request
+                state['held'] = request
+            if 'held' in state:
+                request = state['held']
+                waiting = dict(status, hold=True, pending=REVIEW, room_ticket=request)
+                if request:
+                    from product_upload_live_refresh import check_master
+                    try:
+                        check_master(provider or Dropbox(), saved)
+                    except ValueError:
+                        return dict(status, hold=True, pending='PSD identity changed. Manual review required.')
+                if (not request or not matching or failure != request['failure'] or not event.get('receipt')
+                        or event.get('image') is not False or event.get('complete') is not False):
+                    return waiting
+                meta = verified_room(provider or Dropbox(), saved, request, event['receipt'])
+                if not meta:
+                    return waiting
     if index >= 3:
         if protocol['version'] == 2:
             finish = protocol['stages'][3]
@@ -184,11 +223,13 @@ def checkpoint(connect, job, event=None, *, provider=None):
     stage = protocol['stages'][index]
     if event.get('id') != stage['id'] or event.get('index') != index:
         return status
-    if event.get('complete') is not True:
+    if recovery and 'held' in state:
+        pass  # Only the verified native receipt above can release this slot.
+    elif event.get('complete') is not True:
         if event.get('state') in ('attention', 'uncertain', 'sending'):
             return dict(status, pending='The current room prompt needs attention in the existing chat; no prompt or image will be repeated.')
         return status
-    if protocol['version'] == 2:
+    elif protocol['version'] == 2:
         if event.get('image') is not True:
             return dict(status, pending='Waiting for the returned room image in this chat; no generation will be repeated.')
         meta = dict(id=stage['id'], role=stage['role'], filename=stage['filename'], generated=True)
@@ -210,10 +251,14 @@ def checkpoint(connect, job, event=None, *, provider=None):
         latest = current['data'].get('staff_mapping') or {}
         actual = latest.get('room_stages') or {}
         if (latest.get('version') != saved['version'] or actual.get('protocol') != protocol
-                or len(actual.get('completed', [])) != index):
+                or len(actual.get('completed', [])) != index or actual != state):
             return status
         if protocol['version'] == 1 and meta['id'] in {item['id'] for item in actual['completed']} | {
                 item['file_id'] for item in latest['originals'].values()}:
             raise ValueError('The room save reused another image’s file identity.')
+        actual.pop('held', None)
         actual['completed'].append(meta)
-    return dict(status, index=index + 1)
+    advanced = dict(version=protocol['version'], index=index + 1)
+    if recovery and any('pin' in item for item in actual['completed']):
+        return recovery_status(advanced, actual, provider or Dropbox(), saved)
+    return advanced

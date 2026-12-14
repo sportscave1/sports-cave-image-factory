@@ -182,6 +182,23 @@ test('a previous pre-Send failure can resume from the actual failed turn without
   assert.equal((await f.invoke({type:'project:shopify-ready',stage})).ready,false);
 });
 
+test('only settled explicit missing room failures enter Product Uploads review',async()=>{
+  const generated='SC_ROOM_GENERATED: '+'a'.repeat(64);
+  for(const [assistantMarker,returnedImage,generating,expected] of [
+    ['Image provider refused.',false,false,'refusal'],
+    ['Image generation failed.',false,false,'fault'],
+    ['Image provider refused.',true,false,undefined],
+    ['Image generation failed.',false,true,undefined],
+    ['SC_UPLOAD_BLOCKED: APPROVAL',false,false,undefined],
+    ['Waiting for image',false,false,undefined]
+  ]){
+    const f=fixture({returnedImage,generating,assistantMarker});
+    const state=await f.invoke({type:'project:room-state',marker:first,anchor:first,complete:generated});
+    assert.equal(state.roomFailure,expected);
+    assert.equal(state.complete,false);
+  }
+});
+
 test('generated completion requires an actual assistant image, not a marker or the original user attachment',async()=>{
   const generated='SC_ROOM_GENERATED: '+'a'.repeat(64);
   for(const returnedImage of [false,true]){

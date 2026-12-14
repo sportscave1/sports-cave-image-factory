@@ -353,7 +353,13 @@
       (marked || !/^SC_AD_(?:GENERATED|UNAVAILABLE):/m.test(answer)) &&
       (failedReview || refusal.some(pattern=>pattern.test(answer)));
     const unavailable=eligible && (marked || providerRejected);
+    const roomFailure=!ad && detectRejection && !generating && !image &&
+      complete==='SC_ROOM_GENERATED: '+marker.slice('SC_UPLOAD_STAGE: '.length) &&
+      !hasLine(body,complete) && !/^SC_UPLOAD_BLOCKED:\s*(?:SHOPIFY|DROPBOX|APPROVAL|PSD|EDITION)/m.test(answer) &&
+      (refusal.some(pattern=>pattern.test(answer)) ? 'refusal' :
+       /^(?:The )?image (?:tool|generation|provider) (?:failed|timed out)(?: due to a (?:server error|timeout))?[.!]?$/i.test(answer) ? 'fault' : null);
     return {owned:true,sent:true,generating,
+      ...(roomFailure?{roomFailure}:{}),
       ...(providerRejected?{providerRejected:true}:{}),
       ...(unavailable?{unavailable:true,reason:text(body).trim().split('\n').slice(0,-1).join('\n').trim().slice(-300)}:{}),
       complete:!generating &&
@@ -370,6 +376,8 @@
       if (!continuation) return inProject() && !existingTurn();
       if (design || location.href!==chatUrl) return false;
       const prior=roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor,chatUrl);
+      if(!ad && stage?.recoveredFailure)
+        return prior.roomFailure===stage.recoveredFailure && (stage.index===3 || prior.roomFailure==='fault');
       return ad && stage?.previousUnavailable ? prior.unavailable===true : prior.complete===true;
     };
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};

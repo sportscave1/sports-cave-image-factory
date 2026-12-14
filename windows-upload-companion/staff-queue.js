@@ -243,6 +243,11 @@ async function staffQueueTick() {
     event.chat_url = progress?.chat_url || local?.chatUrl;
     if(local?.shopifyResume)event.shopify_resume=local.shopifyResume;
     const roomCheckpoint=observing ? await observeUploadStage(local) : null;
+    if((roomCheckpoint?.settling || roomCheckpoint?.failure) &&
+       (!failure || failure==='ChatGPT reported an upload failure: MODERATION')){
+      event.state='submitted';
+      delete event.reason;
+    }
     if(roomCheckpoint)event.room_stage=roomCheckpoint;
     else if(observing&&local?.shopifyResume&&progress?.shopifyStageSubmitted)
       event.room_stage={id:local.shopifyResume,index:3,submitted:true};

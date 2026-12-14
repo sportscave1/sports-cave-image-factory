@@ -827,7 +827,10 @@ def tick(token, event):
             room_event = event.get('room_stage') if str(key) == event.get('id') else None
             room_event = room_event if isinstance(room_event, dict) else None
             room_status = checkpoint(connect, job, room_event)
-            if room_status is not None and room_status['index'] < 3:
+            if room_status is not None and room_status.get('hold'):
+                advance(key, actor, 5, room_status.get('pending') or 'Review the held room in Companion.',
+                        storefront=job.get('storefront', ''), allowed=[5])
+            elif room_status is not None and room_status['index'] < 3:
                 label = room_status.get('pending') or (
                     f"ChatGPT · {('Man Cave', 'Office', 'Living Room')[room_status['index']]} · one room at a time")
                 advance(key, actor, 5, label, storefront=job.get('storefront', ''), allowed=[5])
@@ -861,7 +864,8 @@ def tick(token, event):
     if str(key) == event.get('id') and current['stage'] == 4 and event.get('state') == 'uncertain':
         advance(key, actor, 4, 'ChatGPT handoff unconfirmed · check the existing conversation; no duplicate prompt will be sent.', allowed=[4])
     from product_upload_shopify_transfer import recovery_status
-    recovery = recovery_status(current) if current['stage'] == 5 and room_status is not None and room_status['index'] >= 3 else None
+    recovery = recovery_status(current) if (current['stage'] == 5 and room_status is not None
+        and not room_status.get('hold') and room_status['index'] >= 3) else None
     browser_failure = (str(key) == event.get('id') and current['stage'] >= 4
                        and not observation_only and event.get('state') in ('failed', 'blocked'))
     if recovery and event.get('shopify_resume') != recovery['id']:

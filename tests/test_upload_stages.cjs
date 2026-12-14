@@ -44,7 +44,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
         if(message.type==='project:room-state' && message.marker!==protocol.stages[0].marker)
           assert.equal(message.chatUrl,chat,'Later stages carry the bound conversation when the first turn is hidden');
         if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,editorClear:!context.hasDraft,generating,
-          unavailable, image:complete || rejected,complete:complete && message.marker===protocol.stages[lastIndex].marker};
+          roomFailure:context.roomFailure,unavailable, image:complete || rejected,complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
           inPermit=Boolean(message.continuation);
           const approved=await context.permit({id:message.id},{frameId:message.continuation?senderFrame:0,
@@ -214,6 +214,43 @@ test('new uploads attach the eight saved files only after all three individual r
     if(!downloadFailure)assert.equal(f.sent[3].shopifyFiles.length,8);
     assert.equal(f.opened.length,1);
   }
+});
+
+test('Product Uploads native ticket binds the failed slot and only permits a verified text finish',async()=>{
+  const f=await workerFixture({version:2}),local=f.records.staffQueueJob,c=f.context;
+  for(let index=0;index<2;index++){
+    f.setComplete(true);await c.observeUploadStage(local);f.advanceTime(2000);
+    await c.observeUploadStage(local);
+    await c.continueUploadStages(local,{version:2,index:index+1});
+  }
+  c.roomFailure='refusal';
+  assert.equal((await c.observeUploadStage(local)).settling,true);
+  f.advanceTime(2000);
+  const failed=await c.observeUploadStage(local);
+  assert.equal(failed.failure,'refusal');
+  const ticket={nonce:'fixture',stage:failed.id,index:2,job,role:'living-room',filename:'living-room.webp',failure:'refusal'};
+  let calls=0;
+  c.chrome.runtime.sendNativeMessage=async(host,message)=>{
+    calls++;assert.deepEqual(copy(message),{product_room:ticket});
+    return {type:'product_room',receipt:{ticket,qa:true}};
+  };
+  const held={version:2,index:2,hold:true,room_ticket:ticket};
+  await c.continueUploadStages(local,{...held,room_ticket:{...ticket,job:'wrong'}});
+  assert.equal(calls,0);
+  await c.continueUploadStages(local,held);
+  await c.continueUploadStages(local,held);
+  assert.equal(calls,1);
+  assert.deepEqual(copy((await c.observeUploadStage(local)).receipt.ticket),ticket);
+  const finish={version:2,index:3,recovered:[failed.id]};
+  await c.continueUploadStages(local,finish);
+  assert.equal(f.sent.length,3);
+  finish.recovery_finish=protocol.stages[3].marker+'\nVerify the pinned room.';
+  await c.continueUploadStages(local,finish);
+  await c.continueUploadStages(local,finish);
+  assert.equal(f.sent.length,4);
+  assert.equal(f.sent[3].prompt,finish.recovery_finish);
+  assert.equal(f.sent[3].reference,undefined);
+  assert.equal(f.opened.length,1);
 });
 
 test('v2 sends exactly three individual generation turns followed by one text-only final workflow',async()=>{
