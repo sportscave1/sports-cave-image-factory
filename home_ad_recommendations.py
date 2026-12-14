@@ -76,5 +76,13 @@ def table_html(picks, allow_ads):
             f' title="Review {title} in Ads before queuing"{disabled}>Add to Queue</button></div></article>')
     if not rows:
         rows.append('<p class="sc-legends-empty">No verified ad recommendations are available yet.</p>')
+    manual = ""
+    if allow_ads:
+        rank = min(5, len(picks)) + 1
+        manual = (
+            '<div class="sc-manual sc-manual-ads"><article class="sc-brief-row sc-manual-new"><details>'
+            f'<summary aria-label="{rank}. Add a new ad"><span>{rank}.</span> <b aria-hidden="true">+</b></summary>'
+            '<div class="sc-brief-body"></div></details></article>'
+            '<div role="status"></div><button type="button" hidden>Retry</button></div>')
     return ('<section class="sc-sports-stories sc-home-ads" aria-label="Ad recommendations">'
-            '<h3>Ad recommendations</h3>' + "".join(rows) + '<div role="status"></div></section>')
+            '<h3>Ad recommendations</h3>' + "".join(rows) + '<div role="status"></div>' + manual + '</section>')

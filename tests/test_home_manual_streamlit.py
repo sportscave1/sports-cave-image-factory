@@ -88,6 +88,7 @@ def test_ad_preview_after_streamlit_mount(home_url):
         page = browser.new_page()
         page.route("**/api/staff-product-uploads/**", intercept)
         page.route("**/ops/home/manual-designs", lambda route: route.fulfill(json=dict(drafts=[])))
+        page.route("**/ops/home/manual-ads", lambda route: route.fulfill(json=dict(drafts=[])))
         page.goto(home_url + "/?manual=1&ads=1")
         table = page.locator(".sc-legends + .sc-home-ads")
         buttons = table.get_by_role("button", name="Add to Queue")

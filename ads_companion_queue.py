@@ -8,7 +8,7 @@ from uuid import NAMESPACE_URL, uuid5
 import design_publish_ad as companion
 
 
-def enqueue(user, result, selection, *, request_key=None):
+def enqueue(user, result, selection, *, request_key=None, home_draft=None):
     """Freeze the submitted brief; retries of this draft return the same job."""
     import ads_page
 
@@ -43,17 +43,28 @@ def enqueue(user, result, selection, *, request_key=None):
         str(user['id'])+':request:'+request_key if request_key else fingerprint)))
     payload['upload'] = key  # Existing companion protocol uses this as the ad job ID.
     with companion.connect() as conn, conn.cursor() as cur:
-        cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES (%s,%s::jsonb,now())
-            ON CONFLICT DO NOTHING''', (companion.PREFIX + key, json.dumps(payload)))
+        insert = '''INSERT INTO app_settings(key,value,updated_at) VALUES (%s,%s::jsonb,now())
+            ON CONFLICT DO NOTHING'''
+        if home_draft is not None:
+            insert += ' RETURNING key'
+        cur.execute(insert, (companion.PREFIX + key, json.dumps(payload)))
+        if home_draft is not None:
+            inserted = cur.fetchone() is not None
         cur.execute('SELECT value FROM app_settings WHERE key=%s', (companion.PREFIX + key,))
         saved = cur.fetchone()['value']
         if request_key and any(saved.get(field)!=payload.get(field) for field in ('product_gid','country','sport','source','refresh_identity')):
             raise ValueError('This request already queued different selections. Choose the product again for a new request.')
+        if home_draft is not None:
+            from home_manual_ads import accept
+            receipt = accept(cur, home_draft, saved, key, inserted)
     from product_upload_staff_queue import _HEADER_DISPLAYS
     from companion_display import invalidate
     _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
     invalidate()
-    return dict(id=key, **companion.public(saved))
+    response = dict(id=key, **companion.public(saved))
+    if home_draft is not None:
+        response["home_draft"] = receipt
+    return response
 
 
 def prepare(value):

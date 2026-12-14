@@ -203,7 +203,9 @@ Display the reopened saved PSD render as **Final artwork · rendered from the sa
 @lru_cache(maxsize=1)
 def _template():
     manual = TEMPLATE.with_name("home_manual_designs.js").read_text(encoding="utf-8")
-    return TEMPLATE.read_text(encoding="utf-8").replace("// MANUAL_DESIGNS", manual)
+    ads = TEMPLATE.with_name("home_manual_ads.js").read_text(encoding="utf-8")
+    return (TEMPLATE.read_text(encoding="utf-8").replace("// MANUAL_DESIGNS", manual)
+            .replace("// MANUAL_ADS", ads))
 
 
 def article_html(item, *, heading=None, allow_ads=False, legend=False, design_status=None, design_key=None):
