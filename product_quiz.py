@@ -173,8 +173,9 @@ def classify(row, override=None, aliases=None):
     subjects = names(facts.get('athletes',[]),aliases)+names(facts.get('teams',[]),aliases)+tagged_subjects
     # Exact curated subject collection identities already audited by the OS.
     known = {key(n): n.title() for n in ATHLETES}
+    title_identity = ' '+key(title)+' '
     for identity,label in known.items():
-        if ' '+identity+' ' in ' '+key(title)+' ': subjects.append(label)
+        if ' '+identity+' ' in title_identity: subjects.append(label)
     handles = {h:(n.title()) for n,(_,h) in SUBJECTS.items()}
     for collection in raw.get('collections') or []:
         if not isinstance(collection,dict): continue
