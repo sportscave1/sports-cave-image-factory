@@ -104,16 +104,21 @@ def select(connect, provider, key, actor, selected_mode, file_id, revision, *, r
             if old['actor_id'] != str(actor) or old['data'].get('source') != meta or action_mode(old) != selected_mode:
                 raise ValueError('This selection belongs to a different workflow. Choose the PSD again.')
         else:
-            data = dict(workflow_version=3, source=meta, name=meta['name'], size=meta['size'], offset=meta['size'],
-                        content_hash=meta['content_hash'], basic_validated=True, copied=False,
-                        selected_at=datetime.now(timezone.utc).isoformat(), state='Selected', server_artwork=dict(state='Selected'))
+            data = selected_data(key, meta)
             if selected_mode == 'SMART':
                 data.update(smart_upload=True, metadata=metadata)
-            from product_upload_identity import operation
-            operation(dict(id=key,data=data))['correlation_expected'] = True
             cur.execute('INSERT INTO product_upload_intakes(id,actor_id,mode,data) VALUES(%s,%s,%s,%s::jsonb)',
                         (key, str(actor), stored_mode(selected_mode, metadata), json.dumps(data)))
     return store.read(key, actor)
+
+
+def selected_data(key, meta):
+    data = dict(workflow_version=3, source=meta, name=meta['name'], size=meta['size'], offset=meta['size'],
+                content_hash=meta['content_hash'], basic_validated=True, copied=False,
+                selected_at=datetime.now(timezone.utc).isoformat(), state='Selected', server_artwork=dict(state='Selected'))
+    from product_upload_identity import operation
+    operation(dict(id=key,data=data))['correlation_expected'] = True
+    return data
 
 
 def validate_structure(path):

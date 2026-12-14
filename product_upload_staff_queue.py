@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from threading import BoundedSemaphore
 from copy import deepcopy
+from product_upload_live_refresh import queue_revision
 
 LABELS = ('Waiting for desktop companion', 'Preparing the original PSD', 'Generating mockups',
           'Saving WebPs to Dropbox', 'Opening the ChatGPT project',
@@ -211,6 +212,11 @@ def public(row):
         label = row['message']
     if stage == 5 and row['storefront']:
         label, percent = 'Shopify published · Upload Companion handling PSD', 96
+    if str(row.get('source_rev', '')).startswith('media:'):
+        if stage == 6:
+            label = 'Product images updated'
+        elif stage == 5 and label in (LABELS[5], 'Shopify published · Upload Companion handling PSD'):
+            label = 'Verifying the existing product gallery'
     cancelled = stage == 7 and row['message'].startswith(CANCELLED)
     stalled = 1 <= stage <= 5 and row['updated_at'] < datetime.now(timezone.utc) - timedelta(minutes=10)
     if cancelled:
@@ -401,7 +407,7 @@ def restart(key, user, expected):
             same_package = (saved.get('job') == dispatch
                     and saved.get('source') == data.get('source')
                     and saved.get('source', {}).get('id') == job['source_id']
-                    and saved.get('source', {}).get('rev') == job['source_rev'])
+                    and queue_revision(data) == job['source_rev'])
             if reconciled and (not same_package or saved.get('version') != reconciled
                                or saved.get('mode') != intake.get('mode')):
                 raise ValueError('The upload package changed during recovery. Refresh its status.')
@@ -616,7 +622,9 @@ def verify(job):
             advance(job['id'], job['worker_actor'], 7, str(error), storefront=job['storefront'], allowed=[5])
             return
         if storefront:
-            advance(job['id'], job['worker_actor'], 6, 'Original PSD mapped · handed to Auto Editions',
+            message = ('Product images updated · original PSD retained' if intake['data'].get('live_media_update')
+                       else 'Original PSD mapped · handed to Auto Editions')
+            advance(job['id'], job['worker_actor'], 6, message,
                     storefront=storefront, allowed=[5])
         return
     with connect() as conn, conn.cursor() as cur:

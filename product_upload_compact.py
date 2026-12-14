@@ -343,6 +343,8 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
     else:
         update_status = ('For the exact verified product only, ensure status ACTIVE and Online Store publication. Activate and publish that same product if an earlier attempt left it in Draft. An Archived product needs explicit edit authorization. ' if automatic else
                          'Preserve existing status and publication state (Active stays Active, Draft stays Draft); an Archived product needs explicit edit authorization. ')
+        if m.get('live_media_update'):
+            update_status = 'Require the supplied active product ID. If unavailable or unpublished, stop. Never change publication state. '
         publication = ('Never create a product in Update Existing mode. Use the saved product ID/handle or one exact matching product; resolve an ambiguous target for that step only. ' + update_status +
             ('Apply the selected full standardisation within the requested copy/collection scope and existing-price protection; keep quantities and unrelated settings.' if full else
              'Change only replacement images, gallery order, alt text and frame-image mapping, plus required additive tags. Other product/business settings remain unchanged.'))

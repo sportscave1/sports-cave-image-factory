@@ -14,7 +14,7 @@ from tests.test_product_upload_staff_mapping import database, env, setup, ADMIN
 
 def handoff(monkeypatch, row=None, job=None, *, custom=False):
     row = deepcopy(row or saved_row())
-    row['mode'] = 'LIVE'
+    row['mode'] = 'UPDATE' if row['data'].get('live_media_update') else 'LIVE'
     row['data']['name'] = 'Synthetic artwork'
     output = saved_row()['data']['upload_operation']['output']
     result = dict(product_name='Synthetic artwork', sport_category='Motorsport Wall Art',
@@ -31,6 +31,19 @@ def handoff(monkeypatch, row=None, job=None, *, custom=False):
     result = prepare(result, row, receipt, 'Legacy complete three-room brief',
                      staff_job=str(job or uuid4()), room_specs=(INSTRUCTIONS + '\nKeep custom 92 cm width.', texts))
     return result, output
+
+
+def test_live_media_refresh_reuses_room_protocol_and_preserves_live_mapping(monkeypatch):
+    row = deepcopy(saved_row())
+    target = 'gid://shopify/Product/998899'
+    row['data'].update(live_media_update=str(uuid4()), metadata=dict(shopify_product_id=target))
+    result, _ = handoff(monkeypatch, row)
+    stages = result['room_stages']['stages']
+    assert [s['role'] for s in stages] == ['man-cave','office','living-room','shopify']
+    finish = stages[-1]['prompt']
+    assert target in finish and result['staff_mapping']['ready_tag'] in finish
+    assert 'Do not move, remap' in finish and 'Never create a product in Update Existing mode' in finish
+    assert 'Activate and publish that same product' not in finish
 
 
 @pytest.mark.parametrize('custom', [False, True])

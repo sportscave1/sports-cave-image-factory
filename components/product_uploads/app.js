@@ -37,6 +37,8 @@
   function schedule(){clearTimeout(timer);if(!manual&&row?.basic_validated&&!['Ready','Cloud Ready','Failed','Uploaded','Error','Shopify confirmed'].includes(row.state)&&!busy&&!document.hidden&&!stopped)timer=setTimeout(refresh,row.state==='Preparing'?750:1000);}
   function render(){
     $('drop').hidden=manual;$('manual').textContent=manual&&enabled?'Use automatic workflow':'Use manual workflow';$('manual').disabled=!enabled||busy;
+    const autoUpdate=section==='upload'&&!manual&&$('mode').value==='UPDATE';
+    $('choose').textContent=autoUpdate?'Choose PSD to queue update':'Choose PSD';
     $('mode').disabled=busy;$('choose').disabled=busy;$('new').hidden=!row||busy;
     $('summary').hidden=manual||!row;if(row){$('filename').textContent=row.name;$('stage').textContent=row.state==='Checking design'?'Processing':row.state;
       const preparation=row.artwork_progress,bar=$('progress');bar.hidden=false;bar.setAttribute('aria-label','PSD preparation progress');
@@ -56,7 +58,8 @@
     // The final text/mapping component never displays a PSD thumbnail. Loading
     // it here previously repeated Dropbox thumbnail/metadata and cache checks.
     if(section!=='handoff'&&row?.preview_url&&previewKey!==row.preview_url)loadPreview(row.preview_url);
-    $('remove').hidden=!row;
+    $('remove').hidden=!row||!!row.queued;
+    if(row?.queued){$('progress').hidden=true;$('preview').textContent='Uploads';}
     $('artwork-retry').hidden=manual||!row||!['Error','Selected'].includes(row.state);$('artwork-retry').disabled=busy;
     if(section==='upload'){$('prompt').hidden=true;$('return').hidden=true;$('terminal').hidden=true;$('retry').hidden=true;}
     if(section==='handoff'){$('setup').hidden=true;$('automatic').hidden=true;$('footer').hidden=true;$('remove').hidden=true;}
@@ -65,7 +68,7 @@
   }
   function resize(){if(parent!==window){const height=Math.ceil(Math.max(document.body.getBoundingClientRect().height,$('picker').open?Math.min(720,($('picker').scrollHeight||480)+64):0));if(height===lastHeight)return;lastHeight=height;parent.postMessage({type:'sports-cave-product-upload-height',height},location.origin);if(component)parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height},'*');}}
   window.addEventListener('message',event=>{if(event.origin===location.origin&&event.source===parent&&event.data?.type==='sports-cave-product-upload-measure')resize();});
-  async function refresh(){const current=epoch,requested=row?.id;try{const data=await request('state'+(row?.id?'?id='+encodeURIComponent(row.id):''));if(current!==epoch||requested!==row?.id)return;const previousManual=manual,previousState=row?.state;if(row?.saved_source_version!==data.upload?.saved_source_version){clearCopyFeedback();}enabled=data.enabled;row=data.upload;manual=!enabled||manual;if(previousManual!==manual||previousState!==row?.state)notify();if(row)$('mode').value=row.mode;render();}catch(e){if(current===epoch&&e.name!=='AbortError')fail(e);clearTimeout(timer);}}
+  async function refresh(){if(row?.queued)return;const current=epoch,requested=row?.id;try{const data=await request('state'+(row?.id?'?id='+encodeURIComponent(row.id):''));if(current!==epoch||requested!==row?.id)return;const previousManual=manual,previousState=row?.state;if(row?.saved_source_version!==data.upload?.saved_source_version){clearCopyFeedback();}enabled=data.enabled;row=data.upload;manual=!enabled||manual;if(previousManual!==manual||previousState!==row?.state)notify();if(row)$('mode').value=row.mode;render();}catch(e){if(current===epoch&&e.name!=='AbortError')fail(e);clearTimeout(timer);}}
   let pickerRoot='review',pickerPath='',pickerEpoch=0,pickerBusy=false,pickerController=new AbortController(),pickerItems=[];
   const filenameOrder=new Intl.Collator('en',{numeric:true,sensitivity:'accent'});
   let pickerVisible=[],pickerHeights=[],pickerOffsets=[0],pickerFrame=0,pickerWindow='';
@@ -139,9 +142,16 @@
   }
   async function selectPSD(item){
     closePicker();reset();selectedAt=Date.now();const current=epoch;busy=true;row={name:item.name,source:item,size:item.size,state:'Checking selection',basic_validated:false};render();
-    try{const selected=await action('select',{id:crypto.randomUUID(),file_id:item.id,revision:item.rev});
+    try{
+      if(section==='upload' && $('mode').value==='UPDATE' && !manual){
+        const result=await action('queue-update',{id:crypto.randomUUID(),file_id:item.id,revision:item.rev});
+        if(current!==epoch)return;
+        row={name:result.title,state:result.message,reason:'Follow progress in Uploads at the top of Sports Cave OS.',queued:true};
+        return;
+      }
+      const selected=await action('select',{id:crypto.randomUUID(),file_id:item.id,revision:item.rev});
       if(current!==epoch)return;row=selected.upload;record(metrics.selections,{id:row.id,selection_to_bound_ms:Date.now()-selectedAt});busy=false;render();notify();row.state='Preparing';render();const prepared=await action('prepare');if(current!==epoch)return;row=prepared.upload;notify();
-    }catch(e){if(current===epoch){if(e.upload){row=e.upload;notify();}fail(e);}}finally{if(current===epoch){busy=false;render();}}
+    }catch(e){if(current===epoch){if(e.upload){row=e.upload;notify();}else if(row?.state==='Checking selection'){row=null;}fail(e);}}finally{if(current===epoch){busy=false;render();}}
   }
   $('picker-close').onclick=closePicker;$('picker').addEventListener('close',resize);
   $('picker').addEventListener('cancel',event=>{event.preventDefault();closePicker();});
@@ -174,8 +184,13 @@
     finally{if(current===epoch){busy=false;if($('copy').textContent!=='Copied')restoreCopy('copy');render();}}
   }
   async function loadPreview(url){const current=epoch;if(stopped||document.hidden||previewAttempts>=12)return;previewKey=url;previewAttempts++;try{const r=await fetch(url,{credentials:'same-origin'});if(current!==epoch)return;if(r.status===202){$('preview').textContent='Preparing preview';previewTimer=setTimeout(()=>{if(row?.preview_url===url)loadPreview(url);},5000);return;}if(!r.ok)throw new Error('Preview unavailable');const blob=await r.blob();if(current!==epoch||row?.preview_url!==url)return;if(previewBlob)URL.revokeObjectURL(previewBlob);previewBlob=URL.createObjectURL(blob);const img=new Image();img.alt='Prepared design preview';img.src=previewBlob;img.onload=()=>{if(current===epoch&&selectedAt)record(metrics.selections,{id:row.id,selection_to_preview_ms:Date.now()-selectedAt,representation:url.includes("&prepared=")?"prepared-artwork":"dropbox-thumbnail"});};$('preview').replaceChildren(img);}catch(e){if(current===epoch)$('preview').textContent='Preview unavailable';}}
-  $('choose').onclick=()=>{$('picker').showModal();browse();};$('copy').onclick=copy;
-  $('mode').onchange=async()=>{clearCopyFeedback();clear();try{if(row&&!manual)row=(await action('mode')).upload;promptText='';render();notify();}catch(e){fail(e);if(row)$('mode').value=row.mode;}};
+  $('choose').onclick=()=>{
+    if(section==='upload' && $('mode').value==='UPDATE'){
+      pickerRoot='live';pickerPath='';$('picker-root').value=pickerRoot;$('picker-search').value='';
+    }
+    $('picker').showModal();browse();
+  };$('copy').onclick=copy;
+  $('mode').onchange=async()=>{if(row?.queued)reset();clearCopyFeedback();clear();try{if(row&&!manual)row=(await action('mode')).upload;promptText='';render();notify();}catch(e){fail(e);if(row)$('mode').value=row.mode;}};
   $('manual').onclick=()=>{clearCopyFeedback();manual=!manual;if(!manual&&row)$('mode').value=row.mode;clear();render();notify();};
   $('new').onclick=()=>{pickerRoot='review';pickerPath='';$('picker-root').value='review';$('picker-search').value='';reset();};$('remove').onclick=()=>{reset();};
   $('retry').onclick=async()=>{try{await action('retry-file');await refresh();}catch(e){fail(e);}};

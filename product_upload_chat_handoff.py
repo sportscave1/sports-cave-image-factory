@@ -41,6 +41,11 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None, room_spec
     if staff_job:
         from product_upload_staff_mapping import package
         staff_mapping = package(staff_job, row, receipt, planned, originals)
+    media_update = row['data'].get('live_media_update')
+    if media_update and (not staff_mapping or selected != 'UPDATE' or not receipt.get('generation_receipt')):
+        raise ValueError('The paired Companion must own this media-only refresh.')
+    if media_update:
+        metadata['live_media_update'] = True
     upload = build(selected, row['data']['name'], source=planned, metadata=metadata, automatic=True,
                    companion_mapping=bool(staff_mapping))
     if EXISTING_PRODUCT_CONTINUATION not in upload:
@@ -59,15 +64,25 @@ def prepare(result, row, receipt, lifestyle_prompt, *, staff_job=None, room_spec
                    'If the exact target is unavailable, report the unfinished update without creating another product.'
                    if stored_mode(selected, metadata) == 'UPDATE' else
                    'Resolve the existing-product recovery branch in Step 4 before any create call. For a verified new design only, use ACTIVE from the first Shopify create call and publish to Online Store. Reuse the exact product identified by the operation tag or by the verified linked ID for a refresh. If that same product already exists as a draft from an earlier attempt, activate and publish it. If a publication capability is unavailable, report the specific unfinished action and retain completed work.')
+    if media_update:
+        publication = (f"Update only the eight gallery images, frame assignments, image alt text and required "
+                       f"additive receipt tags on {staff_mapping['target']}. Verify this exact active Online Store "
+                       "ID before writing. Never create, republish, change prices, copy, inventory, variants, "
+                       "collections, editions or the original PSD. Preserve all unrelated media. "
+                       "Verify the replacements before retiring the prior gallery. Stop if the ID differs.")
+        scope = ' This is an image-only update. Preserve the current publication state.'
     # November24 master and composition are supplied by Product Uploads.
     # Keep later execution constraints outside its creative scene instructions.
     lifestyle_prompt = generation_rules(lifestyle_prompt)
     if IMAGE_BUDGET not in lifestyle_prompt:
         lifestyle_prompt = IMAGE_BUDGET + '\n\n' + lifestyle_prompt
+    shopify_step = (publication if media_update else
+                    'Use the product and media rules below after Step 3 verifies all eight files. Discover the Online Store publication in this shop, publish the exact product to it immediately, and read back the same product ID with status ACTIVE and Online Store publication confirmed. Verify its storefront URL. Other channels and an Active status alone do not establish that it is live. Use the normal Sports Cave vendor and Framed Art product type so the existing Edition Ops sync can recognise the product.')
+    action = 'refresh the existing gallery' if media_update else 'publish the exact Shopify listing live'
     combined = f"""Run this Product Uploads workflow for {json.dumps(result['product_name'], ensure_ascii=False)} in order.
 
 WORKFLOW SCOPE
-Generate three lifestyle mockups, save the WebPs to the existing Dropbox folder, publish the exact Shopify listing live, {finish}. Execute the authorised workflow without routine confirmation between steps. Start with three fresh room images for this attempt, then convert, save and continue the Shopify upload. Preserve existing saved files and product identity.{scope}
+Generate three lifestyle mockups, save the WebPs to the existing Dropbox folder, {action}, {finish}. Execute the authorised workflow without routine confirmation between steps. Start with three fresh room images for this attempt, then convert, save and continue the Shopify upload. Preserve existing saved files and product identity.{scope}
 
 RECOVERY AND CONTINUATION
 Treat each card and file as a separate unit of work. For a temporary transfer, Dropbox or Shopify timeout, expired download URL or connection error, check whether the previous call completed, refresh the original file transfer if needed, and retry the affected operation up to twice. These are non-generation retries: never start a second rendering job for a role. Reuse only outputs and receipts from THIS running attempt when retrying a transfer; never create duplicate files or products. Continue other independent cards, conversions, saves and read-only preparation while an operation is unavailable. Only actions that require its missing result remain pending. The existing eight-image verification and publication checks still determine when Shopify and the Companion handoff are complete.
@@ -100,13 +115,18 @@ The OS has reserved the product folder and saved the five core exports. Use the 
 Save only the three converted lifestyle originals under their listed names. Never create a second product folder or overwrite an existing file. On retry skip a file only when its Dropbox content hash and size match the current output. Verify all eight exact WebPs, including the five unchanged core originals, before starting Shopify. Retain any confirmed files if a save fails. Do not invent a file or receipt.
 
 STEP 4 — RUN THE EXISTING SHOPIFY UPLOAD PROMPT
-Use the product and media rules below after Step 3 verifies all eight files. Discover the Online Store publication in this shop, publish the exact product to it immediately, and read back the same product ID with status ACTIVE and Online Store publication confirmed. Verify its storefront URL. Other channels and an Active status alone do not establish that it is live. Use the normal Sports Cave vendor and Framed Art product type so the existing Edition Ops sync can recognise the product.
+{shopify_step}
 
 {upload}"""
     # The installed Edge companion recognises this heading. The body explicitly assigns
     # the post-publication work to the companion for staff jobs only.
     combined += '\n\nSTEP 5 — VERIFY EDITION OPS AND ATTACH THE ORIGINAL PSD\n'
-    if staff_mapping:
+    if media_update:
+        combined += (publication + ' After verifying all eight replacements and their order, add and read back '
+                     f"the operation tag and {staff_mapping['ready_tag']} on this same product. "
+                     'Return its storefront link and ID. The Companion verifies the existing mapping. '
+                     'Do not move, remap or regenerate the live PSD.')
+    elif staff_mapping:
         combined += (f"Upload Companion owns this step. After all required Dropbox and Shopify checks in Steps 1–4 pass, add the exact tag "
                      f"{staff_mapping['ready_tag']} to the same verified Shopify product, preserving its operation tag and all other tags. "
                      "Add this tag only at the end, never during create, an incomplete upload, or a blocked run. "

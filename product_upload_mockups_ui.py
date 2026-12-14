@@ -279,7 +279,7 @@ def render_design(app,row,user,*,staff_job=None):
             name=st.text_input('Product name',value=saved_name or Path(row['data']['name']).stem,key='product-upload-name-'+key,disabled=busy)
         with st.container(key='product-upload-detail-sport'):
             choice=render_selector(app,key,user,disabled=busy,
-                suggested_sport=(row['data'].get('metadata') or {}).get('sport', '') if row['data'].get('smart_upload') else '')
+                suggested_sport=(row['data'].get('metadata') or {}).get('sport', '') if row['data'].get('smart_upload') or row['data'].get('live_media_update') else '')
     sport=choice['sport'] if choice else ''
     if staff_job and not choice and not busy and not row['data'].get('mockups_exported'):
         # An unattended upload cannot wait for a human to fill a blank selector.

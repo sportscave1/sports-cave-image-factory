@@ -153,7 +153,7 @@ def resume(key, user, expected):
         saved = data.get('staff_mapping') or {}
         if (saved.get('job') != attempt or saved.get('source') != data.get('source')
                 or saved.get('source', {}).get('id') != job['source_id']
-                or saved.get('source', {}).get('rev') != job['source_rev']
+                or queue.queue_revision(data) != job['source_rev']
                 or saved.get('mode') != intake['mode'] or not saved.get('ready_tag')):
             raise ValueError('The saved package belongs to a different upload.')
         state = saved.get('room_stages') or {}

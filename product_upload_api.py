@@ -134,6 +134,12 @@ async def action(request):
         body = await files._json_body(request)
         operation_started = perf_counter()
         store = Intakes(connect); key = body.get('id'); uid = user['id']
+        if op == 'queue-update':
+            from product_upload_live_refresh import queue_update
+            if body.get('mode') != 'UPDATE':
+                raise ValueError('Select Update Existing first.')
+            result = await run_in_threadpool(queue_update, user, body.get('file_id'), body.get('revision'), body.get('id'))
+            return measured_response(JSONResponse(result, headers=HEADERS), timings, started, op)
         if op in ('browse', 'select'):
             from product_upload_dropbox import browse, select, status
             provider = MeasuredStorage(await run_in_threadpool(Dropbox), timings)

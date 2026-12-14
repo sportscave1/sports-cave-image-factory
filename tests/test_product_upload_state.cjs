@@ -9,7 +9,11 @@ async function fixture(){
  const ctx={document:doc,console,crypto:webcrypto,AbortController,Date,URL,Image:class{},ResizeObserver:class{observe(){}},queueMicrotask,navigator:{clipboard:{writeText:async()=>{}}},location:{origin:'http://local'},setTimeout:(f,n)=>{const t=setTimeout(f,n);t.unref();return t},clearTimeout,fetch:async(url,options)=>{
   calls.push(url);const body=options.body?JSON.parse(options.body):{};let data;
   if(url.includes('/state'))data={enabled:true,upload:body.id?selected:null};
-  else if(url.endsWith('/browse')){if(browseDeferred)await browseDeferred.promise;data={roots:{review:{path:'/Review'}},path:'/Review',items:[{'.tag':'file',id:'id:exact',rev:'a1',name:'Art.psd'}],has_more:false};}
+  else if(url.endsWith('/browse')){if(browseDeferred)await browseDeferred.promise;data={roots:{review:{path:'/Review'},live:{path:'/Live'}},path:body.root==='live'?'/Live':'/Review',items:[{'.tag':'file',id:'id:exact',rev:'a1',name:'Art.psd'}],has_more:false};}
+  else if(url.endsWith('/queue-update')){
+   assert.equal(body.mode,'UPDATE');assert.equal(body.file_id,'id:exact');assert.equal(body.revision,'a1');
+   data={message:'Image update queued',title:'Art'};
+  }
   else if(url.endsWith('/select')){if(deferred)await deferred.promise;selected={id:body.id,name:'Art.psd',size:128,basic_validated:true,state:'Selected',mode:body.mode,source:{id:body.file_id,rev:body.revision,path_display:'/Review/Art.psd'}};data={upload:selected};}
   else if(url.endsWith('/prepare')){const owned=selected;if(prepareDeferred){const pending=prepareDeferred;prepareDeferred=null;await pending.promise;}if(failPrepare){selected={...selected,state:'Error',reason:'Original PSD download interrupted.'};return {ok:false,status:503,json:async()=>({error:selected.reason,upload:selected})};}selected={...owned,state:'Ready',reason:''};data={upload:selected};}
   else if(url.endsWith('/prompt'))data={prompt:'Selected '+body.mode};
@@ -18,10 +22,16 @@ async function fixture(){
  }};
  ctx.ProductUploadMapping=()=>({reset(){},sync(){},dispose(){}});ctx.ProductUploadPackage=()=>({reset(){},sync(){},dispose(){}});ctx.window=ctx;ctx.parent={postMessage:m=>messages.push(m)};ctx.addEventListener=(n,f)=>listeners[n]=f;
  vm.runInNewContext(fs.readFileSync('components/product_uploads/app.js','utf8'),ctx);await tick();
- return {el,calls,messages,listeners,metrics:ctx.productUploadMetrics,delayPreparation:()=>{let resolve;const promise=new Promise(r=>resolve=r);prepareDeferred={promise,resolve};return resolve;},failPreparation:value=>{failPrepare=value},delayBrowse:()=>{let resolve;const promise=new Promise(r=>resolve=r);browseDeferred={promise,resolve};return resolve;},delay:()=>{let resolve;const promise=new Promise(r=>resolve=r);deferred={promise,resolve};return resolve;}};
+ return {el,calls,messages,listeners,mount:()=>listeners.message({source:ctx.parent,data:{type:"streamlit:render",args:{section:"upload"}}}),metrics:ctx.productUploadMetrics,delayPreparation:()=>{let resolve;const promise=new Promise(r=>resolve=r);prepareDeferred={promise,resolve};return resolve;},failPreparation:value=>{failPrepare=value},delayBrowse:()=>{let resolve;const promise=new Promise(r=>resolve=r);browseDeferred={promise,resolve};return resolve;},delay:()=>{let resolve;const promise=new Promise(r=>resolve=r);deferred={promise,resolve};return resolve;}};
 }
 (async()=>{
- let f=await fixture();assert(f.el('summary').hidden);assert(!f.calls.some(x=>x.includes('?id=')));
+ let f=await fixture();f.mount();f.el('mode').value='UPDATE';await f.el('mode').onchange();
+ await f.el('choose').onclick();await tick();assert.equal(f.el('picker-root').value,'live');
+ await f.el('picker-items').children[0].onclick();await tick();
+ assert.equal(f.el('stage').textContent,'Image update queued');
+ assert.equal(f.calls.filter(x=>x.endsWith('/queue-update')).length,1);
+ assert(!f.calls.some(x=>/\/(select|prepare)$/.test(x)));
+ f=await fixture();assert(f.el('summary').hidden);assert(!f.calls.some(x=>x.includes('?id=')));
  await f.el('choose').onclick();await tick();assert(f.el('picker').open);assert.equal(f.el('picker-path').title,'/Review');
  const finish=f.delay();const selection=f.el('picker-items').children[0].onclick();f.el('remove').onclick();finish();await selection;
  assert(f.el('summary').hidden);assert.equal(f.el('filename').textContent,'');

@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 from uuid import UUID
 
 from product_upload_identity import tag
+from product_upload_live_refresh import queue_revision, check_master
 from product_upload_intake import Intakes
 
 
@@ -14,6 +15,10 @@ def package(job, row, receipt, planned, originals):
                    files=planned['files'], originals=originals, mode=row['mode'],
                    target=(row['data'].get('metadata') or {}).get('shopify_product_id'),
                    fingerprint=receipt['export_fingerprint'])
+    if row['data'].get('live_media_update'):
+        if row['mode'] != 'UPDATE' or not details['target']:
+            raise ValueError('The existing product identity changed. Select the mapped PSD again.')
+        details['live_media_update'] = row['data']['live_media_update']
     checksum = sha256(json.dumps(details, sort_keys=True).encode()).hexdigest()
     return dict(details, version=checksum, ready_tag='sc-companion-ready-' + checksum[:32])
 
@@ -26,7 +31,7 @@ def require_job(cur, key, row, *, stages):
     cur.execute('''SELECT stage FROM product_upload_staff_jobs WHERE COALESCE(dispatch_id,id)=%s AND intake_id=%s
         AND worker_actor=%s AND source_id=%s AND source_rev=%s AND stage=ANY(%s::smallint[])
         FOR UPDATE''',
-                (key, row['id'], row['actor_id'], source['id'], source['rev'], list(stages)))
+                (key, row['id'], row['actor_id'], source['id'], queue_revision(row['data']), list(stages)))
     job = cur.fetchone()
     if not job:
         raise ValueError('The paired Publish Now job no longer owns this PSD revision.')
@@ -38,6 +43,9 @@ def arm(connect, key, actor, handoff):
 
     Stage 4 jobs already dispatched by a previous release keep their original protocol.
     """
+    if handoff.get('live_media_update'):
+        from product_upload_services import Dropbox
+        check_master(Dropbox(), handoff)
     with Intakes(connect).locked(key, actor) as (row, cur):
         stage = require_job(cur, handoff['job'], row, stages=(1, 2, 3, 4))['stage']
         old = row['data'].get('staff_mapping')
@@ -50,7 +58,11 @@ def arm(connect, key, actor, handoff):
         if not old:
             from product_upload_refresh_mapping import target, snapshot
             pid = target(row)
-            if pid:
+            if handoff.get('live_media_update'):
+                from product_upload_live_refresh import mapped_id
+                if mapped_id(cur, handoff['source']) != handoff['target']:
+                    raise ValueError('The product mapping changed before upload.')
+            elif pid:
                 handoff = dict(handoff, mapping_before=snapshot(cur, pid))
             row['data']['staff_mapping'] = handoff
             task = (row['data'].get('upload_operation') or {}).get('sync_map') or {}
@@ -89,6 +101,10 @@ def published_product(row, saved, shopify):
         return None
     if len({image.get('id') or image['url'] for image in product['images'] if image.get('url')}) < len(saved['files']):
         return None
+    if saved.get('live_media_update'):
+        before = set(row['data']['gallery_before'])
+        if before and not any(i.get('url') and i['url'] not in before for i in product['images']):
+            return None
     return product
 
 
@@ -111,7 +127,7 @@ def handoff_snapshot(connect, job):
     saved = row['data'].get('staff_mapping') or {}
     if (saved.get('job') != str(job['id']) or saved.get('source') != row['data'].get('source')
             or saved.get('source', {}).get('id') != job['source_id']
-            or saved.get('source', {}).get('rev') != job['source_rev']
+            or queue_revision(row['data']) != job['source_rev']
             or saved.get('mode') != row['mode'] or not saved.get('ready_tag')):
         return None, {}
     return row, saved
@@ -194,6 +210,13 @@ def run(connect, job, row, progress):
                     or current['mode'] != saved['mode']):
                 raise ValueError('The saved upload changed during companion verification.')
             package['verified'] = True
+    if saved.get('live_media_update'):
+        check_master(provider, saved)
+        from product_upload_live_refresh import mapped_id
+        with connect() as conn, conn.cursor() as cur:
+            if mapped_id(cur, saved['source']) != pid:
+                raise ValueError('The live PSD mapping changed. Check the listing before retrying.')
+        return url
     if not job['storefront'] or job['message'].startswith('Shopify published · waiting for'):
         progress('Shopify published · companion is mapping the original PSD', url)
     status = Mapping(connect, provider).map(key, actor, product_id=pid, confirm_product=True,
