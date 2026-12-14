@@ -280,6 +280,37 @@ async function saveAdCards(local,journal,count,placed=[]){
     await staffWrite(key,{download,attempts:(saved?.attempts||0)+1});
   }
 }
+// The isolated room tab never owns an Ads turn. Reconnect only the exact
+// original server URL, and only when both durable local bindings agree.
+async function originalAdRoute(local,job,matched) {
+  const route=job.recovery_chat, url=route?.url;
+  const record=await staffRead(uploadStagesKey(local.receipt));
+  const key='adReturn:'+local.receipt;
+  const audit=await staffRead(key);
+  if(!adChat.test(url||'') || local.chat_url!==url || record?.chatUrl!==url ||
+      record.job!==job.id || record.retired || job.id!==local.id ||
+      !job.cover_stage.placed.every(i=>/^[012]$/.test(i) && /^[a-z0-9-]+\.jpg$/.test(route.files?.[i]||''))) {
+    await staffWrite(key,{job:job.id,state:'pending-original',time:Date.now()});
+    return false;
+  }
+  const entry={job:job.id,chat:url.split('/').pop(),index:job.cover_stage.index};
+  if(matched) {
+    if(audit?.state!=='bound' || audit.index!==entry.index)
+      await staffWrite(key,{...entry,state:'bound',time:Date.now()});
+    return true;
+  }
+  // Record the attempt before opening. If a redirect, sign-in or browser
+  // failure intervenes, wait for the user to reopen it. Never spawn a loop.
+  const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'}).catch(()=>null);
+  let target=tabs?.find(t=>t.url===url || t.pendingUrl===url);
+  if(audit?.state!=='pending-original') {
+    await staffWrite(key,{...entry,state:'pending-original',time:Date.now()});
+    if(tabs && !target)target=await chrome.tabs.create({url,active:false}).catch(()=>null);
+  }
+  if(target?.id && target.id!==local.tab)await rememberAdTab(local.id,target.id);
+  return false; // re-check the owned turn and editor on the next normal poll
+}
+
 async function adQueueTick() {
   // Collection and composer handoffs can exceed the online window. Report
   // contact on their alarm without starting another claim or touching a send.
@@ -343,6 +374,10 @@ async function adQueueTick() {
         await runAdStudio(token,job.studio);
     }
     else if (job.cover_stage) {
+      if(staged && job.id===local.id && job.cover_stage.placed?.length) {
+        if(!await originalAdRoute(staged,job,matched))return;
+        job.cover_stage.recovery=job.recovery_chat;
+      }
       if(staged && matched && job.id===local.id){
         await saveAdCards(staged,journal,job.cover_stage.index,job.cover_stage.placed).catch(()=>{});
         await continueUploadStages(staged,job.cover_stage);

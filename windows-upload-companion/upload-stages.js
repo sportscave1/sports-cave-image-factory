@@ -31,7 +31,13 @@ async function stageSent(job, sent) {
   if (!job.roomStage || job.cancelled) return;
   const key=uploadStagesKey(job.receipt), record=(await chrome.storage.local.get(key))[key];
   if (!record || record.index!==job.roomStage.index || (!job.adJob && staffStops.has(job.staffJob))) return;
-  await chrome.storage.local.set({[key]:{...record,state:sent?'submitted':job.sending?'uncertain':'attention',
+  const state=sent?'submitted':job.sending?'uncertain':'attention';
+  if(job.adJob && record.handoffs) {
+    for(const note of Object.values(record.handoffs)) {
+      if(note.stage===job.roomStage.id)note.state=state;
+    }
+  }
+  await chrome.storage.local.set({[key]:{...record,state,
     time:Date.now()}});
 }
 const adDraftReason='The restored draft could not be saved safely. It was left untouched.';
@@ -112,6 +118,19 @@ async function continueUploadStages(local, status) {
   if (!observed?.owned || observed.generating ||
       !(previousUnavailable ? observed.unavailable && !observed.complete : observed.complete)) return;
   const index=status.index, stage=record.protocol.stages[index];
+  // Carry the receipt on the next already-authorized turn. No additional
+  // Send, attachment, retry, new conversation or change to the refusal.
+  const handoffs={...record.handoffs};
+  const notes=[];
+  if(local.adJob && status.recovery) {
+    if(status.recovery.url!==record.chatUrl || observed.chat_url!==record.chatUrl)return;
+    for(const slot of new Set(status.placed)) {
+      const file=status.recovery.files[slot];
+      if(Number(slot)>=index || (handoffs[slot] && handoffs[slot].stage!==stage.id))continue;
+      handoffs[slot]={stage:stage.id,chat:record.chatUrl.split('/').pop(),file,time:Date.now(),state:'pending'};
+      notes.push('Image '+(Number(slot)+1)+' saved locally by Photoshop as '+file+'.');
+    }
+  }
   // Saved files are fetched before changing the stage journal. A transient read
   // can retry without replaying any image generation or uncertain Send.
   const shopifyFiles=record.protocol.version===1&&index===3&&stage.shopify_files?await savedShopifyFiles(local.id,stage.id):undefined;
@@ -124,7 +143,7 @@ async function continueUploadStages(local, status) {
   if(!latestRecord || latestRecord.retired || latestRecord.job!==local.id || latestRecord.index!==record.index ||
       latestRecord.state!==record.state || latestRecord.time!==record.time || pending.has(stage.id))return;
   const draftSince=retry ? record.draftSince||record.time : null;
-  await chrome.storage.local.set({[key]:{...record,index,draftSince,state:'opening',previousUnavailable,unavailable:false,providerRejected:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
+  await chrome.storage.local.set({[key]:{...record,...(notes.length?{handoffs}:{}),index,draftSince,state:'opening',previousUnavailable,unavailable:false,providerRejected:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {
@@ -135,6 +154,11 @@ async function continueUploadStages(local, status) {
       prompt=prompt.replace('Export the approved JPEGs and the three-row ad_copy.csv.',
         'The Companion already saved image slot(s) '+slots+' in Photoshop. Skip those JPEGs entirely. Export only the other approved JPEGs and all three rows of ad_copy.csv. Do not report locally saved slots as blocked or missing.')
         .replace('all three verified JPEGs','all requested chat JPEGs');
+    }
+    if(notes.length) {
+      const lines=prompt.split('\n');
+      lines[1]+=' '+notes.join(' ')+' Prior rejection unchanged. Do not retry or attach those files.';
+      prompt=lines.join('\n');
     }
     const result=await companionMessage(local.chatTab,{type:'project:send',id:stage.id,prompt,
       continuation:true,chatUrl:record.chatUrl,stage:roomStage,
@@ -157,5 +181,5 @@ async function retireUploadStages(local) {
   const key=uploadStagesKey(local.receipt),record=(await chrome.storage.local.get(key))[key];
   if(record?.job===local.id && !record.retired)
     await chrome.storage.local.set({[key]:{job:record.job,index:record.index,state:record.state,
-      retired:true,time:Date.now()}});
+      ...(record.handoffs?{handoffs:record.handoffs}:{}),retired:true,time:Date.now()}});
 }

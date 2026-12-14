@@ -579,11 +579,21 @@ def _step(key, value, job, event, age):
                         value['cover_alert'] = f'Needs attention - message {index+1}/4 stalled'
                 if time.time() - value['last_chat_activity_at'] > 3600 and not event.get('generating'):
                     raise ValueError(f"Ad message {index+1}/4 could not be confirmed. Check the saved chat before resuming.")
-                write(key, value)
                 status = dict(version=2, index=index)
+                reply = dict(id=value['upload'], stage='generating', cover_stage=status)
                 if value.get('studio_covers'):
                     status['placed'] = list(value['studio_covers'])
-                return dict(id=value['upload'], stage='generating', cover_stage=status)
+                    # Only reference verified local receipts, never rejected drafts,
+                    # temporary links or the separate room-generation conversation.
+                    chat = value.get('chat_url', '')
+                    names = {str(i): name for i, name in enumerate(COVERS.values())
+                             if str(i) in value['studio_covers'] and name in value.get('artifacts', {})}
+                    reply['recovery_chat'] = dict(url=chat, files=names)
+                    if not chat or event.get('chat_url') != chat:
+                        value['detail'] = 'Photoshop saved · pending original Ads chat. Reopen the saved conversation.'
+                        value['cover_alert'] = 'Waiting for the original Ads conversation'
+                write(key, value)
+                return reply
             value['last_chat_activity_at'] = time.time()
             if missing:
                 # Collect only successful originals. Rejected slots are never

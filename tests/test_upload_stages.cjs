@@ -459,6 +459,48 @@ test('Auto Ads waits for one Photoshop receipt and resumes the original conversa
   assert.equal(sent[1].chatUrl,chat);
 });
 
+test('Photoshop receipt rides the next original Ads turn once, including duplicate callbacks',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,chat,sent}=f;
+  const local={...records.publishAdJob,chatTab:10,adJob:job,chat_url:chat};
+  f.setUnavailable();
+  await context.observeUploadStage(local);
+  const recovery={url:chat,files:{0:'collector-hallway.jpg'}};
+  const status={version:2,index:1,placed:['0','0'],recovery};
+  assert.equal(await context.originalAdRoute(local,{id:job,recovery_chat:recovery,cover_stage:status},true),true);
+  await context.continueUploadStages(local,status);
+  await context.continueUploadStages(local,status);
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].chatUrl,chat);
+  assert.equal(sent[1].prompt.split('collector-hallway.jpg').length,2);
+  assert.equal(sent[1].stage.previousUnavailable,true);
+  assert.equal(records['uploadStages:'+receipt].handoffs[0].chat,job);
+  assert.equal(records['uploadStages:'+receipt].handoffs[0].stage,sent[1].id);
+  assert.equal(records['uploadStages:'+receipt].handoffs[0].state,'submitted');
+  await context.retireUploadStages(local);
+  assert.equal(records['uploadStages:'+receipt].handoffs[0].file,'collector-hallway.jpg');
+});
+
+test('Unreachable original stays pending and cannot open a new chat or repeat an open',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,chat,sent}=f;
+  const local={...records.publishAdJob,chatTab:10,adJob:job,chat_url:chat};
+  f.setUnavailable();
+  await context.observeUploadStage(local);
+  const response={id:job,recovery_chat:{url:chat,files:{0:'collector-hallway.jpg'}},cover_stage:{index:1,placed:['0']}};
+  const urls=[];
+  context.chrome.tabs.query=async()=>[];
+  context.chrome.tabs.create=async o=>{urls.push(o.url);throw Error('offline');};
+  for(let i=0;i<2;i++)assert.equal(await context.originalAdRoute(local,response,false),false);
+  assert.deepEqual(urls,[chat]);
+  assert.equal(records['adReturn:'+receipt].state,'pending-original');
+  context.chrome.tabs.query=async()=>[{id:77,url:chat}];
+  assert.equal(await context.originalAdRoute(local,response,false),false);
+  assert.equal(records.publishAdJob.tab,77);
+  response.recovery_chat.url=chat.replace(job,'00000000-0000-0000-0000-000000000000');
+  assert.equal(await context.originalAdRoute(local,response,true),false);
+  assert.equal(sent.length,1);
+  assert.deepEqual(urls,[chat]);
+});
+
 test('Ads final export skips only locally placed slots and retains all copy rows',async()=>{
   const f=await workerFixture({ads:true}),{context,records,sent}=f;
   const local={...records.publishAdJob,chatTab:10,adJob:job};

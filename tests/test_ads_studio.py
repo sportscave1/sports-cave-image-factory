@@ -134,7 +134,15 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     assert send(review,'output',image('red'),slot=2) == {}
     send(review,'output',image('red'),slot=2,status=409)
     placed = ['0','1'] if prior_rejection else ['1']
-    assert poll(1,**blocked)['cover_stage'] == dict(version=2,index=2,placed=placed)
+    resumed = poll(1,**blocked)
+    assert resumed['cover_stage'] == dict(version=2,index=2,placed=placed)
+    assert resumed['recovery_chat'] == dict(url=chat, files={i:list(ads.COVERS.values())[int(i)] for i in placed})
+    pending = ads.tick(token, dict(id=job, state='submitted', staged_ads=True, ad_outcomes=True))['job']
+    assert pending['recovery_chat'] == resumed['recovery_chat']
+    assert pending['cover_stage'] == resumed['cover_stage']
+    with store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT value FROM app_settings WHERE key=%s', (ads.PREFIX+job,))
+        assert 'pending original Ads chat' in cur.fetchone()['value']['detail']
     assert poll(2,image=True,complete=True)['cover_stage']['index'] == 3
     names = list(ads.COVERS.values())
     assert poll(3,submitted=True)['missing'] == ['ad_copy.csv', *([] if prior_rejection else names[:1]), names[2]]
