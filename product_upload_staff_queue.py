@@ -536,7 +536,7 @@ def can_control_queues(user):
     return os_accounts.is_admin(user) and os_accounts.can_access_page(user, 'Upload Companion')
 
 
-def desktop_tick(token):
+def desktop_tick(token, *, room_recovery=False):
     from companion_poll_transaction import connection, authenticate_and_touch
     with connection(connect, slots=_UPLOAD_POLL_SLOTS) as conn, conn.cursor() as cur:
         # Always authenticate; pace the heartbeat and skip its row when another
@@ -552,8 +552,11 @@ def desktop_tick(token):
             WHERE (stage BETWEEN 1 AND 5 OR stage=0) AND EXISTS(SELECT 1 FROM app_settings
             WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
                     (CANCELLED + ' Automatic processing stopped; completed files and listings are retained.', CANCEL_KEY))
-        cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,'true'::jsonb,now())
-            ON CONFLICT(key) DO UPDATE SET updated_at=now()''', (POLL_KEY,))
+        # Capability telemetry only. Never grant access or advance a room from this field.
+        poll = {'room_recovery': 1} if room_recovery else True
+        cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()''',
+                    (POLL_KEY, json.dumps(poll)))
         cur.execute('SELECT * FROM product_upload_staff_jobs WHERE stage BETWEEN 1 AND 5')
         job = cur.fetchone()
         if not job and _enabled(cur):
@@ -788,7 +791,7 @@ async def pair_route(request):
 def tick(token, event):
     if event.get('control') == 'cancel':
         return _cancel_checkpoint(token, event.get('id'))
-    job = desktop_tick(token)
+    job = desktop_tick(token, room_recovery=event.get('room_recovery') == 1)
     stop = {}
     try:
         reported = UUID(str(event.get('id')))
