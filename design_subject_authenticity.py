@@ -42,7 +42,7 @@ _SOURCE_FINISH = (
     "successful surrounding generated artwork.\n\n"
 )
 _REVIEW_STATUS = (
-    "Record unresolved identity or integration in REVIEW NOTES and needs_attention metadata. "
+    "Use needs_attention for unresolved identity or integration. "
     "Continue authorised review saves and delivery. Report the actual source comparison and any "
     "unverified checks. Reserve print approval for its separate process.\n\n"
 )
@@ -73,8 +73,7 @@ REVIEW_SUBJECT_PRESERVATION = (
     "If verified originals remain unavailable, compare the revision with the exact pre-edit PSD "
     "at 100% and thumbnail size. Restore protected regions from those exact pixels when needed. "
     "Account for authorised placement or proportional scale and require no visible deterioration "
-    "in identity, features or expression. Record the evidence and inherited source limitation in "
-    "REVIEW NOTES and needs_attention metadata. The pre-edit PSD establishes preservation only. "
+    "in identity, features or expression. Use needs_attention for inherited source limitations. The pre-edit PSD establishes preservation only. "
     "If the edit wins and required PSD and collector-layer checks pass, continue verified replacement "
     "and cleanup in Review. If preservation cannot be verified, a discrepancy is visible, or a "
     "required file check fails, keep the current PSD and deliver available staged work.\n\n"

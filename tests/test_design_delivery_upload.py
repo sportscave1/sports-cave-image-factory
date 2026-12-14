@@ -273,3 +273,28 @@ def test_retry_schedule_rotates_backlog_without_renewing_old_chats(store, monkey
     state['due']=0
     delivery._save(cur,delivery.RECOVERY+first['output'],state)
     assert [j['id'] for j in delivery.pending_deliveries(cur)]==[first['id']]
+
+
+def test_admin_saved_pair_uses_same_receipt_and_refuses_mismatches(setup, monkeypatch):
+    from io import BytesIO
+    import product_upload_staff_queue as staff
+    cur,job,_,raw,descriptor,saved,files,review=setup
+    chat='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/11111111-1111-4111-8111-111111111111'
+    cur.execute('UPDATE morning_design_jobs SET stage=5,chat_url=%s RETURNING updated_at',(chat,))
+    stamp=cur.fetchone()['updated_at'].isoformat()
+    def file(name,content):
+        data=BytesIO(content)
+        data.name=name
+        data.size=len(content)
+        return data
+    def run(key, admin=True):
+        value=dict(design_title='Original',sport='Combat',upload_intent='new_product',
+                   morning_design_job_id=key,review_status='needs_attention')
+        return delivery.recover_pair(admin,job['id'],stamp,
+            [file('Original.upload.json', json.dumps(value).encode()),file('Original.psd',raw)])
+    monkeypatch.setattr(staff, 'can_control_queues', bool)
+    with pytest.raises(PermissionError):run(job['id'],False)
+    with pytest.raises(ValueError):run('wrong')
+    assert not saved
+    assert run(job['id'])['receipt']['rev']
+    assert saved[review+'/Original.psd']['raw']==raw and len(saved)==2

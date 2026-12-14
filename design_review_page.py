@@ -624,7 +624,7 @@ def _gallery(app, user):
         _folder.clear(actor)
         _incomplete_deliveries.clear()
         selection_only = False
-    _delivery_alerts()
+    _delivery_alerts(user)
     context = (actor, view, query, picked)
     reuse = bool(selection_only and snapshot and snapshot['context'] == context)
     try:
@@ -676,7 +676,7 @@ def _incomplete_deliveries():
             and job['label'] == 'Delivery incomplete · needs attention']
 
 
-def _delivery_alerts():
+def _delivery_alerts(user=None):
     try:
         jobs = _incomplete_deliveries()
     except Exception:
@@ -693,6 +693,27 @@ def _delivery_alerts():
             st.caption(job.get('detail') or 'No verified final Review PSD and matching JSON were received.')
             if job.get('chat_url'):
                 st.link_button('Open saved design conversation', job['chat_url'], key='delivery-chat-'+job['id'])
+            if job.get('can_recover') and user:
+                from product_upload_staff_queue import can_control_queues
+                if not can_control_queues(user):
+                    continue
+                with st.form('recover-files-'+job['id']):
+                    originals = st.file_uploader('Original PSD and matching .upload.json for '+job['title'],
+                                                 type=['psd','json'], accept_multiple_files=True,
+                                                 key='original-pair-'+job['id'])
+                    if st.form_submit_button('Deliver saved originals'):
+                        from design_delivery_upload import recover_pair
+                        try:
+                            with st.spinner('Checking the original files and saving to Review…'):
+                                recover_pair(user, job['id'], job['updated_at'], originals)
+                            _incomplete_deliveries.clear()
+                            _folder.clear()
+                            st.success('Verified both Review files. The Companion will reconcile the job.')
+                        except (ValueError, PermissionError) as error:
+                            st.error(str(error))
+                        except Exception:
+                            logging.getLogger(__name__).exception('Saved design recovery failed')
+                            st.error('Delivery interrupted. Retry the same originals to resume.')
         st.caption('Preserve the existing artwork and job receipt when resuming the saved conversation. '
                    'Use Add to Queue only for a deliberate new attempt.')
 

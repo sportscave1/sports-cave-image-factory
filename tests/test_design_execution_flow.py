@@ -22,10 +22,11 @@ def prompts():
 @pytest.mark.parametrize("prompt", prompts(), ids=("new", "refresh", "edit", "queued"))
 def test_new_refresh_edit_and_queue_continue_with_available_images(prompt):
     assert prompt.count(CONTINUOUS_DESIGN_FLOW) == 1
-    assert "The user performs photographic, licensing and collector-art suitability review manually after delivery" in prompt
+    for term in ('licensing','licence','copyright','rights','legal','permission','review notes','review_notes'):
+        assert term not in prompt.lower()
     assert "Do not ask the user to supply, approve or confirm photographs" in prompt
     assert "an unavailable original or limited resolution is a source limitation to note, never a prerequisite for generation" in prompt
-    assert "Never emit that marker solely for photographic, licensing or visual-quality concerns" in prompt
+    assert "Never emit that marker solely for photographic or visual-quality concerns" in prompt
     assert "**Creative review before generation.**" not in prompt
     assert "Use the selected full-resolution originals as actual inputs" not in prompt
     assert prompt.index(CONTINUOUS_DESIGN_FLOW) < prompt.index("**1.")
@@ -82,3 +83,10 @@ def test_unclaimed_old_edit_gets_scope_and_closeout_recovery_without_changing_br
     assert 'Remove only the score.' in upgraded and '"rev": "r1"' in upgraded
     assert queue._waiting_prompt(dict(job, prompt=upgraded)) == upgraded
     assert queue._receipt(job) == queue._receipt(dict(job, prompt=upgraded))
+
+
+def test_edit_does_not_reintroduce_external_notes_from_source_metadata():
+    prompt = _prompt("Collector", "Adjust text", edit=dict(source=SOURCE, metadata=dict(
+        upload_intent="new_product", review_notes="Licensing pending", rights="External only")))
+    assert "Licensing pending" not in prompt and "External only" not in prompt
+    assert SOURCE["id"] in prompt and "new_product" in prompt

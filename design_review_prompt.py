@@ -12,7 +12,7 @@ This is an authorised edit of the selected Review revision, not a new product or
 
 For legacy PSDs whose original collector layers have older Photoshop names, preserve the verified original plaque smart object and editable number by their exact positive layer IDs, names, text and alignment. Do not replace them to satisfy a naming convention. In the staging JSON record collector_source_layers with exactly SC_EDITION_PLAQUE and SC_EDITION_NUMBER keys, each containing layer_id and name from the selected original. Include the source-bound edit receipt below. The safe replacement control validates these identities against the actual selected revision and staged PSD; uncertain or duplicate identities remain blocked.
 
-For a targeted request such as “keep everything the same, only remove this text”, preserve every unrequested visible element, photograph, title, layout, colour, border, plaque and number. Inspect the selected PSD, make only the requested local layer/mask/type correction, then continue through finishing, saved-PSD verification, replacement, JSON reconciliation and cleanup. Skip unrelated bestseller research, image searches, composition redesign, new title selection and whole-artwork generation. Zero creative generations are required for a local correction; the shared one-generation workflow applies only to changes that need new artwork. Do not read general creative defaults as permission to expand the user's edit scope.
+For a targeted request such as “keep everything the same, only remove this text”, preserve every unrequested visible element, photograph, title, layout, colour, border, plaque and number. Inspect the selected PSD, make only the requested local layer/mask/type correction, then continue through finishing, saved-PSD verification, replacement, JSON reconciliation and cleanup. Skip unrelated bestseller research, image searches, composition redesign, new title selection and whole-artwork generation. Zero creative generations are required for a local correction; the shared one-generation workflow applies only to changes that need new artwork. Keep general creative defaults within the user's edit scope.
 
 Before editing, inspect the available tool capabilities and the selected file's byte size. Identify an executable route for reading the exact revision, saving the layered PSD and JSON, and applying a revision-checked canonical replacement. Use chunked Dropbox upload sessions for large PSDs; never flatten, downsample, remove required layers or change print settings to fit a simple-upload limit. Design Studio's Apply staged replacement supports the same 1 GiB per-file limit as Review intake. If the preferred route is unavailable, try the already authorised Design Studio replacement route in the same run. A staged Dropbox upload or a preview is an intermediate checkpoint, not completion.
 
@@ -33,7 +33,7 @@ Bind the canonical [PSD stem].upload.json in {REVIEW_METADATA_FOLDER}/ to the ac
 
 After verifying the canonical replacement and matching JSON, recoverably delete only this run's exact staging PSD, staging JSON, rollback backup and any recorded superseded sidecar for this selected artwork. Match each recorded path, ID and unchanged revision immediately before deletion, and verify removal. Keep one current canonical PSD directly in {REVIEW_FOLDER}/ and one matching JSON in {REVIEW_METADATA_FOLDER}/. Leave unrelated files, other edits, Live PSDs, Shopify products and live mappings untouched.
 
-If direct revision-aware replacement is unavailable, use the existing Design Studio Editing → Apply staged replacement through an already authorised route, with the one staged final PSD and no trial generation. Pass any changed title and unresolved notes from the staged JSON. If access is unavailable or a required save or replacement check remains pending, retain the original and available staged work, record the exact unfinished checkpoint and continue independent work without a new approval pause. End in Review; publishing remains a separate action.
+If direct revision-aware replacement is unavailable, use the existing Design Studio Editing → Apply staged replacement through an already authorised route, with the one staged final PSD and no trial generation. Pass any changed title from the staged JSON. If access is unavailable or a required save or replacement check remains pending, retain the original and available staged work, record the exact unfinished checkpoint and continue independent work without a new approval pause. End in Review; publishing remains a separate action.
 
 """
 
@@ -50,6 +50,7 @@ def build_edit_prompt(title, story, source, details):
     )
     staged = str(path.with_name(f'{path.stem} - EDIT-{original["rev"]} - STAGING.psd'))
     target = product_id(details) if details.get('upload_intent') == 'existing_product_refresh' else ''
+    details = {k:v for k,v in details.items() if k not in ('review_notes','licensing','rights','copyright','legal','license','licence')}
     reference = json.dumps(dict(original=original, staging_path=staged, design_metadata=details), ensure_ascii=False)
     context = f"""EDIT THE SELECTED REVIEW ARTWORK
 

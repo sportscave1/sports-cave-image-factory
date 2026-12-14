@@ -64,6 +64,9 @@ REASONS = {
     'identity': 'Original files do not match this job',
     'permission': 'Access denied. Check pairing and file permissions',
     'conflict': 'File conflict or invalid original. Inspect the preserved files',
+    'library_json': 'Could not read the private Library JSON',
+    'library_psd': 'Could not read the original Library PSD',
+    'viewer': 'The Library viewer did not finish loading',
     'network': 'Transfer interrupted. Saved bytes retained',
     'receipt': 'Waiting for verified Review receipts',
 }
@@ -193,8 +196,8 @@ def instructions(job):
     return f"""
 
 **COMPANION REVIEW HANDOFF**
-For this queued new design, these instructions replace all external save, upload and delivery steps above. Keep the creative brief, source checks, editable layers, PSD inspection and quality notes unchanged. Do not upload files, call a delivery service or publish. The paired Companion handles Review delivery.
-Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Keep all review notes. Reopen and check the originals and display the final render.
+For this queued new design, these instructions replace all external save, upload and delivery steps above. Keep the creative brief, source checks, editable layers, PSD inspection unchanged. Do not upload files, call a delivery service or publish. The paired Companion handles Review delivery.
+Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Reopen and check the originals and display the final render.
 Return a two-column table with exact filenames and their persistent https://chatgpt.com/library?file_id=libfile_ links, one .psd and one matching .upload.json. Never invent IDs. If links are unavailable preserve the originals and report the missing step. Do not regenerate or claim Dropbox delivery. When both originals are available finish with this line
 SC_DESIGN_FILES: {_output_key(job)}
 **END COMPANION REVIEW HANDOFF**
@@ -334,6 +337,47 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             invalidate_thumbnail_cache(state['path'])
         _save(cur, key, state)
         return {k: state[k] for k in ('state', 'offset', 'size', 'metadata', 'receipt') if k in state}
+
+
+def recover_pair(user, key, expected, files):
+    """Run the same immutable delivery protocol for a locally saved original pair."""
+    from morning_design_queue import connect, _output_key
+    from product_upload_staff_queue import can_control_queues
+    if not can_control_queues(user):
+        raise PermissionError('An administrator must recover design files.')
+    if len(files) != 2:
+        raise ValueError('Select the original PSD and its matching upload JSON.')
+    psd, sidecar = sorted(files, key=lambda f: f.name)
+    if (not psd.name.endswith('.psd') or sidecar.name != psd.name[:-4]+'.upload.json'
+            or not 26 <= psd.size <= 512*1024*1024 or not 0 < sidecar.size <= 32768):
+        raise ValueError('Check the original filenames and sizes.')
+    sidecar.seek(0)
+    value = json.load(sidecar)
+    psd.seek(0)
+    if psd.read(6) != b'8BPS\x00\x01':
+        raise ValueError('Select a valid original PSD.')
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
+        job = cur.fetchone()
+        if (not job or not eligible(job) or job['stage'] != 5 or job['updated_at'].isoformat() != expected
+                or not isinstance(value, dict) or value.get('morning_design_job_id') != _output_key(job)
+                or value.get('upload_intent') != 'new_product' or value.get('existing_shopify_product_id')
+                or value.get('design_origin') == 'designs_to_refresh'):
+            raise ValueError('The job changed or these files do not match the saved new design.')
+        token = capability(job, cur)
+    psd.seek(0)
+    digest = hashlib.sha256()
+    while block := psd.read(CHUNK):
+        digest.update(hashlib.sha256(block).digest())
+    state = transfer(token, 'start', dict(name=psd.name, size=psd.size, content_hash=digest.hexdigest()))
+    while state['state'] != 'complete':
+        offset = state['offset']
+        psd.seek(offset)
+        block = psd.read(CHUNK)
+        state = transfer(token, 'chunk', chunk=block, offset=offset, final=offset+len(block)==psd.size)
+        if state['offset'] <= offset:
+            raise ValueError('Transfer stopped. Retry the same files to resume.')
+    return transfer(token, 'receipt', value)
 
 
 async def route(request):

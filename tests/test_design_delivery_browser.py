@@ -118,3 +118,25 @@ def test_link_recovery_preserves_drafts_and_only_requests_existing_files():
         assert request()['sent']
         assert 'Do not create, change, regenerate' in page.evaluate('window.sent[0]')
         browser.close()
+
+
+def test_library_download_fallback_matches_exact_named_original():
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(channel=os.getenv('HOME_REFRESH_BROWSER_CHANNEL','msedge'),headless=True)
+        page=browser.new_page()
+        html="""<h2>Original.upload.json</h2><button aria-label="Download">Download</button>
+        <script>document.querySelector('button').onclick=()=>{
+          const a=document.createElement('a')
+          a.href=URL.createObjectURL(new Blob([JSON.stringify({saved:true})]))
+          a.download='Original.upload.json'
+          document.body.appendChild(a)
+          a.click()
+          URL.revokeObjectURL(a.href)
+        }</script>"""
+        page.route('**/*',lambda r:r.fulfill(status=404) if '/api/' in r.request.url else r.fulfill(content_type='text/html',body=html))
+        page.goto(LIB)
+        page.evaluate("window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>window.listener=f}}}")
+        page.add_script_tag(content=(ROOT/'windows-upload-companion/design-library.js').read_text(encoding='utf8'))
+        result=page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',dict(type='project:design-library-json',url=LIB,name='Original.upload.json'))
+        assert result==dict(json=dict(saved=True))
+        browser.close()

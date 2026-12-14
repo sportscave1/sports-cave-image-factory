@@ -124,9 +124,8 @@ def _job_prompt(key, title, recommendation, *, primary_market=""):
         'Keep this exact field even if the final title changes. Do not put it in the artwork. '
         'Save only to Design Studio Review; do not publish a product. '
         'Report Review delivery and artwork quality separately. Mark unresolved identity or other visual '
-        'concerns needs_attention in the matching JSON even if delivery succeeds. Source resolution, '
-        'photographic review and collector-art permission are handled in manual review after delivery; '
-        'continue the complete design flow without a confirmation or approval pause. Report actual '
+        'concerns needs_attention in the matching JSON even if delivery succeeds. '
+        'Always continue the complete design flow without a confirmation or approval pause. Report actual '
         'technical failures accurately and preserve completed work.\n')
 
 
@@ -346,7 +345,8 @@ def list_jobs(day=None, *, display_only=False):
             cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
             _release_delivered(cur)
         cur.execute('''SELECT * FROM morning_design_jobs WHERE (%s::date IS NULL OR edition_date=%s::date)
-            ORDER BY (stage BETWEEN 0 AND 3) DESC,edition_date,created_at,id LIMIT 100''', (day, day))
+            ORDER BY (stage BETWEEN 0 AND 3) DESC,
+                     CASE WHEN stage>3 THEN updated_at END DESC,edition_date,created_at,id LIMIT 100''', (day, day))
         jobs = cur.fetchall()
         from design_delivery_upload import diagnostics, eligible
         recovery = diagnostics(cur, jobs)

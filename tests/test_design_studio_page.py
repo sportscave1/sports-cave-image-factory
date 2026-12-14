@@ -133,7 +133,8 @@ class DesignStudioResearchPromptTests(unittest.TestCase):
         )
         assert_short_find_images(self, prompt)
         self.assertIn("Ayrton Senna", prompt)
-        self.assertIn("accurate driver, car/livery and event-era", prompt)
+        self.assertIn("driver/rider and actual race vehicle photos from the verified portrait era", prompt)
+        self.assertIn("exact vehicle and livery", prompt)
 
     def test_find_images_v2_source_is_inserted_verbatim_before_task_context(self):
         prompt = design_studio_page.build_design_image_carousel_prompt(

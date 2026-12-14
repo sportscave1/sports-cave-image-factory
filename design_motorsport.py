@@ -8,7 +8,7 @@ Retain the recognisable driver/rider and their actual race vehicle, even when su
 
 Preserve genuine vehicle proportions, wheels and markings. For V8 Supercars and historic Australian touring-car tributes, verify the exact period body shape, wheel design, paint boundaries, race number and sponsor placement; never substitute a generic car or modernise an older vehicle. Choose driver and car sources that can share a coherent finish at their planned sizes. A soft archival face cannot gain invented detail to match a sharp car: prefer a clearer verified portrait or reduce its scale within the existing source allowance. Avoid invented parts or implied shared moments. Leave clear space for title and badge under existing assembly rules. Respect artwork locks.
 
-Verify visibility and the pairing at each existing review. Record sources and uncertainty in REVIEW NOTES. Seek better-documented sources within existing recovery limits. Continue independent work and mark unresolved pairing or visibility needs_attention."""
+Verify visibility and the pairing at each existing review. Seek better-documented sources within existing recovery limits. Continue independent work and mark unresolved pairing or visibility needs_attention."""
 
 MOTORSPORT_PLACEMENT = """**Motorsport placement within the existing layout review**
 
@@ -33,4 +33,4 @@ MOTORSPORT_SOURCE_SEARCH = (
     "portrait era. For event artwork use its exact vehicle and livery."
 )
 
-MOTORSPORT_JSON = """Motorsport JSON only: set sport to the verified specific discipline: Formula One (F1), NASCAR, V8 Supercars, MotoGP, Rally, IndyCar, Motocross or Road Racing. Never use Motorsport, Motor Sports, Motor Racing or combined labels. Choose from the depicted series/event and researched sources, not the driver’s fame or a broad collection. Example: Lewis Hamilton F1 artwork → sport: Formula One. Keep league specific and existing confirmed collection mappings. If unresolved, use null and explain in review_notes under the existing needs_attention rules. Other sports unchanged."""
+MOTORSPORT_JSON = """Motorsport JSON only: set sport to the verified specific discipline: Formula One (F1), NASCAR, V8 Supercars, MotoGP, Rally, IndyCar, Motocross or Road Racing. Never use Motorsport, Motor Sports, Motor Racing or combined labels. Choose from the depicted series/event and researched sources, not the driver’s fame or a broad collection. Example: Lewis Hamilton F1 artwork → sport: Formula One. Keep league specific and existing confirmed collection mappings. If unresolved, use null and needs_attention. Other sports unchanged."""

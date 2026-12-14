@@ -6,7 +6,18 @@ const designDeliverySessions=new Map();
 const designChat=/^https:\/\/chatgpt\.com\/g\/g-p-6a1e449948e881919c1e345006d63654(?:-[a-z0-9-]+)?\/c\/[a-f0-9-]{36}$/;
 async function designDeliveryCall(tab,message,ms=30000) {
   let timer;
-  try{return await Promise.race([chrome.tabs.sendMessage(tab,message),new Promise((_,reject)=>{
+  // A completed tab can precede document_idle. Retry only a missing receiver,
+  // never a message whose transfer might already have started.
+  async function send() {
+    for(let i=0;;i++) {
+      try{return await chrome.tabs.sendMessage(tab,message);}
+      catch(error) {
+        if(i>=12 || !/receiving end does not exist/i.test(error.message))throw error;
+        await new Promise(resolve=>setTimeout(resolve,400));
+      }
+    }
+  }
+  try{return await Promise.race([send(),new Promise((_,reject)=>{
     timer=setTimeout(()=>reject(Error('Original transfer timed out; saved bytes are retained')),ms);
   })]);}finally{clearTimeout(timer);}
 }
@@ -76,7 +87,7 @@ async function designDeliveryTick(jobs) {
   designDeliveryRunning=true;
   const temporary=[];
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},15000);
-  let nonce;
+  let nonce,checkpoint='chat';
   try {
     if(await staffRead(key) || await staffRead('designRecoveryReport'))return;
     const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'});
@@ -92,8 +103,8 @@ async function designDeliveryTick(jobs) {
     try{found=await chrome.tabs.sendMessage(tab.id,{type:'project:design-artifacts',chat:job.chat,output:job.output});}
     catch {
       // A completed, saved chat may still have pre-update content scripts.
-      if(job.stage===5 && !await staffRead('designReloaded:'+job.output)) {
-        await staffWrite('designReloaded:'+job.output,true);await chrome.tabs.reload(tab.id);
+      if(job.stage===5 && !await staffRead('designReloaded:106:'+job.output)) {
+        await staffWrite('designReloaded:106:'+job.output,true);await chrome.tabs.reload(tab.id);
       }
       throw Error('Saved chat not accessible');
     }
@@ -112,17 +123,22 @@ async function designDeliveryTick(jobs) {
     const psdUrl=designLibraryUrl(found.psd.url),jsonUrl=designLibraryUrl(found.json.url);
     if(!psdUrl || !jsonUrl || !found.psd.name.endsWith('.psd') || found.json.name!==found.psd.name.slice(0,-4)+'.upload.json' || psdUrl===jsonUrl)
       throw Error('Invalid original pair');
+    checkpoint='viewer';
     const jsonTab=await designDeliveryTab(jsonUrl);temporary.push(jsonTab.id);
-    const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl});
+    checkpoint='library_json';
+    const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl,name:found.json.name},150000);
     if(value?.error)throw Error(value.error);
     if(!value?.json || value.json.morning_design_job_id!==job.output || value.json.upload_intent!=='new_product' || value.json.existing_shopify_product_id)
       throw Error('Library JSON does not match the original queued design');
+    checkpoint='viewer';
     const psdTab=await designDeliveryTab(psdUrl);temporary.push(psdTab.id);
+    checkpoint='library_psd';
     nonce=crypto.randomUUID();
     designDeliverySessions.set(nonce,{job,tab:psdTab.id,url:psdUrl,name:found.psd.name});
     const uploaded=await designDeliveryCall(psdTab.id,{type:'project:design-library-psd',url:psdUrl,name:found.psd.name,nonce},15*60000);
     if(uploaded?.error)throw Error(uploaded.error);
     if(!uploaded?.complete)throw Error('Original PSD transfer is not complete');
+    checkpoint='receipt';
     const receipt=await designDeliveryRequest(job,'receipt',value.json);
     if(receipt.state!=='complete' || !receipt.metadata?.id || !receipt.metadata?.rev || !receipt.receipt?.id || !receipt.receipt?.rev)
       throw Error('Saved design delivery receipts are unavailable');
@@ -135,7 +151,7 @@ async function designDeliveryTick(jobs) {
       /differs|different transfer|conflict|not a PSD|exceeds|invalid|second file|not valid JSON/i.test(message)?'conflict':
       /missing Library links/i.test(message)?'links':
       /chat|signing in|destination changed/i.test(message)?'chat':
-      /receipts/i.test(message)?'receipt':'network';
+      /receipts/i.test(message)?'receipt':designDeliverySessions.get(nonce)?.descriptor?'network':checkpoint;
     await staffWrite('designRecoveryReport',{id:job.id,output:job.output,revision:job.revision||0,code});
     await staffWrite('designDeliveryError:'+job.output,{message,time:Date.now()});
   } finally {

@@ -19,8 +19,41 @@
     if(!size)throw Error('Original Library file is empty');
     return new Blob(chunks);
   }
+  async function readOriginal(m,limit) {
+    try{return await original(m.url,limit);}
+    catch(error) {
+      if(!m.name || typeof document==='undefined' || !/bytes unavailable|failed to fetch|file is empty/i.test(error.message))throw error;
+      // Use only the exact Library viewer opened by this job, never a preview.
+      for(let i=0;i<40;i++) {
+        if(location.href!==m.url)throw Error('Original Library page changed');
+        const controls=[...document.querySelectorAll('button[aria-label="Download"]')].filter(b=>!b.disabled && b.getClientRects().length);
+        const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].map(n=>n.getAttribute('aria-label')||n.textContent.trim());
+        if(controls.length===1 && names.includes(m.name)) {
+          return new Promise((resolve,reject)=>{
+            const done=()=>{clearTimeout(timer);document.removeEventListener('click',capture,true);};
+            const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},45000);
+            function capture(event) {
+              const a=event.target.closest?.('a[download]');
+              if(location.href!==m.url || a?.download!==m.name || !a.href.startsWith('blob:https://chatgpt.com/'))return;
+              done();
+              const request=fetch(a.href);
+              event.preventDefault();
+              request.then(r=>r.blob()).then(blob=>{
+                if(!blob.size || blob.size>limit)throw Error('Original Library file exceeds its bound');
+                resolve(blob);
+              }).catch(reject);
+            }
+            document.addEventListener('click',capture,true);
+            controls[0].click();
+          });
+        }
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      throw error;
+    }
+  }
   async function transfer(m) {
-    const blob=await original(m.url,maxBytes);
+    const blob=await readOriginal(m,maxBytes);
     const head=new Uint8Array(await blob.slice(0,6).arrayBuffer());
     if(String.fromCharCode(...head)!=='8BPS\x00\x01')throw Error('Library original is not a PSD');
     const hashes=[];
@@ -52,7 +85,7 @@
     if(busy){reply({error:'Original Library transfer already running'});return;}
     busy=true;
     (async()=>{
-      if(m.type==='project:design-library-json')return {json:JSON.parse(await (await original(m.url,32768)).text())};
+      if(m.type==='project:design-library-json')return {json:JSON.parse(await (await readOriginal(m,32768)).text())};
       if(!/^[a-f0-9-]{36}$/.test(m.nonce||'') || typeof m.name!=='string' || !m.name.endsWith('.psd'))throw Error('Invalid original PSD transfer');
       return transfer(m);
     })().then(reply,e=>reply({error:String(e.message).slice(0,300)})).finally(()=>{busy=false;});return true;

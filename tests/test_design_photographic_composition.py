@@ -43,7 +43,7 @@ def test_crop_generation_repair_and_review_are_integrated_in_existing_stages(pro
     assert 'enough surrounding photograph to keep anatomy, light, texture and edges continuous' in finishing
     assert 'After each repair, inspect that area again' in finishing
     assert finishing.count(FINAL_PHOTOGRAPHIC_REVIEW) == 1
-    assert 'name the exact affected area and the repair or stronger source still needed' in finishing
+    assert 'review notes' not in finishing.lower() and 'review_notes' not in finishing.lower()
     assert 'continue the authorised Review delivery with needs_attention' in finishing
     assert 'whole-interaction repairs' in save
     assert 'Never restore a warped generated face, hand, ball' in save
