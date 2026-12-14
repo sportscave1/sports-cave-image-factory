@@ -62,15 +62,21 @@ def checkpoint(value, event):
             value.pop('handoff_pending', None)
             value.update(stage='generating', generation_started_at=now,
                          timed_stage='generating', stage_started_at=now)
-        value['ad_studio'] = _start(value, index)
-        value.update(last_chat_activity_at=now, detail=f'Image {index+1} blocked · preparing black frame')
+        # An older Companion may already have skipped a rejected draft. Repair
+        # only confirmed failed reviews, under the current blocked turn's hold.
+        failed = value.get('review_failed_covers') or {}
+        missing = value.get('unavailable_covers') or {}
+        target = next((i for i in range(index) if failed.get(str(i)) is True
+                       and str(i) in missing and str(i) not in value.get('studio_covers', {})), index)
+        value['ad_studio'] = dict(_start(value, target), held_index=index)
+        value.update(last_chat_activity_at=now, detail=f'Image {target+1} blocked · preparing black frame')
         value.pop('draft_blocked', None)
     job = value['ad_studio']
-    if job['index'] != index:
+    if job.get('held_index', job['index']) != index:
         raise ValueError('The Photoshop checkpoint does not match this cover.')
     if time.time() - value['last_chat_activity_at'] > 3600:
         raise ValueError('Check the saved room and Photoshop before resuming this cover.')
-    value['cover_alert'] = f'Image {index+1} of 3 · Photoshop fallback'
+    value['cover_alert'] = f"Image {job['index']+1} of 3 · Photoshop fallback"
     return dict(id=value['upload'], stage='generating', studio=_step(value))
 
 
@@ -85,8 +91,10 @@ def transfer(value, requester, event, data):
     studio.admin(requester)
     job = value['ad_studio']
     studio._match(job, event)
-    index = value['cover_index']
-    if (event['ad'] != value['upload'] or job['index'] != index or value.get('posting_id')
+    index = job['index']
+    held = job.get('held_index', index)
+    if (event['ad'] != value['upload'] or held != value['cover_index'] or value.get('posting_id')
+            or not 0 <= index <= held < 3 or job['name'] in value.get('artifacts', {})
             or job['name'] != list(COVERS.values())[index] or value['stage'] != 'generating'):
         raise ValueError('The active cover changed.')
     action = event['action']
@@ -121,7 +129,10 @@ def transfer(value, requester, event, data):
             room=job['rooms'][0]['id'], source=job['source']['id'], rev=job['source']['rev'])
         value.pop('ad_studio')
         value.pop('cover_alert', None)
-        value.update(cover_index=index+1, last_chat_activity_at=time.time(),
+        if index < held:
+            value['unavailable_covers'].pop(str(index))
+            value['review_failed_covers'].pop(str(index))
+        value.update(cover_index=held if index < held else index+1, last_chat_activity_at=time.time(),
                      detail=f'Photoshop image {index+1} verified and saved')
         return {}
     elif action == 'pause' and event.get('reason') in studio.ERRORS:

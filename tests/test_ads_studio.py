@@ -16,7 +16,8 @@ from test_ads_companion_stages import fixture
 from test_product_upload_staff_queue import database, store
 
 
-def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch):
+@pytest.mark.parametrize('prior_rejection', [False, True])
+def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
@@ -58,7 +59,7 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     monkeypatch.setattr('product_upload_services.Dropbox', lambda: SimpleNamespace(
         token='test', context={'root_path':'/Fixture'}, api=dbx, metadata_if_present=files.get))
 
-    value = dict(fixture(), requester='admin', sport='MMA', country='Australia',
+    value = dict(fixture('Canada' if prior_rejection else 'Australia'), requester='admin', sport='MMA', country='Australia',
                  product_gid=pid, cover_index=0, folder='/Fixture/Ads')
     job = value['upload']
     chat = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
@@ -82,9 +83,20 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
         Image.new('RGB',(1024,1024),colour).save(out,'JPEG')
         return out.getvalue()
 
-    assert poll(0,image=True,complete=True)['cover_stage']['index'] == 1
+    first = dict(image=True,complete=not prior_rejection,unavailable=prior_rejection,reviewFailed=prior_rejection)
+    assert poll(0,**first)['cover_stage']['index'] == 1
     blocked = dict(unavailable=True, complete=False, image=False, providerRejected=True)
     step = poll(1,**blocked)['studio']
+    if prior_rejection:
+        assert '_1_0 ' in step['prompt'] and 'Room 1' in step['prompt']
+        sent = send(step,'send')
+        room = send(sent,'room',image('grey'),marker=sent['marker'])
+        send(room,'plan')
+        assert send(room,'output',image('blue'),slot=2) == {}
+        send(room,'output',image('blue'),slot=2,status=409)
+        assert poll(1)['cover_stage']['index'] == 1
+        step = poll(1,**blocked)['studio']
+        assert '_2_0 ' in step['prompt'] and 'Room 2' in step['prompt']
     assert 'solid deep black' in step['prompt'] and 'SC_STUDIO_' in step['prompt']
     visual = stages._standard(value['result']['master_prompt'])[1][1]
     for key in ('SCENE: ', 'HEADLINE: ', 'FOOTER SECOND LINE ('):
@@ -106,8 +118,20 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     assert poll(1,**blocked)['studio'] == review
     assert send(review,'output',image('red'),slot=2) == {}
     send(review,'output',image('red'),slot=2,status=409)
-    assert poll(1,**blocked)['cover_stage'] == dict(version=2,index=2,placed=['1'])
+    placed = ['0','1'] if prior_rejection else ['1']
+    assert poll(1,**blocked)['cover_stage'] == dict(version=2,index=2,placed=placed)
     assert poll(2,image=True,complete=True)['cover_stage']['index'] == 3
     names = list(ads.COVERS.values())
-    assert poll(3,submitted=True)['missing'] == ['ad_copy.csv',names[0],names[2]]
-    assert len(files) == 2 and '/Fixture/Ads/'+names[1] in files
+    assert poll(3,submitted=True)['missing'] == ['ad_copy.csv', *([] if prior_rejection else names[:1]), names[2]]
+    assert len(files) == (4 if prior_rejection else 2) and '/Fixture/Ads/'+names[1] in files
+
+
+@pytest.mark.parametrize('country', ['USA', 'Canada', 'UK', 'Australia', 'New Zealand'])
+def test_frozen_room_prompt_by_market(country):
+    import mockup_studio_prompts as prompts
+    for visual in stages._standard(fixture(country)['result']['master_prompt'])[1]:
+        scene = prompts.ad_scene(visual, False)
+        assert 'Glass reflection from' in scene and 'Line 2 exactly' in scene
+        assert 'Shopify' not in scene and 'GLAZING:' not in scene
+        if 'glazing requirement using ' in visual:
+            assert visual.split('glazing requirement using ')[1].split(', consistent with')[0] in scene

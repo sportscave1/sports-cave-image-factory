@@ -333,6 +333,12 @@ test('Ads detects a refusal only on the finished, owned image turn',async()=>{
     ['The image tool rejected this request.'+unavailable,false,false,true],
     ['This request violates our content policies.',false,false,true],
     ['The image was rejected during review.'+unavailable,true,false,true],
+    ['The corrected cover still changes the original signatures and collector medallion. Image 1 cannot be approved for export.'+unavailable,true,false,true],
+    ['The lettering is still different.'+unavailable,true,false,true],
+    ['The lettering is still different.'+unavailable,true,true,false],
+    ['The lettering is still different.\nSC_AD_UNAVAILABLE: '+'b'.repeat(64),true,false,false],
+    ['The lettering is still different.'+unavailable,false,false,false],
+    ['The lettering is still different.\n'+done,true,false,false],
     ['The original could not be verified'+unavailable,false,false,false],
     ['Tool timed out'+unavailable,false,false,false],
     ['Image blocked'+unavailable,false,true,false],
@@ -344,6 +350,10 @@ test('Ads detects a refusal only on the finished, owned image turn',async()=>{
     const f=fixture({ads:true,assistantMarker,returnedImage,generating});
     const state=await f.invoke({type:'project:room-state',marker,anchor:marker,complete:done});
     assert.equal(Boolean(state.providerRejected),expected,assistantMarker);
-    if(expected)assert.equal(state.unavailable,true);
+    if(expected){
+      assert.equal(state.unavailable,true);
+      const refresh=await f.invoke({type:'project:room-state',marker,anchor:marker,complete:done,detectRejection:false});
+      assert.equal(Boolean(refresh.providerRejected),false);
+    }
   }
 });

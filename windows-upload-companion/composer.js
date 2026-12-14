@@ -336,8 +336,10 @@
     const eligible=ad && !handoff && !generating && complete==='SC_AD_GENERATED: '+id && !hasLine(body,complete);
     const answer=text(body).trim();
     const marked=answer.split('\n').at(-1).trim()==='SC_AD_UNAVAILABLE: '+id;
-    // Match an explicit provider outcome on this turn only. Missing files,
-    // timeouts, unverified sources and ordinary visual defects stay separate.
+    // A returned draft with the exact final unavailable marker failed review.
+    // The reviewer can describe the defect without saying "rejected". Without
+    // a draft, require explicit refusal evidence, never just a missing file.
+    const failedReview=marked && image;
     const refusal=[
       /^(?:SC_AD_BLOCKED:\s*)?(?:rejected|blocked|refused|content policy|moderation)[.!\s]*$/im,
       /\b(?:I|we) (?:had to )?(?:rejected|reject|declined) (?:this |the )?(?:cover|image|draft)\b/i,
@@ -349,7 +351,7 @@
     ];
     const providerRejected=detectRejection && eligible && (marked || !image || /^SC_AD_BLOCKED:/m.test(answer)) &&
       (marked || !/^SC_AD_(?:GENERATED|UNAVAILABLE):/m.test(answer)) &&
-      refusal.some(pattern=>pattern.test(answer));
+      (failedReview || refusal.some(pattern=>pattern.test(answer)));
     const unavailable=eligible && (marked || providerRejected);
     return {owned:true,sent:true,generating,
       ...(providerRejected?{providerRejected:true}:{}),

@@ -33,9 +33,14 @@ def ad_scene(visual, portrait):
             raise ValueError('The ad scene format has changed. Check Studio before generating.')
         return match[1]
 
-    scene, glass = field('SCENE').split(' GLAZING:', 1)
-    reflection = glass.split('Resolved reflection source: ', 1)[1].split(
-        'consistent with the assigned camera and lighting.', 1)[0].rstrip(', ')
+    scene, _, glass = field('SCENE').partition(' GLAZING:')
+    # AU briefs name the source, other markets embed it in the lighting rule.
+    # US briefs can specify only the light in SCENE. Never copy product rules.
+    reflection = 'the assigned room lighting, soft and peripheral'
+    for prefix in ('Resolved reflection source: ', 'glazing requirement using '):
+        if prefix in glass:
+            reflection = glass.partition(prefix)[2].split(', consistent with', 1)[0].split('. ', 1)[0]
+            break
     second = re.search(r'^FOOTER SECOND LINE \((CTA|FOMO)\): (.+)$', visual, re.M)
     if not second:
         raise ValueError('Missing selected footer typography.')
