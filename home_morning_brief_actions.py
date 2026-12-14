@@ -17,7 +17,7 @@ from design_photographic_composition import (
 from design_collector_assets import NEW_BADGE_LAYOUT
 from design_signature_free import SIGNATURE_FREE_COMPOSITION
 from design_collector_titles import (
-    NEW_DESIGN_TITLE_GUIDANCE, REFRESH_TITLE_GUIDANCE,
+    APPROVED_DISPLAY_TITLE, NEW_DESIGN_TITLE_GUIDANCE, REFRESH_TITLE_GUIDANCE,
     TIMELESS_ARTWORK_GUIDANCE, TIMELESS_ARTWORK_CHECK,
 )
 from design_collector_background import NEW_BACKGROUND_RESEARCH, NEW_COLLECTOR_BACKGROUND
@@ -84,7 +84,7 @@ def _story_without_meta_ad(text):
 
 
 def _prompt(title, story, *, edit=None, primary_market="", refresh_product_id=None,
-            preserve_refresh_edition=False):
+            preserve_refresh_edition=False, approved_display_title=None):
     context = _story_without_meta_ad(story)
     if edit is not None:
         from design_review_prompt import build_edit_prompt
@@ -111,6 +111,13 @@ def _prompt(title, story, *, edit=None, primary_market="", refresh_product_id=No
     title_guidance = NEW_DESIGN_TITLE_GUIDANCE
     typography = _CREATE_DESIGN_TYPOGRAPHY
     save_naming = REVIEW_SAVE_NAMING
+    if approved_display_title is not None and refresh_product_id is None and not preserve_refresh_edition:
+        title_guidance = f"{APPROVED_DISPLAY_TITLE}{approved_display_title}\n\n"
+        typography = typography.replace(
+            "Choose the collector title before designing the lettering, using the research decision above.",
+            "Design the lettering around the approved display title.",
+        ).replace("Revise a conventional headline merely filling an empty corner",
+                  "Refine the placement of a headline merely filling an empty corner")
     edition_check = ''
     if preserve_refresh_edition:
         story_guidance = 'Use the existing edition story as the research brief. Verify its subject, event or career angle, era and emotional meaning from the current artwork and listing. Find stronger authentic sources for that same story; do not replace it with a different moment or a new title concept. Preserve the emotional headline and any existing quotation. Keep verified story-defining dates, scores, rounds, times and statistics in research notes and metadata only; remove their standalone artwork captions without changing the edition story or visual direction.'

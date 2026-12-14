@@ -44,7 +44,7 @@ def _link(item):
     return {"label": label, "url": url}
 
 
-def _recommendations(items):
+def _recommendations(items, *, design=False):
     recommendations = []
     for item in items:
         if not isinstance(item, dict) or set(item) - {"title", "recommendation", "links", "sport", "markets", "primary_market", "start_date", "end_date", "product_url", "subject", "sales_rationale", "opportunity_status"}:
@@ -52,8 +52,12 @@ def _recommendations(items):
         links = item.get("links", [])
         if not isinstance(links, list) or len(links) > 5:
             raise ValueError("Include up to five links per recommendation.")
+        title = item.get("title")
+        # Only design picks and rivalries have a sourced subject fallback.
+        if design and (title is None or isinstance(title, str) and not title.strip()):
+            title = item.get("subject")
         article = {
-            "title": _text(item.get("title"), 160, "Title"),
+            "title": _text(title, 160, "Title"),
             "recommendation": _text(item.get("recommendation"), 10000, "Recommendation"),
             "links": [_link(link) for link in links],
         }
@@ -143,7 +147,7 @@ def parse_edition(raw, today):
         picks = data["design_recommendations"]
         if not isinstance(picks, list) or len(picks) > 4:
             raise ValueError("Include only the top four design recommendations.")
-        edition["design_recommendations"] = _recommendations(picks)
+        edition["design_recommendations"] = _recommendations(picks, design=True)
         for item in edition["design_recommendations"]:
             if not all(item.get(field) for field in ("subject", "sport", "markets", "links", "sales_rationale")):
                 raise ValueError("Each design needs subject, sport, markets, source links and sales_rationale.")
@@ -154,7 +158,7 @@ def parse_edition(raw, today):
     if "rivalries" in data:
         if not isinstance(data["rivalries"], list) or len(data["rivalries"]) > 3:
             raise ValueError("Include up to three verified current rivalries.")
-        edition["rivalries"] = _recommendations(data["rivalries"])
+        edition["rivalries"] = _recommendations(data["rivalries"], design=True)
         if any(not item["links"] or not item["sport"] or not item["markets"] for item in edition["rivalries"]):
             raise ValueError("Each rivalry needs sources, sport and markets.")
     if "legends" in data and "design_recommendations" not in data:

@@ -59,6 +59,18 @@ def test_designs_replace_legends_and_keep_actions_before_calendar():
         brief.parse_edition(json.dumps({**payload, 'design_recommendations': payload['design_recommendations'] * 5}), TODAY)
 
 
+def test_design_subject_fallback_reaches_home_only_with_source():
+    pick = dict(legend(), title=" ", subject="Fixture Rival", sales_rationale="Collectors",
+                opportunity_status="Create now")
+    payload = dict(json.loads(edition()), full_brief="Research", summary="Summary",
+                   design_recommendations=[pick])
+    assert brief.parse_edition(json.dumps(payload), TODAY)["design_recommendations"][0]["title"] == pick["subject"]
+    pick["links"] = []
+    pick.pop("product_url")
+    with pytest.raises(ValueError, match="links"):
+        brief.parse_edition(json.dumps(payload), TODAY)
+
+
 def test_legacy_legends_remain_readable_without_regional_quotas():
     from home_morning_brief_actions import brief_html
 

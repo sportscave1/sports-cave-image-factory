@@ -42,6 +42,13 @@ Keep scores, statistics, rounds, dates and times in non-artwork research context
 COLLECTOR_TITLE_GUIDANCE = _TITLE_GUIDANCE.format(selection=_EXISTING_SELECTION, recheck="Before the first save and during the existing second-pass review")
 NEW_DESIGN_TITLE_GUIDANCE = _TITLE_GUIDANCE.format(selection=_NEW_SELECTION, recheck="Before generation and during final inspection")
 
+APPROVED_DISPLAY_TITLE = """**Approved display title**
+
+Use the following approved display title verbatim on the artwork. Preserve its spelling, case and punctuation. Fit the typography, line breaks and placement to the composition. Photography informs layout only. Continue directly with the design using these words.
+
+"""
+
+
 REFRESH_TITLE_GUIDANCE = """**PRESERVE THE EXISTING COLLECTOR TITLE AND STORY**
 
 This refresh upgrades an existing edition. Read its current artwork and listing, then identify the exact printed headline, any existing quotation and its attribution, the full product title and the sporting story or moment. Keep the edition name and headline wording, spelling and punctuation verbatim. Preserve the same subject, event, era, rivalry or career angle and emotional meaning. Research verifies that existing story and finds better authentic photographs to express it; it does not choose a different memory, newer achievement, alternative slogan or nickname.
