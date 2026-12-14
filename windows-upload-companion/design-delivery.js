@@ -135,7 +135,7 @@ async function designDeliveryTick(jobs) {
     checkpoint='viewer';
     const jsonTab=await designDeliveryTab(jsonUrl);temporary.push(jsonTab.id);
     checkpoint='library_json';
-    const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl,name:found.json.name},150000);
+    const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl,name:found.json.name,output:job.output},150000);
     if(value?.error)throw Error(value.error);
     if(!value?.json || value.json.morning_design_job_id!==job.output || value.json.upload_intent!=='new_product' || value.json.existing_shopify_product_id)
       throw Error('Library JSON does not match the original queued design');
@@ -210,7 +210,7 @@ async function deliverProtected(job,files,temporary) {
     seen.add(url);
     const tab=await designDeliveryTab(url);temporary.push(tab.id);
     const value=await designDeliveryCall(tab.id,{type:'project:design-library-'+(role==='json'?'json':'png'),
-      url,name:entry.name},150000);
+      url,name:entry.name,output:job.output},150000);
     if(!value || value.error)throw Error('Protected Library read failed');
     return value;
   }
