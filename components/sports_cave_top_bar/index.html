@@ -1517,7 +1517,7 @@
           }
           if(name==='ads') {
             const actions=article._actions || doc.createElement('span');article._actions=actions;actions.className='sc-ad-actions';
-            for(const [action,glyph,label,allowed] of [['play','▶','Play / resume job',item.can_play],['cancel','■','Cancel job',item.can_cancel],['delete','🗑','Delete from queue',true]]) {
+            for(const [action,glyph,label,allowed] of [['play','▶',item.resume_message ? 'Resume from message '+item.resume_message+'/4' : 'Play / resume job',item.can_play],['cancel','■','Cancel job',item.can_cancel],['delete','🗑','Delete from queue',true]]) {
               const button=actions.children[['play','cancel','delete'].indexOf(action)] || doc.createElement('button');button.type='button';button.textContent=pendingAdActions.has(item.id)?'…':glyph;button.title=label;button.setAttribute('aria-label',label+' · '+item.title);
               button.disabled=!allowed || pendingAdActions.has(item.id);button.onclick=async()=>{
                 if(pendingAdActions.has(item.id))return;

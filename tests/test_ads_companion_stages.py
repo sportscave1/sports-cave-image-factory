@@ -201,3 +201,30 @@ def test_selected_line_and_physical_evidence_survive_splitting():
             assert ("Supporting type:" in prompt) == (kind == "FOMO")
             assert "exactly 160 px high" in prompt and "y=864" in prompt
     assert kinds == {"CTA", "FOMO"}
+
+
+def test_blocked_draft_reports_exact_stage_and_clears_on_progress(monkeypatch):
+    monkeypatch.setattr(ads, 'write', lambda *_: None)
+    url = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
+    value = dict(fixture(), stage='generating', chat_url=url, cover_index=2,
+                 last_chat_activity_at=ads.time.time())
+    proof = dict(index=2, id=stages.stage_id(value['upload'], 2), state='attention',
+                 blocked='draft_before_send', age=179, complete=False)
+    def poll(chat):
+        return ads._step('fixture', value, {'stage': 6}, dict(state='submitted', chat_url=chat,
+                         finished=True, generating=False, cover_stage=proof), 0)
+    poll(url+'x')
+    assert not value.get('draft_blocked')
+    assert poll(url)['cover_stage']['index'] == 2
+    assert ads.public(value)['label'] == 'Draft detected before sending'
+    proof['age'] = 180
+    poll(url)
+    assert 'stalled' in ads.public(value)['label']
+    assert 'not sent' in ads.public(value)['detail']
+    proof.update(state='uncertain')
+    poll(url)
+    assert not value.get('draft_blocked')
+    proof.clear()
+    proof.update(index=2, id=stages.stage_id(value['upload'], 2), image=True, complete=True)
+    assert poll(url)['cover_stage']['index'] == 3
+    assert not value.get('cover_alert') and not value.get('draft_blocked')

@@ -43,7 +43,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
         if(message.type==='project:ready')return {ready:true};
         if(message.type==='project:room-state' && message.marker!==protocol.stages[0].marker)
           assert.equal(message.chatUrl,chat,'Later stages carry the bound conversation when the first turn is hidden');
-        if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,generating,
+        if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,editorClear:!context.hasDraft,generating,
           unavailable, image:complete || rejected,complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
           inPermit=Boolean(message.continuation);
@@ -82,7 +82,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
       workflow_mode:'publish_upload',reference};
     await context.startAd(opening);
     await vm.runInContext('queue',context);
-    return {context,records,sent,opened,opening,chat,setUnavailable(image=false){unavailable=true;rejected=image;},setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
+    return {context,records,sent,opened,opening,chat,foreign(value){foreign=value;},setUnavailable(image=false){unavailable=true;rejected=image;},setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
   }
   const start=()=>context.start({receipt,prompt,staffJob:job,reference,roomStages:selected,senderTab:4});
   assert.equal((await start()).accepted,true);
@@ -353,4 +353,38 @@ test('Ads remembers an unavailable predecessor on a safe pre-Send draft retry',a
   records['upload:'+id]={state:'failed',reason:'The restored draft could not be saved safely. It was left untouched.'};
   await context.continueUploadStages(local,{version:2,index:1});
   assert.equal(sent.length,2);
+});
+
+test('Ads recovers a spent legacy check only with an empty editor and no permit',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent}=f;
+  const local={...records.publishAdJob,chatTab:10,adJob:job};
+  f.setComplete(true);
+  await context.observeUploadStage(local);
+  const journal=records['uploadStages:'+receipt];
+  Object.assign(journal,{index:1,state:'attention',retriedBeforeSend:true,suggestionChecked:true});
+  const id=journal.protocol.stages[1].id;
+  const failed=records['upload:'+id]={state:'failed',reason:'The restored draft could not be saved safely. It was left untouched.'};
+  const check=()=>context.continueUploadStages(local,{version:2,index:1});
+  context.hasDraft=true;await check();assert.equal(sent.length,1);
+  context.hasDraft=false;
+  for(const state of ['uncertain','sending','submitted']){
+    failed.state=state;await check();assert.equal(sent.length,1);
+  }
+  failed.state='failed';f.foreign(true);await check();assert.equal(sent.length,1);
+  f.foreign(false);await check();await check();assert.equal(sent.length,2);
+  assert.equal(sent[1].id,id);
+});
+
+test('local cover backups use a job-specific filename and never repeat a completed download',async()=>{
+  const {context,records}=await workerFixture({ads:true});
+  const local={...records.publishAdJob,chatTab:10,adJob:job};
+  const journal=records['uploadStages:'+receipt];
+  local.chat_url=journal.chatUrl='https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/'+job;
+  const downloads=[];
+  context.chrome.downloads={download:async x=>downloads.push(x),search:async()=>[{state:'complete'}]};
+  context.companionMessage=async(_,m)=>({id:m.id,data:'data:image/png;base64,iVBORw0KGgoAAA'});
+  await context.saveAdCards(local,journal,2);await context.saveAdCards(local,journal,2);
+  assert.equal(downloads.length,2);assert.ok(downloads[1].filename.endsWith(job+'/cover-2.png'));
+  context.companionMessage=async(_,m)=>({id:m.id,data:'data:image/png;base64,PHNjcmlwdD4='});
+  await context.saveAdCards(local,journal,3);assert.equal(downloads.length,2);
 });

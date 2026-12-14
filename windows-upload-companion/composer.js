@@ -16,6 +16,7 @@
     if (!node?.childNodes) return node?.innerText || '';
     const read = part => {
       // ChatGPT renders a suggested follow-up as a non-editable widget.
+      if (ad && part.matches?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"], [contenteditable="false"][data-testid="composer-suggestion"]')) return '';
       if (!design && part.matches?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')) return '';
       if (part.nodeType === 3) return part.textContent;
       if (part.nodeName === 'BR') return '\n';
@@ -24,7 +25,9 @@
     };
     return Array.from(node.childNodes, read).join('');
   }
-  const hasDraft = node => node.querySelector?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')
+  // Only discard renderer-owned, non-editable suggestions. Ordinary text,
+  // including pasted links, stays protected even if it resembles a prompt.
+  const hasDraft = node => ad && node.childNodes ? literalText(node).trim() : node.querySelector?.('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]')
     ? literalText(node).trim() : node.innerText.trim();
   const exactText = (node, text) => normalize(node?.innerText || '') === normalize(text) ||
     normalize(literalText(node)) === normalize(text);
@@ -262,6 +265,36 @@
     document.execCommand('insertText',false,'');
     return Boolean(await waitFor(()=>inProject() && !existingTurn() && input() &&
       !input().innerText.trim() && !attachments(formFor(input())).length,1500));
+  }
+  // A chat card is a recovery copy, never a verified export for posting.
+  async function adCardCopy(message) {
+    if(!ad || location.href!==message.chatUrl || !conversation.test(location.href) ||
+       !/^[a-f0-9]{64}$/.test(message.id))return null;
+    const headings=Array.from(document.querySelectorAll('h4[data-conversation-role]'));
+    const turns=headings.length ? headings.map(h=>[h.getAttribute('data-conversation-role'),h.nextElementSibling]) :
+      Array.from(document.querySelectorAll('[data-message-author-role]'),n=>[n.getAttribute('data-message-author-role'),n]);
+    const line=(n,s)=>(n?.innerText||'').split('\n').some(l=>l.trim()===s);
+    const users=turns.filter(([role,n])=>role==='user' && line(n,'SC_AD_STAGE: '+message.id));
+    if(users.length!==1)return null;
+    const start=turns.indexOf(users[0]),user=users[0][1];
+    let receipt;
+    for(const [role,n] of turns.slice(start+1)){
+      if(role==='user')break;
+      if(role==='assistant' && line(n,'SC_AD_GENERATED: '+message.id))receipt=n;
+    }
+    if(!receipt)return null;
+    const cards=Array.from(document.querySelectorAll('img[alt^="Generated image" i]')).filter(img=>
+      !user.contains(img) && (user.compareDocumentPosition(img)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+      (receipt.contains(img)||(receipt.compareDocumentPosition(img)&Node.DOCUMENT_POSITION_PRECEDING)));
+    const card=cards.at(-1);
+    if(!card || card.naturalWidth<1024 || card.naturalWidth!==card.naturalHeight ||
+       !card.currentSrc.startsWith('blob:https://chatgpt.com/'))return null;
+    const blob=await (await fetch(card.currentSrc,{signal:AbortSignal.timeout(4500)})).blob();
+    if(blob.size>16000000 || !/^image\/(png|jpeg|webp)$/.test(blob.type))return null;
+    const data=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob);
+    });
+    return location.href===message.chatUrl ? {id:message.id,data} : null;
   }
   function separateRoomImage(userBody, receipt) {
     // ChatGPT can place the generated card outside both message bodies.
@@ -564,8 +597,21 @@
       reply(projectProgress());
       return;
     }
+    if(message?.type==='project:ad-card-copy' && ad){
+      adCardCopy(message).then(reply,()=>reply(null));
+      return true;
+    }
     if(message?.type==='project:room-state' && conversation.test(location.href)){
       const state=roomState(message.marker,message.complete,message.anchor,message.chatUrl);
+      if (ad && state.owned && message.checkEditor) {
+        const clear=()=>{
+          const editor=input(), form=editor && formFor(editor);
+          return Boolean(editor && form && !busy && !cancelled && !hasDraft(editor) &&
+            !attachments(form).length && !Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+              .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden'));
+        };
+        state.editorClear=clear();
+      }
       const {userBody,...safe}=state;
       reply(safe);
       return;

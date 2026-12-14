@@ -255,6 +255,30 @@ async function adHeartbeat() {
   finally {adHeartbeatRunning=false;}
 }
 
+// Keep local recovery copies outside the verified posting path. Backfill already
+// confirmed stages after an update, with one durable download per stage.
+async function saveAdCards(local,journal,count){
+  if(!chrome.downloads?.download || !journal || journal.retired || journal.job!==local.id ||
+      journal.chatUrl!==local.chat_url || !queueId.test(local.id))return;
+  for(let i=0;i<Math.min(count,3);i++){
+    const id=journal.protocol.stages[i]?.id;
+    if(!suppliedReceipt.test(id))continue;
+    const key='adCard:'+id, saved=await staffRead(key);
+    if(saved?.download){
+      const [item]=await chrome.downloads.search({id:saved.download});
+      if(item?.state!=='interrupted')continue;
+    }
+    if(saved?.attempts>=3)continue;
+    const card=await companionMessage(local.chatTab,{type:'project:ad-card-copy',id,chatUrl:journal.chatUrl},{frameId:0});
+    const match=card?.data?.match(/^data:image\/(png|jpeg|webp);base64,(iVBORw0KGgo|\/9j\/|UklGR)/);
+    if(card?.id!==id || !match || card.data.length>22000000)continue;
+    const ext={iVBORw0KGgo:'png','/9j/':'jpeg',UklGR:'webp'}[match[2]];
+    if(match[1]!==ext)continue;
+    const filename='Sports Cave/Ad recovery/'+local.id+'/cover-'+(i+1)+'.'+ext;
+    const download=await chrome.downloads.download({url:card.data,filename,saveAs:false,conflictAction:'uniquify'});
+    await staffWrite(key,{download,attempts:(saved?.attempts||0)+1});
+  }
+}
 async function adQueueTick() {
   // Collection and composer handoffs can exceed the online window. Report
   // contact on their alarm without starting another claim or touching a send.
@@ -313,7 +337,10 @@ async function adQueueTick() {
     }
     else if (job.stage === 'opening') await startAd(job);
     else if (job.cover_stage) {
-      if(staged && matched && job.id===local.id)await continueUploadStages(staged,job.cover_stage);
+      if(staged && matched && job.id===local.id){
+        await saveAdCards(staged,journal,job.cover_stage.index).catch(()=>{});
+        await continueUploadStages(staged,job.cover_stage);
+      }
     } else if (job.stage === 'generating') {
       if(staged && job.id===local.id)await retireUploadStages(staged);
       followUpAdTransfer(await collectAd(job,token));

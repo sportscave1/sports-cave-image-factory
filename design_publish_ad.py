@@ -103,7 +103,10 @@ def public(value):
         posting_label = 'Meta Posting needs review · ' + str(saved_count(value)) + (' cover saved' if single else ' covers saved')
     elif partial and value['stage'] == 'posting':
         posting_label = 'Creating 1 Meta ad' if single else 'Creating 2 Meta ads'
-    return dict(label=posting_label or review_label or ('Companion update needed for product reference' if value.get('waiting_for_upload_companion') and value['stage']=='opening' else
+    alert = value.get('cover_alert') if value['stage']=='generating' else None
+    if alert:
+        detail = value['detail']
+    return dict(label=posting_label or review_label or alert or ('Companion update needed for product reference' if value.get('waiting_for_upload_companion') and value['stage']=='opening' else
                        'Companion update needed for refresh' if value.get('waiting_for_refresh_companion') and value['stage']=='opening' else
                        'Continuing updated ad workflow' if value.get('superseded_by') else
                        'Automatic recovery scheduled' if value['stage']=='waiting' and retry.get('state')=='scheduled' else
@@ -162,7 +165,8 @@ def dashboard(job_id=None):
             entry = dict(public(value), id=value['upload'], updated_at=row['updated_at'].isoformat(),
                          title=row['title'], country=value['country'], sport=value['sport'],
                          stage=value['stage'], control_action=row['control'] or '', chat_url=value.get('chat_url'), targeting=value.get('targeting'),
-                         can_play=value['stage'] in ('waiting','failed','cancelled'), can_cancel=value['stage'] not in ('complete','cancelled'),
+                         can_play=value['stage'] in ('waiting','failed','cancelled') or bool(value['stage']=='generating' and value.get('draft_blocked')),
+                         resume_message=value['cover_index']+1 if value.get('draft_blocked') and value['stage']=='generating' else None, can_cancel=value['stage'] not in ('complete','cancelled'),
                          resumable=value['stage'] in ('failed','generating') and bool(value.get('chat_url') and value.get('folder')) and not value.get('posting_id'))
             if value.get('source') == 'creative_refresh':
                 entry['title'] = 'Creative refresh · ' + str(row['title'] or '')
@@ -532,6 +536,8 @@ def _step(key, value, job, event, age):
             from ads_companion_stages import advance
             previous = value['cover_index']
             index = advance(value, event)
+            value.pop('cover_alert', None)
+            value.pop('draft_blocked', None)
             value['detail'] = ('Writing ad copy and generating image 1', 'Generating image 2',
                                'Generating image 3', 'Submitting final handoff', 'Waiting for ad files')[index]
             missing = value.get('unavailable_covers', {})
@@ -543,6 +549,28 @@ def _step(key, value, job, event, age):
                 proof = event.get('cover_stage')
                 if isinstance(proof, dict) and proof.get('state') in ('attention', 'uncertain', 'sending'):
                     value['detail'] = f"Check message {index+1}/4 in the saved Ads chat. Waiting for confirmed submission."
+                from ads_companion_stages import stage_id
+                if (isinstance(proof, dict) and proof.get('index') == index
+                        and proof.get('id') == stage_id(value['upload'], index)
+                        and event.get('chat_url') == value.get('chat_url') and value.get('chat_url')
+                        and proof.get('state') in ('attention','sending','uncertain')
+                        and not event.get('generating')):
+                    blocked = proof.get('blocked') == 'draft_before_send' and proof['state'] == 'attention'
+                    diagnostic = value.get('last_cover_issue') or {}
+                    if diagnostic.get('index') != index or diagnostic.get('state') != proof['state']:
+                        diagnostic = dict(index=index, state=proof['state'], first_seen=time.time())
+                    diagnostic['draft_before_send'] = blocked
+                    value['last_cover_issue'] = diagnostic
+                    age_seconds = proof.get('age')
+                    stalled = (time.time()-diagnostic['first_seen'] >= 180 or
+                               (type(age_seconds) is int and age_seconds >= 180))
+                    if blocked:
+                        value['draft_blocked'] = True
+                        value['detail'] = (f'Message {index+1}/4 was not sent. Companion detected a draft. '
+                                           'Save your draft and leave the saved chat editor empty. Companion will recheck automatically.')
+                        value['cover_alert'] = 'Draft detected before sending'
+                    if stalled:
+                        value['cover_alert'] = f'Needs attention - message {index+1}/4 stalled'
                 if time.time() - value['last_chat_activity_at'] > 3600 and not event.get('generating'):
                     raise ValueError(f"Ad message {index+1}/4 could not be confirmed. Check the saved chat before resuming.")
                 write(key, value)

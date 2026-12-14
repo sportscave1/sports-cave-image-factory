@@ -34,6 +34,13 @@ async function stageSent(job, sent) {
   await chrome.storage.local.set({[key]:{...record,state:sent?'submitted':job.sending?'uncertain':'attention',
     time:Date.now()}});
 }
+const adDraftReason='The restored draft could not be saved safely. It was left untouched.';
+function checkAdDraftLater(){
+  // A new tick observes the server's current job and stop flag before any send.
+  // The ordinary alarm remains the fallback across worker suspension.
+  for(const delay of [5000,15000,30000,60000])
+    setTimeout(()=>{if(!adTickRunning)void adQueueTick();},delay);
+}
 async function observeUploadStage(local) {
   if (!local?.receipt || !local.chatTab || stageStopped(local) || local.stopRequested) return null;
   const key=uploadStagesKey(local.receipt), record=(await chrome.storage.local.get(key))[key];
@@ -44,7 +51,13 @@ async function observeUploadStage(local) {
   const result=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
     marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (!result?.owned || result.chat_url!==tab.url || stageStopped(local)) {
-    return ['attention','uncertain','sending'].includes(record.state) && record.index<3 ?
+    if(local.adJob && record.state==='attention' && record.index>0){
+      const failed=await staffRead(keyFor(stage.id));
+      if(failed?.state==='failed' && failed.reason===adDraftReason)
+        return {id:stage.id,index:record.index,state:'attention',complete:false,blocked:'draft_before_send',
+          age:Math.max(0,Math.floor((Date.now()-(record.draftSince||record.time))/1000))};
+    }
+    return ['attention','uncertain','sending'].includes(record.state) && (local.adJob || record.index<3) ?
       {id:stage.id,index:record.index,state:record.state,complete:false} : null;
   }
   const current=(await chrome.storage.local.get(key))[key];
@@ -72,14 +85,15 @@ async function continueUploadStages(local, status) {
       !record.chatUrl || status.index===0) return;
   const advancing = record.state==='submitted' && status.index===record.index+1;
   // A legacy Ads draft check counted a non-editable suggestion as user text.
-  // Allow one recheck with the corrected reader, only before a send permit.
+  // For Ads keep observing until the exact predecessor and empty editor are
+  // confirmed together. Never replay uncertain sends or unrelated errors.
   const draftChecked=local.adJob ? record.suggestionChecked : record.retriedBeforeSend;
-  const retry = record.state==='attention' && status.index===record.index && !draftChecked;
+  const retry = record.state==='attention' && status.index===record.index && (!draftChecked || Boolean(local.adJob));
   if (!advancing && !retry) return;
   if (retry) {
     // A missing acknowledgement or a reserved Send must never be replayed.
     const failed = await staffRead(keyFor(record.protocol.stages[status.index].id));
-    if (failed?.state!=='failed' || failed.reason!=='The restored draft could not be saved safely. It was left untouched.') return;
+    if (failed?.state!=='failed' || failed.reason!==adDraftReason) return;
   }
   const fresh=await staffRead(local.adJob ? adStorage : staffJobKey);
   if (fresh?.id!==local.id || fresh.stopRequested || (local.adJob ? fresh.tab : fresh.chatTab)!==local.chatTab) return;
@@ -89,7 +103,8 @@ async function continueUploadStages(local, status) {
   // the checkpoint. Never paste into somebody's draft or a different chat.
   const prior=record.protocol.stages[status.index-1];
   const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
-    marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+    checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+  if (local.adJob && retry && (observed?.editorClear!==true || observed.chat_url!==record.chatUrl)) return;
   const previousUnavailable=Boolean(local.adJob && (retry ? record.previousUnavailable : record.unavailable));
   if (!observed?.owned || observed.generating ||
       !(previousUnavailable ? observed.unavailable && !observed.complete : observed.complete)) return;
@@ -102,7 +117,11 @@ async function continueUploadStages(local, status) {
   const operation={tab:local.chatTab,...(local.adJob ? {adJob:local.id,project:adProject} : {staffJob:local.id}),receipt:local.receipt,reference:record.reference,
     roomStage,chatUrl:record.chatUrl,sending:false};
   if (pending.has(stage.id) || stageStopped(local)) return;
-  await chrome.storage.local.set({[key]:{...record,index,state:'opening',previousUnavailable,unavailable:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
+  const latestRecord=await staffRead(key);
+  if(!latestRecord || latestRecord.retired || latestRecord.job!==local.id || latestRecord.index!==record.index ||
+      latestRecord.state!==record.state || latestRecord.time!==record.time || pending.has(stage.id))return;
+  const draftSince=retry ? record.draftSince||record.time : null;
+  await chrome.storage.local.set({[key]:{...record,index,draftSince,state:'opening',previousUnavailable,unavailable:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {
@@ -114,6 +133,7 @@ async function continueUploadStages(local, status) {
       await save(stage.id,result?.sent && operation.sending?'submitted':operation.sending?'uncertain':'failed',
         result?.sent?'':result?.reason||'Check this stage in the existing ChatGPT conversation.');
     await stageSent(operation,Boolean(result?.sent && operation.sending));
+    if(local.adJob && !operation.sending && result?.reason===adDraftReason && !retry)checkAdDraftLater();
     if (!result?.sent && !local.adJob) await staffDiagnostic('room-submission-needs-attention',{room:index});
   } catch {
     if(!operation.cancelled && !stageStopped(local))

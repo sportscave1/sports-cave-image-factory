@@ -7,7 +7,7 @@ const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const uploadChat=chat,uploadNext=next;
-function fixture({ads=false,assignment='',missingPower=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
+function fixture({dialogs=[],ads=false,assignment='',missingPower=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
   timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
   const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
@@ -54,6 +54,7 @@ function fixture({ads=false,assignment='',missingPower=false,cards=[],asAttachme
     if(selector.startsWith('[role="textbox"]'))return editor;
     return null;
   },querySelectorAll(selector){
+    if(selector.includes('aria-modal'))return dialogs;
     if(selector==='img[alt^="Generated image" i]')return cards;
     if(selector.includes('Select ChatGPT model'))return [picker];
     return selector.startsWith('h4')?turns:[];
@@ -65,7 +66,7 @@ function fixture({ads=false,assignment='',missingPower=false,cards=[],asAttachme
     if(resetAfterPermit)editor.innerText='';
     return {ok:true};
   }}};
-  vm.runInNewContext(source,{Node:{DOCUMENT_POSITION_FOLLOWING:4,DOCUMENT_POSITION_PRECEDING:2},chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
+  vm.runInNewContext(source,{getComputedStyle:()=>({visibility:'visible'}),Node:{DOCUMENT_POSITION_FOLLOWING:4,DOCUMENT_POSITION_PRECEDING:2},chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
     DataTransfer:Transfer,File:class{constructor(_bytes,name){this.name=name;}},ClipboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     KeyboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     Date:{now:()=>now},setTimeout(callback,ms){now+=ms;
@@ -311,4 +312,13 @@ test('Ads attached brief keeps the assignment visible with the exact receipt',as
   assert.equal((await f.send()).sent,true);
   assert.deepEqual(f.sent,['SC_AD_STAGE: '+'a'.repeat(64)+'\nRead the attached brief. '+assignment]);
   assert.equal(f.permits(),1);
+});
+
+test('Ads requires a clear editor but ignores hidden dialog shells',async()=>{
+  const id='a'.repeat(64),marker='SC_AD_STAGE: '+id;
+  for(const [visible,draft,expected] of [[false,'',true],[false,'text',false],[true,'',false]]){
+    const f=fixture({ads:true,draft,dialogs:[{getClientRects:()=>visible?[{}]:[]}],assistantMarker:'SC_AD_GENERATED: '+id});
+    const result=await f.invoke({type:'project:room-state',marker,anchor:marker,complete:'SC_AD_GENERATED: '+id,checkEditor:true});
+    assert.equal(result.editorClear,expected);
+  }
 });
