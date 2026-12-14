@@ -1486,7 +1486,7 @@
           detail.title=detail.textContent;
           if(name==='design') {
             const actions=doc.createElement('span');actions.className='sc-design-actions';
-            for(const [action,label,allowed] of [['defer','Move to pending',item.can_defer],['cancel','Cancel design',item.can_cancel]]) {
+            for(const [action,label,allowed] of [['recover','Retry delivery',item.can_recover],['defer','Move to pending',item.can_defer],['cancel','Cancel design',item.can_cancel]]) {
               if(!allowed)continue;
               const button=doc.createElement('button');button.type='button';button.textContent=label;
               button.setAttribute('aria-label',label+' · '+item.title);

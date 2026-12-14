@@ -13,7 +13,8 @@ async function designDeliveryCall(tab,message,ms=30000) {
 function designLibraryUrl(value) {
   try {
     const u=new URL(value);
-    if(u.origin!=='https://chatgpt.com' || u.pathname!=='/library' || u.username || u.password || u.hash ||
+    if(u.searchParams.getAll('file_id').length!==1 || u.searchParams.getAll('account_id').length>1 ||
+      u.origin!=='https://chatgpt.com' || u.pathname!=='/library' || u.username || u.password || u.hash ||
       !/^libfile_[A-Za-z0-9_-]{8,200}$/.test(u.searchParams.get('file_id')||'') ||
       [...u.searchParams.keys()].some(k=>!['file_id','utm_source','account_id'].includes(k)) ||
       (u.searchParams.has('account_id') && u.searchParams.get('account_id')!=='personal'))return '';
@@ -26,6 +27,7 @@ async function designDeliveryRequest(job,action,payload,extra={}) {
       ...(action==='chunk'?{}:{'Content-Type':'application/json'}),...extra},
     body:action==='chunk'?payload:JSON.stringify(payload||{}),signal:AbortSignal.timeout(120000)});
   const value=await response.json().catch(()=>({error:'Design delivery response unavailable'}));
+  if(response.status===401 || response.status===403)throw Error('Delivery access denied');
   if(!response.ok)throw Error(String(value.error||'Design delivery HTTP '+response.status).slice(0,300));
   return value;
 }
@@ -71,12 +73,12 @@ async function designDeliveryTick(jobs) {
   if(!queueId.test(job.id||'') || !queueId.test(job.output||'') || !designChat.test(job.chat||'') ||
       !/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(job.capability||''))return;
   const key='designDelivered:'+job.output;
-  if(await staffRead(key))return;
   designDeliveryRunning=true;
   const temporary=[];
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},15000);
   let nonce;
   try {
+    if(await staffRead(key) || await staffRead('designRecoveryReport'))return;
     const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'});
     let tab=tabs.find(t=>t.url===job.chat);
     const sourceKey='designSource:'+job.output;
@@ -93,11 +95,23 @@ async function designDeliveryTick(jobs) {
       if(job.stage===5 && !await staffRead('designReloaded:'+job.output)) {
         await staffWrite('designReloaded:'+job.output,true);await chrome.tabs.reload(tab.id);
       }
-      return;
+      throw Error('Saved chat not accessible');
     }
-    if(!found?.psd || !found?.json)return;
+    if(found?.generating)return;
+    if(found?.ambiguous)throw Error('Ambiguous original files');
+    if(!found?.psd || !found?.json) {
+      if(job.stage!==5)return;
+      const asked='designLinksRequested:'+job.output;
+      if(job.request_links && !await staffRead(asked)) {
+        // Reserve before sending. Never replay an uncertain send on browser restart.
+        await staffWrite(asked,true);
+        await chrome.tabs.sendMessage(tab.id,{type:'project:design-links',chat:job.chat,output:job.output});
+      }
+      throw Error('Missing Library links');
+    }
     const psdUrl=designLibraryUrl(found.psd.url),jsonUrl=designLibraryUrl(found.json.url);
-    if(!psdUrl || !jsonUrl || !found.psd.name.endsWith('.psd') || found.json.name!==found.psd.name.slice(0,-4)+'.upload.json')return;
+    if(!psdUrl || !jsonUrl || !found.psd.name.endsWith('.psd') || found.json.name!==found.psd.name.slice(0,-4)+'.upload.json' || psdUrl===jsonUrl)
+      throw Error('Invalid original pair');
     const jsonTab=await designDeliveryTab(jsonUrl);temporary.push(jsonTab.id);
     const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl});
     if(value?.error)throw Error(value.error);
@@ -114,7 +128,16 @@ async function designDeliveryTick(jobs) {
       throw Error('Saved design delivery receipts are unavailable');
     await staffWrite(key,{file_id:receipt.metadata.id,revision:receipt.metadata.rev,receipt_id:receipt.receipt.id,time:Date.now()});
   } catch(e) {
-    await staffWrite('designDeliveryError:'+job.output,{message:String(e.message).slice(0,300),time:Date.now()});
+    const message=String(e.message).slice(0,300);
+    const code=/access denied|permission|unauthori[sz]ed|forbidden/i.test(message)?'permission':
+      /ambiguous/i.test(message)?'ambiguous':
+      /does not match|invalid original pair/i.test(message)?'identity':
+      /differs|different transfer|conflict|not a PSD|exceeds|invalid|second file|not valid JSON/i.test(message)?'conflict':
+      /missing Library links/i.test(message)?'links':
+      /chat|signing in|destination changed/i.test(message)?'chat':
+      /receipts/i.test(message)?'receipt':'network';
+    await staffWrite('designRecoveryReport',{id:job.id,output:job.output,revision:job.revision||0,code});
+    await staffWrite('designDeliveryError:'+job.output,{message,time:Date.now()});
   } finally {
     if(nonce)designDeliverySessions.delete(nonce);
     for(const id of temporary)await chrome.tabs.remove(id).catch(()=>{});

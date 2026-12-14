@@ -12,7 +12,7 @@ def enrich_queues(queues):
         stage = job['stage']
         delivered = stage == 5 and bool(job.get('file_path')) or job['label'] == 'Completed · uploaded'
         state = ('cancelled' if job.get('cancelled') else 'waiting' if stage == 0 else 'running' if stage < 4
-                 else 'complete' if stage == 4 or delivered else 'pending' if job['label'].startswith('Deferred') else 'failed')
+                 else 'complete' if stage == 4 or delivered else 'pending' if job['label'].startswith(('Deferred','Artwork saved ·')) else 'failed')
         percent, label = estimated_progress(job) if state == 'running' else (100 if state == 'complete' else 0, job['label'])
         designs.append({**job, 'state': state, 'percent': percent,
                         'label': label, 'estimated': state == 'running'})

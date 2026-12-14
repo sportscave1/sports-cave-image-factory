@@ -348,6 +348,8 @@ def list_jobs(day=None, *, display_only=False):
         cur.execute('''SELECT * FROM morning_design_jobs WHERE (%s::date IS NULL OR edition_date=%s::date)
             ORDER BY (stage BETWEEN 0 AND 3) DESC,edition_date,created_at,id LIMIT 100''', (day, day))
         jobs = cur.fetchall()
+        from design_delivery_upload import diagnostics, eligible
+        recovery = diagnostics(cur, jobs)
         published = _published_designs(cur, jobs)
         posted = _posted_designs(cur, jobs, published)
     # Network checks must not hold the desktop claim lock.
@@ -361,12 +363,16 @@ def list_jobs(day=None, *, display_only=False):
                             else 'Deleted · ready to redo' if r['id'] in deleted
                             else 'Cancelled' if r['message'].startswith(CANCELLED)
                             else 'Deferred · queue continues' if r['stage'] == 5 and not r['file_path'] and r['message'].startswith('Moved to pending by user.')
+                            else 'Artwork saved · checking delivery' if r['stage'] == 5 and not r['file_path']
+                            and r['message'].startswith('Artwork saved in chat.') and str(r['id']) not in recovery
+                            and datetime.now(timezone.utc) - r['updated_at'].astimezone(timezone.utc) < timedelta(minutes=5)
                             else 'Delivery incomplete · needs attention' if r['stage'] == 5 and not r['file_path']
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
                      cancelled=r['message'].startswith(CANCELLED),
                      can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path']) and not r['message'].startswith(CANCELLED),
                      can_defer=1 <= r['stage'] <= 3,
-                     chat_url=r['chat_url'], detail=r['message'], file_path=r['file_path'],
+                     chat_url=r['chat_url'], detail=' · '.join(filter(None, (r['message'], recovery.get(str(r['id']))))), file_path=r['file_path'],
+                     can_recover=r['stage'] == 5 and eligible(r),
                      updated_at=r['updated_at'].isoformat(), created_at=r['created_at'].isoformat()) for r in jobs]
 
 
@@ -468,7 +474,7 @@ def verify_outputs(jobs):
     return results
 
 
-def tick(token, events, capacity=1):
+def tick(token, events, capacity=1, recovery=None, library_transfer=True):
     from companion_poll_transaction import connection
     # Accept older two-slot clients so existing work can report and finish.
     # Admission is always one design, regardless of the advertised capacity.
@@ -499,6 +505,9 @@ def tick(token, events, capacity=1):
             WHERE singleton AND token_hash=%s FOR UPDATE''', (digest(token),))
         if not cur.fetchone():
             raise PermissionError('The desktop pairing changed.')
+        if recovery:
+            from design_delivery_upload import record_attempt
+            record_attempt(cur, recovery)
         snapshots = {str(job['id']): job['prompt'] for job in active}
         for key, result in verified.items():
             cur.execute('SELECT prompt FROM morning_design_jobs WHERE id=%s', (key,))
@@ -519,6 +528,18 @@ def tick(token, events, capacity=1):
             from design_queue_watchdog import observe
             observe(cur,key,event)
             stage = 2 if state == 'submitted' else 5 if state in ('failed', 'uncertain', 'blocked') else None
+            if (state == 'submitted' and event.get('finished') is True and event.get('generating') is False
+                    and CHAT.fullmatch(str(event.get('chat_url', ''))) and event.get('files_ready')):
+                cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
+                original = cur.fetchone()
+                if (original and original['stage'] in (1, 2) and not original['file_id']
+                        and '**COMPANION REVIEW HANDOFF**' in original['prompt']
+                        and event['files_ready'] == _output_key(original)
+                        and original['chat_url'] in ('', event['chat_url'])):
+                    cur.execute('''UPDATE morning_design_jobs SET stage=5,chat_url=%s,message=%s,updated_at=now()
+                        WHERE id=%s AND stage IN (1,2)''', (event['chat_url'],
+                        'Artwork saved in chat. Companion is verifying both originals for Review.', key))
+                    continue
             if stage is None:
                 continue
             chat = event.get('chat_url', '')
@@ -548,6 +569,8 @@ def tick(token, events, capacity=1):
                 WHERE stage=0 ORDER BY edition_date,created_at,id LIMIT 1 FOR UPDATE''')
             waiting = cur.fetchone()
             if waiting:
+                if not library_transfer and waiting['section'] != 'edit' and not waiting['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH'):
+                    break  # An old desktop cannot collect Library originals.
                 try:
                     from design_delivery_upload import instructions, without_instructions
                     prompt = _waiting_prompt(dict(waiting, prompt=without_instructions(waiting['prompt'])))
@@ -561,11 +584,11 @@ def tick(token, events, capacity=1):
                     occupied.add(slot)
         cur.execute('SELECT * FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3 ORDER BY slot')
         jobs = cur.fetchall()
-        from design_delivery_upload import pending_deliveries
+        from design_delivery_upload import pending_deliveries, companion_prompt
         deliveries = pending_deliveries(cur) if enabled else []
     from home_morning_brief_actions import PROJECT_URL
     return dict(enabled=enabled, jobs=[dict(id=str(r['id']), stage=r['stage'], kind=r['section'], project=PROJECT_URL,
-        prompt=r['prompt'], receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
+        prompt=companion_prompt(r), receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
 
 
 async def tick_route(request):
@@ -579,7 +602,8 @@ async def tick_route(request):
         body = await request.json()
         if not isinstance(body, dict):
             raise ValueError('Invalid design report.')
-        result = await run_in_threadpool(tick, authorization[7:], body.get('events', []), body.get('capacity', 1))
+        result = await run_in_threadpool(tick, authorization[7:], body.get('events', []), body.get('capacity', 1),
+                                         body.get('recovery'), body.get('library_transfer') is True)
         version = body.get('version', '')
         if body.get('library_transfer') is True and isinstance(version, str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
             from design_delivery_upload import companion_seen
@@ -594,7 +618,7 @@ def control(key, user, expected, action):
     if not can_control_queues(user):
         raise PermissionError('An administrator must control design jobs.')
     key = UUID(str(key))
-    if action not in ('cancel', 'defer') or not isinstance(expected, str) or not expected:
+    if action not in ('cancel', 'defer', 'recover') or not isinstance(expected, str) or not expected:
         raise ValueError('Refresh the design status before changing this job.')
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
@@ -605,6 +629,15 @@ def control(key, user, expected, action):
                           and not job['message'].startswith(CANCELLED))
         if not allowed or job['updated_at'] != datetime.fromisoformat(expected):
             raise ValueError('This design changed. Refresh its status and try again.')
+        if action == 'recover':
+            from design_delivery_upload import RECOVERY, eligible, _load, _save
+            if job['stage'] != 5 or not eligible(job):
+                raise ValueError('Only an incomplete new design with its original chat can be recovered.')
+            name = RECOVERY + _output_key(job)
+            state = _load(cur, name) or {}
+            _save(cur, name, dict(revision=state.get('revision', 0)+1, due=0))
+            cur.execute("UPDATE morning_design_jobs SET updated_at=now() WHERE id=%s", (key,))
+            return dict(id=str(key), stage=5)
         message = (CANCELLED if action == 'cancel' else 'Moved to pending by user.') + (
             ' Queue continues. Saved chat and files retained; no automatic resubmission. Late verified delivery will still be checked.')
         cur.execute('UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now() WHERE id=%s', (message, key))

@@ -456,6 +456,10 @@
     for (let i = 0; i < text.length; i++) activity = ((activity << 5) - activity + text.charCodeAt(i)) | 0;
     const result = {blocked:Boolean(reason), reason:reason.slice(0,1600), generating,
       finished:!generating && Boolean(text.trim()), activity:String(activity), chat_url:location.href};
+    if(design && !generating) {
+      const files=clean.match(/(?:^|\n)\s*SC_DESIGN_FILES:\s*([a-f0-9-]{36})\s*$/);
+      if(files)result.files_ready=files[1];
+    }
     // At most one response, bounded independently of conversation history.
     if (text.length <= 1024 * 1024 && alertText.length <= 1600)
       projectProgress.memo = {text, generating, alertText, href:location.href, result};
@@ -523,6 +527,32 @@
   }
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type==='project:design-links' && design) {
+      const editor=input(),form=formFor(editor),id=message.output;
+      const prompt='Recover saved links only for job '+id+'. Return the two existing private Library links in a table with exact filenames for the original .psd and matching .upload.json. Do not create, change, regenerate, upload, publish or share any files. If unavailable, report what is missing.';
+      const ready=()=>{
+        const last=[...document.querySelectorAll('[data-message-author-role="assistant"],h4[data-conversation-role="assistant"]')].pop();
+        const text=(last?.matches('h4')?last.nextElementSibling:last)?.innerText||'';
+        return !cancelled && !busy && conversation.test(location.href) && location.href===message.chat &&
+          /^[a-f0-9-]{36}$/.test(id) && editor && form && input()===editor && !attachments(form).length &&
+          !projectProgress().generating && text.includes(id) &&
+          (text.includes('SC_DESIGN_FILES:') || (text.includes('.psd') && text.includes('.upload.json'))) &&
+          !document.querySelector('[role="dialog"]');
+      };
+      if(!ready() || hasDraft(editor)){reply({sent:false});return;}
+      editor.focus();
+      if(!ready() || hasDraft(editor) || document.activeElement!==editor){reply({sent:false});return;}
+      document.execCommand('insertText',false,prompt);
+      waitFor(()=>{
+        const button=sendButton(form);
+        return ready() && exactText(editor,prompt) && button && !button.disabled &&
+          button.getAttribute('aria-disabled')!=='true' && button;
+      },2000).then(button=>{
+        if(!button || !ready() || !exactText(editor,prompt)){reply({sent:false});return;}
+        button.click();reply({sent:true});
+      });
+      return true;
+    }
     if (message?.type === 'project:cancel' && (inProject() || conversation.test(location.href))) {
       cancelled = true;
       const stop = document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]');

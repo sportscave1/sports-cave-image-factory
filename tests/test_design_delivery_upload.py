@@ -1,7 +1,6 @@
 """Capability fences and real chunk manager, using disposable PostgreSQL only."""
 import hashlib
 import json
-import re
 from datetime import date
 
 import pytest
@@ -16,7 +15,8 @@ def setup(store, monkeypatch):
     cur, desktop = store
     publish(cur, count=1)
     job = queue.tick(desktop, [])['jobs'][0]
-    token = re.search(r'Authorization header: Bearer (\S+)', job['prompt'])[1]
+    assert 'Bearer ' not in job['prompt']
+    token = delivery.capability(job, cur)
     import files_upload_api as files
     import product_upload_services as services
     import dropbox_integration as dbx
@@ -189,3 +189,87 @@ def test_live_status_reads_transport_progress_without_exposing_upload_credential
     assert 'upload_secret' not in str(result) and 'signing_key' not in str(result)
     cur.execute("UPDATE morning_design_jobs SET message='',file_id='id:delivered' WHERE id=%s",(job['id'],))
     assert delivery.pending_deliveries(cur)==[]
+
+
+def test_poatan_recovery_preserves_chat_artwork_and_job_after_approval_failure(setup, monkeypatch):
+    import product_upload_staff_queue as staff
+    cur,job,_,raw,descriptor,saved,files,review = setup
+    key = '6c584470-90dc-5a12-b87f-973863cc0bfa'
+    chat = 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/11111111-1111-4111-8111-111111111111'
+    title = 'Poatan – Alex Pereira Wall Art'
+    cur.execute("""UPDATE morning_design_jobs SET id=%s,title=%s,stage=5,chat_url=%s,
+        prompt=%s,message='SC_DESIGN_BLOCKED: Direct Review transfer rejected by automatic approval review'
+        WHERE id=%s""",(key,title,chat,job['prompt'].replace(job['id'],key),job['id']))
+    original = delivery.pending_deliveries(cur)[0]
+    report = dict(id=key, output=key, revision=0, code='links')
+    delivery.record_attempt(cur, report)
+    delivery.record_attempt(cur, report)
+    assert not delivery.pending_deliveries(cur)
+    cur.execute("UPDATE morning_design_jobs SET updated_at=now()-interval '7 days'")
+    status = queue.list_jobs(display_only=True)[0]
+    assert status['can_recover'] and 'attempt 1' in status['detail']
+    monkeypatch.setattr(staff, 'can_control_queues', lambda user:True)
+    queue.control(key, {}, status['updated_at'], 'recover')
+    delivery.record_attempt(cur, report)
+    retry = delivery.pending_deliveries(cur)[0]
+    assert retry['revision']==2 and original['chat']==retry['chat']==chat and retry['stage']==5
+    token=retry['capability']
+    descriptor['name']=title+'.psd'
+    delivery.transfer(token,'start',descriptor)
+    delivery.transfer(token,'chunk',chunk=raw,offset=0,final=True)
+    payload=dict(design_title=title,sport='MMA',upload_intent='new_product',
+        morning_design_job_id=key,review_status='needs_attention',review_notes='Photographic review pending.')
+    result=delivery.transfer(token,'receipt',payload)
+    assert result['metadata']['rev'] and result['receipt']['rev']
+    assert len(saved)==2 and saved[review+'/'+descriptor['name']]['raw']==raw
+    assert 'Verified PSD revision' in queue.list_jobs(display_only=True)[0]['detail']
+    assert not delivery.pending_deliveries(cur)
+    import design_review_page
+    from test_morning_design_queue import VERIFY_OUTPUTS
+    monkeypatch.setattr(design_review_page, '_folder_entries', lambda provider, folder:
+                        [v['meta'] for v in saved.values() if v['meta']['path_display'].rsplit('/',1)[0]==folder])
+    cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s',(key,))
+    verified=VERIFY_OUTPUTS([cur.fetchone()])[key]
+    assert verified['source']['id']==result['metadata']['id']
+    assert verified['stage']==5 and 'Photographic review pending' in verified['message']
+
+
+def test_handoff_frees_generation_slot_and_holds_mismatched_originals(store):
+    cur,token=store
+    publish(cur,count=2)
+    first=queue.tick(token,[])['jobs'][0]
+    chat='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/11111111-1111-4111-8111-111111111111'
+    event=dict(id=first['id'],state='submitted',finished=True,generating=False,chat_url=chat,files_ready=first['id'])
+    result=queue.tick(token,[event])
+    assert result['jobs'][0]['id']!=first['id']
+    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Artwork saved · checking delivery'
+    original=result['delivery_jobs'][0]
+    assert original['stage']==5 and original['output']==first['id']
+    report=dict(id=first['id'],output=first['id'],revision=0,code='identity')
+    assert queue.tick(token,[],recovery=report)['delivery_jobs']==[]
+    assert 'paused for inspection' in next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['detail']
+
+
+def test_retry_schedule_rotates_backlog_without_renewing_old_chats(store, monkeypatch):
+    cur,token=store
+    publish(cur, count=14)
+    queue.tick(token, [])
+    cur.execute("""UPDATE morning_design_jobs SET stage=5,
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text""")
+    batch=delivery.pending_deliveries(cur)
+    assert len(batch)==12
+    first=batch[0]
+    report=dict(id=first['id'], output=first['output'], code='links')
+    now=int(delivery.time.time())
+    for revision,delay in enumerate((30,120,300,900,1800,3600,3600)):
+        delivery.record_attempt(cur, dict(report,revision=revision))
+        state=delivery._load(cur,delivery.RECOVERY+first['output'])
+        assert state['attempts']==revision+1 and now+delay<=state['due']<=now+delay+5
+    next_batch=delivery.pending_deliveries(cur)
+    assert len(next_batch)==12 and first['id'] not in {j['id'] for j in next_batch}
+    assert {j['id'] for j in next_batch}-{j['id'] for j in batch}
+    cur.execute("UPDATE morning_design_jobs SET updated_at=now()-interval '10 days',prompt='old snapshot'")
+    assert not delivery.pending_deliveries(cur)
+    state['due']=0
+    delivery._save(cur,delivery.RECOVERY+first['output'],state)
+    assert [j['id'] for j in delivery.pending_deliveries(cur)]==[first['id']]

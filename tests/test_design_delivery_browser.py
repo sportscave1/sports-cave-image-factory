@@ -21,7 +21,7 @@ def test_companion_package_contains_every_runtime_dependency():
         manifest=json.loads(package.read('manifest.json'))
         assert manifest == json.loads((ROOT/'windows-upload-companion/manifest.json').read_text())
         assert tuple(map(int,manifest['version'].split('.')))>=(1,7,81)
-        assert set(manifest['permissions'])=={'storage','alarms','downloads'}
+        assert set(manifest['permissions'])=={'storage','alarms','downloads','nativeMessaging'}
         scripts={manifest['background']['service_worker']}
         scripts.update(js for group in manifest['content_scripts'] for js in group['js'])
         scripts.update(re.findall(r"importScripts\('([^']+)'\)",package.read('worker.js').decode()))
@@ -74,4 +74,47 @@ def test_library_download_uses_authenticated_original_and_its_exact_hash():
         assert calls[0]['payload']['content_hash']==hashlib.sha256(hashlib.sha256(raw).digest()).hexdigest()
         assert calls[0]['payload']['size']==len(raw) and calls[1]['final']
         assert observed==['https://chatgpt.com'+content_path]
+        browser.close()
+
+
+def test_poatan_blocked_table_and_named_alternatives():
+    key='6c584470-90dc-5a12-b87f-973863cc0bfa'
+    title='Poatan – Alex Pereira Wall Art'
+    links=[(title+'.psd',LIB),(title+'.upload.json',LIB.replace('aaaaaaaa','bbbbbbbb'))]
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(channel=os.getenv('HOME_REFRESH_BROWSER_CHANNEL','msedge'),headless=True)
+        page=browser.new_page()
+        page.route('**/*',lambda r:r.fulfill(content_type='text/html',body='<body></body>'))
+        page.goto(CHAT)
+        page.evaluate("window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>window.listener=f}}}")
+        page.add_script_tag(content=(ROOT/'windows-upload-companion/design-artifacts.js').read_text(encoding='utf8'))
+        def read(markup):
+            page.evaluate('html=>document.body.innerHTML=html',f'<div data-message-author-role="assistant">{markup} Original job ID {key} retained. SC_DESIGN_BLOCKED: Direct Review transfer rejected</div>')
+            return page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',dict(type='project:design-artifacts',chat=CHAT,output=key))
+        table='<table>'+''.join(f'<tr><td>{n}</td><td><a href="{url}">Open file</a></td></tr>' for n,url in links)+'</table>'
+        named=''.join(f'<p><a href="{url}">{n}</a></p>' for n,url in links)
+        assert read(table)==read(named)==dict(psd=dict(name=links[0][0],url=LIB),json=dict(name=links[1][0],url=links[1][1]))
+        assert read('<aside aria-label="Outputs">'+named+'</aside>')['psd']['url']==LIB
+        assert read(named+f'<a href="{LIB}">Other.psd</a>')['ambiguous']
+        assert read(named.replace('chatgpt.com','example.com'))['waiting']
+        browser.close()
+
+
+def test_link_recovery_preserves_drafts_and_only_requests_existing_files():
+    with pw.sync_playwright() as p:
+        browser=p.chromium.launch(channel=os.getenv('HOME_REFRESH_BROWSER_CHANNEL','msedge'),headless=True)
+        page=browser.new_page()
+        html=f"""<div data-message-author-role="assistant">SC_DESIGN_FILES: {OUTPUT}</div>
+        <form><div contenteditable="true" id="prompt-textarea">Keep my draft</div>
+        <button type="button" aria-label="Send" onclick="window.sent.push(document.querySelector('form div').innerText)">Send</button></form>"""
+        page.route('**/*',lambda r:r.fulfill(content_type='text/html',body=html))
+        page.goto(CHAT)
+        page.evaluate("window.sent=[];window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>window.listener=f}}}")
+        page.add_script_tag(content=(ROOT/'windows-upload-companion/composer.js').read_text(encoding='utf8'))
+        def request():
+            return page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',dict(type='project:design-links',chat=CHAT,output=OUTPUT))
+        assert not request()['sent'] and page.locator('#prompt-textarea').inner_text()=='Keep my draft'
+        page.locator('#prompt-textarea').fill('')
+        assert request()['sent']
+        assert 'Do not create, change, regenerate' in page.evaluate('window.sent[0]')
         browser.close()

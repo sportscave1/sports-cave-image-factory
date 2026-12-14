@@ -64,6 +64,23 @@ def _jobs(jobs, *, designs, paused=False, user=None):
     active = [j for j in jobs if 1 <= j['stage'] <= active_end]
     waiting = [j for j in jobs if j['stage'] == 0]
     finished = [j for j in jobs if j['stage'] > active_end]
+    if designs:
+        for job in finished:
+            if not job.get('can_recover'):
+                continue
+            with st.container(border=True):
+                st.write(job['title'])
+                st.caption(job['detail'] or 'Waiting for the original PSD and JSON')
+                st.link_button('Open original chat', job['chat_url'])
+                if st.button('Retry delivery', key='cq-recover-'+job['id'], disabled=user is None,
+                             help='Check the original files again without regenerating artwork'):
+                    from morning_design_queue import control
+                    try:
+                        control(job['id'], user, job['updated_at'], 'recover')
+                        invalidate_display()
+                        st.rerun()
+                    except (ValueError, PermissionError) as error:
+                        st.error(str(error))
     if not designs:
         failed = [j for j in finished if j['stage'] == 7 and not j.get('cancelled')]
         if failed:
@@ -243,11 +260,18 @@ def render_design_queue(user=None):
     @st.fragment(run_every=2 if st.session_state.get('companion-visible-now', True) else None)
     def history():
         def load():
-            return dict(control=settings(), jobs=list_jobs(display_only=True), online=desktop_online())
+            from morning_design_queue import connect
+            from design_delivery_upload import _load, PREFIX
+            with connect() as conn, conn.cursor() as cur:
+                seen = _load(cur, PREFIX+'companion') or {}
+            return dict(control=settings(), jobs=list_jobs(display_only=True), online=desktop_online(), seen=seen)
         value = read_display('Design queue', load)
         if value is None: return
         control, jobs, online = value['control'], value['jobs'], value['online']
         _connection(online)
+        seen = value.get('seen') or {}
+        if seen.get('seen_at'):
+            st.caption(f"Companion {seen.get('version')} · Last file transfer heartbeat {seen['seen_at']}")
         _summary(jobs, designs=True, paused=not control['enabled'])
         with st.container(border=True):
             left, right = st.columns([2, 1])

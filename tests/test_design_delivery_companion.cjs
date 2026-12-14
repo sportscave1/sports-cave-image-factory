@@ -11,7 +11,7 @@ const jsonUrl=psdUrl.replace('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbb
 const name='Original.psd';
 const job={id:uuid,output:uuid,stage:5,chat:source,capability:'synthetic.'+'a'.repeat(64)};
 
-function worker({wrongJson=false}={}) {
+function worker({wrongJson=false,missing=false,ambiguous=false}={}) {
   const store=new Map(),tabs=new Map([[1,{id:1,url:source,status:'complete'}]]),requests=[],listeners=[];
   const chrome={runtime:{id:'companion',onMessage:{addListener:f=>listeners.push(f)}},
     storage:{local:{get:async()=>({})}},tabs:{
@@ -19,6 +19,8 @@ function worker({wrongJson=false}={}) {
       create:async({url})=>{const tab={id:tabs.size+1,url,status:'complete'};tabs.set(tab.id,tab);return tab;},
       remove:async id=>tabs.delete(id),reload:async()=>{},
       sendMessage:async(id,m)=>{
+        if(m.type==='project:design-links'){store.set('followups',(store.get('followups')||0)+1);return {sent:true};}
+        if(m.type==='project:design-artifacts' && (missing||ambiguous))return {waiting:true,ambiguous};
         if(m.type==='project:design-artifacts')return {psd:{name,url:psdUrl},json:{name:'Original.upload.json',url:jsonUrl}};
         if(m.type==='project:design-library-json')return {json:{morning_design_job_id:wrongJson?'another':uuid,upload_intent:'new_product',review_status:'needs_attention'}};
         const sender={id:'companion',tab:{id},frameId:0,url:tabs.get(id).url};
@@ -54,6 +56,7 @@ test('different original receipt and unbound messages cannot create a transfer',
   const f=worker({wrongJson:true});
   await f.run('designDeliveryTick')([job]);
   assert.equal(f.requests.length,0);
+  assert.equal(f.store.get('designRecoveryReport').code,'identity');
   assert.match(f.store.get('designDeliveryError:'+uuid).message,/does not match/);
   await assert.rejects(f.run('designDeliveryMessage')({nonce:uuid,action:'status'},
     {id:'companion',frameId:0,tab:{id:1},url:source}),/Unbound/);
@@ -103,4 +106,24 @@ test('Library original rejects redirects and oversized JSON before any upload',a
   const g=library({tooLarge:true});
   assert.match((await g.request({type:'project:design-library-json',url:psdUrl})).error,/exceeds/);
   assert.equal(g.calls.length,0);
+});
+
+
+test('missing links report a retry, ask once in the bound chat and never upload guessed files',async()=>{
+  const f=worker({missing:true});
+  const run=f.run('designDeliveryTick');
+  await run([job]);
+  assert.equal(f.store.get('designRecoveryReport').code,'links');
+  assert.equal(f.store.get('followups'),undefined);
+  for(let n=0;n<2;n++){
+    f.store.delete('designRecoveryReport');
+    await run([{...job,request_links:true,revision:2}]);
+  }
+  assert.equal(f.store.get('followups'),1);
+  assert.equal(f.requests.length,0);
+  const other=worker({ambiguous:true});
+  await other.run('designDeliveryTick')([{...job,request_links:true}]);
+  assert.equal(other.store.get('designRecoveryReport').code,'ambiguous');
+  assert.equal(other.store.get('followups'),undefined);
+  assert.equal(other.requests.length,0);
 });

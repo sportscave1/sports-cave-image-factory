@@ -831,8 +831,10 @@ def test_create_design_queues_shared_prompt_once_and_dispatches_to_companion(sto
     assert rows[0]['prompt'] == expected
     job = queue.tick(token, [])['jobs'][0]
     from design_delivery_upload import without_instructions
-    assert job['kind'] == 'create' and without_instructions(job['prompt']) == expected
-    assert 'DIRECT APP REVIEW DELIVERY' in job['prompt']
+    cur.execute("SELECT prompt FROM morning_design_jobs WHERE section='create'")
+    assert job['kind'] == 'create' and without_instructions(cur.fetchone()['prompt']) == expected
+    assert 'For Dropbox uploads' not in job['prompt'] and 'Save just the final' not in job['prompt']
+    assert 'COMPANION REVIEW HANDOFF' in job['prompt'] and 'Bearer ' not in job['prompt']
     assert 'one creative image-generation call' in job['prompt']
     assert 'sport="NBA"' in job['prompt']
     assert first.json()['id'] in job['prompt']

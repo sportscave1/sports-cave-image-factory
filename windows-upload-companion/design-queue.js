@@ -93,16 +93,18 @@ async function designQueueTick() {
       }
       if(progress?.chat_url)await updateDesignJobs(current=>current[job.id] ? {...current,[job.id]:{...current[job.id],chatUrl:progress.chat_url}} : current);
       events.push({id:job.id, state:progress?.blocked ? 'blocked' : report.state, reason:progress?.reason || report.reason,
-        activity:progress?.activity,finished:progress?.finished,generating:progress?.generating,
+        files_ready:progress?.files_ready,activity:progress?.activity,finished:progress?.finished,generating:progress?.generating,
         chat_url:progress?.chat_url || tab?.url || ''});
     }
+    const recovery=await staffRead('designRecoveryReport');
     const response = await fetch(osOrigin + '/api/morning-designs/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
-      body:JSON.stringify({events, capacity:1,library_transfer:true,version:chrome.runtime.getManifest().version}), credentials:'omit', signal:AbortSignal.timeout(25000),
+      body:JSON.stringify({events, recovery, capacity:1,library_transfer:true,version:chrome.runtime.getManifest().version}), credentials:'omit', signal:AbortSignal.timeout(25000),
     });
     if (!response.ok) return;
     const result = await response.json();
     if (!Array.isArray(result.jobs) || result.jobs.length > 2) return;
+    if(recovery)await staffWrite('designRecoveryReport',null);
     void designDeliveryTick(result.delivery_jobs);
     const activeReceipts = new Map(result.jobs.map(job => [job.id,job.receipt]));
     // A deferred/cancelled job keeps its chat and can receive late delivery,

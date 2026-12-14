@@ -10,6 +10,7 @@
     if(!/^libfile_[A-Za-z0-9_-]{8,200}$/.test(id||''))throw Error('Invalid saved Library identity');
     const path='/api/library/files/'+id+'/content';
     const response=await fetch(path,{credentials:'same-origin',signal:AbortSignal.timeout(120000)});
+    if(response.status===401 || response.status===403)throw Error('Library access denied');
     const actual=new URL(response.url);
     if(!response.ok || actual.origin!==location.origin || actual.pathname!==path)throw Error('Original Library bytes unavailable');
     const chunks=[],reader=response.body.getReader();let size=0;
@@ -37,7 +38,8 @@
       const bytes=new Uint8Array(await blob.slice(offset,offset+blockSize).arrayBuffer());
       let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
       try{result=await request('chunk',{data:btoa(binary),offset,final:offset+bytes.length===blob.size});}
-      catch {
+      catch(error) {
+        if(/access denied|conflict|differs|invalid/i.test(error.message))throw error;
         try{result=await request('status');}
         catch{if(++restarts>1)throw Error('Original transfer interrupted; saved bytes preserved');result=await request('start',{payload:descriptor});}
         if(result.offset===offset && ++restarts>2)throw Error('Original transfer stalled; saved bytes preserved');
