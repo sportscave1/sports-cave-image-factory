@@ -30,7 +30,10 @@
   // Exclude only the recorded auxiliary turns when evaluating the previous
   // cover. Never let an empty-frame image satisfy an ad image receipt.
   function boundary(stage, turns=users()) {
-    const anchors=turns.filter(node=>clean(node?.innerText).startsWith(stage+' ') || clean(node?.innerText)===stage);
+    // ChatGPT renders a pasted brief's file card above the stage line.
+    // Match the same standalone line as composer.roomState, never a substring.
+    const anchors=turns.filter(node=>(node?.innerText||'').replace(/[*`]/g,'')
+      .split('\n').some(line=>line.trim()===stage));
     if(anchors.length!==1)return null;
     const tail=turns.slice(turns.indexOf(anchors[0])+1);
     const markers=bindings.filter(b=>b.stage===stage && b.chat===location.href).map(b=>b.marker);

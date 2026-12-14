@@ -606,6 +606,17 @@ test('Ads final export skips only locally placed slots and retains all copy rows
 });
 
 
+test('Staged Ads collection waits for the original tab even before any Photoshop placement',async()=>{
+  const {context,records,chat,opened}=await workerFixture({ads:true});
+  const owner=records.publishAdJob;
+  owner.chat_url=chat;
+  context.chrome.tabs.get=async()=>null;
+  context.chrome.tabs.query=async()=>{throw Error('Must not search for a replacement chat');};
+  await context.collectAd({id:job,receipt,chat_url:chat},'fixture');
+  assert.equal(opened.length,1);
+  assert.equal(records.publishAdJob.tab,10);
+});
+
 test('Ads room never follows another window, tab, or conversation, including a move during prepare',async()=>{
   const f=await workerFixture({ads:true}),{context,records,chat,opened}=f;
   const owner=records.publishAdJob;
