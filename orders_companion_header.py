@@ -72,7 +72,8 @@ def snapshot(connect):
                     if state=='failed' and status=='Submission uncertain':
                         label+=' · verify artwork'
                     elif state=='failed' and status not in ('Cancelled','Refunded'):
-                        label+=' · needs review'
+                        from prodigi_download_guard import issue_label
+                        label+=' · '+(issue_label(v) or 'needs review')
                     elif status=='Certificate pending':
                         label+=' · certificate pending'
                     if (v.get('supplier_sync') or {}).get('delayed'):

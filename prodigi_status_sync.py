@@ -86,6 +86,8 @@ def observe_external(q,value,order):
     value.pop('saved_readback_retry_at',None)
     value.pop('upload_retry_pending',None)
     value['supplier_sync']=dict(checked_at=stamp,status=order['status'],next_at=after(86400 if order['status'] in TERMINAL else 300))
+    from prodigi_download_guard import record_production
+    record_production(value, order, item, after(300))
     prep.save(q,value)
     q.execute('UPDATE app_settings SET value=value || %s::jsonb,updated_at=now() WHERE key=%s',
         (json.dumps(dict(active=False,resolved_at=stamp)),prep.FAILURE_PREFIX+str(value['allocation_id'])))
@@ -141,6 +143,11 @@ def refresh(value, order, persist, *, poll_interval=60):
     """Observe only the pinned supplier identity; never repeat submission/PDF."""
     if (value.get('submission') or {}).get('observed_external'):
         item=external_item(value,order)
+        if order.get('status') in submission.ACCEPTED:
+            from prodigi_download_guard import record_production
+            if record_production(value, order, item, after(max(300, poll_interval))):
+                persist(value)
+                return
         previous_external_issue=((value.get('supplier_sync') or {}).get('artwork_issue') or {}).get('active')
         receipt=value['submission'];state=order.get('status')
         if (state not in submission.ACCEPTED|{'cancelled','failed'} or str(order.get('merchantReference'))!=receipt['merchant_reference']):
@@ -160,7 +167,11 @@ def refresh(value, order, persist, *, poll_interval=60):
                     and str(asset.get('status','')).casefold() in {'success','complete','downloaded'}):
                 issue['replacement_assets_hash']=prep.digest(item['assets'])
             value['supplier_sync']['artwork_issue']=issue
-            value.update(status='Needs review',message='Prodigi artwork details changed. Verify the attachment on this existing order. No repeat submission.')
+            message='Prodigi artwork details changed. Verify the attachment on this existing order. No repeat submission.'
+            if state=='on_hold' and (value.get('production_review') or {}).get('support_contacted') is True:
+                issue['kind']='awaiting_support_verification'
+                message='Order on hold. Support contacted. Awaiting Prodigi artwork verification. Do not submit again.'
+            value.update(status='Needs review',message=message)
             persist(value);return
         if state not in {'cancelled','failed'} and reported_issue(order,item):
             value['supplier_sync']['artwork_issue']=dict(active=True,kind=reported_issue(order,item),detected_at=prep.now())

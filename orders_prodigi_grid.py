@@ -103,7 +103,9 @@ def batch_status(ids,*,summary=False,read_connection=None):
                        'adopted_paused',value#>'{submission,adopted_paused}','checked_at',value#>'{submission,checked_at}') ELSE null END,
                    'write_intent',CASE WHEN coalesce(value->'write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
                    'document_write_intent',CASE WHEN coalesce(value->'document_write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
-                   'supplier_sync',jsonb_build_object('delayed',value#>'{supplier_sync,delayed}'),
+                   'supplier_sync',jsonb_build_object('delayed',value#>'{supplier_sync,delayed}',
+                     'artwork_issue',jsonb_build_object('active',value#>'{supplier_sync,artwork_issue,active}',
+                       'kind',value#>'{supplier_sync,artwork_issue,kind}')),
                    'external_certificate',jsonb_build_object('state',value#>'{external_certificate,state}'),
                    'upload_recovery',jsonb_build_object('retry_at',value#>'{upload_recovery,retry_at}'))"""
             from prodigi_dashboard_qa import CHECKS
@@ -222,6 +224,7 @@ def review(saved,row,jpg,*,summary=False):
     snap=(saved or {}).get('snapshot') or {}
     if re.fullmatch('[a-f0-9]{64}',str(snap.get('job_id') or '')) and snap.get('output',{}).get('sha256'):
         jpg=ORIGIN+'/api/auto-editions/file?allocation_id='+str(row['edition_order_id'])+'&job_id='+snap['job_id']+'&inline=1'
+    from prodigi_download_guard import issue_label
     items=[] if summary else [dict(label=label,state='pass' if checks.get(key) is True else 'fail' if stopped and (checks.get(key) is False or key=='final_check') else 'pending') for key,label in CHECKS.items()]
     artwork=(saved or {}).get('_artwork') or {}
     if state in ('Submitted','Complete','Certificate pending','Submission uncertain') or str(row.get('prodigi','')).lower()=='complete':
@@ -248,7 +251,7 @@ def review(saved,row,jpg,*,summary=False):
             can_restart=stopped and not submitted and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
             updated_at=latest_update(timestamps),order_url=supplier_link((saved or {}).get('order_id')),
             submission_enabled=(saved or {}).get('_submit_enabled'),
-            adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
+            artwork_warning=issue_label(saved), adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
             artwork={k:(str(v)[:512] if isinstance(v,str) else v) for k,v in artwork.items()
                 if k in ('active','repairable','product_gid','allocation_id','state','message','cause','updated_at','request_id')})
     return dict(status=state,message=message,
@@ -263,7 +266,7 @@ def review(saved,row,jpg,*,summary=False):
         submission_enabled=(saved or {}).get('_submit_enabled'),
         insert_names=((saved or {}).get('qa') or {}).get('inserts',{}).get('names',[]),
         shipping_quote=shipping_summary(saved),
-        adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
+        artwork_warning=issue_label(saved), adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
         submission_recorded=bool((saved or {}).get('submission')),
         supplier_checked_at=((saved or {}).get('submission') or {}).get('checked_at'),
         supplier_delayed=((saved or {}).get('supplier_sync') or {}).get('delayed',False),

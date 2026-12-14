@@ -19,6 +19,7 @@
     const label=q.status==='Complete'||s.tone==='complete'?'✓ Complete':q.status==='Submitted'?'Submitted':(q.has_error??q.can_restart)?'× Needs attention':q.status==='Waiting for order'?'Waiting for other items':['Waiting','Queued','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Checking QA','Awaiting certificate browser'].includes(q.status)?'Queued':q.status==='Ready for manual payment'?(q.submission_enabled?'Submitting':'Ready · submit paused'):q.status||'Queued';
     const current=q.status==='Submitted'&&q.supplier_status==='on_hold'?'Submitted · on hold':supplier[q.supplier_status]||label;
     if(q.supplier_delayed&&supplier[q.supplier_status])return current+' · sync delayed';
+    if(q.has_error&&q.artwork_warning&&supplier[q.supplier_status])return current+' · '+q.artwork_warning;
     if(q.has_error&&['in_production','partially_shipped','shipped','completed','on_hold'].includes(q.supplier_status))
       return current+(q.status==='Submission uncertain'?' · verify artwork':' · needs review');
     return current;

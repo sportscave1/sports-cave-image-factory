@@ -123,3 +123,8 @@ test('supplier progress, qualification and delayed tracking remain distinct',()=
  assert.equal(core.fulfilmentLabel({review:{...review,supplier_delayed:true}}),'In production · sync delayed');
  assert.equal(core.fulfilmentLabel({review:{...review,status:'Needs review',supplier_status:'on_hold'}}),'On hold · needs review');
 });
+test('a held order displays the exact production warning and remains a view action',()=>{
+ const row={review:{status:'Needs review',supplier_status:'on_hold',has_error:true,submission_recorded:true,artwork_warning:'download failed'}};
+ assert.equal(core.fulfilmentLabel(row),'On hold \u00b7 download failed');
+ assert.equal(core.supplierAction(row).label,'View Prodigi order');
+});

@@ -155,3 +155,22 @@ def test_external_certificate_upload_never_writes_qa_dispatch(monkeypatch,synced
         with pytest.raises(ValueError,match='not confirmed'):submission.complete_certificate(value,record_qa=False)
     row['edition_number']=13
     with pytest.raises(ValueError,match='differs'):submission.complete_certificate({'allocation_id':1,'snapshot':{'order_reference':'#SC123'}},record_qa=False)
+
+
+def test_download_failure_at_certificate_readback_preserves_warning(job, monkeypatch):
+    job.data['items'][0]['assets'][0]['status'] = 'FailedToDownload'
+    monkeypatch.setattr(submission, 'complete_certificate', lambda *a, **kw: pytest.fail('unsafe upload'))
+    recovery.tick()
+    value = prep.read(1)
+    assert value['status'] == 'Needs review' and 'failed to download' in value['message']
+    assert not job.writes and not value.get('certificate_url')
+
+
+def test_first_observation_of_failed_asset_does_not_authorise_certificate(external):
+    _, _, provider = external
+    provider.data['items'][0]['assets'][0]['status'] = 'FailedToDownload'
+    sync.reconcile_external()
+    value = prep.read(1)
+    assert value['submission']['finalised'] and value['status'] == 'Needs review'
+    assert value['supplier_sync']['artwork_issue']['kind'] == 'artwork_download'
+    assert not provider.writes

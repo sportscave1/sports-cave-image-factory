@@ -127,6 +127,8 @@ def checked(value,provider,resolver,authorisation,*,whole_order=True,_order=None
     if order.get('status')=='draft' and 'submit' not in order.get('allowedActions',[]):
         raise ValueError('Prodigi does not allow this existing order to be submitted through the API. Open it for manual handling.')
     if whole_order and len(order.get('items',[]))>1:
+        from prodigi_download_guard import check_group
+        check_group(order)
         from prodigi_order_group import members,WaitingForItems
         group=members(value,order,resolver)
         if units is not None:units.extend(group)

@@ -57,6 +57,8 @@ def tick():
         if order.get('status') not in FINALISED:raise ValueError('Supplier production is no longer confirmed.')
         refresh(value,order,lambda _:None)
         if value['status']!='Submitted':raise ValueError('Supplier issue requires review before certificate upload.')
+        if (value.get('supplier_sync',{}).get('artwork_issue') or {}).get('active'):
+            raise ValueError('Production artwork has not cleared verification.')
         validate_allocation(value)
         url=complete_certificate(value,record_qa=False)
         validate_allocation(value)
