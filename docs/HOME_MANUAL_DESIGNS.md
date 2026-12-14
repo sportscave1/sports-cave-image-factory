@@ -1,7 +1,7 @@
 # Manual Home designs
 
 Home displays the four daily design positions unchanged. The owner can expand
-the next **+ New** row, fill all four fields and save. Expand a saved title to
+the next **+** row, fill all four fields and save. Expand a saved title to
 review its hook and multiline details or edit it. Save never queues a job.
 Manual entries have no verified product handle, so Create Ad stays on eligible
 daily entries. Ad navigation and publication do not touch drafts.

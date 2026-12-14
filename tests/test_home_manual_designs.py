@@ -124,12 +124,16 @@ def test_panel_and_new_edition(client, store):
 
     html = publish(TODAY)
     lost = False
+    failed_read = False
     def serve(route):
-        nonlocal lost
+        nonlocal lost, failed_read
         req = route.request
         if req.url == "https://home.test/":
             return route.fulfill(content_type="text/html", body=html)
         assert req.url.startswith("https://home.test/ops/")
+        if not failed_read and req.method == "GET":
+            failed_read = True
+            return route.fulfill(status=503, json={"error":"Unavailable"})
         response = client.request(req.method, req.url.removeprefix("https://home.test"),
                                   headers=ORIGIN, content=req.post_data)
         if lost:
@@ -145,7 +149,18 @@ def test_panel_and_new_edition(client, store):
         page.goto("https://home.test/")
         rows = page.locator(".sc-manual article")
         headings = rows.locator("summary")
-        pw.expect(headings).to_have_text(["5. + New"])
+        pw.expect(headings).to_have_text(["5. +"])
+        assert "Loading manual designs" not in html and "5. Add a new design" in html
+        pw.expect(rows.last.locator("form")).to_be_hidden()
+        pw.expect(rows.last.get_by_text("Retry", exact=True)).to_be_hidden()
+        headings.last.click()
+        pw.expect(rows.last.get_by_text("Save draft")).to_be_disabled()
+        rows.last.locator('[name="title"]').fill("Preserved")
+        rows.last.get_by_text("Retry", exact=True).click()
+        pw.expect(rows.last.get_by_text("Save draft")).to_be_enabled()
+        pw.expect(rows.last.locator('[name="title"]')).to_have_value("Preserved")
+        assert client.get(PATH).json() == {"drafts":[]}
+        headings.last.click()
         for title in ["Alpha", "Beta", "Gamma"]:
             new = rows.last
             new.locator("summary").click()
@@ -158,7 +173,7 @@ def test_panel_and_new_edition(client, store):
             pw.expect(headings).to_have_count(["Alpha","Beta","Gamma"].index(title)+2)
         html = publish(TODAY + timedelta(days=1))
         page.reload()
-        pw.expect(headings).to_have_text(["5. Alpha (Canada)", "6. Beta (Canada)", "7. Gamma (Canada)", "8. + New"])
+        pw.expect(headings).to_have_text(["5. Alpha (Canada)", "6. Beta (Canada)", "7. Gamma (Canada)", "8. +"])
         pw.expect(rows.first.locator(".sc-brief-copy")).to_be_hidden()
         headings.first.click()
         pw.expect(rows.first.locator(".sc-brief-copy")).to_contain_text(fields()["details"])
@@ -175,14 +190,14 @@ def test_panel_and_new_edition(client, store):
         assert len(client.get(PATH).json()["drafts"]) == 3
         lost = True
         rows.nth(1).get_by_text("Add to Queue").click()
-        pw.expect(page.locator(".sc-manual [role=status]")).to_contain_text("unknown")
+        pw.expect(page.locator(".sc-manual > [role=status]")).to_contain_text("unknown")
         pw.expect(headings).to_have_count(4)
         rows.nth(1).get_by_text("Add to Queue").click()
-        pw.expect(headings).to_have_text(["5. Alpha (Canada)", "6. Gamma (Canada)", "7. + New"])
+        pw.expect(headings).to_have_text(["5. Alpha (Canada)", "6. Gamma (Canada)", "7. +"])
         for count in [2, 1]:
             rows.first.get_by_text("Add to Queue").click()
             pw.expect(headings).to_have_count(count)
-        pw.expect(headings).to_have_text(["5. + New"])
+        pw.expect(headings).to_have_text(["5. +"])
         cur.execute("SELECT * FROM morning_design_jobs")
         assert len(cur.fetchall()) == 7
         browser.close()
