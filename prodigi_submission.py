@@ -227,6 +227,11 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             receipt['lease_until']=prep.now()
             value.update(status='Submission uncertain',message='Submission not confirmed ('+str(state)+'). Open the same order for review; it will not be submitted again automatically.')
             persist(value);return value
+        import prodigi_checkpoints as checkpoints
+        targets=[i for i in order.get('items') or [] if str(i.get('id'))==str(value['item_id'])]
+        target=targets[0] if len(targets)==1 else None
+        matched=checkpoints.matches_original(value,target)
+        checkpoints.observe(value,order,target,matches=matched)
         from prodigi_order_group import manifest
         expected=receipt.get('items') or manifest(before)
         if not expected or manifest(order)!=expected:
@@ -291,6 +296,8 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             or target[0].get('sku')!=mapping['prodigi_code'] or len(target[0].get('assets') or [])!=1
             or prep.digest(target[0]['assets'][0].get('url'))!=value.get('url_hash')):
             raise ValueError('The finalised order artwork or product differs from its verified unit; review before certificate upload.')
+        if not matched:
+            raise ValueError('Final print revision changed. Verify the existing supplier attachment.')
         if len(items)>1:
             from prodigi_order_group import manifest
             if manifest(order)!=receipt.get('items'):raise ValueError('The finalised order items differ from their QA submission manifest.')

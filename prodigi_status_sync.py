@@ -10,6 +10,7 @@ import json
 from copy import deepcopy
 import prodigi_preparation as prep
 import prodigi_submission as submission
+import prodigi_checkpoints as checkpoints
 
 LOCK = 19721130
 _gate = threading.Lock()
@@ -54,7 +55,8 @@ def external_assets_match(receipt,assets):
     # the URL. Reconstruct only that field, preserving every other attribute.
     if prep.digest(assets)==receipt.get('assets_hash'):return True
     if len(assets)!=1:return False
-    for status in ('NotYetDownloaded','InProgress','Downloaded','Success','Complete','FailedToDownload','Error'):
+    for status in ('NotYetDownloaded','InProgress','Downloaded','Success','Complete','FailedToDownload','Error',
+                   'not_yet_downloaded','in_progress','complete','error','success','downloaded'):
         if prep.digest([{**assets[0],'status':status}])==receipt.get('assets_hash'):return True
     return False
 
@@ -69,9 +71,14 @@ def observe_external(q,value,order):
     existing=q.fetchone()
     if existing and not existing['value'].get('observed_external'):return None
     stamp=prep.now()
+    # A first external observation is not approval of a different asset.
+    pinned=value.get('url_hash')
+    matches=bool(pinned and prep.digest(item['assets'][0]['url'])==pinned)
+    if (value.get('dashboard_qa') or {}).get('before'):
+        matches=matches and checkpoints.matches_original(value,item)
     receipt=dict(observed_external=True,confirmed=True,finalised=True,supplier_status=order['status'],
         checked_at=stamp,confirmed_at=stamp,merchant_reference=str(order['merchantReference']),
-        assets_hash=prep.digest(item['assets']),lease_until=stamp)
+        assets_hash=prep.digest(item['assets']) if matches else None,lease_until=stamp)
     q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO NOTHING RETURNING key',
         (fence,json.dumps(dict(observed_external=True,allocation_id=value['allocation_id'],observed_at=stamp))))
     if not q.fetchone():
@@ -86,8 +93,7 @@ def observe_external(q,value,order):
     value.pop('saved_readback_retry_at',None)
     value.pop('upload_retry_pending',None)
     value['supplier_sync']=dict(checked_at=stamp,status=order['status'],next_at=after(86400 if order['status'] in TERMINAL else 300))
-    from prodigi_download_guard import record_production
-    record_production(value, order, item, after(300))
+    refresh(value,order,lambda _:None)
     prep.save(q,value)
     q.execute('UPDATE app_settings SET value=value || %s::jsonb,updated_at=now() WHERE key=%s',
         (json.dumps(dict(active=False,resolved_at=stamp)),prep.FAILURE_PREFIX+str(value['allocation_id'])))
@@ -139,13 +145,15 @@ def reconcile_external():
         observe_external(q,value,order)
 
 
-def refresh(value, order, persist, *, poll_interval=60):
+def refresh(value, order, persist, *, poll_interval=60, invoices=None):
     """Observe only the pinned supplier identity; never repeat submission/PDF."""
     if (value.get('submission') or {}).get('observed_external'):
         item=external_item(value,order)
         if order.get('status') in submission.ACCEPTED:
             from prodigi_download_guard import record_production
-            if record_production(value, order, item, after(max(300, poll_interval))):
+            blocked=record_production(value, order, item, after(max(300, poll_interval)))
+            checkpoints.observe(value,order,item, matches=external_assets_match(value['submission'],item['assets']), invoices=invoices)
+            if blocked:
                 persist(value)
                 return
         previous_external_issue=((value.get('supplier_sync') or {}).get('artwork_issue') or {}).get('active')
@@ -200,17 +208,27 @@ def refresh(value, order, persist, *, poll_interval=60):
         'next_at':after(86400 if state in TERMINAL else max(300 if state in submission.FINALISED else 60,poll_interval))}
     from prodigi_print_transport import reported_issue
     targets=[i for i in order.get('items',[]) if str(i.get('id'))==str(value.get('item_id'))]
-    issue=reported_issue(order,targets[0]) if len(targets)==1 else ''
+    target=targets[0] if len(targets)==1 else None
+    matched=checkpoints.matches_original(value,target)
+    checkpoints.observe(value,order,target,matches=matched,invoices=invoices)
+    issue=reported_issue(order,target) if target and state in submission.ACCEPTED else ''
+    if (not issue and state in submission.ACCEPTED and target and not matched
+            and checkpoints.revision(checkpoints.asset_of(target)) and value.get('url_hash')):
+        issue='external_artwork_changed'
     if issue:
         value['supplier_sync']['artwork_issue']=dict(active=True,kind=issue,detected_at=prep.now(),
             previous_status=previous_issue.get('previous_status',value['status']))
         value.update(status='Needs review',message='Prodigi reports a production/artwork download issue on this submitted order. Submission and certificate are retained. Review the existing order; it will not be uploaded or submitted again automatically.')
+        if issue=='external_artwork_changed':
+            value['message']='Final artwork changed. Verify the numbered print on the existing order. Do not submit again.'
         persist(value);return
     if previous_issue.get('active'):
         # A disappearing issue flag is not proof that support attached the right
         # edition. Auto-clear only the unchanged pinned source after a fresh GET.
         value['supplier_sync']['artwork_issue']=previous_issue
-        if (len(targets)==1 and len(targets[0].get('assets') or [])==1
+        if (state in submission.FINALISED and matched and not order.get('issues')
+                and receipt['artwork_checkpoint']['retrieval']=='retrieved'
+                and len(targets)==1 and len(targets[0].get('assets') or [])==1
                 and prep.digest(targets[0]['assets'][0].get('url'))==value.get('url_hash')
                 and not value.get('supplier_artwork_recovery')):
             from prodigi_print_transport import verify_item
@@ -274,13 +292,14 @@ def tick(limit=20):
     def read(oid):
         try:return prep.Client().order(oid)
         except Exception:return None
+    invoices=checkpoints.billing_reader()
     with ThreadPoolExecutor(max_workers=4,thread_name_prefix='prodigi-read') as pool:
         for (oid,values),order in zip(groups.items(),pool.map(read,groups)):
             for value in values:
                 expected=deepcopy(value)
                 try:
                     if order is None:raise ValueError('Supplier status temporarily unavailable.')
-                    refresh(value,order,lambda _:None,poll_interval=poll_interval)
+                    refresh(value,order,lambda _:None,poll_interval=poll_interval,invoices=invoices)
                 except Exception:
                     # Preserve last good supplier state and certificate. Back off
                     # instead of treating a network failure as a production failure.

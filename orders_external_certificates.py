@@ -59,7 +59,15 @@ def tick():
         if value['status']!='Submitted':raise ValueError('Supplier issue requires review before certificate upload.')
         if (value.get('supplier_sync',{}).get('artwork_issue') or {}).get('active'):
             raise ValueError('Production artwork has not cleared verification.')
+        from prodigi_checkpoints import asset_of, retrieval
+        checkpoint=value['submission'].get('artwork_checkpoint') or {}
+        if (not checkpoint.get('matched') or checkpoint.get('retrieval')!='retrieved'
+                or order.get('issues') or not order.get('items')
+                or any(retrieval(asset_of(item))!='retrieved' for item in order['items'])):
+            raise ValueError('Confirm every final print on this existing order before certificate recovery.')
         validate_allocation(value)
+        # A reset or a newer claim during the supplier GET invalidates this job.
+        if prep.read(value['allocation_id'])!=expected:return
         url=complete_certificate(value,record_qa=False)
         validate_allocation(value)
         value['certificate_url']=url
@@ -67,7 +75,7 @@ def tick():
         value['message']='Supplier production confirmed and customer certificate uploaded. Historical automatic print QA remains unconfirmed.'
     except Exception as error:
         value['external_certificate'].update(state='Retry pending',next_at=after(300),
-            error_type=type(error).__name__,error=str(error)[:240] if isinstance(error,ValueError) else 'Certificate service temporarily unavailable.')
+            error_type=type(error).__name__,error='Certificate verification or upload pending. Check supplier and allocation status.')
         if value['status']=='Submitted':
             value['message']='Certificate verification or upload pending. The existing order will be checked again without resubmission.'
     value['submission']['lease_until']=prep.now()

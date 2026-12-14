@@ -174,3 +174,35 @@ def test_first_observation_of_failed_asset_does_not_authorise_certificate(extern
     assert value['submission']['finalised'] and value['status'] == 'Needs review'
     assert value['supplier_sync']['artwork_issue']['kind'] == 'artwork_download'
     assert not provider.writes
+
+
+def test_first_external_read_cannot_pin_a_manual_replacement(external):
+    _,_,provider=external
+    provider.data['items'][0]['assets'][0]['url']='https://fixture/different'
+    sync.reconcile_external()
+    value=prep.read(1)
+    assert value['status']=='Needs review' and not value['submission']['artwork_checkpoint']['matched']
+    assert value['supplier_sync']['artwork_issue']['kind']=='external_artwork_changed'
+    assert not value.get('certificate_url') and not provider.writes
+
+
+def test_stale_certificate_claim_stops_before_upload(job,monkeypatch):
+    def change(_):
+        saved=prep.read(1)
+        saved['new_generation']=True
+        with prep.connect() as c,c.cursor() as q:prep.save(q,saved)
+    monkeypatch.setattr(recovery,'validate_allocation',change)
+    monkeypatch.setattr(submission,'complete_certificate',lambda *a,**kw:pytest.fail('lease lost'))
+    recovery.tick()
+    assert prep.read(1)['new_generation'] and not job.writes
+
+
+def test_sibling_download_failure_defers_certificate_without_replay(job,monkeypatch):
+    from copy import deepcopy
+    sibling=deepcopy(job.data['items'][0])
+    sibling.update(id='different',merchantReference='other')
+    sibling['assets'][0]['status']='error'
+    job.data['items'].append(sibling)
+    monkeypatch.setattr(submission,'complete_certificate',lambda *a,**kw:pytest.fail('unresolved sibling'))
+    recovery.tick()
+    assert not prep.read(1).get('certificate_url') and not job.writes

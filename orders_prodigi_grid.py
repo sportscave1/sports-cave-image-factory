@@ -254,7 +254,8 @@ def review(saved,row,jpg,*,summary=False):
             artwork_warning=issue_label(saved), adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
             artwork={k:(str(v)[:512] if isinstance(v,str) else v) for k,v in artwork.items()
                 if k in ('active','repairable','product_gid','allocation_id','state','message','cause','updated_at','request_id')})
-    return dict(status=state,message=message,
+    from prodigi_checkpoints import display
+    return dict(status=state,message=message,checkpoints=display(saved),
         artwork=artwork,
         progress=runtime,execution=(saved or {}).get('_execution') or {},
         diagnostic={k:((saved or {}).get('last_failure') or {}).get(k) for k in ('code','stage','error_type','at')},

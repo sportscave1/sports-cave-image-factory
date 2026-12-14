@@ -4,6 +4,24 @@
   function closedLabel(row){return [row.cells?.prodigi,row.review?.status].find(value=>['Refunded','Cancelled'].includes(value))||'';}
   function certificateComplete(row){return row.certificate_complete===true||row.review?.status==='Complete'||row.cells?.prodigi==='Complete';}
   function submissionRecorded(row){return row.review?.submission_recorded===true||['Submitted','Certificate pending','Complete','Submission uncertain'].includes(row.review?.status);}
+  function checkpoints(row){
+    const q=row.review||{}, proof=q.checkpoints||{}, current=q.supplier_status;
+    const production={in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed'};
+    const held={paused:'Paused',on_hold:'On hold',cancelled:'Cancelled',failed:'Failed'};
+    const payment={paid:'Paid',review:'Check billing',unverified:'Invoice unverified'};
+    const title={failed:'Download failed',retrieved:'Downloaded',pending:'Awaiting download'};
+    const revision=proof.revision?' (revision '+proof.revision+')':'';
+    const delivered=proof.retrieval==='retrieved';
+    const submitted=proof.submitted===true;
+    return [
+      ['Submitted to Prodigi',submitted?'pass':'pending'],
+      ['Supplier payment \u00b7 '+(payment[proof.payment]||'Unconfirmed'),proof.payment==='paid'?'pass':'pending'],
+      ['Final print'+revision+' \u00b7 '+(title[proof.retrieval]||'Unconfirmed'),delivered?'pass':proof.retrieval==='failed'?'fail':'pending'],
+      [proof.matched?'Attachment matches saved reference':'Attachment verification pending',proof.matched?'pass':'pending'],
+      ['Production \u00b7 '+(production[current]||held[current]||'Unconfirmed'),production[current]?'pass':'pending'],
+      ['Customer certificate',certificateComplete(row)?'pass':'pending']
+    ];
+  }
   function supplierAction(row){
     if(row.review?.customer_hold)return {label:'View held order',title:'Review the customer request before releasing this held supplier order.'};
     if(submissionRecorded(row))return {label:'View Prodigi order',title:'View this existing order’s latest production and shipping status.'};
@@ -72,6 +90,6 @@
     const active=rows.find(r=>r.id===opened),priority=[...(active?[active,...siblings(rows,active)]:[]),...pageRows(visible(rows,filter,query),page),...rows];
     return [...new Set(priority.map(r=>r.review?.allocation_id).filter(v=>/^[1-9][0-9]*$/.test(v||'')))].slice(0,200);
   }
-  const api={PAGE_SIZE,closedLabel,certificateComplete,submissionRecorded,supplierAction,category,fulfilmentLabel,filtered,pageRows,togglePage,orderGroups,siblings,visible,preserveReview,mergeDelta,anchoredPage,statusIds};
+  const api={checkpoints,PAGE_SIZE,closedLabel,certificateComplete,submissionRecorded,supplierAction,category,fulfilmentLabel,filtered,pageRows,togglePage,orderGroups,siblings,visible,preserveReview,mergeDelta,anchoredPage,statusIds};
   if(typeof module!=='undefined')module.exports=api;else root.OrdersGridCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

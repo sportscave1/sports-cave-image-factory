@@ -128,3 +128,13 @@ test('a held order displays the exact production warning and remains a view acti
  assert.equal(core.fulfilmentLabel(row),'On hold \u00b7 download failed');
  assert.equal(core.supplierAction(row).label,'View Prodigi order');
 });
+test('paid and submitted can coexist with an artwork error and production hold',()=>{
+ const row={review:{status:'Needs review',supplier_status:'on_hold',checkpoints:{payment:'paid',matched:false,submitted:true,retrieval:'failed',revision:2}}};
+ const checks=core.checkpoints(row);
+ assert.deepEqual(checks.map(x=>x[1]),['pass','pass','fail','pending','pending','pending']);
+ assert.match(checks[2][0],/revision 2/);
+ assert.match(checks[4][0],/On hold/);
+ row.review={status:'Complete',supplier_status:'in_production',submission_recorded:true};
+ assert.equal(core.checkpoints(row)[1][1],'pending');
+ assert.equal(core.checkpoints(row)[4][1],'pass');
+});

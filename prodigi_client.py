@@ -63,7 +63,8 @@ class Client:
             self.transport.cookies.set_policy(NoCookies())
 
     def request(self, method, path, body=None, *, listing=False):
-        allowed = ((method == 'GET' and re.fullmatch(r'/orders/[A-Za-z0-9-]{1,100}', path))
+        allowed = ((method == 'GET' and path == '/billing/invoices?limit=100' and listing and body is None)
+                   or (method == 'GET' and re.fullmatch(r'/orders/[A-Za-z0-9-]{1,100}', path))
                    or (method == 'GET' and path.startswith('/orders?merchantReference=') and listing)
                    or (method == 'GET' and re.fullmatch(r'/assets\?limit=100(?:&offset=[1-9][0-9]{0,3})?',path) and listing)
                    or (method == 'GET' and re.fullmatch(r'/assets/[A-Za-z0-9-]{1,100}/transformations\?limit=100(?:&offset=[1-9][0-9]{0,3})?',path) and listing)
