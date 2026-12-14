@@ -44,7 +44,7 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
             def route(request):
                 if request.request.url=='https://fixture.test/':
                     request.fulfill(body=html,content_type='text/html')
-                elif request.request.url == 'https://fixture.test/ops/home/manual-designs':
+                elif request.request.url in ('https://fixture.test/ops/home/manual-designs', 'https://fixture.test/ops/home/manual-ads'):
                     assert request.request.method == 'GET'
                     request.fulfill(json=dict(drafts=[]))
                 else:
@@ -58,7 +58,7 @@ def test_saved_briefs_have_no_provider_reads_and_fit_mobile(monkeypatch, tmp_pat
             expect(page.locator('.sc-legends > .sc-brief-row')).to_have_count(4)
             expect(page.locator('.sc-daily-summary')).to_contain_text('A concise summary')
             expect(page.locator('.sc-meta-review')).not_to_contain_text('Test Star Wall Art')
-            table = page.locator('.sc-legends + .sc-home-ads')
+            table = page.locator('.sc-legends + .sc-home-ads > article')
             expect(table.locator('summary')).to_contain_text('1. Test Star Wall Art')
             expect(table.locator('button')).to_have_count(1)
             expect(table.locator('.sc-brief-body')).not_to_be_visible()

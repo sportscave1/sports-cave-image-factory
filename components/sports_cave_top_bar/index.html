@@ -1585,6 +1585,7 @@
       if(adList.children[index]){adProduct.setAttribute('aria-activedescendant',adList.children[index].id);adList.children[index].scrollIntoView({block:'nearest'});}
     };
     const chooseProduct=product=>{
+      homeDraft=null;
       adSelected=product.id;adProduct.dataset.selectedProduct=product.id;adProduct.value=product.name;adRequest='';closeProducts();
       root.querySelector('#sc-ad-sport').value=product.sport;
       root.querySelector('#sc-ad-country').value=product.country;
@@ -1637,7 +1638,7 @@
     };
     const openProducts=()=>{void loadAdProducts();showProducts();};
     // Home can only select a catalogue entry. Submission stays in the form below.
-    let previewRevision=0, previewSource=null;
+    let previewRevision=0, previewSource=null, homeDraft=null;
     const adForm=root.querySelector('#sc-ad-form');
     const adsPanel=companionPanels.ads.panel;
     for(const eventName of ['input','change','submit']){
@@ -1648,12 +1649,14 @@
     }
     adsPanel.addEventListener('toggle',()=>{
       if(adsPanel.open || !previewSource)return;
+      homeDraft=null;
       previewRevision++;
       if(adsPanel.contains(doc.activeElement) || doc.activeElement===doc.body)previewSource.focus();
       previewSource=null;
       rotateMobileQueues();
     },listenerOptions);
     const previewAd=async source=>{
+      homeDraft=null;
       const {card,panel}=companionPanels.ads;
       const status=source.closest('.sc-home-ads').querySelector('[role=status]');
       if(card.hidden || companionStatus.hidden){
@@ -1686,6 +1689,9 @@
       if((previous || adForm.dataset.edited) &&
          !parentWindow.confirm('Replace the current Ads selection with '+matches[0].name+' for '+country+'?'))return;
       chooseProduct({...matches[0],country});
+      if(source.dataset.adDraft){
+        homeDraft={id:source.dataset.adDraft,revision:Number(source.dataset.adRevision)};
+      }
       adProduct.focus();
       closeProducts();
       adMessage.textContent='Review the product and market before adding to the queue.';
@@ -1703,9 +1709,10 @@
         event.preventDefault();if(adOptions.length)chooseProduct(adOptions[Math.max(0,adActive)]);
       }
     },listenerOptions);
-    quick.addEventListener('toggle',()=>{if(quick.open)void loadAdProducts();else closeProducts();},listenerOptions);
+    quick.addEventListener('toggle',()=>{if(quick.open)void loadAdProducts();else {homeDraft=null;closeProducts();}},listenerOptions);
     adReload.addEventListener('click',()=>{void loadAdProducts(true);},listenerOptions);
-    adProduct.addEventListener('input',()=>{adSelected='';adProduct.dataset.selectedProduct='';adRequest='';void loadAdProducts();showProducts();},listenerOptions);
+    adProduct.addEventListener('input',()=>{homeDraft=null;adSelected='';adProduct.dataset.selectedProduct='';adRequest='';void loadAdProducts();showProducts();},listenerOptions);
+    root.querySelector('#sc-ad-country').addEventListener('change',()=>{homeDraft=null;},listenerOptions);
     for(const name of ['sport','country','type'])root.querySelector('#sc-ad-'+name).addEventListener('change',()=>{adRequest='';},listenerOptions);
     root.querySelector('#sc-ad-form').addEventListener('submit',async event=>{
       event.preventDefault();const scope=state.config.uploadScope;
@@ -1714,10 +1721,20 @@
       const button=root.querySelector('#sc-ad-submit');if(button.disabled)return;button.disabled=true;
       closeProducts();adMessage.textContent='Adding to Ads queue…';button.textContent='Adding…';
       const requestId=adRequest=adRequest||parentWindow.crypto.randomUUID();
+      const draft=homeDraft;
       try {
-        const response=await companionFetch('/api/staff-product-uploads/ad-quick-add',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({product:matches[0].id,country:root.querySelector('#sc-ad-country').value,sport:root.querySelector('#sc-ad-sport').value,type:root.querySelector('#sc-ad-type').value,request_id:requestId})});
+        const response=await companionFetch('/api/staff-product-uploads/ad-quick-add',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({product:matches[0].id,country:root.querySelector('#sc-ad-country').value,sport:root.querySelector('#sc-ad-sport').value,type:root.querySelector('#sc-ad-type').value,request_id:requestId,...(draft && {home_draft:draft})})});
         const data=await response.json();if(!response.ok)throw Error(data.error||'Could not add ad. Retry to confirm the same request.');
         if(listenerController.signal.aborted || scope!==state.config.uploadScope)return;
+        if(draft){
+          const receipt=data.home_draft;
+          if(!data.id || receipt?.job_id!==data.id || receipt.id!==draft.id || receipt.revision!==draft.revision)
+            throw Error('Queue receipt unconfirmed. Check the queue before retrying.');
+          if(homeDraft===draft)homeDraft=null;
+          for(const table of doc.querySelectorAll('.sc-home-ads')){
+            table.dispatchEvent(new parentWindow.CustomEvent('sc-ad-accepted',{detail:receipt}));
+          }
+        }
         if(adRequest===requestId)adRequest='';
         adMessage.textContent='Added to Ads queue';lastStaffStatus='';void refreshStaffProgress(false);
       }catch(error){if(!listenerController.signal.aborted && scope===state.config.uploadScope)adMessage.textContent=error.message;}

@@ -72,11 +72,31 @@
 .sc-manual .sc-brief-copy p {white-space:pre-wrap}
 .sc-manual [role=status] {font-size:.85rem;overflow-wrap:anywhere}
 .sc-manual .sc-brief-row summary {padding-right:7.5rem}
+.sc-manual-ads .sc-ad-options {max-height:13rem;overflow:auto}
+.sc-manual-ads [role=option] {cursor:pointer;overflow-wrap:anywhere;padding:.45rem}
+.sc-manual-ads [role=option]:is(:hover,[aria-selected=true]) {background:#f0eee7;color:#212121}
 @media(max-width:560px){.sc-manual .sc-brief-row summary{padding-right:.15rem}}
 </style>
 <div class="sc-brief-recommendations">
 <!-- RECOMMENDATIONS -->
 <!-- LEGENDS -->
+<template class="sc-ad-saved-template">
+  <details><summary><span></span></summary><div class="sc-brief-body">
+    <div class="sc-brief-copy"><p></p><button type="button">Edit</button></div>
+  </div></details>
+  <div class="sc-brief-actions"><button type="button">Add to Queue</button></div>
+</template>
+<template class="sc-ad-draft-template">
+  <form>
+    <label>Product<input role="combobox" aria-autocomplete="list" aria-expanded="false"
+      placeholder="Search products" autocomplete="off" required></label>
+    <div class="sc-ad-options" role="listbox" aria-label="Ad products" hidden></div>
+    <label>Market<select required><option>Australia</option><option>USA</option><option>Canada</option></select></label>
+    <label>Details (optional)<textarea rows="3" maxlength="10000" placeholder="Why this product or which angle to try"></textarea></label>
+    <div role="status"></div>
+    <button type="submit">Save draft</button> <button type="button">Cancel</button>
+  </form>
+</template>
 <template class="sc-manual-template">
 <details><summary><span></span></summary>
       <div class="sc-brief-body">
@@ -161,6 +181,7 @@
     const toast = panel.querySelector(".sc-brief-toast");
     let hideToast;
     // MANUAL_DESIGNS
+    // MANUAL_ADS
     panel.addEventListener("click", async event => {
       const enqueue = event.target.closest('button[data-design-key]');
       if (enqueue) {

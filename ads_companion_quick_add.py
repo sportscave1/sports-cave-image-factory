@@ -56,6 +56,12 @@ def enqueue(user, body):
     kind=body.get('type','Instant Experience')
     if kind!='Instant Experience': raise ValueError('Automatic ads currently support Instant Experience.')
     choices=records(user)
+    if 'home_draft' in body:
+        import home_manual_ads as manual
+        if not manual.permitted(user):
+            raise PermissionError('Home owner access required.')
+        manual.target(body['home_draft'])
+        manual.product(choices, body.get('product'))
     record=next((r for r in choices if r['identity']==body.get('product')),None)
     if not record: raise ValueError('Select a current Edition Ops product.')
     selection=ads.resolve_ads_product_selector_value(record['identity'],records=choices)
@@ -63,6 +69,8 @@ def enqueue(user, body):
     result=ads.build_ads_result_record(ads._product_name_from_edition_ops_row(record['row']),sport,country,kind,product_id=record['product_id'],
         product_url=record['product_url'],variation_token=request_id,
         product_metadata=ads.instant_experience_product_metadata_from_selection(selection,category=sport))
+    if 'home_draft' in body:
+        return submit(user,result,selection,request_key=request_id,home_draft=body['home_draft'])
     return submit(user,result,selection,request_key=request_id)
 
 
