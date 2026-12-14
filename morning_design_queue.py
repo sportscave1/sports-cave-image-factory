@@ -403,6 +403,7 @@ def verify_outputs(jobs):
     if not jobs:
         return {}
     wanted = {_output_key(job): str(job['id']) for job in jobs if job.get('section') != 'edit'}
+    protected = {str(job["id"]): job for job in jobs if job.get("prompt", "").startswith("SC_PROTECTED_V1 ")}
     edits, edit_ids = {}, {}
     for job in jobs:
         if job.get('section') == 'edit':
@@ -464,6 +465,10 @@ def verify_outputs(jobs):
                 continue
             if actual.get('path_display') not in handoff_paths(source['path_display']):
                 continue
+            if key in protected:
+                from design_protected_contract import saved_pair
+                if not saved_pair(protected[key], source, actual, value):
+                    continue
             if any(value.get(field) != source.get(key) for field, key in (
                     ('dropbox_file_id', 'id'), ('dropbox_revision', 'rev'), ('dropbox_path', 'path_display'))):
                 continue
@@ -492,7 +497,7 @@ def verify_outputs(jobs):
     return results
 
 
-def tick(token, events, capacity=1, recovery=None, library_transfer=True):
+def tick(token, events, capacity=1, recovery=None, library_transfer=True, version="", protected=None):
     from companion_poll_transaction import connection
     # Accept older two-slot clients so existing work can report and finish.
     # Admission is always one design, regardless of the advertised capacity.
@@ -506,6 +511,8 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True):
             WHERE singleton AND token_hash=%s RETURNING actor_id''', (digest(token),))
         if not cur.fetchone():
             raise PermissionError('Pair the existing Upload Companion first.')
+        from design_protected_contract import offer_for, enroll, matches
+        offer = offer_for(version, protected) if library_transfer else None
         _release_delivered(cur)
         cur.execute("""SELECT * FROM morning_design_jobs
             WHERE stage BETWEEN 1 AND 3 OR
@@ -583,7 +590,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True):
                 break
             if slot in occupied:
                 continue
-            cur.execute('''SELECT id,title,prompt,section FROM morning_design_jobs
+            cur.execute('''SELECT id,title,prompt,section,created_at FROM morning_design_jobs
                 WHERE stage=0 ORDER BY edition_date,created_at,id LIMIT 1 FOR UPDATE''')
             waiting = cur.fetchone()
             if waiting:
@@ -592,7 +599,8 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True):
                 try:
                     from design_delivery_upload import instructions, without_instructions
                     prompt = _waiting_prompt(dict(waiting, prompt=without_instructions(waiting['prompt'])))
-                    prompt += instructions(dict(waiting, prompt=prompt))
+                    short = enroll(dict(waiting, prompt=prompt), offer)
+                    prompt = short or prompt + instructions(dict(waiting, prompt=prompt))
                 except ValueError as error:
                     cur.execute('''UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now()
                         WHERE id=%s AND stage=0''', (str(error), waiting['id']))
@@ -603,10 +611,13 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True):
         cur.execute('SELECT * FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3 ORDER BY slot')
         jobs = cur.fetchall()
         from design_delivery_upload import pending_deliveries, companion_prompt
-        deliveries = pending_deliveries(cur) if enabled else []
+        deliveries = pending_deliveries(cur, offer) if enabled else []
+        # Preserve the send journal across a transient native-host outage.
+        # Omitting a running job would tell the extension to cancel its tab.
     from home_morning_brief_actions import PROJECT_URL
     return dict(enabled=enabled, jobs=[dict(id=str(r['id']), stage=r['stage'], kind=r['section'], project=PROJECT_URL,
-        prompt=companion_prompt(r), receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
+        prompt=companion_prompt(r) if matches(r, offer) else "",
+        receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
 
 
 async def tick_route(request):
@@ -621,7 +632,8 @@ async def tick_route(request):
         if not isinstance(body, dict):
             raise ValueError('Invalid design report.')
         result = await run_in_threadpool(tick, authorization[7:], body.get('events', []), body.get('capacity', 1),
-                                         body.get('recovery'), body.get('library_transfer') is True)
+                                         body.get('recovery'), body.get('library_transfer') is True,
+                                         body.get('version'), body.get('protected'))
         version = body.get('version', '')
         if body.get('library_transfer') is True and isinstance(version, str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
             from design_delivery_upload import companion_seen

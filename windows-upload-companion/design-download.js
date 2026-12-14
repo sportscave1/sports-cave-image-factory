@@ -7,7 +7,8 @@
     restore?.();
     const name=event.detail, url=location.href;
     if(location.pathname!=='/library' || !/^libfile_[A-Za-z0-9_-]{8,200}$/.test(new URL(url).searchParams.get('file_id')||'') ||
-       typeof name!=='string' || !/^[^\\/\r\n]{1,400}\.(psd|upload\.json)$/.test(name))return;
+       typeof name!=='string' || (!/^[^\\/\r\n]{1,400}\.(psd|upload\.json)$/.test(name) &&
+       !/^[a-f0-9-]{36}\.(mask|plate)\.png$/.test(name)))return;
     const proto=HTMLAnchorElement.prototype, click=proto.click;
     if(Object.hasOwn(proto,'click'))return;
     function connectedClick(...args) {

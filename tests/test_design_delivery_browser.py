@@ -44,6 +44,16 @@ def test_artifacts_are_exact_assistant_originals_in_the_bound_finished_chat():
         result=request()
         assert result['psd']['name']=='Original.psd' and result['json']['name']=='Original.upload.json'
         assert page.evaluate('m=>listener(m,{id:"fixture"},()=>{})',dict(type='project:design-artifacts',chat=CHAT+'x',output=OUTPUT)) is None
+        assert request(protected=True)["waiting"]
+        table = ''.join(row(OUTPUT+'.'+suffix, LIB.replace('aaaaaaaa', letter*8))
+                        for suffix, letter in [('plate.png','c'), ('mask.png','d'), ('upload.json','e')])
+        page.evaluate("s=>document.querySelector('[data-message-author-role=assistant]').innerHTML=s",
+                      'SC_DESIGN_FILES: '+OUTPUT+'<table>'+table+'</table>')
+        assert set(request(protected=True)) == {"mask", "plate", "json"}
+        assert request()["waiting"]
+        page.evaluate("s=>document.querySelector('[data-message-author-role=assistant] table').insertAdjacentHTML('beforeend',s)",
+                      row(OUTPUT+'.mask.png',LIB))
+        assert request(protected=True)["ambiguous"]
         page.evaluate("document.body.insertAdjacentHTML('beforeend','<button aria-label=\"Stop\">Stop</button>')")
         assert request()['waiting']
         browser.close()
@@ -74,6 +84,12 @@ def test_library_download_uses_authenticated_original_and_its_exact_hash():
         assert calls[0]['payload']['content_hash']==hashlib.sha256(hashlib.sha256(raw).digest()).hexdigest()
         assert calls[0]['payload']['size']==len(raw) and calls[1]['final']
         assert observed==['https://chatgpt.com'+content_path]
+        import base64
+        raw=b'\x89PNG\r\n\x1a\n' + b'fixture'
+        for role in ('mask', 'plate'):
+            result=page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',
+                                 dict(type='project:design-library-png', url=LIB, name=OUTPUT+'.'+role+'.png'))
+            assert base64.b64decode(result["data"]) == raw
         browser.close()
 
 
