@@ -48,7 +48,7 @@ async function run(id, prompt, job) {
     if (!Number.isInteger(job.tab)) throw new Error();
     if (job.staffJob) await rememberChatTab(job.staffJob, job.tab);
     if (job.designJob) await rememberDesignTab(job.designJob, job.tab);
-    if (job.adJob) await rememberAdTab(job.adJob, job.tab);
+    if (job.adJob) await rememberAdTab(job.adJob, tab);
     const opened = Date.now(), deadline = opened + 90000;
     let ready, refreshed = false;
     do {
@@ -179,6 +179,10 @@ async function permit(message, sender) {
     // or the same conversation without its display slug. Authorise the exact
     // owned tab at its current conversation, rather than rejecting its next turn.
     const current=await chrome.tabs.get(job.tab).catch(()=>null);
+    if(job.adJob) {
+      const owner=await staffRead(adStorage);
+      if(owner?.adRooms && (owner.id!==job.adJob || !adTabMatches(owner,current)))return {ok:false};
+    }
     const allowedChat=job.adJob ? adChat : uploadChat;
     const sameConversation=allowedChat.test(sender.url||'') &&
       sender.url.split('/c/')[1]===job.chatUrl.split('/c/')[1];

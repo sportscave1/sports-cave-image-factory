@@ -317,7 +317,12 @@
         node=>({role:node.getAttribute('data-message-author-role'),body:node}));
     const text=body=>(body?.innerText||'').replace(/[*`]/g,'');
     const hasLine=(body,line)=>text(body).split('\n').some(value=>value.trim()===line);
-    const users=turns.filter(turn=>turn.role==='user');
+    let users=turns.filter(turn=>turn.role==='user');
+    const auxiliary=ad && globalThis.adRoomBoundary?.(marker,users.map(turn=>turn.body));
+    if(auxiliary) {
+      turns.splice(turns.findIndex(turn=>turn.body===auxiliary));
+      users=turns.filter(turn=>turn.role==='user');
+    }
     const first=users.find(turn=>hasLine(turn.body,anchor));
     const current=users.filter(turn=>hasLine(turn.body,marker));
     const user=current[0];

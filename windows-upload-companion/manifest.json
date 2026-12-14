@@ -22,7 +22,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://chatgpt.com/", "https://chatgpt.com/?sc_studio=*", "https://chatgpt.com/c/*"],
+      "matches": ["https://chatgpt.com/", "https://chatgpt.com/?sc_studio=*", "https://chatgpt.com/c/*", "https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2*"],
       "js": ["studio-chat.js"],
       "run_at": "document_start"
     },
