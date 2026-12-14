@@ -70,8 +70,12 @@ This recommendation workflow does not publish products or ads.
 Home displays up to five verified products below Design recommendations.
 Use AUS, USA or CA (Canada) for eligible ad picks. Keep all-live coverage and
 explicit gaps. UK records remain readable for reporting and are excluded from
-this table. Ranked mains precede verified secondary trials. The Home action
-opens the Ads picker for review. Only submitting that form queues a job.
+this table. Ranked mains precede verified secondary trials. On Home, Add to Queue
+submits one Instant Experience job directly for the saved product and market.
+The server requires a unique catalogue identity and canonical sport. Retries
+reuse the same request ID per daily pick or manual draft revision. Automatic
+rows remain visible. Only an accepted manual draft is removed. The standalone
+Ads form remains available for manual selection.
 On a first-page Meta history request with refresh enabled, the reporting connector
 also reads the current non-deleted ad inventory, including paused and zero-delivery
 ads. Exact creative destination handles are returned; unmapped Instant Experience

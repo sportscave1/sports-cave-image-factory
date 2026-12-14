@@ -31,6 +31,47 @@ def test_manual_selection_rejects_conflicting_durable_ids():
         manual.product([dict(short, row=dict(ROW, shopify_product_id="456"))], short["identity"])
 
 
+def test_direct_automatic_acceptance_is_idempotent(client, queued_store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import home_ad_recommendations as home
+    from test_ads_companion_queue import URL
+
+    item = dict(edition_date="2026-11-18", product_id="123", sport="Baseball", market="CA", product_url=URL)
+    monkeypatch.setattr(home, "saved_picks", lambda today: [item])
+    body = dict(action="queue_pick", pick=home.pick_key(item))
+    def post():
+        return client.post(PATH, headers=ORIGIN, json=body)
+
+    assert client.post(PATH, json=body).status_code == 403
+    assert client.post(PATH, headers=ORIGIN, json=dict(body, country="UK")).status_code == 400
+    item["market"] = "AUS"
+    assert post().status_code == 409
+    item["market"] = "CA"
+    records = quick.records(USER)
+    record = next(r for r in records if r["identity"] == "id::123")
+    for choices in ([], [record, dict(record, identity="id::gid://shopify/Product/123")],
+                    [dict(record, row=dict(ROW, collections=[]))],
+                    [dict(record, row=dict(ROW, collections=["NFL", "Baseball"]))],
+                    [dict(record, row=dict(ROW, collections=["NFL"]))],
+                    [dict(record, product_url="https://sportscave.com.au/products/different")]):
+        with monkeypatch.context() as patch:
+            patch.setattr(quick, "records", lambda _: choices)
+            assert post().status_code == 400
+    assert not ads.dashboard()["jobs"]
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: post(), range(2)))
+    assert all(r.status_code == 200 for r in responses)
+    receipt = responses[0].json()
+    assert receipt == responses[1].json() == post().json()
+    assert receipt["pick"] == body["pick"]
+    assert len(ads.dashboard()["jobs"]) == 1
+    with queued_store() as conn, conn.cursor() as cur:
+        cur.execute("SELECT value FROM app_settings WHERE key=%s", (ads.PREFIX + receipt["id"],))
+        job = cur.fetchone()["value"]
+    assert (job["product_gid"], job["country"], job["sport"], job["result"]["campaign_type"]) == (
+        "gid://shopify/Product/123", "Canada", "Baseball", "Instant Experience")
+
+
 @pytest.fixture
 def client(queued_store, monkeypatch):
     monkeypatch.setattr(manual, "connect", queued_store)
@@ -85,7 +126,7 @@ def test_owner_draft_and_atomic_queue_acceptance(client, monkeypatch):
     assert client.get(PATH).status_code == post(PATH, **data).status_code == post(PICKER, **body).status_code == 403
 
 
-def test_real_home_to_ads_panel(home_url, client, queued_store):
+def test_real_home_direct_manual_queue(home_url, client, queued_store):
     pw = pytest.importorskip("playwright.sync_api")
     posts, held = [], []
     def handle(route):
@@ -96,7 +137,7 @@ def test_real_home_to_ads_panel(home_url, client, queued_store):
             return
         if path not in (PATH, PICKER):
             return route.fulfill(json=status())
-        if path == PICKER and req.method == "POST":
+        if req.method == "POST" and req.post_data_json.get("action") == "queue_pick":
             posts.append(req.post_data_json)
             if len(posts) == 1:
                 return route.fulfill(status=503, json={"error":"Synthetic rejection"})
@@ -150,37 +191,25 @@ def test_real_home_to_ads_panel(home_url, client, queued_store):
         pw.expect(manual_rows.first).to_have_attribute("data-revision","2")
         drafts = client.get(PATH).json()["drafts"]
         assert drafts[0]["details"] == "Revised angle"
-        preview = manual_rows.first.get_by_role("button", name="Add to Queue")
-        preview.click()
-        pw.expect(page.locator("#sc-ad-product")).to_have_value("Collector Tribute")
-        pw.expect(page.locator("#sc-ad-country")).to_have_value("Canada")
-        page.locator("#sc-os-ads-close").click()
-        assert not posts and client.get(PATH).json()["drafts"] == drafts
-        page.once("dialog", lambda d: d.accept())
-        preview.click()
-        pw.expect(page.locator("#sc-ad-product")).to_be_focused()
-        page.locator("#sc-ad-submit").click()
-        pw.expect(page.locator("#sc-ad-message")).to_have_text("Synthetic rejection")
+        button = manual_rows.first.get_by_role("button", name="Add to Queue")
+        assert not posts
+        button.click()
+        pw.expect(manual_rows.first).to_contain_text("Synthetic rejection")
         pw.expect(manual_rows).to_have_count(2)
-        page.locator("#sc-ad-submit").click()
-        pw.expect(page.locator("#sc-ad-message")).to_contain_text("receipt unconfirmed")
+        button.click()
+        pw.expect(manual_rows.first).to_contain_text("receipt unconfirmed")
         pw.expect(manual_rows).to_have_count(2)
-        page.locator("#sc-ad-submit").click()
-        pw.expect(page.locator("#sc-ad-message")).to_have_text("Added to Ads queue")
+        button.click()
+        pw.expect(table).to_contain_text("added to Ads queue")
         pw.expect(manual_rows).to_have_count(1)
         assert posts[0] == posts[1] == posts[2]
-        assert posts[0]["home_draft"] == {"id":drafts[0]["id"], "revision":2}
+        assert posts[0]["draft"] == {"id":drafts[0]["id"], "revision":2}
         assert client.get(PATH).json()["drafts"] == drafts[1:]
         pw.expect(manual_rows.locator("summary")).to_contain_text("6. Collector Tribute")
         pw.expect(table.locator(":scope > article")).to_have_count(5)
         pw.expect(page.get_by_label("7. Add a new ad")).to_be_visible()
-        page.locator("#sc-os-ads-close").click()
-        page.once("dialog", lambda d: d.accept())
-        manual_rows.first.get_by_role("button", name="Add to Queue").click()
-        pw.expect(page.locator("#sc-ad-product")).to_be_focused()
-        page.locator("#sc-ad-country").select_option("USA")
-        page.locator("#sc-ad-submit").click()
-        pw.expect(page.locator("#sc-ad-message")).to_have_text("Added to Ads queue")
-        assert len(posts) == 4 and "home_draft" not in posts[-1]
-        assert client.get(PATH).json()["drafts"] == drafts[1:]
+        pw.expect(page.locator("#sc-ad-product")).not_to_be_visible()
+        retry = client.post(PATH, headers=ORIGIN, json=posts[0]).json()
+        jobs = ads.dashboard()["jobs"]
+        assert len(jobs) == 1 and jobs[0]["id"] == retry["id"] and jobs[0]["country"] == "Canada"
         browser.close()

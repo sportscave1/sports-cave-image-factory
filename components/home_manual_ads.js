@@ -208,12 +208,41 @@ function manualAds(table) {
   add.querySelector("details").ontoggle = event => {
     if (event.target.open && !add.querySelector("form")) edit(add);
   };
-  table.addEventListener("sc-ad-accepted", ({detail}) => {
-    accepted.add(detail.id);
-    for (const row of list.querySelectorAll("article[data-id]")) {
-      if (row.dataset.id === detail.id && Number(row.dataset.revision) === detail.revision) row.remove();
+  table.addEventListener("click", async event => {
+    const button = event.target.closest("button[data-ad-product]");
+    if (!button || button.disabled) return;
+    event.stopPropagation();
+    const row = button.closest("article");
+    const result = row.querySelector(".sc-ad-result");
+    const editButton = row.querySelector(".sc-brief-copy button");
+    const draft = button.dataset.adDraft && {
+      id:button.dataset.adDraft, revision:Number(button.dataset.adRevision)
+    };
+    const pick = button.dataset.adPick;
+    const payload = draft ? {draft} : {pick};
+    button.disabled = true;
+    if (editButton) editButton.disabled = true;
+    result.textContent = "Adding to Ads queue…";
+    try {
+      const data = await request("/ops/home/manual-ads", {action:"queue_pick", ...payload});
+      const receipt = data.home_draft;
+      if (!data.id || (draft
+          ? receipt?.job_id !== data.id || receipt.id !== draft.id || receipt.revision !== draft.revision
+          : data.pick !== pick)) throw Error("Queue receipt unconfirmed. Retry this row to check.");
+      if (draft) {
+        accepted.add(draft.id);
+        status.textContent = row.dataset.label + " added to Ads queue.";
+        row.remove();
+        number();
+        add.querySelector("summary").focus();
+      } else {
+        result.textContent = "Added to Ads queue.";
+      }
+    } catch (error) {
+      result.textContent = error.name === "Error" ? error.message : "Queue status unknown. Retry this row to check.";
+      button.disabled = false;
+      if (editButton) editButton.disabled = false;
     }
-    number();
   });
   retry.onclick = () => sync();
   void sync();

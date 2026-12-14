@@ -1,8 +1,9 @@
-"""Read-only Home projection of published Meta picks in sales-priority order."""
+"""Verified Home projection of published Meta picks in sales-priority order."""
 from collections import defaultdict
 from html import escape
 import json
 import re
+from uuid import NAMESPACE_URL, uuid5
 
 from home_brief_calendar import shop_product_handle
 from home_brief_opportunities import _check_catalogue_product, live_events
@@ -48,10 +49,16 @@ def saved_picks(today):
             _check_catalogue_product(item, handle, product)
         except ValueError:
             continue
-        picks[pid] = dict(item, product_id=pid)
+        picks[pid] = dict(item, product_id=pid, edition_date=edition["date"])
         if len(picks) == 5:
             break
     return list(picks.values())
+
+
+def pick_key(item):
+    # Stable across reloads, rank changes and re-publications of the same day's pick.
+    identity = [item["edition_date"], item["product_id"], item["market"], item["sport"]]
+    return str(uuid5(NAMESPACE_URL, "sports-cave:home-ad:" + json.dumps(identity)))
 
 
 def table_html(picks, allow_ads):
@@ -73,7 +80,8 @@ def table_html(picks, allow_ads):
             f'<div class="sc-brief-body"><div class="sc-brief-copy">{copy}</div></div></details>'
             '<div class="sc-brief-actions">'
             f'<button type="button" data-ad-product="{escape(item["product_id"])}" data-ad-country="{country}"'
-            f' title="Review {title} in Ads before queuing"{disabled}>Add to Queue</button></div></article>')
+            f' data-ad-pick="{pick_key(item)}" title="Queue {title} for {country}"{disabled}>Add to Queue</button></div>'
+            '<div role="status" class="sc-ad-result"></div></article>')
     if not rows:
         rows.append('<p class="sc-legends-empty">No verified ad recommendations are available yet.</p>')
     manual = ""

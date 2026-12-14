@@ -1,7 +1,7 @@
 """Ordered owner ad drafts independent of the daily Meta edition."""
 import json
 import re
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import os_accounts
 from home_ad_recommendations import COUNTRIES
@@ -118,3 +118,68 @@ def accept(cur, reference, job, job_id, inserted):
     rows.remove(draft)
     _save(cur, rows)
     return receipt
+
+
+def queue_pick(user, data):
+    """Resolve the clicked row server-side. A retry always uses the same Ads request key."""
+    import ads_companion_quick_add as quick
+    from ads_product_catalog import recommend_new_ads_category
+    from home_ad_recommendations import pick_key, saved_picks
+    from home_brief_calendar import shop_product_handle
+    from sports_categories import CANONICAL_SPORT_CATEGORIES
+    from sports_sales_calendar import sydney_date
+
+    if not permitted(user):
+        raise ValueError("Home owner access required.")
+    reference = None
+    if set(data) == {"action", "pick"}:
+        request_id = str(UUID(str(data["pick"])))
+        matches = [item for item in saved_picks(sydney_date()) if pick_key(item) == request_id]
+        if len(matches) != 1:
+            raise Conflict("Recommendation changed or unavailable. Reload Home.")
+        item = matches[0]
+        country = COUNTRIES.get(item["market"])
+    elif set(data) == {"action", "draft"}:
+        key, revision = target(data["draft"])
+        reference = dict(id=key, revision=revision)
+        request_id = str(uuid5(NAMESPACE_URL, f"sports-cave:home-ad-draft:{key}:{revision}"))
+        with connect() as conn, conn.cursor() as cur:
+            item = next((r for r in _rows(cur) if r["id"] == key), None)
+            if not item:
+                cur.execute("SELECT value FROM app_settings WHERE key=%s", (RECEIPT + key,))
+                prior = cur.fetchone()
+                if prior and prior["value"]["revision"] == revision and prior["value"]["id"] == key:
+                    return dict(id=prior["value"]["job_id"], home_draft=prior["value"])
+            if not item or item["revision"] != revision:
+                raise Conflict("Draft changed. Reload Home to review it.")
+        country = item["market"]
+    else:
+        raise ValueError("Choose one saved ad recommendation.")
+
+    if country not in COUNTRIES.values():
+        raise ValueError("Choose Australia, USA or Canada.")
+    pid = item["product_id"]
+    choices = quick.records(user)
+    matches = [r for r in choices if r["identity"] in ("id::" + pid, "id::gid://shopify/Product/" + pid)]
+    if len(matches) != 1:
+        raise ValueError("No unique product match. Check the catalogue in Ads.")
+    record = matches[0]
+    product(choices, record["identity"])
+    sport = recommend_new_ads_category(record["row"], record["label"])
+    if sport not in CANONICAL_SPORT_CATEGORIES or (not reference and sport != item["sport"]):
+        raise ValueError("Cannot verify one matching sport. Review this product in Ads.")
+    if not reference and shop_product_handle(record["product_url"]) != shop_product_handle(item["product_url"]):
+        raise ValueError("The product page changed. Reload Home.")
+    body = dict(request_id=request_id, product=record["identity"], country=country,
+                sport=sport, type="Instant Experience")
+    if reference:
+        body["home_draft"] = reference
+    # Use the same selector snapshot that supplied the verified sport and ID.
+    result = quick.enqueue(user, body, verified_choices=choices)
+    if not result.get("id"):
+        raise RuntimeError("Missing Ads queue receipt")
+    if reference:
+        if result.get("home_draft") != dict(reference, job_id=result["id"]):
+            raise RuntimeError("Ad draft receipt mismatch")
+        return dict(id=result["id"], home_draft=result["home_draft"])
+    return dict(id=result["id"], pick=request_id)
