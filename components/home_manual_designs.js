@@ -58,20 +58,11 @@ function manualDesigns(root) {
       row.dataset.revision = draft.revision;
     }
     row.dataset.label = draft ? draft.title + " (" + draft.market + ")" : "+ New";
-    row.innerHTML = `<details><summary><span></span></summary>
-      <div class="sc-brief-body">
-        <div class="sc-brief-copy"><p></p><p></p><button type="button">Edit</button></div>
-        <form>
-          <label>Design / subject title<input name="title" maxlength="160" required></label>
-          <label>Moment or hook<input name="hook" maxlength="400" required></label>
-          <label>Market<select name="market" required><option>Australia</option><option>USA</option><option>Canada</option></select></label>
-          <label>Details<textarea name="details" rows="5" maxlength="10000" required></textarea></label>
-          <button type="submit">Save draft</button> <button type="button">Cancel</button>
-        </form>
-      </div></details>
-      <div class="sc-brief-actions"><button type="button">Add to Queue</button></div>`;
+    row.append(panel.querySelector("template.sc-manual-template").content.cloneNode(true));
     const details = row.querySelector("details");
     const form = row.querySelector("form");
+    // Streamlit sanitizes form names such as "title" when it mounts the template.
+    for (const field of form.querySelectorAll("[data-field]")) field.name = field.dataset.field;
     const copy = row.querySelector(".sc-brief-copy");
     const actions = row.querySelector(".sc-brief-actions");
     const target = draft && {id:draft.id, revision:draft.revision};
