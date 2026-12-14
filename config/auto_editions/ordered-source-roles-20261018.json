@@ -567,10 +567,10 @@
         "name": "001 / 100",
         "layer_id": 39,
         "bounds_px": [
-          612,
-          1775,
-          837,
-          1799
+          598,
+          1768,
+          844,
+          1813
         ],
         "kind": "text"
       },
@@ -586,7 +586,7 @@
         "kind": "smart_object"
       },
       "source_sha256": "d76ca98c7929e0a672e2c41ab5c175c7bafc52ffebaf36341612903248bafebd",
-      "evidence": "14 December 2026. Merged plaque and layer 37 visually matched. Layer 19 is below the artwork. Sole editable number above the backing. Require native fit and pixel checks."
+      "evidence": "14 December 2026. Photoshop 28 inspection confirmed text and plaque bounds. Merged plaque and layer 37 visually matched. Layer 19 is below the artwork. Sole editable number above the backing. Require native fit and pixel checks."
     }
   ]
 }

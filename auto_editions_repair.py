@@ -262,9 +262,6 @@ def run_one(connect):
             checkpoint(connect,record,'Waiting','Rechecking the uploaded source replacement and retained layout.',
                 layout_retry_hash=row['preparation_hash']);return True
         from auto_editions_role_evidence import resolution
-        if row.get('technical_state') in ('Pending','Processing') and row.get('preparation_hash'):
-            checkpoint(connect,record,'Waiting','Checking the prepared artwork and source before order JPGs.')
-            return True
         if d['state']=='Waiting' and not resolution(row.get('source')):
             handoff(connect,record,row,d.get('handoff_message') or
                 ('Companion returned without repairing the PSD. '+str(row.get('reason') or 'Inspect the retained diagnosis.')
