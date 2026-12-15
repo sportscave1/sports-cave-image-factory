@@ -511,6 +511,7 @@ def test_fresh_export_no_accept_waits_for_both_review_revisions(setup, store, tm
     import zipfile
     import design_review_page
     from design_protected_native import review_export
+    monkeypatch.setattr("design_protected_native.HOME", tmp_path)
     from test_morning_design_queue import VERIFY_OUTPUTS
     cur, job, _, raw, descriptor, saved, _, root = setup
     output = job["id"]
@@ -633,3 +634,20 @@ def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup
                 (delivery.PREFIX + attempt,))
     stalled = queue.list_jobs(display_only=True)[0]
     assert not stalled["transferring"] and "No transfer progress" in stalled["detail"]
+
+
+def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s,
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (delivery.EXPORT_MARKER, key))
+    for revision, code in enumerate(['sync'] * 8 + ['photoshop'] * 6):
+        delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code=code))
+        state = delivery._load(cur, delivery.RECOVERY + key)
+        assert state['hold'] == (revision == 13)
+        if revision == 8:
+            assert 28 <= state['due'] - delivery.time.time() <= 31
+    assert not delivery.pending_deliveries(cur)
+    shown = queue.list_jobs(display_only=True)[0]
+    assert shown['can_recover'] and 'processor lock' in shown['detail']

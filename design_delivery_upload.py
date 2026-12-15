@@ -71,7 +71,7 @@ REASONS = {
     'library_json': 'Could not read the private Library JSON',
     'library_psd': 'Could not read the original Library PSD',
     'download': 'Waiting for the matching original PSD in Edge Downloads',
-    'photoshop': 'Photoshop could not confirm the editable number inside the original plaque',
+    'photoshop': 'Photoshop verification incomplete. Check the desktop processor lock and the editable plaque layers',
     'viewer': 'The Library viewer did not finish loading',
     'network': 'Transfer interrupted. Saved bytes retained',
     'receipt': 'Waiting for verified Review receipts',
@@ -109,12 +109,17 @@ def record_attempt(cur, report):
     delay = (30, 120, 300, 900, 1800, 3600)[min(count-1, 5)]
     if code == 'sync':
         delay = 15 if count < 8 else 60
+    # A busy desktop must not inherit the delay or retry count of Dropbox sync.
+    checks = 0
+    if code == 'photoshop' and EXPORT_MARKER in job['prompt']:
+        checks = previous.get('photoshop_checks', 0) + 1
+        delay = (30, 60, 120, 300, 600, 900)[min(checks-1, 5)]
     from design_protected_contract import binding
     legacy_chat = job['stage'] == 5 and EXPORT_MARKER not in job['prompt'] and not binding(job)
-    hold = (code in ('permission', 'identity', 'conflict', 'ambiguous')
+    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous')
             or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
                 ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
-    _save(cur, name, dict(code=code, attempts=count, hold=hold, revision=report['revision']+1,
+    _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
 
 
