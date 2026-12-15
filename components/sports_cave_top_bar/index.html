@@ -1085,9 +1085,12 @@
       #${ROOT_ID} #sc-os-companion-status {display:flex;grid-template-columns:none;}
       #sc-os-companion-status > .sc-companion-card:not(.sc-mobile-current) {display:none;}
       #sc-os-companion-status > .sc-companion-card.sc-mobile-current:not([hidden]) {display:flex;flex:1;}
-      body:has(#${ROOT_ID}.sc-mobile-idle) {--sc-topbar-height:104px!important;}
-      #${ROOT_ID}.sc-mobile-idle.sc-has-staff-upload {grid-template-rows:56px 48px 0;}
-      #${ROOT_ID}.sc-mobile-idle #sc-os-companion-status {padding:0;}
+      /* Keep an open Ads form visible across resizes while queue rotation is suspended. */
+      #sc-os-companion-status:has(#sc-os-ads-status[open]) > .sc-companion-card:not(#sc-os-ads-card) {display:none;}
+      #sc-os-companion-status > #sc-os-ads-card:not([hidden]):has(#sc-os-ads-status[open]) {display:flex;flex:1;}
+      body:has(#${ROOT_ID}.sc-mobile-idle):not(:has(#sc-os-ads-status[open])) {--sc-topbar-height:104px!important;}
+      #${ROOT_ID}.sc-mobile-idle.sc-has-staff-upload:not(:has(#sc-os-ads-status[open])) {grid-template-rows:56px 48px 0;}
+      #${ROOT_ID}.sc-mobile-idle:not(:has(#sc-os-ads-status[open])) #sc-os-companion-status {padding:0;}
     }
   `;
 
@@ -1159,7 +1162,7 @@
       <div id="sc-os-ads-card" class="sc-companion-card" hidden>
         <details id="sc-os-ads-status" class="sc-companion-details">
           <summary><span class="sc-companion-name">Ads</span><span id="sc-os-ads-title" class="sc-companion-title"></span><span id="sc-os-ads-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-ads-meter" max="100" aria-label="Ads stage progress"></progress></summary>
-          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-ads-close" type="button" aria-label="Close ads status">×</button><div id="sc-os-ads-list"></div><button id="sc-os-queue-ads" class="sc-os-queue-control" type="button" hidden></button><div id="sc-ad-message" role="status" aria-live="polite"></div><details id="sc-ad-quick" class="sc-ad-quick"><summary>Add to queue</summary><form id="sc-ad-form"><label>Product<input id="sc-ad-product" role="combobox" aria-autocomplete="list" aria-controls="sc-ad-products" aria-expanded="false" placeholder="Search products" required autocomplete="off"><div id="sc-ad-products" role="listbox" aria-label="Edition Ops products" hidden></div></label><label>Sport<select id="sc-ad-sport" required></select></label><label>Country<select id="sc-ad-country" required></select></label><label>Type<select id="sc-ad-type"><option>Instant Experience</option></select></label><button id="sc-ad-reload" type="button">Reload products</button><button id="sc-ad-submit" type="submit">Add to queue</button></form></details></div>
+          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-ads-close" type="button" aria-label="Close ads status">×</button><div id="sc-os-ads-list"></div><button id="sc-os-queue-ads" class="sc-os-queue-control" type="button" hidden></button><div id="sc-ad-message" role="status" aria-live="polite"></div><details id="sc-ad-quick" class="sc-ad-quick"><summary>Add to queue</summary><form id="sc-ad-form"><label>Product<input id="sc-ad-product" role="combobox" aria-autocomplete="list" aria-controls="sc-ad-products" aria-expanded="false" placeholder="Search products" required autocomplete="off"><div id="sc-ad-products" role="listbox" aria-label="Edition Ops products" hidden></div></label><label>Sport<select id="sc-ad-sport" required></select></label><label>Country<select id="sc-ad-country" required></select></label><label>Type<select id="sc-ad-type"><option>Instant Experience</option><option>IA + Catalogue</option></select></label><button id="sc-ad-reload" type="button">Reload products</button><button id="sc-ad-submit" type="submit">Add to queue</button></form></details></div>
         </details>
       </div>
       <div id="sc-os-editions-card" class="sc-companion-card" hidden>

@@ -2,6 +2,7 @@ from ads_prompt_language import prompt_language
 from sports_categories import sport_category_options, normalize_sport_state, sport_family
 import ads_ie_legacy_description as ie_legacy_description
 import ads_ie_copy as ie_copy
+import ads_catalogue
 import ads_ie_usa as ie_usa
 import ads_ie_glazing as ie_glazing
 import csv
@@ -1660,7 +1661,8 @@ def _apply_new_ads_product_defaults(selection):
     st.session_state["ads_category"] = recommend_new_ads_category(
         selection.get("row"), selection.get("selected_label"),
     ) or "Select category"
-    if st.session_state.get("ads_platform") != "Google":
+    if (st.session_state.get("ads_platform") != "Google"
+            and st.session_state.get("ads_campaign_type") != ads_catalogue.TYPE):
         st.session_state["ads_campaign_type"] = "Instant Experience"
 
 
@@ -8068,17 +8070,22 @@ Footer baseline map: HEADLINE on line 1; assigned FOOTER SECOND LINE on line 2. 
 META HEADLINE — copy/display/CSV only, never inside the image: {visual['meta_headline_text']}"""
 
 
-def build_instant_experience_completed_csv_contract():
+def build_instant_experience_completed_csv_contract(*, catalogue=None):
+    columns = INSTANT_EXPERIENCE_COPY_CSV_HEADERS
+    copy_rule = "All fields must be populated; variation stays 1. Do not generate copy again during export."
+    if catalogue:
+        columns += (ads_catalogue.COLUMN,)
+        copy_rule = ads_catalogue.instructions(catalogue)
     identities = _instant_experience_copy_csv_expected_rows({
         "campaign_type": "Instant Experience", "workflow_mode": ADS_WORKFLOW_MODE_NEW,
     })
     return f"""COMPLETED DOWNLOADABLE CSV — ad_copy.csv
 After the image attempts and any eligible reserves, create and attach a real ad_copy.csv using the available file tool. Complete this independent step even if an image remains missing; the three copy rows do not establish that three images exist.
 Exact column order:
-{','.join(INSTANT_EXPERIENCE_COPY_CSV_HEADERS)}
+{','.join(columns)}
 Exactly three rows in Image 1/2/3 order. Copy these compatibility cells exactly (they are parser identities, not writing frameworks):
 {json.dumps(identities, ensure_ascii=False, separators=(',', ':'))}
-Populate primary_text, headline and cta from the same final copy records resolved in step 1; reuse them verbatim in displayed AD COPY and CSV. All fields must be populated; variation stays 1. Do not generate copy again during export.
+Populate primary_text, headline and cta from the same final copy records resolved in step 1; reuse them verbatim in displayed AD COPY and CSV. {copy_rule}
 Use the existing compatible encoding: UTF-8 with BOM (utf-8-sig), CRLF row terminators, csv.DictWriter-compatible quoting. Preserve paragraph breaks and Unicode; quote fields containing commas/newlines/quotes and double embedded quotes. Validate header order, three route IDs, identities and populated copy by reading the file back before attaching it.
 Attach the actual file with a usable download link. A blank template, Markdown table or code sample is not completion. If file creation is genuinely unavailable, say so and provide the completed CSV text, without claiming an attachment exists.
 The OS can import the downloaded CSV and uploaded images through its existing workflow; do not assume it can fetch conversation files automatically."""
@@ -10415,7 +10422,9 @@ def build_instant_experience_copy_csv(
     output = io.StringIO(newline="")
     writer = csv.DictWriter(
         output,
-        fieldnames=INSTANT_EXPERIENCE_COPY_CSV_HEADERS,
+        fieldnames=INSTANT_EXPERIENCE_COPY_CSV_HEADERS + (
+            (ads_catalogue.COLUMN,) if result.get("include_catalogue") else ()
+        ),
         lineterminator="\r\n",
     )
     writer.writeheader()
@@ -10431,6 +10440,8 @@ def build_instant_experience_copy_csv(
             variant = _instant_experience_description_variant(variation_number)
             writer.writerow(
                 {
+                    **({ads_catalogue.COLUMN: (concept_notes.get(concept["id"]) or [{}])[0].get(ads_catalogue.COLUMN, "")}
+                       if result.get("include_catalogue") and not blank else {}),
                     "schema_version": INSTANT_EXPERIENCE_COPY_CSV_SCHEMA_VERSION,
                     "campaign_type": INSTANT_EXPERIENCE_COPY_CSV_CAMPAIGN_TYPE,
                     "output_mode": output_mode,
@@ -10546,6 +10557,10 @@ def parse_instant_experience_copy_csv(data, result):
             raise InstantExperienceCopyCSVError(
                 "The CSV does not match the Sports Cave Instant Experience copy format."
             )
+        if result.get("include_catalogue"):
+            if ads_catalogue.COLUMN not in header_set:
+                raise InstantExperienceCopyCSVError("IA + Catalogue requires catalogue_primary_text.")
+            selected_header_set = selected_header_set | {ads_catalogue.COLUMN}
         extra_headers = header_set - selected_header_set
         header_map = dict(zip(raw_headers, headers))
         rows = []
@@ -10698,6 +10713,14 @@ def parse_instant_experience_copy_csv(data, result):
         )
         if errors:
             raise InstantExperienceCopyCSVError(" ".join(errors) + " Revise only the conflicting descriptions; use at most four writing passes.")
+    if result.get("include_catalogue"):
+        if requested_refresh or len(rows) != 3:
+            raise InstantExperienceCopyCSVError("IA + Catalogue requires three new Instant Experience ads.")
+        try:
+            text = ads_catalogue.primary_text(rows, result)
+        except ValueError as error:
+            raise InstantExperienceCopyCSVError(str(error)) from error
+        parsed[next(iter(parsed))][0][ads_catalogue.COLUMN] = text
     return {key: rows[:1] for key, rows in parsed.items()} if requested_refresh else parsed
 
 
@@ -14185,7 +14208,7 @@ def render_page(workflow_mode=ADS_WORKFLOW_MODE_NEW):
             else:
                 st.markdown(
                     "1. Enter the product and select the sport, country and campaign type.\n"
-                    "2. Select Add to queue for Instant Experience.\n"
+                    "2. Select Instant Experience or IA + Catalogue and choose Add to queue.\n"
                     "3. The companion runs generation automatically when online and the queue is playing.\n"
                     "4. Images and copy receive a final creative review before the CSV and downloads are prepared.\n"
                     "5. The companion completes the existing handoff and creates paused Meta ads for review."
@@ -14229,9 +14252,13 @@ def render_page(workflow_mode=ADS_WORKFLOW_MODE_NEW):
             st.session_state["ads_campaign_type"] = "Instant Experience"
         campaign_type = st.selectbox(
             "Campaign type",
-            ["Demand Gen"] if is_google else CAMPAIGN_TYPE_OPTIONS,
+            ["Demand Gen"] if is_google else CAMPAIGN_TYPE_OPTIONS + ([] if is_creative_refresh else [ads_catalogue.TYPE]),
             key="ads_google_campaign_type" if is_google else "ads_campaign_type",
         )
+        include_catalogue = campaign_type == ads_catalogue.TYPE
+        if include_catalogue:
+            campaign_type = "Instant Experience"
+            st.caption("Three Instant Experiences and one catalogue carousel in the same ad set.")
         if is_google:
             campaign_type = "demand_gen"
     product_url_state = prepare_ads_product_url_state(
@@ -14325,7 +14352,7 @@ def render_page(workflow_mode=ADS_WORKFLOW_MODE_NEW):
         queued = st.button(
             "Add to queue", key="ads-add-to-queue", use_container_width=True,
             disabled=campaign_type != "Instant Experience",
-            help="Automatically generate and save three covers and ad copy, then create paused Meta ads for review. Instant Experience only.",
+            help="Automatically generate and save three covers and ad copy, then create paused Meta ads for review. IA + Catalogue also adds a dynamic catalogue carousel.",
         )
     submitted = submitted or queued
 
@@ -14489,7 +14516,8 @@ def render_page(workflow_mode=ADS_WORKFLOW_MODE_NEW):
             if queued:
                 try:
                     from ads_companion_queue import enqueue
-                    receipt = enqueue(current_ads_user(), result, product_selection)
+                    queued_result = ads_catalogue.with_catalogue(result) if include_catalogue else result
+                    receipt = enqueue(current_ads_user(), queued_result, product_selection)
                     st.link_button('View queued ad draft', '/?page='+os_accounts.page_key_for_route('Ads')+'&ads_queue_job='+receipt['id'])
                     if receipt['active']:
                         st.success("Added to the companion Ads queue. It will run when the companion is online and the queue is playing.")

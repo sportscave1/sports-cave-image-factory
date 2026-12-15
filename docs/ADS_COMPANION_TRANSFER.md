@@ -1,13 +1,36 @@
 # Automatic ad collection (Companion 1.5)
 
 New Ads Add to queue and Design Studio Publish + Ad share the same delivery
-worker. Manual Submit is unchanged. Only Meta Instant Experience is supported.
+worker. Manual Submit is unchanged. Instant Experience remains the default.
+New Ads, the Ads header and the Companion queue also offer **IA + Catalogue**.
+
+## IA + Catalogue
+
+Selecting this type keeps the three IA covers, copy and names. In the final
+export turn, ChatGPT combines the strongest ideas from the three primary texts
+into one sport-wide paragraph of up to 300 characters. The extra CSV column
+`catalogue_primary_text` holds it on the first row. The same four files and
+the same paired Companion handle delivery. A missing catalogue description
+stops this pack before posting.
+
+Ad four uses the IA ad set and its selected product set. The name follows
+the product set, for example `Ice Hockey Wall Art` becomes `ICE HOCKEY CATALOGUE`.
+The Graph creative uses a dynamic product template, product names, Shop Now
+and a multi-item carousel. It has no static first card, cover or canvas.
+The website fallback is https://www.sportscaveshop.com/. Product cards keep
+their catalogue links. The draft view shows **Primary Catalogue text**.
+
+The posting receipt tracks four paused ads under one submission ID. Check
+that receipt before retrying. If Meta has not acknowledged a write, reconcile
+the saved submission before creating any replacement.
+
+## Shared delivery
 
 The queued prompt requests `ad_copy.csv`, `collector-hallway.jpg`,
 `architectural-wall.jpg` and `man-cave.jpg`, followed by `SC_AD_READY: <job-id>`.
 The marker is advisory: actual readiness requires all four files, valid copy,
 distinct original JPEG covers, verified catalog membership and valid targeting.
-The current CSV format stays unchanged; no Dropbox URLs need to be pasted.
+Standard Instant Experience keeps its original CSV format. No Dropbox URLs are required.
 
 The extension locates attachments only after the exact queued user prompt and
 before the next user turn. Each file is pinned to its assistant response ID.

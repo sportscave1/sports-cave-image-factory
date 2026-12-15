@@ -6,6 +6,7 @@ import logging
 from crm_cache import DisplayCache
 from workspace_display_cache import user_scope
 import design_publish_ad as queue
+import ads_catalogue
 
 
 _RECORDS = DisplayCache(limit=8, byte_limit=8_000_000)
@@ -44,7 +45,7 @@ def catalog(user=None, *, refresh=False):
         }.get(sport,'Australia')
         products.append(dict(id=row['identity'],name=row['label'],sport=sport,country=country))
     return dict(products=products,countries=list(queue.COUNTRIES),
-                sports=[s for s in ads.CATEGORY_OPTIONS if s!='Select category'],types=['Instant Experience'])
+                sports=[s for s in ads.CATEGORY_OPTIONS if s!='Select category'],types=['Instant Experience', ads_catalogue.TYPE])
 
 
 def enqueue(user, body, *, verified_choices=None):
@@ -54,7 +55,8 @@ def enqueue(user, body, *, verified_choices=None):
     if not can_control_queues(user): raise PermissionError('A companion administrator must add queued ads.')
     request_id=str(UUID(body.get('request_id','')))
     kind=body.get('type','Instant Experience')
-    if kind!='Instant Experience': raise ValueError('Automatic ads currently support Instant Experience.')
+    if kind not in ('Instant Experience', ads_catalogue.TYPE):
+        raise ValueError('Choose Instant Experience or IA + Catalogue.')
     choices=records(user) if verified_choices is None else verified_choices
     if 'home_draft' in body:
         import home_manual_ads as manual
@@ -66,9 +68,11 @@ def enqueue(user, body, *, verified_choices=None):
     if not record: raise ValueError('Select a current Edition Ops product.')
     selection=ads.resolve_ads_product_selector_value(record['identity'],records=choices)
     sport,country=queue.check_request(user,body.get('sport'),body.get('country'))
-    result=ads.build_ads_result_record(ads._product_name_from_edition_ops_row(record['row']),sport,country,kind,product_id=record['product_id'],
+    result=ads.build_ads_result_record(ads._product_name_from_edition_ops_row(record['row']),sport,country,'Instant Experience',product_id=record['product_id'],
         product_url=record['product_url'],variation_token=request_id,
         product_metadata=ads.instant_experience_product_metadata_from_selection(selection,category=sport))
+    if kind == ads_catalogue.TYPE:
+        result = ads_catalogue.with_catalogue(result)
     if 'home_draft' in body:
         return submit(user,result,selection,request_key=request_id,home_draft=body['home_draft'])
     return submit(user,result,selection,request_key=request_id)

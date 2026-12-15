@@ -187,6 +187,11 @@ def test_queue_only_button_preserves_validation_and_automation(monkeypatch):
     from ads_generation_review import RULES
     assert RULES in calls[0]['master_prompt']
     assert any('Added to the companion' in item.value for item in app.success)
+    next(widget for widget in app.selectbox if widget.label == 'Campaign type').select('IA + Catalogue').run()
+    app.button(key='ads-add-to-queue').click().run()
+    assert len(calls) == 2 and calls[-1]['include_catalogue']
+    assert 'catalogue_primary_text' in calls[-1]['master_prompt']
+    assert 'include_catalogue' not in app.session_state[ads_page._ads_result_state_key()]
     next(widget for widget in app.selectbox if widget.label == 'Campaign type').select('Carousel').run()
     assert app.button(key='ads-add-to-queue').disabled
 

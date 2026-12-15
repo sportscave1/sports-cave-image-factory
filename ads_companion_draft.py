@@ -48,6 +48,10 @@ def render(job_id, user):
         dbx = Dropbox()
         copy_meta = dbx.metadata_if_present(value['folder']+'/ad_copy.csv')
         copy = ads_page.parse_instant_experience_copy_csv(queue._download(dbx,copy_meta,2*1024**2),result) if copy_meta else {}
+        if result.get('include_catalogue'):
+            st.subheader('IA + Catalogue')
+            st.caption('Primary Catalogue text')
+            st.text(copy[next(iter(queue.COVERS))][0].pop('catalogue_primary_text') if copy else 'Copy not collected yet')
         for col,(route,name) in zip(st.columns(3),queue.COVERS.items()):
             with col:
                 st.subheader(name.removesuffix('.jpg').replace('-',' ').title())
