@@ -76,3 +76,89 @@ def test_home_panel_native_widgets_belong_to_the_fragment(monkeypatch):
         assert {button.label for button in app.button}=={'Panel control','Navigation remains usable'}
     finally:
         cache.close()
+
+def test_sports_loads_automatically_and_recovers_without_redrawing(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    import home_sports_morning_brief as brief
+
+    user = {'id': 'fixture'}
+    today = date(2026, 11, 18)
+    now = [0]
+    cache = Snapshots(workers=2, clock=lambda: now[0])
+    archive = Snapshots(workers=1)
+    monkeypatch.setattr(home_fast, 'SNAPSHOTS', cache)
+    monkeypatch.setattr(home_fast, 'SPORTS_ARCHIVE', archive)
+    key = (home_fast.user_scope(user), str(today), 'Sports Updates')
+    release = Event()
+    saved = dict(date=str(today), recommendations=[dict(title='Final', recommendation='Fixture', links=[])])
+    source = Mock(side_effect=[TimeoutError(), saved, {'invalid': True}])
+    monkeypatch.setattr(brief, 'get_app_setting', source)
+    render = Mock()
+    monkeypatch.setattr(brief, 'render', render)
+    monkeypatch.setattr(home_fast, 'sports_history', lambda _: release.wait(3) and [{'date': 'past'}])
+    monkeypatch.setattr(home_fast, 'sports_statuses', lambda _: release.wait(3) and {'job': 'Ready'})
+    st = Mock(session_state={'sports_cave_current_user': user})
+    st.empty.return_value.container.side_effect = nullcontext
+    ticks = []
+    def register(fn):
+        ticks.append(fn)
+        return fn
+    st.fragment.return_value = register
+    try:
+        home_fast.sports_panel(st, user, today)
+        st.fragment.assert_called_once_with(run_every=1)
+        tick, = ticks
+        assert cache.wait(key, 1)
+        tick()
+        assert 'automatically' in st.empty.return_value.caption.call_args.args[0]
+        assert source.call_count == 1
+        now[0] = 6
+        tick()
+        assert cache.wait(key, 1)
+        tick()
+        assert render.call_args.kwargs['snapshot'] == dict(saved=saved, editions=[], statuses=None, ad_picks=[])
+        release.set()
+        assert archive.wait(key, 1)
+        assert cache.wait((*key[:2], str(today), key[-1]), 1)
+        tick()
+        assert render.call_args.kwargs['snapshot']['statuses'] == {'job': 'Ready'}
+        assert render.call_args.kwargs['snapshot']['editions'] == [{'date': 'past'}]
+        now[0] = 37
+        tick()
+        assert cache.wait(key, 1)
+        tick()
+        assert source.call_count == 3
+        assert render.call_count == 2
+        st.caption.assert_called()
+        st.button.assert_not_called()
+        st.rerun.assert_not_called()
+        st.session_state['sports_cave_current_user'] = {'id': 'other'}
+        now[0] = 90
+        tick()
+        assert source.call_count == 3
+    finally:
+        release.set()
+        cache.close()
+        archive.close()
+
+
+def test_slow_sports_read_does_not_hold_home_or_offer_retry(monkeypatch):
+    cache = Snapshots(workers=1)
+    release = Event()
+    monkeypatch.setattr(home_fast, 'SNAPSHOTS', cache)
+    monkeypatch.setattr(home_fast, 'sports_history', lambda _: [])
+    monkeypatch.setattr(home_fast, 'sports_ads', lambda _: [])
+    monkeypatch.setattr(home_fast, 'sports_data', lambda _: release.wait(4) and dict(saved=None))
+    script = SCRIPT[:SCRIPT.index('home_fast.panel')] + """
+home_fast.sports_panel(st, st.session_state['sports_cave_current_user'], date(2026,11,18))
+st.button('Navigation remains usable')
+"""
+    try:
+        app = AppTest.from_string(script).run(timeout=2)
+        assert not app.exception
+        assert [button.label for button in app.button] == ['Navigation remains usable']
+        assert any('loading' in caption.value for caption in app.caption)
+    finally:
+        release.set()
+        cache.close()

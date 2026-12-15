@@ -103,12 +103,18 @@ def test_home_loaders_only_read_saved_sources(monkeypatch):
     today = date(2026, 11, 18)
     saved = dict(date=str(today), recommendations=[dict(title='Synthetic', recommendation='Saved brief', links=[])])
     monkeypatch.setattr(sports, 'get_app_setting', lambda *a, **k: saved)
-    monkeypatch.setattr(sports, 'archive_page', lambda *a, **k: ([], None))
+    archive = Mock(return_value=([saved], None))
+    monkeypatch.setattr(sports, 'archive_page', archive)
     statuses = Mock(return_value=[])
     monkeypatch.setattr(morning_design_queue, 'list_jobs', statuses)
-    monkeypatch.setattr(meta, 'get_app_setting', lambda *a, **k: {'saved': True})
     assert home_fast.sports_data(today)['saved'] == saved
+    archive.assert_not_called()
+    statuses.assert_not_called()
+    assert home_fast.sports_statuses(str(today)) == {}
     statuses.assert_called_once_with(str(today), display_only=True)
+    monkeypatch.setattr('home_crm_reporting.saved', lambda *a: None)
+    monkeypatch.setattr('home_seo_report.latest', lambda: {})
+    monkeypatch.setattr(meta, 'get_app_setting', lambda *a, **k: {'saved': True})
     monkeypatch.setattr(meta.home_design_refresh, 'render_html', lambda *a: '<p>Saved</p>')
     monkeypatch.setattr(meta, 'account_roas', Mock(side_effect=AssertionError('live provider')))
     assert home_fast.meta_data(today)['refresh'] == '<p>Saved</p>'
