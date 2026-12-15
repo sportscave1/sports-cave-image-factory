@@ -13,12 +13,17 @@ from test_auto_editions_jobs import database
 @pytest.fixture
 def setup(store, monkeypatch, request):
     cur, desktop = store
-    if hasattr(request, "param"):
+    locked = getattr(request, "param", None) == "locked-title"
+    if hasattr(request, "param") and not locked:
         key, approval = request.param
         signed_offer = stage_approved(cur, monkeypatch, key, approval)
         job = queue.tick(desktop, [], version="1.7.114", protected=signed_offer)['jobs'][0]
     else:
-        publish(cur, count=1)
+        if locked:
+            queue.insert_suggestion(cur, "2026-11-17", "manual", dict(title="Design 0",
+                approved_display_title="Design 0", recommendation="Create a collector design."))
+        else:
+            publish(cur, count=1)
         job = queue.tick(desktop, [])['jobs'][0]
     assert 'Bearer ' not in job['prompt']
     token = delivery.capability(job, cur)
@@ -89,6 +94,7 @@ def test_create_resume_verify_receipt_and_idempotent_retry(setup):
     assert cur.fetchone()['file_id'] == ''
 
 
+@pytest.mark.parametrize("setup", ["locked-title"], indirect=True)
 @pytest.mark.parametrize("sport", ["NFL", "Tennis"])
 def test_protected_pair_through_home_and_delivery(setup, sport):
     from dataclasses import replace
@@ -413,7 +419,7 @@ def stage_approved(cur, monkeypatch, key, approval):
     monkeypatch.setenv(KEY, key.public_key().public_bytes_raw().hex())
     src = approval["source"]
     queue.insert_suggestion(cur, "2026-12-14", "manual",
-        dict(title=src["title"], recommendation="Dated fixture", markets=["USA"]), key=src["output"])
+        dict(title=src["title"], approved_display_title=src["title"], recommendation="Dated fixture", markets=["USA"]), key=src["output"])
     return signed(key, "source-v1", approval)
 
 
