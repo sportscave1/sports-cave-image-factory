@@ -40,6 +40,7 @@ def test_submission_read_cost_scales_linearly_and_submits_once(store,monkeypatch
         cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',(submit.SETTING,json.dumps(auth)))
     started=time.perf_counter();submit.tick();elapsed=(time.perf_counter()-started)*1000
     assert provider.submits==['99']
-    assert len(reads)==3 and Counter(source_reads)==Counter({aid:2 for aid in sources})
+    # Final draft guard adds one bounded read, independent of group size.
+    assert len(reads)==4 and Counter(source_reads)==Counter({aid:2 for aid in sources})
     assert all(prep.read(aid)['status']=='Submitted' for aid in sources)
     print('QA_BENCH '+json.dumps(dict(items=count,supplier_reads=len(reads),source_reads=len(source_reads),submit_count=len(provider.submits),local_elapsed_ms=round(elapsed,2))))

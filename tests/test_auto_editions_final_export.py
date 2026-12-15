@@ -13,7 +13,10 @@ def test_legacy_a1_export_is_proportional_bounded_and_does_not_claim_native_deta
     assert result['dimensions']==[11340,8018]
     assert result['native_detail_added'] is False and result['prepared_dimensions']==[7016,4961]
     assert all(p*25.4/mm>=300 for p,mm in zip(result['dimensions'],result['physical_mm']))
-    assert export.plan([14032,9922],'Black / XL') is None
+    assert export.plan([11340,8018],'Black / XL') is None
+    # Source admission keeps the existing 110-million-pixel ceiling.
+    with pytest.raises(ValueError, match='Unsupported canvas dimensions'):
+        export.plan([14032,9922],'Black / XL')
     assert export.plan([7016,4961],'Unmapped') is None
 
 

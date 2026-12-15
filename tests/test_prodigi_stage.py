@@ -126,7 +126,7 @@ def test_submission_network_is_outside_transaction_and_reset_blocks_post(pair,mo
         assert prep.read(2)['status']=='Needs repair'
         assert not prep.read(1).get('submission')
     else:
-        assert len(reads)==3 # One whole-order read per preflight, then acknowledgement.
+        assert len(reads)==4 # Two preflights, the final guarded draft read, and acknowledgement.
         assert sources==[1,2,1,2] # Each independent preflight verifies both exact sources.
         assert prep.read(1)['status']==prep.read(2)['status']=='Submitted'
 
