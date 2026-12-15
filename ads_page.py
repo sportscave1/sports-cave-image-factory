@@ -10720,7 +10720,11 @@ def parse_instant_experience_copy_csv(data, result):
             text = ads_catalogue.primary_text(rows, result)
         except ValueError as error:
             raise InstantExperienceCopyCSVError(str(error)) from error
-        parsed[next(iter(parsed))][0][ads_catalogue.COLUMN] = text
+        if isinstance(text, tuple):
+            for row, option in zip(rows, text, strict=True):
+                parsed[row["route_key"].strip()][0][ads_catalogue.COLUMN] = option
+        else:
+            parsed[next(iter(parsed))][0][ads_catalogue.COLUMN] = text
     return {key: rows[:1] for key, rows in parsed.items()} if requested_refresh else parsed
 
 

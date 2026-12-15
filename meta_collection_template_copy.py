@@ -43,6 +43,35 @@ REQUIRED_COLLECTION_FEATURES = {
 }
 
 
+# Graph returns both entries when Sports Cave OS is selected under App events.
+SPORTS_CAVE_OS_APP_ID = "1490062765695248"
+
+
+def collection_tracking_specs(pixel_id):
+    """Keep website tracking alongside App events. Meta manages automatic offline tracking."""
+    return [
+        {"action.type": ["offsite_conversion"], "fb_pixel": [str(pixel_id)]},
+        {"action.type": ["mobile_app_install"], "application": [SPORTS_CAVE_OS_APP_ID]},
+        {"action.type": ["app_custom_event"], "application": [SPORTS_CAVE_OS_APP_ID]},
+    ]
+
+
+def tracking_matches(ad, expected):
+    """Match each event with its own source, tolerating extra Meta-managed events."""
+    def contains(row, spec):
+        for key, values in spec.items():
+            actual = row.get(key)
+            if not isinstance(actual, (list, tuple)):
+                actual = [actual]
+            if not set(values).issubset(map(str, actual)):
+                return False
+        return True
+
+    rows = ad.get("tracking_specs") or ()
+    return all(any(contains(row, spec) for row in rows if isinstance(row, dict))
+               for spec in expected or ())
+
+
 class MetaCollectionTemplateCopySafetyError(RuntimeError):
     """A local safety precondition blocked the real-write diagnostic."""
 
@@ -181,6 +210,7 @@ def verify_template_copy_readback(
     target_adset_id,
     expected_creative,
     expected_ad_name="",
+    tracking_specs=None,
 ):
     """Verify the copied object is paused, targeted, overridden, and source-safe."""
     source_ad_id = str(source_ad_id or "").strip()
@@ -240,6 +270,8 @@ def verify_template_copy_readback(
         "source_ad_unchanged": _ad_snapshot(source_ad_before)
         == _ad_snapshot(source_ad_after),
     }
+    if tracking_specs:
+        checks["website_and_app_events"] = tracking_matches(copied_ad, tracking_specs)
     result = {
         "status": "PASS" if all(checks.values()) else "FAIL",
         "persistent_meta_writes": "ONE PAUSED AD",
@@ -314,7 +346,7 @@ class MetaCollectionTemplateCopyService:
             )
         return source_before, source_creative
 
-    def _read_back_renamed_ad(self, ad_id, *, expected_ad_name):
+    def _read_back_renamed_ad(self, ad_id, *, expected_ad_name, tracking_specs=None):
         """Poll a copied ad for Meta's bounded, eventually-consistent name update."""
         expected_ad_name = str(expected_ad_name or "").strip()
         copied_ad = {}
@@ -325,7 +357,8 @@ class MetaCollectionTemplateCopyService:
                 self._sleep(clean_delay)
             copied_ad = dict(self.client.ad(ad_id) or {})
             attempts += 1
-            if str(copied_ad.get("name") or "").strip() == expected_ad_name:
+            if (str(copied_ad.get("name") or "").strip() == expected_ad_name
+                    and tracking_matches(copied_ad, tracking_specs)):
                 break
         return copied_ad, attempts
 
@@ -381,6 +414,7 @@ class MetaCollectionTemplateCopyService:
         persisted_ad_id="",
         source_snapshot=None,
         allow_untracked_reconciliation=False,
+        tracking_specs=None,
     ):
         """Create a paused copy or recover a copy recorded for this route."""
         source_ad_id = str(source_ad_id or "").strip()
@@ -455,7 +489,8 @@ class MetaCollectionTemplateCopyService:
         copied_creative = (dict(self.client.creative(copied_creative_id) or {})
                            if copied_creative_id else {})
         if (
-            str(copied_ad.get("name") or "").strip() != str(expected_ad_name or "").strip()
+            (str(copied_ad.get("name") or "").strip() != str(expected_ad_name or "").strip()
+             or not tracking_matches(copied_ad, tracking_specs))
             and copied_creative_id != _creative_id(source_before)
             and self._route_signature_matches(copied_ad, copied_creative, request["creative_parameters"])
         ):
@@ -463,11 +498,13 @@ class MetaCollectionTemplateCopyService:
                 copied_ad_id,
                 name=expected_ad_name,
                 protected_source_ad_id=source_ad_id,
+                **({"tracking_specs": tracking_specs} if tracking_specs else {}),
             )
             renamed = True
             copied_ad, rename_readback_attempts = self._read_back_renamed_ad(
                 copied_ad_id,
                 expected_ad_name=expected_ad_name,
+                tracking_specs=tracking_specs,
             )
             current_creative_id = _creative_id(copied_ad)
             if current_creative_id != copied_creative_id:
@@ -485,6 +522,7 @@ class MetaCollectionTemplateCopyService:
                 target_adset_id=request["adset_id"],
                 expected_creative=request["creative_parameters"],
                 expected_ad_name=expected_ad_name,
+                tracking_specs=tracking_specs,
             )
         except MetaCollectionTemplateCopyVerificationError as error:
             error.result.update(

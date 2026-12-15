@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 from ads_image_workflow import AdsImageValidationError, prepare_meta_posting_image
 from ads_meta_contract import META_AD_URL_PARAMETERS, META_DEFAULT_CTA
 from meta_collection_template_copy import (
+    collection_tracking_specs,
+    tracking_matches,
+    RENAME_READBACK_DELAYS_SECONDS,
     MetaCollectionTemplateCopySafetyError,
     MetaCollectionTemplateCopyService,
     MetaCollectionTemplateCopyVerificationError,
@@ -808,7 +811,7 @@ class PostingRequest:
     carousel_card_count: int = CAROUSEL_CARD_COUNT
     partial_pack: bool = False
     # None keeps the original IA contract, including its durable fingerprint.
-    catalogue_primary_text: str | None = None
+    catalogue_primary_text: str | tuple[str, ...] | None = None
 
 
 def normalize_account_id(value):
@@ -1202,8 +1205,13 @@ def validate_carousel_posting_request(request):
 def validate_posting_request(request):
     catalogue_text = getattr(request, "catalogue_primary_text", None)
     if catalogue_text is not None:
-        if (not isinstance(catalogue_text, str) or not 0 < len(catalogue_text.strip()) <= 300
-                or getattr(request, "partial_pack", False)
+        from ads_catalogue import validate_options
+        try:
+            options = validate_options(catalogue_text)
+        except ValueError as error:
+            raise PostingValidationError(str(error)) from error
+        catalogue_text = options[0] if isinstance(catalogue_text, str) else options
+        if (getattr(request, "partial_pack", False)
                 or getattr(request, "ad_type", AD_TYPE) != AD_TYPE
                 or getattr(request, "posting_mode", POSTING_MODE_NEW) != POSTING_MODE_NEW):
             raise PostingValidationError("IA + Catalogue requires three new ads and short Primary Catalogue text.")
@@ -1319,7 +1327,7 @@ def validate_posting_request(request):
         "product_handle": str(request.product_handle or "").strip(),
         "destination_url": destination_url,
         "creatives": tuple(creatives),
-        **({"catalogue_primary_text": catalogue_text.strip()} if catalogue_text is not None else {}),
+        **({"catalogue_primary_text": catalogue_text} if catalogue_text is not None else {}),
         "country": country,
         "sport": sport,
         "catalog_id": catalog_id,
@@ -3231,9 +3239,9 @@ class MetaPostingService:
             )
             raise PostingError(safe_error, result=result) from error
 
-    def _create_catalogue_ad(self, submission_id, adset_id, rows, clean, adset):
+    def _create_catalogue_ad(self, submission_id, adset_id, rows, clean, adset, tracking_specs):
         """Use the same write journal and lease as IA without creating another canvas."""
-        from ads_catalogue import creative_payload, verify_creative
+        from ads_catalogue import creative_payload, creative_mismatches, unconfirmed_enhancements
 
         row = rows[3]
         promoted = (adset or {}).get("promoted_object") or {}
@@ -3250,17 +3258,33 @@ class MetaPostingService:
             row["status"] = "CREATIVE_CREATED"
             self.store.update_stage(submission_id, "CREATIVE_CREATED", ad_results=rows)
         creative_id = row["meta_creative_id"]
-        if not verify_creative(self.client.creative(creative_id), creative_id, payload):
-            raise MetaAdsApiError("Catalogue creative did not match the selected set, identity or product template.")
+        for delay in RENAME_READBACK_DELAYS_SECONDS:
+            if delay:
+                time.sleep(delay)
+            actual = self.client.creative(creative_id)
+            missing = creative_mismatches(actual, creative_id, payload)
+            if not missing:
+                break
+        else:
+            raise MetaAdsApiError("Meta did not confirm catalogue settings for " + ", ".join(missing) + ".")
+        row["unavailable_requested_enhancements"] = unconfirmed_enhancements(actual)
 
         row["meta_ad_reused"] = bool(row["meta_ad_id"])
         if not row["meta_ad_id"]:
             row["meta_ad_id"] = self.client.create_paused_ad(
                 ad_name=row["ad_name"], adset_id=adset_id, creative_id=creative_id,
+                tracking_specs=tracking_specs,
             )
             row["status"] = "VERIFICATION_PENDING"
             self.store.update_stage(submission_id, "AD_CREATED", ad_results=rows)
-        ad = self.client.ad(row["meta_ad_id"]) or {}
+        for delay in RENAME_READBACK_DELAYS_SECONDS:
+            if delay:
+                time.sleep(delay)
+            ad = self.client.ad(row["meta_ad_id"]) or {}
+            if tracking_matches(ad, tracking_specs):
+                break
+        else:
+            raise MetaAdsApiError("Catalogue ad did not confirm website and Sports Cave OS App events.")
         if (not row["meta_ad_id"] or str(ad.get("id")) != row["meta_ad_id"]
                 or len({item["meta_ad_id"] for item in rows if item["meta_ad_id"]}) != 4
                 or str(ad.get("adset_id")) != adset_id
@@ -3636,6 +3660,7 @@ class MetaPostingService:
                     )
 
             self._checkpoint("adset_resolution")
+            tracking_specs = collection_tracking_specs(pixel["id"])
 
             source_ad_id = configured_collection_template_ad_id()
             source_snapshot_loader = getattr(
@@ -3655,6 +3680,9 @@ class MetaPostingService:
                 self._progress(f"Creating Ad {index} of {len(ad_results)}…")
                 active_ad_index = index - 1
                 ad_label = str(ad_result.get("ad_name") or proposed_ad_names[index - 1])
+                # Never retrofit an earlier release's already-recorded ads on resume.
+                if not ad_result.get("meta_ad_id") and not self.store.completed_route_copy_id():
+                    ad_result["app_events_requested"] = True
                 persisted_route_ids = {
                     key: str(ad_result.get(key) or "")
                     for key in (
@@ -3895,6 +3923,7 @@ class MetaPostingService:
                     "target_adset_id": adset_id,
                     "expected_ad_name": ad_label,
                     "creative_parameters": creative_payload,
+                    "tracking_specs": tracking_specs if ad_result.get("app_events_requested") else None,
                     "persisted_ad_id": (
                         self.store.completed_route_copy_id()
                         or str(ad_result.get("meta_ad_id") or "")
@@ -3940,7 +3969,7 @@ class MetaPostingService:
                 active_ad_index = 3
                 self._progress("Creating Ad 4 of 4…")
                 record = self._create_catalogue_ad(
-                    submission_id, adset_id, ad_results, clean, configured_adset
+                    submission_id, adset_id, ad_results, clean, configured_adset, tracking_specs
                 )
 
             self._progress("Verifying paused Meta ads…")

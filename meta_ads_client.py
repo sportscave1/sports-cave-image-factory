@@ -1623,6 +1623,7 @@ class MetaPostingClient:
                 json_fields=(
                     "object_story_spec",
                     "asset_feed_spec",
+                    "destination_spec",
                     "contextual_multi_ads",
                     "degrees_of_freedom_spec",
                 ),
@@ -1800,13 +1801,14 @@ class MetaPostingClient:
             None,
         )
 
-    def create_paused_ad(self, *, ad_name, adset_id, creative_id):
+    def create_paused_ad(self, *, ad_name, adset_id, creative_id, tracking_specs=None):
         payload = _post(
             f"{self.ad_account_id}/ads",
             data={
                 "name": str(ad_name),
                 "adset_id": str(adset_id),
                 "creative": json.dumps({"creative_id": str(creative_id)}),
+                **({"tracking_specs": json.dumps(tracking_specs)} if tracking_specs else {}),
                 "status": "PAUSED",
             },
             config=self.config,
@@ -1909,8 +1911,8 @@ class MetaPostingClient:
             )
         return ad_id
 
-    def rename_paused_ad(self, ad_id, *, name, protected_source_ad_id=""):
-        """Rename only a copied PAUSED ad; never update the source template."""
+    def rename_paused_ad(self, ad_id, *, name, protected_source_ad_id="", tracking_specs=None):
+        """Set the name and optional tracking on a paused copy in one guarded write."""
         clean_ad_id = str(ad_id or "").strip()
         clean_name = str(name or "").strip()
         if not clean_ad_id or clean_ad_id == str(protected_source_ad_id or "").strip():
@@ -1925,7 +1927,8 @@ class MetaPostingClient:
             raise MetaAdsApiError("The copied Collection ad is not PAUSED, so it was not renamed.")
         _post(
             clean_ad_id,
-            data={"name": clean_name},
+            data={"name": clean_name,
+                  **({"tracking_specs": json.dumps(tracking_specs)} if tracking_specs else {})},
             config=self.config,
         )
 
@@ -1935,7 +1938,7 @@ class MetaPostingClient:
             params={
                 "fields": (
                     "id,name,status,configured_status,effective_status,"
-                    "creative{id},adset_id,source_ad_id"
+                    "creative{id},adset_id,source_ad_id,tracking_specs"
                 )
             },
             config=self.config,
@@ -1962,7 +1965,8 @@ class MetaPostingClient:
             params={
                 "fields": (
                     "id,name,object_story_spec,product_set_id,image_hash,url_tags,"
-                    "contextual_multi_ads,degrees_of_freedom_spec"
+                    "contextual_multi_ads,degrees_of_freedom_spec,asset_feed_spec,"
+                    "destination_spec,applink_treatment"
                 )
             },
             config=self.config,

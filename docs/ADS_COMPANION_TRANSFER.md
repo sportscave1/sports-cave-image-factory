@@ -8,17 +8,27 @@ New Ads, the Ads header and the Companion queue also offer **IA + Catalogue**.
 
 Selecting this type keeps the three IA covers, copy and names. In the final
 export turn, ChatGPT combines the strongest ideas from the three primary texts
-into one sport-wide paragraph of up to 300 characters. The extra CSV column
-`catalogue_primary_text` holds it on the first row. The same four files and
-the same paired Companion handle delivery. A missing catalogue description
-stops this pack before posting.
+into three distinct sport-wide options of up to 300 characters each. The CSV
+column `catalogue_primary_text` holds one option on each of the three rows.
+The same paired Companion delivers the same four files. The OS checks all
+three options for missing, repeated, near-duplicate or player-specific text
+before posting. Earlier saved briefs retain their single-text contract.
 
 Ad four uses the IA ad set and its selected product set. The name follows
 the product set, for example `Ice Hockey Wall Art` becomes `ICE HOCKEY CATALOGUE`.
-The Graph creative uses a dynamic product template, product names, Shop Now
-and a multi-item carousel. It has no static first card, cover or canvas.
-The website fallback is https://www.sportscaveshop.com/. Product cards keep
-their catalogue links. The draft view shows **Primary Catalogue text**.
+One Graph creative carries all three primary texts, a `{{product.name}}` headline,
+the base description **Limited Edition** and Shop Now. Meta can show Carousel
+or Collection without a custom first card, cover or canvas. The product links
+come from the catalogue with https://www.sportscaveshop.com/ as the website
+fallback. Shop and product browsing are enabled. The OS requests automatic music,
+image touch-ups, placement adaptation and dynamic descriptions. Meta may vary
+the displayed description by placement. Generated backgrounds and dynamic
+overlays stay off. The draft shows all three options under **Primary Catalogue text**.
+
+New IA copies and the catalogue ad request Sports Cave OS App events alongside
+the selected website pixel. Meta continues to manage automatic offline tracking.
+The OS checks both event sources, the catalogue destination and text options on
+readback. Review any unconfirmed enhancements in the posting result.
 
 The posting receipt tracks four paused ads under one submission ID. Check
 that receipt before retrying. If Meta has not acknowledged a write, reconcile

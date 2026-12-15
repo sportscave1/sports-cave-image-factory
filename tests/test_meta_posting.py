@@ -414,12 +414,14 @@ class FakePostingClient:
         }
         return ad_id
 
-    def rename_paused_ad(self, ad_id, *, name, protected_source_ad_id=""):
+    def rename_paused_ad(self, ad_id, *, name, protected_source_ad_id="", tracking_specs=None):
         self.calls.append("rename_ad")
         if str(ad_id) == str(protected_source_ad_id):
             raise AssertionError("source template must not be renamed")
         self.rename_calls.append((str(ad_id), str(name)))
         self.copy_ads[str(ad_id)]["name"] = str(name)
+        if tracking_specs:
+            self.copy_ads[str(ad_id)]["tracking_specs"] = tracking_specs
 
     def creative(self, creative_id):
         self.calls.append("read_creative")

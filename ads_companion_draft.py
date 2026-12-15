@@ -50,8 +50,12 @@ def render(job_id, user):
         copy = ads_page.parse_instant_experience_copy_csv(queue._download(dbx,copy_meta,2*1024**2),result) if copy_meta else {}
         if result.get('include_catalogue'):
             st.subheader('IA + Catalogue')
-            st.caption('Primary Catalogue text')
-            st.text(copy[next(iter(queue.COVERS))][0].pop('catalogue_primary_text') if copy else 'Copy not collected yet')
+            if not copy:
+                st.caption('Copy not collected yet')
+            for number, route in enumerate(queue.COVERS, 1):
+                if route in copy and 'catalogue_primary_text' in copy[route][0]:
+                    st.caption(f'Primary Catalogue text {number}')
+                    st.text(copy[route][0].pop('catalogue_primary_text'))
         for col,(route,name) in zip(st.columns(3),queue.COVERS.items()):
             with col:
                 st.subheader(name.removesuffix('.jpg').replace('-',' ').title())

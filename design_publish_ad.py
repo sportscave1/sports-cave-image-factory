@@ -424,7 +424,12 @@ def _post_request(value):
     if result.get('include_catalogue'):
         if not preflight or len(creatives) != 3 or not creatives[0].get('catalogue_primary_text'):
             raise ValueError('Verify all three IA covers and Primary Catalogue text before posting.')
-        catalogue['catalogue_primary_text'] = creatives[0]['catalogue_primary_text']
+        if result.get('catalogue_text_count') == 3:
+            from ads_catalogue import validate_options
+            catalogue['catalogue_primary_text'] = validate_options(
+                [c.get('catalogue_primary_text') for c in creatives])
+        else:
+            catalogue['catalogue_primary_text'] = creatives[0]['catalogue_primary_text']
     return posting._build_posting_request(
         **catalogue,
         submission_id=_posting_id(value['upload']), product_id=result['product_id'],

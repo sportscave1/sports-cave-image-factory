@@ -1543,6 +1543,12 @@ def _render_success(result, *, compact=False):
             title="Created Meta objects",
             show_technical_details=False,
         )
+    if not carousel_mode:
+        for row in posting_ad_results(result.get("ad_results")):
+            missing = row.get("unavailable_requested_enhancements")
+            if row.get("catalogue") and missing:
+                st.warning("Check catalogue enhancements in Ads Manager. Meta did not confirm "
+                           + ", ".join(setting.replace("_", " ") for setting in missing) + ".")
     first_ad = (
         carousel_ad_result(result.get("ad_results"))
         if carousel_mode

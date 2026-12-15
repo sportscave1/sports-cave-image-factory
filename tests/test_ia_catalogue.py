@@ -40,9 +40,9 @@ class CatalogueClient(FakePostingClient):
         self.copy_creatives['creative-four'] = dict(payload, id='creative-four')
         return 'creative-four'
 
-    def create_paused_ad(self, *, ad_name, adset_id, creative_id):
+    def create_paused_ad(self, *, ad_name, adset_id, creative_id, tracking_specs):
         self.calls.append('catalogue_ad')
-        self.copy_ads['ad-four'] = dict(id='ad-four', name=ad_name, adset_id=adset_id,
+        self.copy_ads['ad-four'] = dict(id='ad-four', name=ad_name, adset_id=adset_id, tracking_specs=tracking_specs,
                                         creative=dict(id=creative_id), status='PAUSED', configured_status='PAUSED')
         if self.fail_at == 'ambiguous':
             raise MetaAdsAmbiguousResultError('No acknowledgement')
@@ -54,9 +54,13 @@ class CatalogueClient(FakePostingClient):
         return super().ad(ad_id)
 
 
+OPTIONS = (TEXT, 'Remember your first game at the rink? Find a hockey print that takes you back.',
+           'Give the room where you watch every shift a centrepiece from our hockey collection.')
+
+
 def post(client, ledger):
     return MetaPostingService(client=client, store=ledger).create_paused_campaign(
-        request_for(catalogue_primary_text=TEXT))
+        request_for(catalogue_primary_text=OPTIONS))
 
 
 def test_same_ia_payloads_and_one_product_template():
@@ -70,6 +74,31 @@ def test_same_ia_payloads_and_one_product_template():
     assert client.creative_payloads == old.creative_payloads
     assert [a['ad_name'] for a in result['ad_results'][:3]] == [a['ad_name'] for a in base['ad_results']]
     assert len(client.canvas_names) == 3
+    for created in (old, client):
+        for ad in created.copy_ads.values():
+            assert ad['tracking_specs'] == [
+                {'action.type': ['offsite_conversion'], 'fb_pixel': ['pixel-1']},
+                {'action.type': ['mobile_app_install'], 'application': ['1490062765695248']},
+                {'action.type': ['app_custom_event'], 'application': ['1490062765695248']},
+            ]
+        assert 'tracking_specs' not in created.template_source_ad
+    assert all('destination_spec' not in ia for ia in client.creative_payloads)
+    assert client.catalogue['asset_feed_spec'] == {
+        'bodies': [{'text': text} for text in OPTIONS],
+        'descriptions': [{'text': 'Limited Edition'}],
+        'ad_formats': ['CAROUSEL', 'COLLECTION'],
+        'optimization_type': 'FORMAT_AUTOMATION',
+        'audios': [{'type': 'random'}],
+    }
+    assert client.catalogue['destination_spec'] == {'native_commerce_experience': {
+        'shop': {'enroll_status': 'OPT_IN'}, 'product_browsing': {'enroll_status': 'OPT_IN'}}}
+    assert 'applink_treatment' not in client.catalogue
+    features = client.catalogue['degrees_of_freedom_spec']['creative_features_spec']
+    for key in ('image_touchups', 'adapt_to_placement', 'description_automation', 'product_browsing'):
+        assert features[key]['enroll_status'] == 'OPT_IN'
+    for key in ('image_background_gen', 'add_text_overlay'):
+        assert features[key]['enroll_status'] == 'OPT_OUT'
+    assert result['ad_results'][3]['unavailable_requested_enhancements'] == []
     assert client.calls.count('campaign') == client.calls.count('adset') == 1
     assert client.calls.count('template_copy') == 3
     assert client.calls.count('ad_image') == 3
@@ -110,6 +139,7 @@ def test_ambiguous_write_never_repeated():
 
 
 def test_wrong_set_stops_before_fourth_ad(monkeypatch):
+    monkeypatch.setattr('meta_posting_service.RENAME_READBACK_DELAYS_SECONDS', (0,))
     client, ledger = CatalogueClient(), FakePostingStore()
     original = client.creative
     monkeypatch.setattr(client, 'creative', lambda key: dict(original(key), product_set_id='wrong')
@@ -123,8 +153,10 @@ def test_wrong_set_stops_before_fourth_ad(monkeypatch):
 def test_content_is_part_of_retry_identity():
     def digest(text):
         return _request_fingerprint(validate_posting_request(request_for(catalogue_primary_text=text)))
-    assert len({digest(None), digest(TEXT), digest(TEXT + ' Today.')}) == 3
-    for bad in ('', '  ', 'X' * 301):
+    assert len({digest(None), digest(TEXT), digest(TEXT + ' Today.'), digest(OPTIONS),
+                digest((*OPTIONS[:2], 'Build a gallery of hockey history.'))}) == 5
+    for bad in ('', '  ', 'X' * 301, OPTIONS[:2], (*OPTIONS, TEXT), (TEXT, TEXT, TEXT),
+                (TEXT, OPTIONS[1], TEXT.upper() + '!'), (TEXT, OPTIONS[1], ' ')):
         with pytest.raises(PostingValidationError):
             digest(bad)
 
@@ -152,7 +184,8 @@ def test_quick_add_is_opt_in_and_deduplicated(queued_store, monkeypatch):
 def add_column(data, text):
     rows = list(csv.reader(io.StringIO(data.decode('utf-8-sig'))))
     out = io.StringIO()
-    csv.writer(out).writerows([row + [extra] for row, extra in zip(rows, ['catalogue_primary_text', text, '', ''])])
+    options = [text, '', ''] if isinstance(text, str) else text
+    csv.writer(out).writerows([row + [extra] for row, extra in zip(rows, ['catalogue_primary_text', *options])])
     return out.getvalue().encode('utf-8-sig')
 
 
@@ -167,10 +200,19 @@ def test_prompt_and_verified_csv_to_request(pack, monkeypatch):
     assert 'catalogue_primary_text' not in plan(base)[3]['prompt']
     assert 'primary_text,headline,cta,catalogue_primary_text' in plan(combined)[3]['prompt']
     assert 'entire Cricket collection' in plan(combined)[3]['prompt']
-    text = 'From the first ball to the final wicket, explore the cricket collection.'
+    text = ('From the first ball to the final wicket, explore the cricket collection.',
+            'Put the sound of leather on willow on your wall with our cricket prints.',
+            'Which summer made you a cricket fan? Find the piece that takes you there.')
     for bad in (originals[0], add_column(originals[0], ''), add_column(originals[0], 'Collector Edition is back.')):
         with pytest.raises(ValueError):
             ads_preflight.copy_rows(bad, combined)
+    legacy = dict(combined)
+    del legacy['catalogue_text_count']
+    assert ads_preflight.copy_rows(add_column(originals[0], text[0]), legacy)
+    for invalid in (text[0], (text[0], '', text[2]), (*text[:2], text[0] + ' Now.'),
+                    (*text[:2], 'Collector Edition is back.')):
+        with pytest.raises(ValueError):
+            ads_preflight.copy_rows(add_column(originals[0], invalid), combined)
     originals[0] = add_column(originals[0], text)
     with pytest.raises(ValueError):
         ads_preflight.copy_rows(originals[0], base)
@@ -218,7 +260,7 @@ def test_fourth_receipt_persists_and_completes_queue(store, monkeypatch):
     backend = SimpleNamespace(connect=store, ensure_ads_schema=lambda: None)
     ledger = SupabasePostingStore()
     monkeypatch.setattr(ledger, '_backend', lambda: backend)
-    request = request_for(catalogue_primary_text=TEXT)
+    request = request_for(catalogue_primary_text=OPTIONS)
     assert ledger.reserve(request)
     post(CatalogueClient(), ledger)
     saved = ledger.get(request.submission_id)
@@ -247,11 +289,16 @@ def test_real_graph_client_serializes_one_dynamic_creative_and_one_paused_ad(mon
     payload = catalogue.creative_payload(name=name, page_id='page', instagram_user_id='ig',
         product_set_id='selected', primary_text='Explore our baseball collection.', url_tags='')
     creative_id = client.create_carousel_creative(payload)
-    client.create_paused_ad(ad_name=name, adset_id='ia-adset', creative_id=creative_id)
+    from meta_collection_template_copy import collection_tracking_specs
+    tracking = collection_tracking_specs('web-pixel')
+    client.create_paused_ad(ad_name=name, adset_id='ia-adset', creative_id=creative_id, tracking_specs=tracking)
     assert [path for path, _ in calls] == ['act_test/adcreatives', 'act_test/ads']
     assert calls[0][1]['product_set_id'] == 'selected'
     assert json.loads(calls[0][1]['object_story_spec']) == payload['object_story_spec']
+    for key in ('asset_feed_spec', 'destination_spec', 'degrees_of_freedom_spec'):
+        assert json.loads(calls[0][1][key]) == payload[key]
     assert calls[1][1] == dict(name='BASEBALL CATALOGUE', adset_id='ia-adset',
+                                tracking_specs=json.dumps(tracking),
                                 creative=json.dumps({'creative_id': 'creative'}), status='PAUSED')
 
 
@@ -277,3 +324,85 @@ def test_unsafe_catalogue_readback_never_completes(change, monkeypatch):
     assert ledger.record['status'] != 'COMPLETE'
     if change in ('expanded', 'wrong_set'):
         assert 'catalogue_creative' not in client.calls
+
+
+@pytest.mark.parametrize('change', ['browsing', 'shop', 'website', 'headline', 'description', 'blank', 'overlay'])
+def test_catalogue_readback_rejects_lost_settings(change, monkeypatch):
+    monkeypatch.setattr('meta_posting_service.RENAME_READBACK_DELAYS_SECONDS', (0,))
+    client, ledger = CatalogueClient(), FakePostingStore()
+    read = client.creative
+
+    def drift(key):
+        creative = deepcopy(read(key))
+        if key == 'creative-four':
+            native = creative['destination_spec']['native_commerce_experience']
+            if change == 'browsing':
+                native['product_browsing']['enroll_status'] = 'OPT_OUT'
+            if change == 'shop':
+                native.pop('shop')
+            if change == 'website':
+                creative['destination_spec']['destination_type'] = 'WEBSITE_AND_SHOP'
+            if change == 'headline':
+                creative['object_story_spec']['template_data'].pop('name')
+            if change == 'description':
+                creative['asset_feed_spec']['descriptions'] = []
+            if change == 'blank':
+                creative['asset_feed_spec']['bodies'][1]['text'] = ''
+            if change == 'overlay':
+                creative['degrees_of_freedom_spec']['creative_features_spec']['add_text_overlay']['enroll_status'] = 'OPT_IN'
+        return creative
+
+    monkeypatch.setattr(client, 'creative', drift)
+    with pytest.raises(PostingError):
+        post(client, ledger)
+    assert 'catalogue_ad' not in client.calls
+    assert len(client.copy_ads) == 3
+
+
+def test_catalogue_enhancement_reporting():
+    expected = catalogue.creative_payload(name='Example', page_id='page', instagram_user_id='ig',
+        product_set_id='selected', primary_text=OPTIONS, url_tags='')
+    actual = deepcopy(expected)
+    actual['asset_feed_spec'].pop('audios')
+    features = actual['degrees_of_freedom_spec']['creative_features_spec']
+    features.pop('image_touchups')
+    assert catalogue.unconfirmed_enhancements(actual) == ['music']
+    features.pop('adapt_to_placement')
+    assert catalogue.unconfirmed_enhancements(actual) == ['image_touchups', 'music']
+
+
+@pytest.mark.parametrize('which', ['ad-1', 'ad-four'])
+def test_missing_app_events_never_marked_complete_or_duplicated(which, monkeypatch):
+    client, ledger = CatalogueClient(), FakePostingStore()
+    read_ad = client.ad
+
+    def missing_app(key):
+        ad = deepcopy(read_ad(key))
+        if key == which and ad.get('tracking_specs'):
+            ad['tracking_specs'][-1]['application'] = ['wrong-app']
+        return ad
+
+    monkeypatch.setattr(client, 'ad', missing_app)
+    monkeypatch.setattr('meta_posting_service.RENAME_READBACK_DELAYS_SECONDS', (0,))
+    monkeypatch.setattr('meta_collection_template_copy.RENAME_READBACK_DELAYS_SECONDS', (0,))
+    with pytest.raises(PostingError):
+        post(client, ledger)
+    assert ledger.record['status'] != 'COMPLETE'
+    monkeypatch.setattr(client, 'ad', read_ad)
+    assert confirmed_ads(post(client, ledger)) == (4, 4)
+    assert client.calls.count('catalogue_ad') == 1
+    assert client.calls.count('template_copy') == 3
+
+
+def test_ia_rename_sends_tracking_only_on_paused_copy(monkeypatch):
+    import meta_ads_client
+    from meta_collection_template_copy import collection_tracking_specs
+    calls = []
+    client = meta_ads_client.MetaPostingClient(config={'ad_account_id': 'act_test'})
+    monkeypatch.setattr(client, 'ad', lambda key: {'id': key, 'status': 'PAUSED', 'configured_status': 'PAUSED'})
+    monkeypatch.setattr(meta_ads_client, '_post', lambda key, **kwargs: calls.append((key, kwargs['data'])))
+    specs = collection_tracking_specs('selected')
+    with pytest.raises(MetaAdsApiError):
+        client.rename_paused_ad('source', name='IA 1', protected_source_ad_id='source', tracking_specs=specs)
+    client.rename_paused_ad('copy', name='IA 1', protected_source_ad_id='source', tracking_specs=specs)
+    assert calls == [('copy', {'name': 'IA 1', 'tracking_specs': json.dumps(specs)})]
