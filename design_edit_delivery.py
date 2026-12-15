@@ -22,7 +22,8 @@ Inherited context (reference only): {json.dumps(details, ensure_ascii=False)}
 
 Download the selected PSD by ID and verify revision, path and size before editing a local copy. Inspect the artwork and layers. Never substitute a new master. For local corrections edit only the affected layers, masks or type. Skip unrelated research and regeneration. For photo changes verify the real original, subject, team and era. Preserve photographic identity and anatomy. Generate only surroundings if needed, once. Apply the following checks only within scope.
 {extra}
-Keep canvas, profile, resolution and editable layers. Preserve the original visible SC_EDITION_PLAQUE smart object and live SC_EDITION_NUMBER with their original layer IDs, text and alignment. Keep one hidden top-level ORIGINAL REVIEW SOURCE with the pre-edit artwork, one hidden ORIGINAL EDITABLE ARTWORK and one visible FINAL POLISHED ARTWORK. Verify the requested changes explicitly.
+Keep canvas, profile, resolution and editable layers. Preserve the original visible SC_EDITION_PLAQUE smart object and live SC_EDITION_NUMBER with their original layer IDs, text and alignment. If the plaque and number use older names such as limited-edition-plaque and 001 / 100, rename only those existing layers on the working copy to SC_EDITION_PLAQUE and SC_EDITION_NUMBER. Preserve their IDs and visible pixels. Include collector_source_layers in the export JSON keyed by SC_EDITION_PLAQUE and SC_EDITION_NUMBER, each with its original numeric layer_id and original name. Never duplicate these two layers, even inside a hidden group.
+Keep one hidden top-level ORIGINAL REVIEW SOURCE with the pre-edit artwork, one hidden ORIGINAL EDITABLE ARTWORK and one visible FINAL POLISHED ARTWORK. Verify the requested changes explicitly.
 {checks}
 Use the current title unless changed by request. Include only actual findings. For a missing source, changed revision or unfinished requested change report SC_DESIGN_BLOCKED with the reason and do not export a provisional replacement. Never update, move, back up or delete Dropbox originals. Design Studio handles replacement after Companion verifies the export."""
 
@@ -44,17 +45,76 @@ def staging_path(provider, job):
     return str(path.with_name(f"{path.stem} - EDIT-{job['file_rev']} - STAGING - {job['id']}.psd"))
 
 
+def legacy_link(provider, source):
+    """Recover a missing Review sidecar only from an exact mapped Live twin."""
+    from morning_design_queue import connect
+    from psd_directory import ROOT, REVIEW_FOLDER
+    from design_review_metadata import legacy_metadata
+    path = PurePosixPath(source['path_display'])
+    if str(path.parent) != REVIEW_FOLDER or not source.get('content_hash') or not source.get('size'):
+        raise ValueError('Verify the source Review artwork before editing.')
+    live_path = ROOT + '/' + path.name
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT m.shopify_product_gid, m.dropbox_file_id
+                       FROM product_psd_mappings m JOIN shopify_products p
+                       ON m.shopify_product_gid=p.shopify_product_id
+                       WHERE m.file_path=%s AND p.status='ACTIVE' LIMIT 2""", (live_path,))
+        matches = cur.fetchall()
+    if len(matches) != 1 or not matches[0]['dropbox_file_id']:
+        raise ValueError('No unique active product mapping for this legacy Review PSD. Verify its upload JSON.')
+    match = matches[0]
+    live = provider.metadata_if_present(match['dropbox_file_id'])
+    if (not live or live.get('path_display') != live_path or live.get('id') != match['dropbox_file_id']
+            or live['id'] == source['id'] or live.get('content_hash') != source['content_hash']
+            or live.get('size') != source['size']):
+        raise ValueError('The legacy Review PSD differs from its mapped Live file. Verify its upload JSON.')
+    details = legacy_metadata(source)
+    return dict(design_title=path.stem, sport=details.get('sport'), athletes=details.get('athletes', []),
+                intended_collections=[], upload_intent='existing_product_refresh',
+                existing_shopify_product_id=match['shopify_product_gid'], review_status='needs_attention',
+                review_notes='Legacy Review copy matched to the existing product. Check metadata before publishing.',
+                dropbox_file_id=source['id'], dropbox_revision=source['rev'], dropbox_path=str(path))
+
+
+def restore_legacy_record(provider, source, job):
+    from design_review_metadata import handoff_paths, read_handoff_record, _handoff_details
+    data = legacy_link(provider, source)
+    details = _handoff_details(data, source)
+    from design_delivery_upload import without_instructions
+    if not without_instructions(job['prompt']).endswith(legacy_marker(details)):
+        raise ValueError('The selected legacy product mapping changed. Keep the original.')
+    path = handoff_paths(source['path_display'])[0]
+    raw = json.dumps(data, ensure_ascii=False).encode()
+    session = provider.api.start_upload_session(provider.token)
+    saved = provider.api.finish_upload_session(provider.token, session, 0, raw, path)
+    record = read_handoff_record(provider, source_for(provider, job))
+    if not record or record[0] != data or any(saved.get(k) != record[1][k] for k in ('id','rev','path_display')):
+        raise ValueError('Could not verify the recovered Review metadata.')
+    return record
+
+
+def legacy_marker(details):
+    return '\nVerified legacy product reference: ' + details['shopify_product_id'] + '\n'
+
+
 def staged_value(provider, job, payload):
     from design_review_metadata import read_handoff_record
     if (payload.get('review_edit_job_id') != str(job['id'])
             or payload.get('review_edit_source_id') != job['file_id']
             or payload.get('review_edit_source_revision') != job['file_rev']):
         raise ValueError('The exported edit does not match the selected job and revision.')
-    record = read_handoff_record(provider, source_for(provider, job))
+    source = source_for(provider, job)
+    record = read_handoff_record(provider, source)
     if not record:
-        raise ValueError('Verify the original upload metadata before applying this edit.')
+        record = restore_legacy_record(provider, source, job)
+    from design_delivery_upload import without_instructions
+    snapshot = without_instructions(job.get('prompt', ''))
+    if snapshot.rstrip().split('\n')[-1].startswith('Verified legacy product reference: '):
+        from design_review_metadata import _handoff_details
+        if not snapshot.endswith(legacy_marker(_handoff_details(record[0], source))):
+            raise ValueError('The recovered product link changed.')
     value = record[0].copy()
-    for field in ('design_title', 'design_story', 'review_status', 'review_notes', 'psd_sha256'):
+    for field in ('design_title', 'design_story', 'review_status', 'review_notes', 'psd_sha256', 'collector_source_layers'):
         if field in payload:
             value[field] = payload[field]
     value.update(review_edit_job_id=str(job['id']), review_edit_source_id=job['file_id'],

@@ -209,7 +209,8 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
         title_destination(original, title)
         if not record:
             raise ValueError('A matching upload JSON is required to save a new design title.')
-    backup_path = path[:-4] + f' - EDIT-{original["rev"]} - BACKUP.psd'
+    suffix = ' - ' + companion['edit_id'] if companion else ''
+    backup_path = path[:-4] + f' - EDIT-{original["rev"]} - BACKUP{suffix}.psd'
     from auto_editions import file_hash
     with TemporaryDirectory(prefix='sc-design-edit-') as directory:
         files, downloaded = [], {}

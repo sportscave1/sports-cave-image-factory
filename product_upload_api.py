@@ -529,10 +529,14 @@ async def review_edit_enqueue(request):
             provider = Dropbox()
             source = _review_metadata(request, provider)
             details = read_handoff(provider, source)
+            legacy = ''
             if not details:
-                raise ValueError('Verify the matching Review upload JSON before editing this artwork.')
+                from design_edit_delivery import legacy_link, legacy_marker
+                from design_review_metadata import _handoff_details
+                details = _handoff_details(legacy_link(provider, source), source)
+                legacy = legacy_marker(details)
             title = details.get('design_name') or PurePosixPath(source['name']).stem
-            prompt = brief(comments, source, details)
+            prompt = brief(comments, source, details) + legacy
             key = str(uuid5(NAMESPACE_URL, 'sports-cave-review-edit:' + source['id'] + ':' + source['rev'] + ':' + hashlib.sha256(prompt.encode()).hexdigest()))
             from sports_sales_calendar import sydney_date
             with connect() as conn, conn.cursor() as cur:

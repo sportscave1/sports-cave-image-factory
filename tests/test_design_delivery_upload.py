@@ -707,3 +707,39 @@ def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
     done = cur.fetchone()
     assert done['stage'] == 4 and done['file_rev'] == 'new' and done['file_path'] == path
     assert not delivery.pending_deliveries(cur)
+
+
+def test_legacy_edit_restores_only_byte_identical_mapped_review_copy(setup):
+    from design_edit_delivery import legacy_link, legacy_marker, brief, staged_value
+    from design_review_metadata import _handoff_details
+    from product_upload_services import Dropbox
+    from psd_directory import ROOT
+    cur, job, _, _, _, saved, _, review = setup
+    source = dict(id='id:review', rev='before', name='Legacy.psd', size=120, content_hash='identical',
+                  path_display=review+'/Legacy.psd', **{'.tag':'file'})
+    live = dict(source, id='id:live', path_display=ROOT+'/Legacy.psd')
+    for item in (source, live):
+        saved[item['path_display']] = dict(meta=item)
+    target = 'gid://shopify/Product/123'
+    cur.execute("INSERT INTO shopify_products(shopify_product_id,status) VALUES(%s,'ACTIVE')",(target,))
+    cur.execute('INSERT INTO product_psd_mappings(shopify_product_gid,dropbox_file_id,file_path) VALUES(%s,%s,%s)',
+                (target,live['id'],live['path_display']))
+    provider = Dropbox()
+    live['content_hash'] = 'other'
+    with pytest.raises(ValueError, match='differs'):
+        legacy_link(provider, source)
+    live['content_hash'] = 'identical'
+    details = _handoff_details(legacy_link(provider, source), source)
+    prompt = brief('Keep the title', source, details) + legacy_marker(details)
+    row = dict(id=job['id'], file_id=source['id'], file_rev='before', section='edit', prompt=prompt)
+    row['prompt'] += delivery.instructions(row)
+    payload = dict(review_edit_job_id=job['id'], review_edit_source_id=source['id'],
+                   review_edit_source_revision='before', collector_source_layers={'layer':'test'})
+    with pytest.raises(ValueError, match='mapping changed'):
+        staged_value(provider,dict(row,prompt=prompt.replace(target,'wrong')),payload)
+    assert len(saved) == 2
+    value = staged_value(provider,row,payload)
+    assert value['existing_shopify_product_id'] == target and value['upload_intent'] == 'existing_product_refresh'
+    assert value['collector_source_layers'] == payload['collector_source_layers']
+    assert len(saved) == 3 and review+'/JSON/Legacy.upload.json' in saved
+    assert saved[live['path_display']]['meta'] == live
