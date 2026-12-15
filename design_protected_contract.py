@@ -72,8 +72,16 @@ def enroll(job, offer):
             or job["section"] not in ("manual", "design_recommendations")
             or "Queue retry receipt:" in job["prompt"]):
         return None
+    from design_collector_titles import APPROVED_DISPLAY_TITLE, NEW_DESIGN_TITLE_GUIDANCE
+    queued = dict(job, stage=1)
+    if APPROVED_DISPLAY_TITLE not in queued["prompt"]:
+        if NEW_DESIGN_TITLE_GUIDANCE not in queued["prompt"]:
+            return None  # This prompt does not support signed assembly.
+        # The verified one-job offer explicitly locks the title independently of the Morning Brief.
+        queued["prompt"] = queued["prompt"].replace(
+            NEW_DESIGN_TITLE_GUIDANCE, APPROVED_DISPLAY_TITLE + source.title + "\n\n", 1)
     from design_protected_handoff import creative_prompt
-    prompt = creative_prompt(source, dict(job, stage=1))
+    prompt = creative_prompt(source, queued)
     return MARKER + fingerprint(offer) + "\n" + prompt
 
 

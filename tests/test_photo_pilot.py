@@ -40,7 +40,7 @@ def test_other_jobs_still_use_original_prompt():
     assert photo.HEADING not in prompt
 
 
-def test_nfl_recommendation_uses_sport_and_locks_title():
+def test_nfl_recommendation_keeps_photo_protection_and_selects_title():
     from unittest.mock import Mock
     cur = Mock()
     item = dict(title="The Drive", recommendation="Last possession", sport="NFL", markets=["USA"])
@@ -52,7 +52,9 @@ def test_nfl_recommendation_uses_sport_and_locks_title():
     assert "the player must draw the eye first" in prompt
     assert "Leave the athlete pixels untouched" in prompt
     assert prompt.count("NFL limited-edition lettering and plaque") == 1
-    assert 'exact supplied title "The Drive"' in prompt
+    assert 'exact supplied title "The Drive"' not in prompt
+    assert "Morning Brief label identifies the subject" in prompt
+    assert "Leave the athlete pixels untouched" in prompt
     assert "shared centre or edge" in prompt and "brushed-foil" in prompt
     assert "SC_EDITION_NUMBER" in prompt and "001 / 100" in prompt
     assert queue._waiting_prompt(dict(id=key, section=section, title=title, prompt=prompt)) == prompt

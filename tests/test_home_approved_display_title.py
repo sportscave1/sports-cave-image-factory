@@ -25,11 +25,9 @@ def test_home_queue_carries_one_display_title(section, selected, expected):
     insert_suggestion(cur, "2026-12-14", section, item)
     key, _, _, title, prompt = cur.execute.call_args.args[1]
     assert title == expected
-    assert APPROVED_DISPLAY_TITLE + expected + "\n\n" in prompt
+    assert (APPROVED_DISPLAY_TITLE + expected + "\n\n" in prompt) == (section == "manual")
     assert item["recommendation"] in prompt
-    assert "compare four" not in prompt.lower()
-    assert "Choose the headline alongside" not in prompt
-    assert "Complete this decision within the existing pre-generation review" not in prompt
+    assert ("Choose the headline alongside" in prompt) == (section != "manual")
     assert "continue without pausing for approval" in prompt
     assert _waiting_prompt(dict(id=key, section=section, title=title, prompt=prompt)) == prompt
 
@@ -74,4 +72,4 @@ def test_home_selection_queues_the_approved_words(monkeypatch, manual):
     inserted, = [call.args[1] for call in cur.execute.call_args_list
                  if "INSERT INTO morning_design_jobs" in call.args[0]]
     assert inserted[0] == key and inserted[3] == title
-    assert APPROVED_DISPLAY_TITLE + title + "\n\n" in inserted[4]
+    assert (APPROVED_DISPLAY_TITLE + title + "\n\n" in inserted[4]) == manual
