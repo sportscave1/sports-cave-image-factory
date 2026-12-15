@@ -1,5 +1,7 @@
 """Time fresh and repeat browser visits to all Home panels with synthetic storage."""
 from pathlib import Path
+from statistics import median
+from uuid import uuid4
 import socket
 import subprocess
 import sys
@@ -58,11 +60,20 @@ def run():
                 sleep(.1)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel='msedge', headless=True)
-            page = browser.new_page(viewport=dict(width=1600,height=960))
-            page.add_init_script(PROBE)
-            page.on('pageerror', lambda e: print('Page error', e))
-            for visit in ('first','repeat 1','repeat 2','repeat 3'):
-                page.goto(url,wait_until='domcontentloaded')
+            fresh = []
+            repeats = []
+            visits = ['server cold', 'repeat 1', 'repeat 2', 'repeat 3']
+            visits += [f'new visitor {n}' for n in range(1, 6)]
+            for visit in visits:
+                if not visit.startswith('repeat'):
+                    if visit != 'server cold':
+                        page.close()
+                    # browser.new_page creates a new context with no persisted cache.
+                    page = browser.new_page(viewport=dict(width=1600,height=960))
+                    page.add_init_script(PROBE)
+                    page.on('pageerror', lambda e: print('Page error', e))
+                    target = url + '/?visitor=' + uuid4().hex
+                page.goto(target,wait_until='domcontentloaded')
                 try:
                     page.wait_for_function('window.homeMarks.full || document.querySelector(\'[data-testid="stException"]\')',timeout=15000)
                 finally:
@@ -72,6 +83,11 @@ def run():
                         print(ascii(page.locator('body').inner_text()[-850:]))
                         raise RuntimeError('Incomplete dashboard')
                 assert not page.locator('[data-testid="stException"]').count()
+                if visit.startswith('new visitor'):
+                    fresh.append(marks['full'])
+                elif visit.startswith('repeat'):
+                    repeats.append(marks['full'])
+            print('Median ms, running server: new visitor', median(fresh), 'repeat', median(repeats))
             page.get_by_text('Interactive tables',exact=True).click()
             page.wait_for_function("document.querySelectorAll('[data-testid=stDataFrame]').length === 2",timeout=10000)
             browser.close()

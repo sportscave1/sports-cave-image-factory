@@ -10490,7 +10490,7 @@ def browser_local_now():
     return datetime.now(timezone.utc).astimezone(get_browser_timezone())
 
 
-def format_dashboard_timestamp(value):
+def format_dashboard_timestamp(value, *, display_zone=None):
     if not value:
         return ""
     try:
@@ -10499,7 +10499,7 @@ def format_dashboard_timestamp(value):
         return str(value)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone_for_os_user(current_os_user())).strftime("%d %b, %I:%M %p").lstrip("0")
+    return parsed.astimezone(display_zone or timezone_for_os_user(current_os_user())).strftime("%d %b, %I:%M %p").lstrip("0")
 
 
 def render_html_section_title(title):
@@ -10553,6 +10553,7 @@ def render_home_weekly_work(user, local_now, *, snapshot=None):
         )
         safe_startup_print(f"PERF Dashboard weekly unavailable={(time.perf_counter() - started):.3f}s")
         return
+    display_zone = timezone_for_os_user(user)
     metrics = snapshot.get("metrics") or {}
     cards = st.columns(6)
     completed = int(metrics.get("tasks_completed") or 0)
@@ -10592,7 +10593,7 @@ def render_home_weekly_work(user, local_now, *, snapshot=None):
                     "Allocated time": _home_duration_label(row.get("allocated_seconds")),
                     "Focused time": _home_duration_label(row.get("actual_seconds")),
                     "Meaningful actions": int(row.get("meaningful_actions") or 0),
-                    "Last meaningful activity": format_dashboard_timestamp(row.get("last_activity")),
+                    "Last meaningful activity": format_dashboard_timestamp(row.get("last_activity"), display_zone=display_zone),
                 }
             )
         if team_rows:
@@ -10607,7 +10608,7 @@ def render_home_weekly_work(user, local_now, *, snapshot=None):
         st.caption("Showing the latest 100 entries. Open the full report for all work.")
     work_rows = [
         {
-            "Date/time": format_dashboard_timestamp(row.get("timestamp")),
+            "Date/time": format_dashboard_timestamp(row.get("timestamp"), display_zone=display_zone),
             "Staff": row.get("staff") or "",
             "Work/task": row.get("work") or "",
             "Area": row.get("area") or "",
@@ -12403,11 +12404,13 @@ def render_lightweight_dashboard_page():
     today = sports_sales_calendar.sydney_date(local_now)
     with st.container(key="home-ops-dashboard"):
         import home_fast
-        home_fast.render_briefs(st, user, today)
+        finish_sports = home_fast.render_briefs(st, user, today)
         home_daily_planner.render_status(st, user, local_now)
         with st.container(key="home-weekly-card"):
             home_fast.render_weekly(st, user, local_now,
                 sports_cave_dashboard.build_home_weekly_work_snapshot, render_home_weekly_work)
+        if finish_sports:
+            finish_sports()
     # The weekly-work fragment completes independently of shell dispatch.
     safe_startup_print(f"PERF Dashboard shell_dispatch={(time.perf_counter() - started):.3f}s")
 
