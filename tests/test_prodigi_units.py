@@ -578,3 +578,40 @@ def test_concurrent_unit_add_permits_consume_the_token_only_once(grouped):
     with pytest.raises(Changed):merge.permit(plan['key'],plan['token'],plan['sha256'])
     assert winner==[dict(permitted=True,order_id='99',operation='add-item')]
     assert job(store,key)['add']['started'] is True and not p.writes
+
+
+def test_large_quantity_split_preserves_all_ordinals_and_one_quantity_write(grouped,monkeypatch):
+    store,p,sources=grouped
+    count=12
+    p.data['items'][0]['quantity']=count
+    for aid in range(3,count+1):
+        row=prep.read(2)
+        row['allocation_id']=aid
+        snap=row['snapshot']
+        snap.update(allocation_id=aid,number=aid+11,rendered_number=aid+11)
+        snap['identity']['ordinal']=aid
+        snap['output']['sha256']=prep.digest(aid)
+        row['fingerprint']=prep.digest(snap)
+        sources[aid]=deepcopy(snap)
+        put(store,row)
+    monkeypatch.setattr(units,'allocation_ids',lambda *_:list(sources))
+    key=units.admit()
+    assert key
+    for aid in range(2,count+1):
+        plan=units.claim()
+        assert merge.permit(plan['key'],plan['token'],plan['sha256'])['permitted']
+        add_blank(p,iid=str(87+aid))
+        merge.finish(plan['key'],plan['token'],'product-readback')
+    units.advance()
+    units.advance()
+    assert job(store,key)['phase']=='Complete' and p.writes==[('88',{'quantity':1})]
+    assert [prep.read(aid)['item_id'] for aid in sources]==[str(87+aid) for aid in sources]
+    assert sum(i['quantity'] for i in p.data['items'])==count
+
+
+@pytest.mark.parametrize('quantity',[99,None,0,'2'])
+def test_expanded_order_must_fit_qa_before_first_add(grouped,quantity):
+    store,p,_=grouped
+    add_blank(p)
+    p.data['items'][1]['quantity']=quantity
+    assert units.admit() is None and not p.writes

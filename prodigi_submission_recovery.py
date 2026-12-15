@@ -13,7 +13,7 @@ READ_DELAY = 5
 def signature(value):
     receipt = value.get('submission') or {}
     return prep.digest(dict(unit={k:value.get(k) for k in (
-        'allocation_id','order_id','item_id','snapshot','fingerprint','browser','url_hash',
+        'allocation_id','order_id','item_id','snapshot','fingerprint','browser','api_artwork','consolidation_binding','url_hash',
         'qa','checks','dashboard_qa','hidden','certificate_url')},
         intent={k:receipt.get(k) for k in ('intent_at','actor','leader_allocation','items',
             'policy','claim_id','phase','attempted_at','confirmed','finalised','adopted_paused')}))

@@ -18,6 +18,7 @@ import prodigi_stage as stages
 
 POLICY='separate-numbered-units-v1'
 PHASE='Separating numbered copies'
+MAX_ITEMS=100  # Whole-order dashboard QA and companion plan capacity.
 
 
 class UnitStage(stages.Stage):
@@ -109,7 +110,7 @@ def ready(order):
 
 
 def source_group(values,resolver):
-    if not 2<=len(values)<=10:raise ValueError('Numbered copy count is unsupported.')
+    if not 2<=len(values)<=MAX_ITEMS:raise ValueError('Numbered copy count is unsupported.')
     identities=[]
     for value in values:
         from inbox_companion import submission_guard
@@ -130,6 +131,11 @@ def source_group(values,resolver):
 def guard(values,order,item,resolver):
     ready(order);source_group(values,resolver)
     count=len(values)
+    quantities=[i.get('quantity') for i in order['items']]
+    if any(type(q) is not int or q<1 for q in quantities):
+        raise ValueError('Every supplier quantity must be known before separating copies.')
+    if sum(quantities)>MAX_ITEMS:
+        raise ValueError('The expanded order exceeds whole-order QA capacity.')
     if type(item.get('quantity')) is not int or item['quantity']!=count or browser.has_existing_artwork(item):
         raise ValueError('The grouped quantity or empty artwork slots do not match every numbered copy.')
     view=deepcopy(order)
@@ -219,7 +225,7 @@ def admit():
         for first in candidates:
             try:
                 ids=allocation_ids(q,first)
-                if not 2<=len(ids)<=10:continue
+                if not 2<=len(ids)<=MAX_ITEMS:continue
                 job=dict(kind='unit-split',unit_ids=ids)
                 units=values(q,job);source_group(units,resolver)
                 oid,iid=prep.discover(first['snapshot'],prep.Client())

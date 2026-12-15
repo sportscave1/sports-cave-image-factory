@@ -70,6 +70,12 @@ def publish(value):
             for key in ('confirmed','confirmed_at','supplier_status','checked_at','request_issue'):
                 if key in receipt:child[key]=receipt[key]
             child['lease_until']=prep.now()
+            if receipt.get('download_pending') and value['status']=='Submitted' and not receipt.get('confirmed'):
+                child['download_pending']=True
+                unit.update(status='Submitted',message=value['message'])
+                prep.save(q,unit,expected=before)
+                continue
+            if receipt.get('confirmed'):child.pop('download_pending',None)
             # Each certificate is generated independently after actual production.
             from prodigi_submission import FINALISED
             finalised=receipt.get('supplier_status') in FINALISED
