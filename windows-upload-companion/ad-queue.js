@@ -17,7 +17,7 @@ function pendingAdDownload(job,started) {
   if(job.preflight && age>=0 && age<3000)return 'download-pending';
 }
 const adChat = /^https:\/\/chatgpt\.com\/g\/g-p-6a6bd98cd6f081918788b544dcdecfc2(?:-[a-z0-9-]+)?\/c\/[a-f0-9-]{36}$/;
-const adLibrary=/^https:\/\/chatgpt\.com\/library\?file_id=libfile_[a-f0-9]+$/;
+const adLibrary=/^https:\/\/chatgpt\.com\/library\?file_id=libfile_(?:[a-f0-9]+|[a-f0-9]{4}_f-[a-f0-9]{32}_[a-f0-9]{32})$/;
 
 async function repairAd(job,tab,token,local) {
   const repair=job.repair;

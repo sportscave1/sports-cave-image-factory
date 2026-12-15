@@ -41,7 +41,7 @@
       for(const link of row.querySelectorAll('a[href]')) {
         const url=new URL(link.href,location.origin);
         if(url.origin==='https://chatgpt.com' && url.pathname==='/library' &&
-          /^libfile_[a-f0-9]+$/.test(url.searchParams.get('file_id')||'') &&
+          /^libfile_(?:[a-f0-9]+|[a-f0-9]{4}_f-[a-f0-9]{32}_[a-f0-9]{32})$/.test(url.searchParams.get('file_id')||'') &&
           [...url.searchParams.keys()].every(k=>['file_id','account_id'].includes(k)) &&
           (!url.searchParams.has('account_id') || url.searchParams.get('account_id')==='personal')) {
           url.searchParams.delete('account_id');libraries.add(url.href);

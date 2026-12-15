@@ -3,7 +3,7 @@
   'use strict';
   let owner=null;
   const valid=m=>m.url===location.href && location.origin==='https://chatgpt.com' &&
-    location.pathname==='/library' && /^libfile_[a-f0-9]+$/.test(new URL(location.href).searchParams.get('file_id')||'') &&
+    location.pathname==='/library' && /^libfile_(?:[a-f0-9]+|[a-f0-9]{4}_f-[a-f0-9]{32}_[a-f0-9]{32})$/.test(new URL(location.href).searchParams.get('file_id')||'') &&
     /^[a-f0-9-]{36}$/.test(m.job||'') &&
     ['ad_copy.csv','collector-hallway.jpg','architectural-wall.jpg','man-cave.jpg'].includes(m.name);
   function bridge(action,m) {
