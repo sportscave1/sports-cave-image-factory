@@ -128,7 +128,12 @@ def reconcile_published():
 
 def _job_prompt(key, title, recommendation, *, primary_market="", approved_display_title=None):
     from home_morning_brief_actions import _prompt
-    return _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title) + (
+    from design_photo_prompt import PILOT_ID, creative_prompt
+    if str(key) == PILOT_ID and approved_display_title:
+        creative = creative_prompt(approved_display_title, recommendation, primary_market)
+    else:
+        creative = _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title)
+    return creative + (
         '\n\nAUTOMATIC DESIGN QUEUE RECEIPT\n'
         f'Include morning_design_job_id = "{key}" in the final .upload.json handoff. '
         'Keep this receipt field exact. Do not put it in the artwork. '
@@ -167,6 +172,9 @@ def _waiting_refresh_prompt(job):
 def _waiting_prompt(job):
     """Upgrade only unclaimed snapshots, keeping the saved brief and job ID."""
     prompt = job['prompt']
+    from design_photo_prompt import HEADING, PILOT_ID
+    if job.get('section') == 'manual' and str(job.get('id')) == PILOT_ID and prompt.startswith(HEADING):
+        return prompt
     if job.get('section') == 'edit':
         from design_execution_flow import CONTINUOUS_DESIGN_FLOW
         from design_review_prompt import EDIT_EXECUTION_RULES
