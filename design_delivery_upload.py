@@ -66,6 +66,8 @@ REASONS = {
     'conflict': 'File conflict or invalid original. Inspect the preserved files',
     'library_json': 'Could not read the private Library JSON',
     'library_psd': 'Could not read the original Library PSD',
+    'download': 'Waiting for the matching original PSD in Edge Downloads',
+    'photoshop': 'Photoshop could not confirm the editable number inside the original plaque',
     'viewer': 'The Library viewer did not finish loading',
     'network': 'Transfer interrupted. Saved bytes retained',
     'receipt': 'Waiting for verified Review receipts',

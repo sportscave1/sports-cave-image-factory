@@ -29,6 +29,49 @@ def inspect_native(path):
     return result
 
 
+def inspect_review(path):
+    """Inspect a private copy of an already assembled regular Review PSD."""
+    from scripts.photoshop_dispatch import run
+    jsx = Path(__file__).parent / "scripts/photoshop/verify_review_badge.jsx"
+    result = run("var SC_PSD_INSPECT_REQUEST = " + json.dumps({"path": str(path)}) +
+                 ";\n" + jsx.read_text(encoding="utf-8"))
+    if not result.startswith("verified|"):
+        raise ValueError("Unverified Review plaque")
+    return result
+
+
+def review_download(request, downloads, inspect=inspect_review):
+    """Only a new, named, browser-completed PSD in the local Downloads root."""
+    import re
+    import time
+    name, actual = request["name"], request["filename"]
+    size, started = request["size"], request["started"]
+    if (str(UUID(request["output"])) != request["output"] or
+            not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]{1,196}\.psd', name) or
+            not re.fullmatch(re.escape(name[:-4]) + r'(?: \([1-9][0-9]*\))?\.psd', actual) or
+            type(size) is not int or not 26 <= size <= 512*1024*1024 or
+            type(started) is not int or not 0 <= time.time() - started/1000 <= 600):
+        raise ValueError("Invalid download receipt")
+    path = downloads / actual
+    info = path.stat()
+    if (path.is_symlink() or not path.is_file() or path.resolve().parent != downloads.resolve()
+            or info.st_nlink != 1 or info.st_size != size
+            or getattr(info, "st_birthtime", info.st_ctime) < started/1000 - 2):
+        raise ValueError("Download identity changed")
+    raw = path.read_bytes()
+    if len(raw) != size or raw[:6] != b"8BPS\x00\x01":
+        raise ValueError("Invalid PSD")
+    digest = sha256()
+    for pos in range(0, size, BLOCK):
+        digest.update(sha256(raw[pos:pos+BLOCK]).digest())
+    with TemporaryDirectory(prefix="sc-review-") as directory:
+        copy = Path(directory) / (request["output"] + ".psd")
+        copy.write_bytes(raw)
+        inspection = inspect(copy)
+    return raw, dict(descriptor=dict(name=name, size=size, content_hash=digest.hexdigest()),
+                     inspection=inspection)
+
+
 def png(raw, mode):
     from io import BytesIO
     from PIL import Image
@@ -60,6 +103,11 @@ class Host:
 
     def handle(self, request):
         action = request["action"]
+        if action == "review_capabilities":
+            return {"review_download": 1}
+        if action == "review_download" and self.psd is None and not self.inputs:
+            self.psd, result = review_download(request, Path.home() / "Downloads")
+            return result
         if action == "read":
             offset = request["offset"]
             if not self.psd or type(offset) is not int or not 0 <= offset < len(self.psd):

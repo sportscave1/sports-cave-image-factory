@@ -104,6 +104,13 @@
         const controls=[...document.querySelectorAll('button[aria-label="Download"]')].filter(visible);
         const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].filter(visible).map(n=>n.getAttribute('aria-label')||n.textContent.trim());
         if(controls.length===1 && names.includes(m.name)) {
+          // On the paired Photoshop desktop let Edge complete its normal
+          // download. An attachment response may never create a blob anchor.
+          if(m.nativeDownload && m.type==='project:design-library-psd') {
+            const started=Date.now();
+            controls[0].click();
+            return {downloadStarted:started};
+          }
           return new Promise((resolve,reject)=>{
             const done=()=>{clearTimeout(timer);document.removeEventListener('click',capture,true);document.dispatchEvent(new CustomEvent('sc-design-original'));};
             const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},m.name.endsWith('.psd')?180000:45000);
@@ -128,6 +135,7 @@
   }
   async function transfer(m) {
     const blob=await readOriginal(m,maxBytes);
+    if(blob?.downloadStarted)return blob;
     const head=new Uint8Array(await blob.slice(0,6).arrayBuffer());
     if(String.fromCharCode(...head)!=='8BPS\x00\x01')throw Error('Library original is not a PSD');
     const hashes=[];

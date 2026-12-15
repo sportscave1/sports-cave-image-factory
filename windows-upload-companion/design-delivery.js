@@ -153,7 +153,29 @@ async function designDeliveryTick(jobs) {
     checkpoint='library_psd';
     nonce=crypto.randomUUID();
     designDeliverySessions.set(nonce,{job,tab:psdTab.id,url:psdUrl,name:found.psd.name});
-    const uploaded=await designDeliveryCall(psdTab.id,{type:'project:design-library-psd',url:psdUrl,name:found.psd.name,nonce,viewerFirst:true},15*60000);
+    const nativeDownload=await reviewDownloadAvailable();
+    const requested=Date.now();
+    const uploaded=await designDeliveryCall(psdTab.id,{type:'project:design-library-psd',url:psdUrl,name:found.psd.name,nonce,viewerFirst:true,nativeDownload},15*60000);
+    if(nativeDownload && uploaded?.downloadStarted) {
+      const started=uploaded.downloadStarted;
+      if(!Number.isSafeInteger(started) || started<requested || started>Date.now())throw Error('Invalid download time');
+      checkpoint='download';
+      const item=await reviewDownloadItem(found.psd.name,psdUrl,started);
+      if((await chrome.tabs.get(psdTab.id)).url!==psdUrl)throw Error('Original Library destination changed');
+      checkpoint='photoshop';
+      const port=chrome.runtime.connectNative(designSourceHost),call=protectedPort(port);
+      try {
+        const result=await call({action:'review_download',name:found.psd.name,filename:item.filename,
+          size:item.size,output:job.output,started});
+        if(!result.inspection?.startsWith('verified|') || result.descriptor?.name!==found.psd.name ||
+           result.descriptor.size!==item.size || !/^[a-f0-9]{64}$/.test(result.descriptor.content_hash))
+          throw Error('Invalid Photoshop inspection');
+        checkpoint='network';
+        const verified=await transferNativePair(job,call,result.descriptor,value.json);
+        await staffWrite(key,{...verified,inspection:result.inspection});
+      } finally {port.disconnect();}
+      return;
+    }
     if(uploaded?.error)throw Error(uploaded.error);
     if(!uploaded?.complete)throw Error('Original PSD transfer is not complete');
     checkpoint='receipt';
@@ -189,6 +211,40 @@ async function designDeliveryTick(jobs) {
 }
 
 const designSourceHost='au.com.sportscave.protected_design';
+async function reviewDownloadAvailable() {
+  if(!chrome.downloads?.search || !chrome.runtime.connectNative || !chrome.runtime.sendNativeMessage)return false;
+  let timer;
+  try {
+    const response=await Promise.race([chrome.runtime.sendNativeMessage(designSourceHost,{action:'review_capabilities'}),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve(null),8000);})]);
+    return response?.review_download===1;
+  } catch {return false;} finally {clearTimeout(timer);}
+}
+
+async function reviewDownloadItem(name,url,started) {
+  while(Date.now()-started<240000) {
+    const items=await chrome.downloads.search({startedAfter:new Date(started-1).toISOString(),limit:50});
+    const matches=items.filter(item=>{
+      const file=item.filename?.split(/[\\/]/).pop()||'';
+      if(file!==name && file.replace(/ \(\d+\)(?=\.psd$)/,'')!==name)return false;
+      if(!(Date.parse(item.startTime)>=started) || item.byExtensionId)return false;
+      if(item.referrer && item.referrer!=='https://chatgpt.com/' && designLibraryUrl(item.referrer)!==url)return false;
+      try {
+        const source=new URL(item.url);
+        return source.origin==='https://chatgpt.com' ||
+          (source.protocol==='https:' && source.hostname.endsWith('.oaiusercontent.com') && !!item.referrer);
+      } catch {return false;}
+    });
+    if(matches.length>1)throw Error('Ambiguous original downloads');
+    const item=matches[0];
+    if(item?.state==='interrupted')throw Error('Review download interrupted');
+    if(item?.state==='complete' && item.exists && item.danger==='safe' &&
+        Number.isSafeInteger(item.fileSize) && item.fileSize>=26 && item.fileSize<=512*1024*1024)
+      return {filename:item.filename.split(/[\\/]/).pop(),size:item.fileSize};
+    await new Promise(resolve=>setTimeout(resolve,1000));
+  }
+  throw Error('Review download incomplete');
+}
 let nextSourceProbe=0;
 async function designSourceOffer() {
   if(Date.now()<nextSourceProbe || !chrome.runtime.sendNativeMessage ||
@@ -247,6 +303,11 @@ async function deliverProtected(job,files,temporary) {
     if(!descriptor || !Number.isSafeInteger(descriptor.size) || descriptor.size<26 ||
        descriptor.size>512*1024*1024 || review?.morning_design_job_id!==job.output ||
        (review.review_status!==undefined && review.review_status!=='needs_attention'))throw Error('Invalid protected assembly');
+    return await transferNativePair(job,call,descriptor,review);
+  } finally {port.disconnect();}
+}
+
+async function transferNativePair(job,call,descriptor,review) {
     let result=await designDeliveryRequest(job,'start',descriptor);
     while(result.state!=='complete') {
       let pos=result.offset;
@@ -271,5 +332,4 @@ async function deliverProtected(job,files,temporary) {
        !psd.name?.endsWith('.psd') || sidecar.name!==psd.name.slice(0,-4)+'.upload.json')
       throw Error('Protected pair receipts unavailable');
     return {file_id:psd.id,revision:psd.rev,receipt_id:sidecar.id,receipt_revision:sidecar.rev,time:Date.now()};
-  } finally {port.disconnect();}
 }
