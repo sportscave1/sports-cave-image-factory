@@ -116,6 +116,25 @@ def test_orders_header_is_bounded_local_and_exposes_real_status(database,monkeyp
     assert value['jobs'][0]['title']=='#TEST1 · Artwork'
 
 
+def test_manual_production_header_tracks_the_exact_item_and_yields_to_shipping(database):
+    from orders_companion_header import snapshot
+    jobs,sql=database;tables(sql)
+    sql.execute('CREATE TABLE product_upload_desktop(singleton bool,seen_at timestamptz)')
+    v=dict(allocation_id=1,status='Needs review',order_id='x',item_id='y',
+        production_review=dict(manual_status='in_production',manual_order_id='x',manual_item_id='y',
+            manual_handoff='Complete',support_contacted=True),
+        submission=dict(confirmed=True,supplier_status='on_hold',artwork_checkpoint=dict(retrieval='failed')),
+        supplier_sync=dict(artwork_issue=dict(active=True,kind='artwork_download')))
+    sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',('prodigi_prepare:1',json.dumps(v)))
+    job=snapshot(jobs.connect)['jobs'][0]
+    assert job['label']=='In production · manually confirmed'
+    assert job['state']=='complete' and not job['can_restart']
+    v.update(status='Submitted',supplier_sync={})
+    v['submission']['supplier_status']='shipped'
+    sql.execute("UPDATE app_settings SET value=%s::jsonb WHERE key='prodigi_prepare:1'",(json.dumps(v),))
+    assert snapshot(jobs.connect)['jobs'][0]['label']=='Shipped'
+
+
 def test_orders_header_preserves_production_and_warning(database):
     from orders_companion_header import snapshot
     jobs,sql=database;tables(sql)

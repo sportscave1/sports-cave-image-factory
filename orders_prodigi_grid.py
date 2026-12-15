@@ -110,8 +110,13 @@ def batch_status(ids,*,summary=False,read_connection=None):
                    'upload_recovery',jsonb_build_object('retry_at',value#>'{upload_recovery,retry_at}'))"""
             from prodigi_dashboard_qa import CHECKS
             projection=projection.replace('__CHECK_KEYS__',','.join("'"+k+"'" for k in CHECKS))
-        q.execute('SELECT key,'+projection+' AS value FROM app_settings WHERE key=ANY(%s)',(keys,))
+        from orders_listing import manual_production_sql
+        q.execute('SELECT key,'+projection+' AS value,'+manual_production_sql('value')+
+                  ' AS manual_production FROM app_settings WHERE key=ANY(%s)',(keys,))
         rows=q.fetchall()
+        for record in rows:
+            if record.get('manual_production') is True:
+                record['value']['_manual_production']=True
         group_execution_keys=list({'orders_execution:'+str((r['value'].get('dashboard_qa') or {}).get('execution_allocation_id'))+':qa'
             for r in rows if (r['value'].get('dashboard_qa') or {}).get('execution_allocation_id')})
         if group_execution_keys:
@@ -244,8 +249,13 @@ def review(saved,row,jpg,*,summary=False):
         reason='Address-change request needs review in Inbox Companion.' if inbox.get('kind')=='address' else 'Customer request needs review in Inbox Companion.'
         message=('Artwork QA passed. '+reason+' This is a submission hold; Reset is not needed.') if hold_only else reason+' '+message
     elif inbox.get('label'):message=inbox['label']+' · '+message
+    manual=(saved or {}).get('_manual_production') is True and not customer_hold and not repairing
+    if manual:
+        state='Submitted'
+        stopped=False
+        message='In production · manually confirmed. Prodigi still reports a download hold. '+message
     if summary:
-        return dict(status=state,message=str(message)[:512],
+        return dict(status=state,manual_production=manual,message=str(message)[:512],
             preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '',
             customer_hold=customer_hold,has_error=stopped,submission_recorded=submitted,supplier_delayed=delayed,
             can_restart=stopped and not submitted and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
@@ -255,7 +265,7 @@ def review(saved,row,jpg,*,summary=False):
             artwork={k:(str(v)[:512] if isinstance(v,str) else v) for k,v in artwork.items()
                 if k in ('active','repairable','product_gid','allocation_id','state','message','cause','updated_at','request_id')})
     from prodigi_checkpoints import display
-    return dict(status=state,message=message,checkpoints=display(saved),
+    return dict(status=state,manual_production=manual,message=message,checkpoints=display(saved),
         artwork=artwork,
         progress=runtime,execution=(saved or {}).get('_execution') or {},
         diagnostic={k:((saved or {}).get('last_failure') or {}).get(k) for k in ('code','stage','error_type','at')},

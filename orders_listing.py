@@ -63,6 +63,21 @@ def decode_cursor(token, context):
 # repairs, refunds and the explicit internal fulfilment override.
 from orders_completed_guard import matching_failure_sql
 
+def manual_production_sql(v):
+    """Display-only confirmation for a specific support handoff, never supplier QA."""
+    return f"""({v}#>>'{{production_review,manual_status}}'='in_production'
+        AND {v}#>>'{{production_review,manual_order_id}}'={v}->>'order_id'
+        AND {v}#>>'{{production_review,manual_item_id}}'={v}->>'item_id'
+        AND {v}#>>'{{production_review,manual_handoff}}'='Complete'
+        AND {v}#>'{{production_review,support_contacted}}'='true'::jsonb
+        AND {v}->>'status'='Needs review'
+        AND {v}#>'{{submission,confirmed}}'='true'::jsonb
+        AND {v}#>>'{{submission,supplier_status}}'='on_hold'
+        AND {v}#>'{{supplier_sync,artwork_issue,active}}'='true'::jsonb
+        AND {v}#>>'{{supplier_sync,artwork_issue,kind}}'='artwork_download'
+        AND {v}#>>'{{submission,artwork_checkpoint,retrieval}}'='failed')"""
+
+
 INDEX_SQL = r"""
 WITH orders AS MATERIALIZED (
  SELECT o.*, to_jsonb(o) AS fields FROM shopify_orders o
@@ -252,6 +267,7 @@ WITH orders AS MATERIALIZED (
    WHEN repair_eligible AND coalesce(saved->>'status','') NOT IN ('Submitted','Complete','Certificate pending','Submission uncertain') AND NOT complete
      AND (preparation_status IN ('Blocked','Needs PSD Repair') OR (repair->>'state'='Needs help' AND repair->>'jpg_blocked'='true')) THEN 'attention'
    WHEN saved#>>'{submission,supplier_status}' IN ('cancelled','failed') THEN 'attention'
+   WHEN """+manual_production_sql('saved')+r""" THEN 'ready'
    WHEN saved->>'status'='Submitted' THEN 'ready'
    WHEN saved->>'status'='Complete' OR (complete AND coalesce(saved->>'status','') NOT IN
      ('Needs QA','Needs review','Submission uncertain','Status unavailable')) THEN 'complete'

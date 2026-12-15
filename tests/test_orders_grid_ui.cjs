@@ -138,3 +138,15 @@ test('paid and submitted can coexist with an artwork error and production hold',
  assert.equal(core.checkpoints(row)[1][1],'pending');
  assert.equal(core.checkpoints(row)[4][1],'pass');
 });
+
+test('manual production keeps the live supplier checkpoints and yields to later shipping',()=>{
+ const review={status:'Submitted',manual_production:true,supplier_status:'on_hold',submission_recorded:true,checkpoints:{submitted:true,retrieval:'failed'}};
+ const row={certificate_complete:true,review};
+ assert.equal(core.fulfilmentLabel(row),'In production · manually confirmed');
+ assert.equal(core.category(row),'ready');
+ assert.equal(core.supplierAction(row).label,'View Prodigi order');
+ assert.ok(core.checkpoints(row).some(([label,state])=>label.includes('Download failed')&&state==='fail'));
+ assert.ok(core.checkpoints(row).some(([label,state])=>label.includes('On hold')&&state==='pending'));
+ assert.equal(core.fulfilmentLabel({review:{...review,supplier_status:'shipped'}}),'Shipped');
+ assert.equal(core.fulfilmentLabel({review:{...review,manual_production:false}}),'Submitted · on hold');
+});
