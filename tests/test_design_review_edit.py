@@ -364,8 +364,8 @@ def test_invalid_or_oversized_review_psds_never_start_writes(files, size):
     provider.api.delete_path_recoverable.assert_not_called()
 
 
-@pytest.mark.parametrize('changed_target', [False, True])
-def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json(files, monkeypatch, changed_target):
+@pytest.mark.parametrize('changed_target,paired', [(False, False), (True, False), (False, True)])
+def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json(files, monkeypatch, changed_target, paired):
     import json
     provider, original, trial, staged, current, _ = files
     old = dict(design_title='Old Title', design_story='Original story', sport='Basketball',
@@ -401,7 +401,15 @@ def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json
         provider.api.upload_revision.assert_not_called()
         provider.api.delete_path_recoverable.assert_not_called()
         return
-    final, _, warnings = apply(provider, original, '', staged['path_display'])
+    companion = None
+    if paired:
+        import hashlib
+        companion = dict(metadata=staged, receipt=staging_json, edit_id=revised['review_edit_job_id'])
+        with pytest.raises(ValueError, match='digest'):
+            apply(provider, original, '', staged['path_display'], companion=companion)
+        provider.api.upload_revision.assert_not_called()
+        revised['psd_sha256'] = hashlib.sha256(b'staged'*12).hexdigest()
+    final, _, warnings = apply(provider, original, '', staged['path_display'], companion=companion)
     assert not warnings
     assert old['design_title'] == revised['design_title'] and old['design_story'] == 'Revised story'
     assert old['existing_shopify_product_id'] == '123' and old['morning_design_job_id'] == 'original-job'

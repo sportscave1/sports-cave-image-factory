@@ -78,10 +78,16 @@ REASONS = {
 }
 
 
+def edit_export(job):
+    from design_edit_delivery import MARKER
+    return (job.get('section') == 'edit' and bool(job.get('file_id') and job.get('file_rev'))
+            and MARKER in job['prompt'] and EXPORT_MARKER in job['prompt'])
+
+
 def eligible(job):
     from morning_design_queue import CHAT
-    return (job['stage'] in (2, 3, 5) and not job['file_id'] and not job['file_path']
-            and CHAT.fullmatch(job['chat_url']) is not None and job['section'] != 'edit'
+    return (job['stage'] in (2, 3, 5) and (edit_export(job) if job['section'] == 'edit' else not job['file_id']) and not job['file_path']
+            and CHAT.fullmatch(job['chat_url']) is not None
             and not job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n')
             and not job['message'].startswith(('Cancelled by user.', 'Moved to pending by user.')))
 
@@ -128,15 +134,15 @@ def pending_deliveries(cur, offer=None):
     from morning_design_queue import _output_key
     # A recovery row must not keep an old chat eligible forever. Manual Recover
     # refreshes updated_at. ZIP and signed transfers retain their own lifecycle.
-    cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_path,j.message,r.value AS recovery FROM morning_design_jobs j
+    cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_rev,j.file_path,j.message,r.value AS recovery FROM morning_design_jobs j
         LEFT JOIN app_settings r ON r.key='design_delivery_upload:recovery:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         LEFT JOIN app_settings saved ON saved.key='design_delivery_upload:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
-        WHERE saved.value->'receipt' IS NULL AND j.stage IN (2,3,5) AND j.file_id='' AND j.file_path='' AND j.chat_url<>''
+        WHERE saved.value->'receipt' IS NULL AND j.stage IN (2,3,5) AND (j.file_id='' OR (j.section='edit' AND strpos(j.prompt,'SC_REVIEW_EDIT_V1')>0)) AND j.file_path='' AND j.chat_url<>''
         AND (j.updated_at>now()-interval '48 hours' OR strpos(j.prompt,%s)>0
              OR starts_with(j.prompt,%s))
-        AND j.section<>'edit' AND j.prompt NOT LIKE 'SPORTS CAVE EXISTING DESIGN REFRESH%%'
+        AND j.prompt NOT LIKE 'SPORTS CAVE EXISTING DESIGN REFRESH%%'
         AND j.message NOT LIKE 'Cancelled by user.%%' AND j.message NOT LIKE 'Moved to pending by user.%%'
         AND COALESCE(r.value->>'hold','false')='false'
         AND COALESCE((r.value->>'due')::bigint,0)<=extract(epoch from now())
@@ -238,7 +244,7 @@ def diagnostics(cur, jobs):
 
 
 def companion_prompt(job):
-    """Adapt only the outbound new-design copy. Keep the original snapshot and receipt."""
+    """Keep edit instructions intact and adapt older new-design delivery text."""
     prompt = job['prompt']
     if prompt.startswith("SC_PROTECTED_V1 "):
         return prompt.partition("\n")[2]
@@ -246,6 +252,8 @@ def companion_prompt(job):
         return without_instructions(prompt) if '**DIRECT APP REVIEW DELIVERY' in prompt else prompt
     handoff = instructions(job)
     if not handoff:
+        return prompt
+    if job.get('section') == 'edit':
         return prompt
     prompt = without_instructions(prompt)
     prompt = re.sub(r'For Dropbox uploads, discover and follow the actual tool input schema.*?(?:without the saved files|visual-quality concerns)\.',
@@ -271,13 +279,21 @@ EXPORT_MARKER = "SC_REVIEW_EXPORT_V1"
 
 def instructions(job):
     from morning_design_queue import _output_key
-    if job.get('section') == 'edit' or job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n'):
+    from design_edit_delivery import MARKER
+    edit = job.get('section') == 'edit'
+    if edit and (MARKER not in job['prompt'] or not job.get('file_id') or not job.get('file_rev')):
         return ''
+    if job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n'):
+        return ''
+    purpose = ("Review edit, the ZIP fields are transport only. Set existing_shopify_product_id to null. "
+               "Design Studio restores the original upload intent, product link and job ID. "
+               f'Include review_edit_job_id="{job["id"]}", review_edit_source_id="{job["file_id"]}", '
+               f'review_edit_source_revision="{job["file_rev"]}". This' if edit else 'new design this')
     return f"""
 
 **COMPANION REVIEW HANDOFF**
 {EXPORT_MARKER}
-For this queued new design this replaces every previous save, delivery and response instruction. No Library save or persistent links. Never publish. Companion alone writes the Review PSD and JSON.
+For this queued {purpose} replaces every previous save, delivery and response instruction. No Library save or persistent links. Never publish. Companion alone writes the Review PSD and JSON.
 1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
 2. Use the actual saved PSD stem for both files. Write [Title].psd and [Title].upload.json with morning_design_job_id="{_output_key(job)}", upload_intent="new_product", null Dropbox identity fields and psd_sha256 computed with hashlib.sha256 on the final PSD bytes (lowercase hex). Preserve the requested product metadata. Verify the JSON matches this job.
 3. ZIP exactly these two unchanged files at archive root using Python zipfile ZIP_DEFLATED. Name the archive {_output_key(job)}.zip. Verify both members by reading them back.
@@ -302,7 +318,7 @@ def _authorize(cur, token, *, now=None, lock=False):
             raise ValueError()
         cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s' + (' FOR UPDATE' if lock else ''), (key,))
         job = cur.fetchone()
-        if (not job or _output_key(job) != output or job['section'] == 'edit'
+        if (not job or _output_key(job) != output or (job['section'] == 'edit' and not (edit_export(job) and eligible(job)))
                 or job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n')
                 or job['message'].startswith((CANCELLED, 'Moved to pending by user.'))):
             raise ValueError()
@@ -338,7 +354,10 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
         new_transfer = not state
         had_psd = bool(state and state.get('metadata'))
         started = time.time()
-        if job['file_id'] and (not state or state.get('metadata', {}).get('id') != job['file_id']):
+        edit = edit_export(job)
+        if edit:
+            cur.execute("SET LOCAL idle_in_transaction_session_timeout = '2min'")
+        if not edit and job['file_id'] and (not state or state.get('metadata', {}).get('id') != job['file_id']):
             raise ValueError('This job already has a delivered artwork. No second file may be created.')
         provider = Dropbox()
         if action == 'start':
@@ -354,7 +373,11 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                 raise ValueError('Choose one bounded, named PSD with its exact byte size and Dropbox hash.')
             descriptor = dict(path=REVIEW + '/' + name, size=size, content_hash=content_hash)
             staged = EXPORT_MARKER in job['prompt']
-            if protected or staged:
+            if edit:
+                from design_edit_delivery import staging_path
+                descriptor.update(original_name=name, path=staging_path(provider, job), edit_id=str(job['id']))
+                name = PurePosixPath(descriptor['path']).name
+            elif protected or staged:
                 if protected:
                     review_hash = verify_start(job, payload)
                 if staged:
@@ -414,6 +437,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             meta = _verified(provider, state)
             if not meta:
                 raise ValueError('The original PSD is not yet delivered.')
+            if edit:
+                from design_edit_delivery import staged_value
+                payload = staged_value(provider, job, payload)
             value = dict(payload, dropbox_file_id=meta['id'], dropbox_revision=meta['rev'], dropbox_path=meta['path_display'])
             details = _handoff_details(value, meta)
             raw = json.dumps(value, ensure_ascii=False, indent=2).encode()
@@ -441,6 +467,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                               or receipt.get("path_display") != path):
                 raise ValueError("Missing Review sidecar readback")
             state.update(receipt=receipt, metadata=meta, state='complete', offset=state['size'])
+            if edit:
+                cur.execute('''UPDATE morning_design_jobs SET stage=5, message=%s, updated_at=now()
+                               WHERE id=%s''', ('Companion verified the edit. Checking Review replacement.', job['id']))
         else:
             raise ValueError('Unknown design delivery action.')
         if state.get('state') == 'completed':
@@ -456,7 +485,7 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             stamps['transfer'] = started
         if state.get('metadata') and not had_psd:
             stamps['psd'] = time.time()
-        if action == 'receipt' and EXPORT_MARKER in job['prompt'] and not protected:
+        if action == 'receipt' and EXPORT_MARKER in job['prompt'] and not protected and not edit:
             from design_review_validation import final_psd
             # The sidecar was downloaded and compared above. Recheck the exact
             # PSD after that read, before committing the pair and Done together.
@@ -511,7 +540,7 @@ def recover_pair(user, key, expected, files):
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
         job = cur.fetchone()
-        if (not job or not eligible(job) or job['stage'] != 5 or job['updated_at'].isoformat() != expected
+        if (not job or job['section'] == 'edit' or not eligible(job) or job['stage'] != 5 or job['updated_at'].isoformat() != expected
                 or not isinstance(value, dict) or value.get('morning_design_job_id') != _output_key(job)
                 or value.get('upload_intent') != 'new_product' or value.get('existing_shopify_product_id')
                 or value.get('design_origin') == 'designs_to_refresh'):

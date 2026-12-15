@@ -185,7 +185,7 @@ def test_cancel_waiting_design_preserves_pause_and_never_starts_it(store,monkeyp
     assert all(j['id']!=waiting['id'] for j in queue.tick(token,[])['jobs'])
 
 
-def test_review_edit_apply_is_idempotent_and_keeps_prompt_unchanged(store,monkeypatch):
+def test_review_edit_apply_is_idempotent_and_uses_companion_export(store,monkeypatch):
     from unittest.mock import AsyncMock
     from types import SimpleNamespace
     from starlette.applications import Starlette
@@ -210,8 +210,10 @@ def test_review_edit_apply_is_idempotent_and_keeps_prompt_unchanged(store,monkey
         assert client.post('/api/design-review/edit-queue',**kwargs).status_code>=400
     result=queue.tick(token,[])['jobs'][0]
     assert result['kind']=='edit'
-    expected='**USER-REQUESTED DESIGN CHANGES**\nFix the spacing\n\n'+_prompt('Selected','Original story',edit=dict(source=record,metadata=dict(design_name='Selected',product_context='Original story')))
-    assert result['prompt'].startswith(expected+'\n\nEDIT QUEUE DELIVERY RECEIPT\n')
+    assert result['prompt'].startswith('**USER-REQUESTED DESIGN CHANGES**\nFix the spacing\n')
+    assert 'Original story' in result['prompt']
+    assert 'SC_REVIEW_EXPORT_V1' in result['prompt']
+    assert 'Apply staged replacement' not in result['prompt']
     assert f'review_edit_job_id="{first.json()["id"]}"' in result['prompt']
     assert 'review_edit_source_id="id:edit"' in result['prompt']
     assert 'review_edit_source_revision="original"' in result['prompt']

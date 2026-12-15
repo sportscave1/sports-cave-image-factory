@@ -147,7 +147,7 @@ def _inspect(original, trial, staged, *, collector_layers=None):
             raise ValueError(f'The staged PSD must contain one {name} layer or group with the required visibility.')
 
 
-def apply(provider, original, trial_path, staged_path, *, title='', review_notes='', title_guard=nullcontext):
+def apply(provider, original, trial_path, staged_path, *, title='', review_notes='', title_guard=nullcontext, companion=None):
     """Replace the exact verified revision and keep its ID even if the title changes."""
     if not approved(original) or not within(original['path_display'], REVIEW):
         raise ValueError('Only originals inside the Review folder can be replaced here.')
@@ -166,6 +166,11 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
     if staged_record and any(staged_record[0].get(field) != staged[key] for field, key in
                              (('dropbox_file_id', 'id'), ('dropbox_revision', 'rev'), ('dropbox_path', 'path_display'))):
         staged_record = None
+    if companion:
+        if (not record or not staged_record or not _same(staged, companion['metadata'])
+                or not _same(staged_record[1], companion['receipt'])
+                or staged_record[0].get('review_edit_job_id') != companion['edit_id']):
+            raise ValueError('Companion staging revisions changed. Original preserved.')
     if record and staged_record:
         from psd_directory import product_id
         before, after = record[0], staged_record[0]
@@ -219,6 +224,14 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                 raise ValueError('A downloaded PSD did not match its exact Dropbox revision.')
             files.append(file)
             downloaded[identity] = file
+        if companion:
+            from hashlib import sha256
+            with files[2].open('rb') as stream:
+                digest = sha256()
+                for block in iter(lambda: stream.read(1048576), b''):
+                    digest.update(block)
+            if digest.hexdigest() != edit_receipt.get('psd_sha256'):
+                raise ValueError('Companion PSD digest does not match the staged JSON.')
         _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
         if not _same(provider.metadata_if_present(original['id']), original):
             raise ValueError('The original changed during verification. The staged result was retained.')
@@ -258,7 +271,7 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
             data, sidecar = record
             if staged_record:
                 data.update({key: staged_record[0][key] for key in
-                             ('design_title', 'design_story', 'review_status', 'review_notes')
+                             ('design_title', 'design_story', 'review_status', 'review_notes', 'psd_sha256')
                              if key in staged_record[0]})
                 for field in ('review_edit_job_id', 'review_edit_source_id', 'review_edit_source_revision', 'collector_source_layers'):
                     data.pop(field, None)

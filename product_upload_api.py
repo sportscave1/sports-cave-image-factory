@@ -509,7 +509,7 @@ async def review_edit_prompt(request):
 
 
 async def review_edit_enqueue(request):
-    """Queue the existing edit prompt without altering its creative instructions."""
+    """Queue the selected revision and user instructions for Companion."""
     try:
         user = await _gallery_review_user(request)
         from files_upload_api import _same_origin
@@ -523,25 +523,17 @@ async def review_edit_enqueue(request):
             from pathlib import PurePosixPath
             from uuid import uuid5, NAMESPACE_URL
             import hashlib
-            from design_review_metadata import legacy_metadata, read_handoff
-            from home_morning_brief_actions import _prompt
+            from design_review_metadata import read_handoff
+            from design_edit_delivery import brief
             from morning_design_queue import connect
             provider = Dropbox()
             source = _review_metadata(request, provider)
-            try:
-                details = read_handoff(provider, source) or legacy_metadata(source)
-            except ValueError as error:
-                details = dict(legacy_metadata(source), review_notes=str(error))
+            details = read_handoff(provider, source)
+            if not details:
+                raise ValueError('Verify the matching Review upload JSON before editing this artwork.')
             title = details.get('design_name') or PurePosixPath(source['name']).stem
-            prompt = '**USER-REQUESTED DESIGN CHANGES**\n' + (comments.strip() or 'No additional changes specified.') + '\n\n' + _prompt(
-                title, details.get('product_context') or 'Preserve the story in the original artwork.',
-                edit=dict(source=source, metadata=details))
+            prompt = brief(comments, source, details)
             key = str(uuid5(NAMESPACE_URL, 'sports-cave-review-edit:' + source['id'] + ':' + source['rev'] + ':' + hashlib.sha256(prompt.encode()).hexdigest()))
-            prompt += ('\n\nEDIT QUEUE DELIVERY RECEIPT\n'
-                       f'Preserve the inherited morning_design_job_id. Also write review_edit_job_id="{key}", '
-                       f'review_edit_source_id="{source["id"]}", review_edit_source_revision="{source["rev"]}" '
-                       'in staging and canonical upload JSON. These identify this exact edit attempt, '
-                       'not a new product. Keep them through revision-checked replacement and readback.\n')
             from sports_sales_calendar import sydney_date
             with connect() as conn, conn.cursor() as cur:
                 cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')

@@ -78,6 +78,8 @@ def _receipt(job):
 
 
 def _output_key(job):
+    if job.get('section') == 'edit':
+        return str(job['id'])
     # Manual repeats must not accept artwork delivered for a previous attempt.
     receipt = re.search(r'\nQueue output receipt: ([a-f0-9-]{36})\n', job.get('prompt', ''))
     return receipt[1] if receipt else str(job['id'])
@@ -176,6 +178,9 @@ def _waiting_prompt(job):
     if job.get('section') != 'edit' and prompt.startswith(HEADING):
         return prompt
     if job.get('section') == 'edit':
+        from design_edit_delivery import MARKER
+        if MARKER in prompt:
+            return prompt
         from design_execution_flow import CONTINUOUS_DESIGN_FLOW
         from design_review_prompt import EDIT_EXECUTION_RULES
         if CONTINUOUS_DESIGN_FLOW not in prompt:
@@ -383,7 +388,10 @@ def list_jobs(day=None, *, display_only=False):
         # The display needs the refresh prefix and retry identity, never the
         # full creative briefs. Limit the projected payload even on history pages.
         cur.execute(r'''SELECT id,title,stage,section,message,chat_url,file_id,file_rev,file_path,
-                    created_at,updated_at,left(prompt,64) AS prompt,
+                    created_at,updated_at,CASE WHEN section='edit' THEN
+                        CASE WHEN strpos(prompt,'SC_REVIEW_EDIT_V1')>0 AND strpos(prompt,'SC_REVIEW_EXPORT_V1')>0
+                             THEN 'SC_REVIEW_EDIT_V1 SC_REVIEW_EXPORT_V1' ELSE '' END
+                        ELSE left(prompt,64) END AS prompt,
                     nullif(split_part(split_part(prompt,E'\nQueue output receipt: ',2),E'\n',1),'') AS display_output
                     FROM morning_design_jobs WHERE (%s::date IS NULL OR edition_date=%s::date)
             ORDER BY (stage BETWEEN 0 AND 3) DESC,
@@ -442,6 +450,13 @@ def verify_outputs(jobs):
             records = {row['key'][len(PREFIX):]: row for row in cur.fetchall()}
         if not records and len(staged) == len(jobs):
             return {}
+    from design_edit_delivery import finish
+    for job in jobs:
+        if job.get('section') == 'edit' and str(job['id']) in records:
+            finish(job)
+    jobs = [j for j in jobs if j.get('section') != 'edit' or str(j['id']) not in staged]
+    if not jobs:
+        return {}
     protected = {str(job["id"]): job for job in jobs if job.get("prompt", "").startswith("SC_PROTECTED_V1 ")}
     edits, edit_ids = {}, {}
     for job in jobs:
@@ -612,7 +627,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                     and CHAT.fullmatch(str(event.get('chat_url', ''))) and event.get('files_ready')):
                 cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
                 original = cur.fetchone()
-                if (original and original['stage'] in (1, 2) and not original['file_id']
+                if (original and original['stage'] in (1, 2) and (not original['file_id'] or original['section'] == 'edit')
                         and '**COMPANION REVIEW HANDOFF**' in original['prompt']
                         and event['files_ready'] == _output_key(original)
                         and original['chat_url'] in ('', event['chat_url'])):
@@ -651,11 +666,11 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 break
             if slot in occupied:
                 continue
-            cur.execute('''SELECT id,title,prompt,section,created_at,updated_at FROM morning_design_jobs
+            cur.execute('''SELECT id,title,prompt,section,file_id,file_rev,created_at,updated_at FROM morning_design_jobs
                 WHERE stage=0 ORDER BY edition_date,created_at,id LIMIT 1 FOR UPDATE''')
             waiting = cur.fetchone()
             if waiting:
-                if not library_transfer and waiting['section'] != 'edit' and not waiting['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH'):
+                if not library_transfer and not waiting['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH'):
                     break  # An old desktop cannot collect Library originals.
                 try:
                     from design_delivery_upload import instructions, without_instructions
@@ -724,7 +739,12 @@ def control(key, user, expected, action):
         if action == 'recover':
             from design_delivery_upload import RECOVERY, eligible, _load, _save
             if job['stage'] != 5 or not eligible(job):
-                raise ValueError('Only an incomplete new design with its original chat can be recovered.')
+                raise ValueError('Only an incomplete design with its original chat can be recovered.')
+            if job['section'] == 'edit':
+                from design_delivery_upload import PREFIX
+                saved = _load(cur, PREFIX + str(key))
+                if saved and saved.pop('edit_hold', False):
+                    _save(cur, PREFIX + str(key), saved)
             name = RECOVERY + _output_key(job)
             state = _load(cur, name) or {}
             _save(cur, name, dict(revision=state.get('revision', 0)+1, due=0))
