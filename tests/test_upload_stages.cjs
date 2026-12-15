@@ -383,11 +383,15 @@ test('Ads polling never collects intermediate responses and hands off only after
     return {ok:true,json:async()=>({job:{stage:'generating',id:job,cover_stage:index<4?{index,version:2}:null}})};
   };
   context.collectAd=async()=>{collections++;};
+  const checks=[];
+  context.setTimeout=(fn,ms)=>ms===1700 ? checks.push(fn) : setTimeout(fn,ms);
   for(let i=0;i<3;i++){
     f.setComplete();
     await context.adQueueTick();
+    assert.equal(sent.length,i+1);
+    assert.equal(checks.length,1);
     f.advance();
-    await context.adQueueTick();
+    await checks.shift()();
     assert.equal(sent.length,i+2,records.publishAdJob.transferError);
     assert.equal(collections,0);
   }

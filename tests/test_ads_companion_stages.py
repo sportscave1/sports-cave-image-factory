@@ -58,6 +58,9 @@ def test_pane_and_shadow_are_resolved_once_per_cover(country):
     for i, shot in enumerate(shots, 1):
         assert shot.count("GLAZING: Clear premium glass with") == shot.count("contact shadow") == 1
         assert "translucent" in shot and "main light" in shot and "seal" in shot
+        assert shot.count("clearly visible at thumbnail size") == 1
+        assert "a fifth of the pane, even head-on" in shot and "luminous edge" in shot
+        assert "translucent and peripheral" not in shot
         assert "peripheral window reflection" not in shot and "VISIBLE PREMIUM GLASS" not in shot
         assert "Keep it small" not in shot and "GLAZING CHECK" not in shot
         assert ("life-size" in shot) == (i == 3)
@@ -229,6 +232,7 @@ def test_project_and_messages_share_the_same_single_pass_and_export_sequence():
     assert "Filename | Download | Original Library link" in handoff
     assert "populated ad_copy.csv individually to your private ChatGPT Library" in handoff
     assert "default location without a folder" in handoff
+    assert "Omit the folder field entirely" in handoff and "only the unsaved originals" in handoff
     assert "including ad_copy.csv, when available" not in handoff
     assert "clickable Library link" in handoff
     assert "INSTANT EXPERIENCE SETUP" not in handoff

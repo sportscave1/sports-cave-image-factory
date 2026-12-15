@@ -15,12 +15,12 @@ RACING = {"formula one", "formula 1", "f1", "horse racing", "indycar", "motocros
 
 # One optical treatment per shot, drawn without replacement for the saved set.
 _REFLECTIONS = (
-    "a fine vertical sliver of the window reveal tapering along one side",
-    "a soft sky gradient just inside the top edge",
-    "a blurred reflection of the lit wall return partway up one side",
-    "a pale horizontal trace of the ceiling line fading towards the far edge",
-    "a feathered strip of floor bounce near the lower edge",
-    "a muted band of reflected daylight following the room perspective",
+    "the tapered reflection of a tall side window",
+    "a high window reflecting a gradient of sky light",
+    "the reflection of a sunlit wall turning into shade",
+    "a wide clerestory window reflected in perspective",
+    "the angled reflection of a bright open doorway",
+    "a sweep of reflected daylight shaped by a curtain edge",
 )
 
 
@@ -39,9 +39,10 @@ def _photograph(visual, number, reflection, angle):
         if "Verified unframed or unglazed" in old:
             glass = "Preserve the unglazed surface without adding a pane."
         else:
-            glass = (f"Clear premium glass with {reflection}. Follow the room light and camera angle. "
-                     "Keep it visible, translucent and peripheral, fading before faces, lettering or the seal. "
-                     "No window grid or white glare.")
+            glass = (f"Clear premium glass with {reflection}. Make the reflection clearly visible at "
+                     "thumbnail size across about a fifth of the pane, even head-on. Match the room light "
+                     "and camera angle. Give it a luminous edge and a soft translucent falloff, fading "
+                     "before faces, lettering or the seal. No window grid or white glare.")
         return (room + " Keep the frame dominant with clear corners. Use only the selected room detail. "
                 "No decorative plants, trophies, invented memorabilia, neon or competing displays. "
                 f"GLAZING: {glass} A narrow contact shadow behind the frame falls away from the main light, "
@@ -238,7 +239,9 @@ Export each cover as a 1024 × 1024 sRGB JPEG. Use these exact filenames:
 {export}
 
 Save the three JPEGs and populated ad_copy.csv individually to your private ChatGPT Library.
-Use the default location without a folder. Attach the same four files together in this reply.
+Use the default location without a folder. Omit the folder field entirely.
+If the folder is unavailable, use another Library upload method in this turn for only the unsaved originals.
+Attach the same four files together in this reply.
 Return one table with columns Filename | Download | Original Library link.
 Use one row per file with its exact filename first, a download and the clickable Library link
 returned for that file. Check the saved files open. A local file or preview alone is insufficient.

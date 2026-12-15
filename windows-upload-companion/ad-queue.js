@@ -7,8 +7,14 @@ let adHeartbeatRunning = false;
 let adFollowupTimer = null;
 function followUpAdTransfer(outcome) {
   // One prompt-free fast check after progress, with the durable alarm as fallback.
-  if (!['download-started','received'].includes(outcome) || adFollowupTimer !== null) return;
-  adFollowupTimer = setTimeout(() => {adFollowupTimer=null;void adQueueTick();}, outcome==='received'?250:1000);
+  const delay={'download-started':1000,received:250,'cover-settling':1700,'library-opened':2500,'download-pending':3000}[outcome];
+  if (!Number.isFinite(delay) || adFollowupTimer !== null) return;
+  adFollowupTimer = setTimeout(() => {adFollowupTimer=null;return adQueueTick();}, delay);
+}
+function pendingAdDownload(job,started) {
+  // One extra receipt check for a slow browser download. Never repeat the click.
+  const age=Date.now()-Date.parse(started);
+  if(job.preflight && age>=0 && age<3000)return 'download-pending';
 }
 const adChat = /^https:\/\/chatgpt\.com\/g\/g-p-6a6bd98cd6f081918788b544dcdecfc2(?:-[a-z0-9-]+)?\/c\/[a-f0-9-]{36}$/;
 const adLibrary=/^https:\/\/chatgpt\.com\/library\?file_id=libfile_[a-f0-9]+$/;
@@ -161,8 +167,11 @@ async function collectAd(job, token) {
         }
         if(!original) {
           original=await chrome.tabs.create({url:transfer.library,active:false});
-          await staffWrite(adStorage,{...local,transfer:{...transfer,libraryTab:original.id,libraryOpenedAt:new Date().toISOString()}});return;
+          await staffWrite(adStorage,{...local,transfer:{...transfer,libraryTab:original.id,libraryOpenedAt:new Date().toISOString()}});
+          return job.preflight ? 'library-opened' : undefined;
         }
+        if(job.preflight && original.status==='loading' && original.pendingUrl===transfer.library)
+          return pendingAdDownload(job,transfer.libraryOpenedAt);
         if(original.url!==transfer.library){await failedAdDownload(job,local,tab,'Library original changed');return;}
         // Record before clicking: a fast native download can start before the
         // content-script reply. Recording after it loses that exact receipt.
@@ -177,17 +186,17 @@ async function collectAd(job, token) {
         if(restored?.clicked) {
           await staffWrite(adStorage,{...local,transfer:{...transfer,started:libraryStarted,librarySent:true}});return 'download-started';
         }
-        return; // Let this viewer finish loading within its bounded wait.
+        return pendingAdDownload(job,transfer.libraryOpenedAt);
       }
-      await failedAdDownload(job,local,tab,status?.error||'No browser download receipt');
+      await failedAdDownload(job,local,tab,status?.error||'No browser download receipt');return;
     }
-    return;
+    return candidates.length===0 ? pendingAdDownload(job,transfer.started) : undefined;
   }
   const item=candidates[0];
   if(item.state==='interrupted'){await failedAdDownload(job,local,tab,'Attachment download interrupted');return;}
   if(item.state!=='complete') {
     if(Date.now()-Date.parse(transfer.started)>120000)await failedAdDownload(job,local,tab,'Attachment download did not finish');
-    return;
+    return pendingAdDownload(job,transfer.started);
   }
   const url=new URL(item.finalUrl||item.url);
   let data;
@@ -398,6 +407,7 @@ async function adQueueTick() {
     const progress = !routePending && tab && adChat.test(tab.url||'')
       ? await companionMessage(local.tab, {type:'project:progress'}, {frameId:0}).catch(() => null) : null;
     const staged=local?.staged ? {...local,adJob:local.id,chatTab:local.tab} : null;
+    const observedAt=Date.now();
     const proof=staged && progress ? await observeUploadStage(staged) : null;
     const journal=staged && progress ? await staffRead(uploadStagesKey(local.receipt)) : null;
     const matched = (!staged || journal?.retired || journal?.chatUrl===tab?.url) && progress && progress.chat_url === tab?.url && adChat.test(progress.chat_url||'') &&
@@ -447,6 +457,12 @@ async function adQueueTick() {
       if(staged && matched && job.id===local.id){
         await saveAdCards(staged,journal,job.cover_stage.index,job.cover_stage.placed).catch(()=>{});
         await continueUploadStages(staged,job.cover_stage);
+        // Re-observe a freshly completed cover after the normal 1.5s settling window.
+        // Only the next verified checkpoint can advance the stage.
+        if(!proof && journal?.job===local.id && !journal.retired && journal.index===job.cover_stage.index &&
+           journal.index<3 && journal.completeSince && journal.completeSince>=observedAt &&
+           !journal.unavailable && !progress.generating && !progress.blocked)
+          followUpAdTransfer('cover-settling');
       }
     } else if (job.stage === 'generating') {
       if(staged && job.id===local.id)await retireUploadStages(staged);
