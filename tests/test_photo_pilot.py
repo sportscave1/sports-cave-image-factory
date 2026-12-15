@@ -46,6 +46,11 @@ def test_nfl_recommendation_uses_sport_and_locks_title():
     item = dict(title="The Drive", recommendation="Last possession", sport="NFL", markets=["USA"])
     queue.insert_suggestion(cur, "2026-12-15", "design_recommendations", item)
     key, _, section, title, prompt = cur.execute.call_args.args[1]
+    assert prompt.count("NFL collector background") == 1
+    assert "Darken only the surroundings" in prompt
+    assert "one subtle abstract motif" in prompt
+    assert "the player must draw the eye first" in prompt
+    assert "Leave the athlete pixels untouched" in prompt
     assert prompt.count("NFL limited-edition lettering and plaque") == 1
     assert 'exact supplied title "The Drive"' in prompt
     assert "shared centre or edge" in prompt and "brushed-foil" in prompt

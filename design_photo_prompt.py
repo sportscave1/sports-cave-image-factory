@@ -7,8 +7,13 @@ SPORT_CHECKS = {
     "nfl": """NFL check
 Match the helmet shell, facemask bars, chinstrap, team uniform and jersey number to the verified game photograph. Inspect the throwing hand against the laces and ball contour wherever visible. Preserve the exact finger contact and natural occlusions.
 
+NFL collector background
+Plan the player, stadium and inscription together before the single background generation. Give the stadium deep charcoal shadows tinted with the team's darkest colour. Retain detail in the stands and turf. Darken only the surroundings. Shape the light behind dark kit to separate the silhouette naturally, keeping the strongest local contrast around the player's face and action.
+
+Weave one subtle abstract motif into the stadium architecture. Trace the sweep of a seating tier or the angle of a sideline with fine, low-contrast engraved lines. Let a muted team colour and a faint metallic glint echo the title foil and original plaque. Follow the direction of play towards the inscription, fading the pattern into shadow before it reaches the lettering or badge. Keep it behind the athlete and clear of the border. At 250 px the player must draw the eye first, then the title and plaque. If the pattern reads as a separate graphic, soften it until its craft emerges only on closer inspection.
+
 NFL limited-edition lettering and plaque
-Plan the title and original numbered plaque as one collector inscription before generating the stadium. Follow the quarterback's gaze or the line of play into a quiet pool of light. Anchor the lettering to a real feature such as a fascia, sideline perspective or light falloff. Leave the athlete dominant.
+Set the title and original numbered plaque as one collector inscription in quiet negative space. Anchor their alignment to the same stadium feature that guides the abstract motif.
 
 Draw distinctive letterforms for this edition. For a player name, let a strong surname carry the weight with a finely spaced first name above. For a phrase, emphasise its key words. Preserve the supplied wording and punctuation. Optically kern each line and align its silhouette with the plaque. Echo the border and plaque metal in the type with a restrained brushed-foil grain, narrow bevel and directional highlights sampled from the scene. Pick up a team colour in the reflected light. Keep the letter faces crisp.
 
