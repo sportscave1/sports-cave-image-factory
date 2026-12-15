@@ -380,16 +380,23 @@ def brief_html(edition, *, editions, today, allow_ads=False, design_statuses=Non
     tables = "".join(_market_table(editions, market, today) for market in MARKETS)
     stories = f'<section class="sc-sports-stories" aria-label="Sports opportunities">{rows}</section>' if rows else ""
     picks = saved.get("design_recommendations", ())
-    legend_rows = "".join(article_html(item, heading=f'{rank}. {item["title"]}', allow_ads=allow_ads,
+    from home_sports_morning_brief import DESIGN_LABELS, DESIGN_TRIO_START
+    labels = DESIGN_LABELS if saved.get("date", "") >= DESIGN_TRIO_START.isoformat() else ()
+    first_manual = len(picks) + 1
+    def design_heading(rank, item):
+        category = f"{labels[rank-1]} · " if rank <= len(labels) else ""
+        return f'{rank}. {category}{item["title"]}'
+
+    legend_rows = "".join(article_html(item, heading=design_heading(rank, item), allow_ads=allow_ads,
                           design_status=status("design_recommendations", item), design_key=key("design_recommendations", item))
-                          for rank, item in enumerate(picks[:4], 1))
+                          for rank, item in enumerate(picks, 1))
     if not legend_rows:
         legend_rows = '<p class="sc-legends-empty">Fresh design recommendations are pending for this edition.</p>'
     legend_section = ('<section class="sc-sports-stories sc-legends" aria-label="Design recommendations">'
                       f'<h3>Design recommendations</h3>{legend_rows}'
                       '<div class="sc-manual"><div class="sc-manual-list">'
                       '<article class="sc-brief-row sc-manual-new"><details>'
-                      '<summary aria-label="5. Add a new design"><span>5.</span> <b aria-hidden="true">+</b></summary>'
+                      f'<summary aria-label="{first_manual}. Add a new design"><span>{first_manual}.</span> <b aria-hidden="true">+</b></summary>'
                       '<div class="sc-brief-body"><div role="status"></div>'
                       '<button type="button" hidden>Retry</button></div></details></article></div>'
                       '<div role="status"></div>'

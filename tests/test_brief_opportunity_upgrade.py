@@ -144,3 +144,22 @@ def test_hosted_same_day_contract_upgrade_is_once_only(database, monkeypatch):
     changed['summary'] = 'Another conflicting correction.'
     with pytest.raises(ValueError,match='already exists'):
         worker.enqueue('sports',changed,claims)
+
+def test_daily_design_trio_keeps_news_and_manual_queue_separate():
+    from home_morning_brief_actions import brief_html
+    day = date(2026, 12, 17)
+    picks = [dict(article(name), recommendation=label + " — Dated hook and concept.")
+             for label, name in zip(("Trending star", "Legend/GOAT", "Legendary rivalry"),
+                                    ("Current star", "Past great", "Team A vs Team B"))]
+    payload = dict(edition(), date=str(day), design_recommendations=picks)
+    parsed = sports.parse_edition(json.dumps(payload), day)
+    assert parsed["recommendations"][0]["subject"] == "News Star"
+    assert parsed["rivalries"][0]["subject"] == "Test rivalry"
+    assert [row["title"] for row in parsed["design_recommendations"]] == [p["title"] for p in picks]
+    panel = brief_html(parsed, editions=[parsed], today=day).split('aria-label="Design recommendations"')[1].split('</section>')[0]
+    assert panel.count("data-design-key=") == 3
+    assert "4. Add a new design" in panel
+    assert panel.index("1. Trending star") < panel.index("2. Legend/GOAT") < panel.index("3. Legendary rivalry")
+    for invalid in (picks[:2], picks + [article()], picks[::-1], None):
+        with pytest.raises(ValueError, match="exactly three|Trending star"):
+            sports.parse_edition(json.dumps(dict(payload, design_recommendations=invalid)), day)

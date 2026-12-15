@@ -8,6 +8,14 @@ from sports_categories import normalize_sport_category
 from supabase_backend import connect
 
 
+DESIGN_POLICY = (
+    "Exactly three fresh designs in order. Begin each recommendation text with its label followed by ' — '. "
+    "Trending star, Legend/GOAT, Legendary rivalry. Choose the top current athlete, a past great and "
+    "an iconic matchup naming both rivals. Connect each to a dated story in this brief and explain fan demand now. "
+    "A trending team or sport can revive interest in a different era. Prioritise AUS and USA without quotas. "
+    "Exclude the preceding seven days and apply sports_editorial_policy."
+)
+
 SPORTS_EDITORIAL_POLICY = (
     "Default to men's sport in the Sports Morning Brief summary, full brief, news, "
     "legends, rivalries, design picks and editorial calendar notes. Exclude routine "
@@ -43,7 +51,7 @@ def opportunity_context(today):
                         for old in history for section in design_sections(old)
                         for item in old.get(section, [])],
         sports_editorial_policy=SPORTS_EDITORIAL_POLICY,
-        design_policy="Top four fresh designs overall; AUS and USA priority; exclude preceding seven days. No country quotas. Apply sports_editorial_policy before ranking.")
+        design_policy=DESIGN_POLICY)
 
 
 def validate_ad_products(items, today, *, require_all=False):

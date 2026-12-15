@@ -5,6 +5,7 @@ function manualDesigns(root) {
   const message = root.querySelector(":scope > [role=status]");
   const reload = root.querySelector(":scope > button");
   const add = list.querySelector(".sc-manual-new");
+  const firstManual = parseInt(add.querySelector("summary span").textContent, 10);
   const loadStatus = add.querySelector("[role=status]");
   const retry = add.querySelector("button");
   const template = panel.querySelector("template.sc-manual-template");
@@ -56,10 +57,10 @@ function manualDesigns(root) {
     // Keep the add form mounted while the initial read resolves.
     for (const old of existing.values()) if (old !== add) old.remove();
     add.before(...rows);
-    add.querySelector("summary span").textContent = (rows.length + 5) + ".";
-    add.querySelector("summary").setAttribute("aria-label", (rows.length + 5) + ". Add a new design");
+    add.querySelector("summary span").textContent = (rows.length + firstManual) + ".";
+    add.querySelector("summary").setAttribute("aria-label", (rows.length + firstManual) + ". Add a new design");
     rows.forEach((row, i) => {
-      row.querySelector("summary span").textContent = (i + 5) + ". " + row.dataset.label;
+      row.querySelector("summary span").textContent = (i + firstManual) + ". " + row.dataset.label;
     });
   }
 
@@ -111,9 +112,9 @@ function manualDesigns(root) {
           // an older list, and must never restore another accepted design.
           row.remove();
           [...list.children].forEach((item,i) => {
-            item.querySelector("summary span").textContent = (i+5) + "." + (item===add ? "" : " " + item.dataset.label);
+            item.querySelector("summary span").textContent = (i + firstManual) + "." + (item===add ? "" : " " + item.dataset.label);
           });
-          add.querySelector("summary").setAttribute("aria-label", (list.children.length+4)+". Add a new design");
+          add.querySelector("summary").setAttribute("aria-label", (list.children.length + firstManual - 1)+". Add a new design");
           const stage = (result.added ? "Job accepted" : "Already accepted") + " · " + result.stage;
           message.textContent = draft.title + " · " + stage;
           designAccepted(result.job_id, draft.title, stage);

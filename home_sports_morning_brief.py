@@ -14,6 +14,9 @@ from supabase_backend import connect, get_app_setting
 
 SETTING_KEY = "home_sports_morning_brief"
 MAX_PAYLOAD = 96000
+# Keep published editions and queue identities intact across the Sydney cutover.
+DESIGN_TRIO_START = date(2026, 12, 17)
+DESIGN_LABELS = ("Trending star", "Legend/GOAT", "Legendary rivalry")
 LOG = logging.getLogger(__name__)
 _UNSUPPORTED_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
 
@@ -141,6 +144,10 @@ def parse_edition(raw, today):
         edition["full_brief"] = _text(data["full_brief"], 50000, "Full brief")
     if "summary" in data:
         edition["summary"] = _text(data["summary"], 1800, "Daily summary")
+    if day >= DESIGN_TRIO_START:
+        picks = data.get("design_recommendations")
+        if not isinstance(picks, list) or len(picks) != len(DESIGN_LABELS):
+            raise ValueError("Include exactly three design recommendations in order: " + ", ".join(DESIGN_LABELS))
     if "design_recommendations" in data:
         if not edition.get("summary") or not edition.get("full_brief"):
             raise ValueError("Include summary and full_brief with design recommendations.")
@@ -153,6 +160,10 @@ def parse_edition(raw, today):
                 raise ValueError("Each design needs subject, sport, markets, source links and sales_rationale.")
             if item.get("opportunity_status") not in {"Create now", "Research first", "Watch"}:
                 raise ValueError("Use Create now, Research first or Watch for opportunity_status.")
+        if day >= DESIGN_TRIO_START:
+            for label, item in zip(DESIGN_LABELS, edition["design_recommendations"]):
+                if not re.match(re.escape(label) + r"\s*[-:–—]\s*\S", item["recommendation"], re.I):
+                    raise ValueError(f"Start the {label} design recommendation text with '{label} — ' followed by its concept and dated hook.")
         if len({subject_key(item) for item in edition["design_recommendations"]}) != len(picks):
             raise ValueError("Each design must have a distinct subject.")
     if "rivalries" in data:

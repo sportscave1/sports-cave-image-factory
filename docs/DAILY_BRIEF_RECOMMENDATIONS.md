@@ -31,8 +31,12 @@ legends research and the top three source-backed current rivalries overall.
 News remains in `recommendations` for calendar/archive lookup; only
 `design_recommendations` enters the design queue for upgraded editions.
 
-There are at most four design picks, in editorial sales-potential order, without
-country quotas. Australia and USA take priority; UK needs an exceptional opportunity.
+From 17 December 2026 Sydney time, choose exactly three designs in order.
+Start the recommendation text with `Trending star — `, `Legend/GOAT — ` and
+`Legendary rivalry — ` respectively. Preserve the collector title and stable subject.
+Tie each to a dated story in the brief. A team's current form can revive interest
+in a past great or a historic matchup. Name both rivals. Rank within each slot
+without country quotas. Australia and USA take priority.
 Each design has the usual article fields plus stable `subject`, qualitative
 `sales_rationale` and `opportunity_status` (`Create now`, `Research first`, `Watch`).
 Source/market/sport fields are required. Existing queue completion/review statuses
@@ -42,8 +46,7 @@ Submission and publication check the preceding seven Sydney days, inclusive of
 the seventh day, across legacy news/legends and upgraded design picks. Normalised
 subject identities and legacy title identities reject repeated or renamed picks.
 The producer must also inspect the historical text and catalogue for semantic
-duplicates and aliases. Fewer picks are valid when four fresh opportunities cannot
-be supported; unsupported filler is not required.
+duplicates and aliases. Research alternatives within each slot to avoid unsupported filler.
 
 `get_published_sports_brief` reads dated archives when the latest pointer has
 advanced. Today's response adds `opportunity_context` with the exact Live Home
