@@ -3,6 +3,7 @@ def snapshot(connect):
     from companion_read_connection import read_connection
     import prodigi_preparation as prep
     from order_completion import completion_sql
+    from orders_listing import manual_production_sql
     from orders_completed_guard import ledger_sql,matching_failure_sql
     try:
         with read_connection(connect) as c,c.cursor() as q:
@@ -23,6 +24,10 @@ def snapshot(connect):
                   WHEN completed.row_id IS NOT NULL AND ("""+matching_failure_sql('saved_units.value')+""")
                   THEN saved_units.value || jsonb_build_object('status','Complete',
                     'upload_retry_pending',false,'signin_wait',NULL)
+                  WHEN """+manual_production_sql('saved_units.value')+"""
+                    AND NOT EXISTS (SELECT 1 FROM app_settings h WHERE h.key='inbox_companion_order:'||
+                      regexp_replace(o.shopify_order_id,'^.*/','') AND h.value->>'blocking'='true')
+                  THEN saved_units.value || jsonb_build_object('status','Submitted','_manual_production',true)
                   ELSE saved_units.value END AS value
               FROM saved_units
               LEFT JOIN edition_orders e ON e.id::text=saved_units.value->>'allocation_id'
@@ -68,7 +73,7 @@ def snapshot(connect):
                 from prodigi_status_sync import LABELS
                 supplier=LABELS.get(receipt.get('supplier_status'))
                 if supplier:
-                    label=supplier
+                    label='In production · manually confirmed' if v.get('_manual_production') else supplier
                     if state=='failed' and status=='Submission uncertain':
                         label+=' · verify artwork'
                     elif state=='failed' and status not in ('Cancelled','Refunded'):
