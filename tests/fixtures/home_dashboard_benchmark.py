@@ -23,6 +23,9 @@ import morning_design_queue
 from tests.test_brief_opportunity_upgrade import edition, ad
 
 now = datetime(2026, 11, 18, 9, tzinfo=timezone.utc)
+# A fresh test identity gets no data from previous visits on this server.
+fixture_user = dict(current_os_user(), id="fixture-" + st.query_params.get("visitor", "default"))
+current_os_user = lambda: dict(fixture_user)
 st.session_state['sports_cave_current_user'] = current_os_user()
 os_accounts.is_reporting_owner = lambda _: True
 os_accounts.can_access_reporting = lambda _: True

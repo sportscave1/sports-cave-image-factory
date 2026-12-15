@@ -58,3 +58,68 @@ def test_worker_prefetch_only_reads_weekly_once(monkeypatch):
         assert len(value['completed_work']) == 100 and value['completed_work_total'] == 220
     finally:
         cache.close()
+
+
+def test_home_settings_use_bounded_read_pool_only_when_requested(monkeypatch):
+    from unittest.mock import MagicMock
+    import supabase_backend as db
+    pooled = MagicMock()
+    direct = MagicMock()
+    for factory in (pooled, direct):
+        cursor = factory.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = {'value': {'saved': True}}
+    monkeypatch.setattr(db, 'read_connection', pooled)
+    monkeypatch.setattr(db, 'connect', direct)
+    assert db.get_app_setting('fixture', ensure_schema_first=False, pooled=True) == {'saved': True}
+    pooled.assert_called_once()
+    direct.assert_not_called()
+    assert db.get_app_setting('fixture', ensure_schema_first=False) == {'saved': True}
+    direct.assert_called_once()
+
+
+@pytest.mark.parametrize('leave', [False, True])
+def test_sports_first_pass_completes_without_timer_or_cross_route_render(monkeypatch, leave):
+    from contextlib import nullcontext
+    from threading import Event
+    import home_sports_morning_brief as brief
+
+    user = {'id': 'fixture'}
+    today = datetime(2026, 11, 18).date()
+    release = Event()
+    def load(day):
+        assert release.wait(2)
+        return {'saved': {'date': str(day)}}
+
+    caches = [Snapshots(workers=2) for _ in range(3)]
+    for name, cache in zip(('SNAPSHOTS', 'SPORTS_ARCHIVE', 'SPORTS_ADS'), caches):
+        monkeypatch.setattr(home_fast, name, cache)
+    monkeypatch.setattr(home_fast.os_accounts, 'can_access_reporting', lambda _: True)
+    monkeypatch.setattr(home_fast, 'sports_data', load)
+    monkeypatch.setattr(home_fast, 'sports_statuses', Mock(return_value={'a': 'Ready'}))
+    monkeypatch.setattr(home_fast, 'sports_history', lambda day: [])
+    monkeypatch.setattr(home_fast, 'sports_ads', Mock(return_value=[{'title': 'Test'}]))
+    render = Mock()
+    monkeypatch.setattr(brief, 'render', render)
+    st = Mock(session_state={'sports_cave_current_user': user})
+    st.fragment.return_value = lambda fn: fn
+    st.empty.return_value.container.side_effect = nullcontext
+    try:
+        finish = home_fast.sports_panel(st, user, today)
+        render.assert_not_called()
+        if leave:
+            st.session_state['current_page'] = 'Orders'
+        release.set()
+        finish()
+        if leave:
+            render.assert_not_called()
+        else:
+            snapshot = render.call_args.kwargs['snapshot']
+            assert snapshot['ad_picks'] == [{'title': 'Test'}]
+            assert snapshot['statuses'] == {'a': 'Ready'}
+            home_fast.sports_statuses.assert_called_once()
+            home_fast.sports_ads.assert_called_once()
+        st.rerun.assert_not_called()
+    finally:
+        release.set()
+        for cache in caches:
+            cache.close()

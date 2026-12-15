@@ -20,7 +20,7 @@ SPORTS_ARCHIVE = Snapshots(workers=1, limit=16, ttl=300, retry=30)
 
 def sports_data(today):
     import home_sports_morning_brief as brief
-    saved = brief.get_app_setting(brief.SETTING_KEY, ensure_schema_first=False)
+    saved = brief.get_app_setting(brief.SETTING_KEY, ensure_schema_first=False, pooled=True)
     # Reject malformed refreshes before they can replace a usable snapshot.
     if saved:
         brief.parse_edition(brief._edition_json(saved), today)
@@ -70,6 +70,8 @@ def prefetch(user, today, local_now, weekly_loader):
     # excess work immediately, including during navigation and repeat visits.
     user = deepcopy(user)
     scope = user_scope(user)
+    SNAPSHOTS.read((scope, str(local_now.date()), "This Week's Work"),
+                   lambda: _weekly_data(user, local_now, weekly_loader))
     reporting = os_accounts.can_access_reporting(user)
     if os_accounts.is_reporting_owner(user):
         key = (scope, str(today), 'Sports Updates')
@@ -79,8 +81,6 @@ def prefetch(user, today, local_now, weekly_loader):
             SPORTS_ADS.read(key, lambda: sports_ads(today))
     if reporting:
         SNAPSHOTS.read((scope, str(today), 'CRM Morning Brief'), lambda: meta_data(today))
-    SNAPSHOTS.read((scope, str(local_now.date()), "This Week's Work"),
-                   lambda: _weekly_data(user, local_now, weekly_loader))
 
 
 def sports_panel(st, user, today):
@@ -90,22 +90,21 @@ def sports_panel(st, user, today):
     # so a cache hit cannot interrupt an open brief or reset the calendar.
     slot = st.empty()
     previous = None
+    pending = []
+    reporting = os_accounts.can_access_reporting(user)
 
-    @st.fragment(run_every=1)
     def content():
         nonlocal previous
+        pending.clear()
         if not _on_home(st, scope):
             return
         result = _sports_snapshot(scope, today)
         history = SPORTS_ARCHIVE.read(key, lambda: sports_history(today))['value']
-        ads = SPORTS_ADS.read(key, lambda: sports_ads(today))['value'] if os_accounts.can_access_reporting(user) else []
-        if previous is None and result['state'] == 'loading':
-            SNAPSHOTS.wait(key, .05)
-            if not _on_home(st, scope):
-                return
-            result = _sports_snapshot(scope, today)
+        ads = SPORTS_ADS.read(key, lambda: sports_ads(today))['value'] if reporting else []
         value = result['value']
         if value is None:
+            if result['state'] == 'loading':
+                pending.append((SNAPSHOTS, key))
             message = ('Sports Updates · temporarily unavailable. Retrying automatically…'
                        if result['state'] == 'unavailable' else 'Sports Updates · loading…')
             if previous != message:
@@ -116,6 +115,12 @@ def sports_panel(st, user, today):
         saved = value['saved']
         day = saved['date'] if saved else None
         statuses = _statuses(scope, today, day) if day else {}
+        if statuses is None:
+            pending.append((SNAPSHOTS, (scope, str(today), day, 'Sports Updates')))
+        if ads is None:
+            pending.append((SPORTS_ADS, key))
+        if history is None:
+            pending.append((SPORTS_ARCHIVE, key))
         snapshot = dict(saved=saved, ad_picks=ads or [], statuses=statuses, editions=history or [])
         if not _on_home(st, scope):
             return
@@ -129,7 +134,28 @@ def sports_panel(st, user, today):
             render(st, user, today, snapshot=snapshot)
         previous = snapshot
 
-    content()
+    st.fragment(run_every=1)(content)()
+
+    def finish_first_read():
+        # All panels are now in flight. Reuse the active reads and the same
+        # placeholder rather than waiting for the first periodic fragment tick.
+        # Never wait on refreshes of already visible data.
+        deadline = monotonic() + .35
+        # The main brief can unlock a second batch of optional reads.
+        for _ in range(2):
+            if not pending or not _on_home(st, scope):
+                return
+            awaiting_brief = pending[0] == (SNAPSHOTS, key)
+            for cache, pending_key in pending:
+                remaining = deadline - monotonic()
+                if remaining <= 0 or not _on_home(st, scope):
+                    break
+                cache.wait(pending_key, remaining)
+            content()
+            if not awaiting_brief or monotonic() >= deadline:
+                return
+
+    return finish_first_read if pending else None
 
 
 # Only the bounded Home workers submit these independent saved reads.
@@ -150,7 +176,7 @@ def meta_data(today):
     import home_seo_report
 
     day = today - timedelta(days=1)
-    saved = brief.get_app_setting(brief.SETTING_KEY, ensure_schema_first=False)
+    saved = brief.get_app_setting(brief.SETTING_KEY, ensure_schema_first=False, pooled=True)
     refresh = _META_READS.submit(_optional, lambda: brief.home_design_refresh.render_html(today), '')
     seo = _META_READS.submit(_optional, home_seo_report.latest, {})
     cached_crm = _optional(lambda: dict(state='saved', data=crm.saved(day, day)), None)
@@ -204,18 +230,18 @@ def render_briefs(st, user, today):
     reporting = os_accounts.can_access_reporting(user)
     def sports():
         if owner:
-            sports_panel(st, user, today)
+            return sports_panel(st, user, today)
     if reporting:
         left, right = st.columns([3, 2], gap='medium')
         with left:
-            sports()
+            finish = sports()
         with right, st.container(key='home-meta-brief'):
             def show(value):
                 from home_meta_morning_brief import render
                 render(st, user, today, snapshot=value)
             panel(st, user, today, 'CRM Morning Brief', lambda: meta_data(today), show)
-    else:
-        sports()
+        return finish
+    return sports()
 
 
 def _weekly_data(user, local_now, loader):

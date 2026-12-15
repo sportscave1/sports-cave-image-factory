@@ -12426,14 +12426,20 @@ def upsert_prodigi_dispatch_rows(rows, *, ensure_schema_first=True):
     return {"upserted": count}
 
 
-def get_app_setting(key, default=None, *, ensure_schema_first=True):
+def get_app_setting(key, default=None, *, ensure_schema_first=True, pooled=False):
     if ensure_schema_first:
         ensure_schema()
+
+    def read(cur):
+        cur.execute("SELECT value FROM app_settings WHERE key=%s", (key,))
+        return cur.fetchone()
+
     try:
-        with connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT value FROM app_settings WHERE key=%s", (key,))
-                row = cur.fetchone()
+        if pooled:
+            row, _ = _run_read_operation("home_saved_setting", read)
+        else:
+            with connect() as conn, conn.cursor() as cur:
+                row = read(cur)
     except Exception as error:
         schema_message = orders_sync_schema_error_message(error)
         if schema_message:
