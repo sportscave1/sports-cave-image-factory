@@ -72,6 +72,9 @@ def enroll(job, offer):
             or job["section"] not in ("manual", "design_recommendations")
             or "Queue retry receipt:" in job["prompt"]):
         return None
+    from design_collector_titles import APPROVED_DISPLAY_TITLE
+    if APPROVED_DISPLAY_TITLE not in job["prompt"]:
+        return None  # An unlocked title cannot be bound to a pre-approved asset offer.
     from design_protected_handoff import creative_prompt
     prompt = creative_prompt(source, dict(job, stage=1))
     return MARKER + fingerprint(offer) + "\n" + prompt
