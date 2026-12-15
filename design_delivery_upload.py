@@ -184,7 +184,7 @@ def companion_prompt(job):
                     'Preserve generation 1. Report any real assembly failure with SC_DESIGN_BLOCKED: and keep completed originals.',
                     prompt, count=1, flags=re.S)
     prompt = re.sub(r'Save just the final \*\*.\[Product Title\]\.psd.\*\* directly in [^\n]*?Reopen that saved revision',
-                    'Save the final [Product Title].psd privately in Library. Reopen that original', prompt, count=1)
+                    'Use the private folder in the final Companion handoff for [Product Title].psd. Reopen that original', prompt, count=1)
     prompt = re.sub(r'After verifying the PSD, create the matching UTF-8 .*?Include design_title,',
                     'Save the matching UTF-8 [Final PSD stem].upload.json privately. Include design_title,', prompt, count=1)
     prompt = prompt.replace('Verify filename, JSON, Dropbox ID, revision and path together.',
@@ -206,7 +206,9 @@ def instructions(job):
 
 **COMPANION REVIEW HANDOFF**
 For this queued new design, these instructions replace all external save, upload and delivery steps above. Keep the creative brief, source checks, editable layers, PSD inspection unchanged. Do not upload files, call a delivery service or publish. The paired Companion handles Review delivery.
-Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Reopen and check the originals and display the final render.
+Resolve the existing private Library folder “Sports Cave Designs” by name and use its returned folder ID explicitly for both saves. Never rely on the default folder. If missing or stale, refresh the folder list and resolve it again. If still unavailable, use a verified writable private Library folder and preserve the originals. Never guess an ID.
+Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use the actual saved PSD stem, including any automatic suffix, for the JSON filename. Reuse this job’s verified files after an uncertain save. Never overwrite or reuse an earlier job. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Reopen and check the originals and display the final render.
+Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER together in the reopened PSD. Show the final composite with the badge in place. The Companion delivers only to Design Studio Review, never to the live product folders.
 Return a two-column table with exact filenames and their persistent https://chatgpt.com/library?file_id=libfile_ links, one .psd and one matching .upload.json. Never invent IDs. If links are unavailable preserve the originals and report the missing step. Do not regenerate or claim Dropbox delivery. On success return only the artwork, links table and this final Companion receipt line
 SC_DESIGN_FILES: {_output_key(job)}
 **END COMPANION REVIEW HANDOFF**

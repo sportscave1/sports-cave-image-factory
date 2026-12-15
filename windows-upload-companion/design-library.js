@@ -47,21 +47,66 @@
     return body;
   }
   async function readOriginal(m,limit) {
-    try{return await original(m.url,limit);}
+    // The tab's load event precedes the private Library editor. Read the
+    // identified viewer first. Do not require an undocumented content route
+    // for a document that is already open and readable in this account.
+    if(typeof document!=='undefined' && m.viewerFirst && m.type==='project:design-library-json' && m.output && m.name) {
+      const target=new URL(m.url);
+      if(target.origin!=='https://chatgpt.com' || target.pathname!=='/library' ||
+         target.searchParams.getAll('file_id').length!==1 ||
+         !/^libfile_[A-Za-z0-9_-]{8,200}$/.test(target.searchParams.get('file_id')||''))
+        throw Error('Invalid saved Library identity');
+      const deadline=Date.now()+45000;
+      let partial=false;
+      do {
+        if(location.href!==m.url)throw Error('Original Library page changed');
+        try {
+          const saved=savedJson(m,limit);
+          if(saved)return saved;
+        } catch(error) {
+          if(error.message!=='Library JSON document incomplete')throw error;
+          partial=true;
+        }
+        await new Promise(resolve=>setTimeout(resolve,300));
+      } while(Date.now()<deadline);
+      if(partial)throw Error('Library JSON document incomplete');
+    }
+    if(m.viewerFirst && m.type==='project:design-library-psd' && typeof document!=='undefined') {
+      const target=new URL(m.url);
+      if(target.origin!=='https://chatgpt.com' || target.pathname!=='/library' ||
+         target.searchParams.getAll('file_id').length!==1 ||
+         !/^libfile_[A-Za-z0-9_-]{8,200}$/.test(target.searchParams.get('file_id')||'') ||
+         !/^[^\\/\r\n]+\.psd$/.test(m.name))throw Error('Invalid saved Library identity');
+      const visible=await viewerOriginal(m,limit,45000);
+      if(visible)return visible;
+    }
+    try{
+      const body=await original(m.url,limit);
+      if(m.type==='project:design-library-json' && m.output) {
+        try{JSON.parse(await body.text());}catch{throw Error('Original Library bytes unavailable');}
+      }
+      return body;
+    }
     catch(error) {
       if(!m.name || typeof document==='undefined' || !/bytes unavailable|failed to fetch|file is empty/i.test(error.message))throw error;
+      return await viewerOriginal(m,limit,10000) || Promise.reject(error);
+    }
+  }
+  async function viewerOriginal(m,limit,wait) {
       // Use only the exact Library viewer opened by this job, never a preview.
-      for(let i=0;i<40;i++) {
+      const deadline=Date.now()+wait;
+      do {
         if(location.href!==m.url)throw Error('Original Library page changed');
         const saved=savedJson(m,limit);
         if(saved)return saved;
         if(saved===null){await new Promise(resolve=>setTimeout(resolve,250));continue;}
-        const controls=[...document.querySelectorAll('button[aria-label="Download"]')].filter(b=>!b.disabled && b.getClientRects().length);
-        const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].map(n=>n.getAttribute('aria-label')||n.textContent.trim());
+        const visible=b=>!b.disabled && b.getClientRects().length;
+        const controls=[...document.querySelectorAll('button[aria-label="Download"]')].filter(visible);
+        const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].filter(visible).map(n=>n.getAttribute('aria-label')||n.textContent.trim());
         if(controls.length===1 && names.includes(m.name)) {
           return new Promise((resolve,reject)=>{
             const done=()=>{clearTimeout(timer);document.removeEventListener('click',capture,true);document.dispatchEvent(new CustomEvent('sc-design-original'));};
-            const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},45000);
+            const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},m.name.endsWith('.psd')?180000:45000);
             function capture(event) {
               const a=event.target.closest?.('a[download]');
               if(location.href!==m.url || a?.download!==m.name || !a.href.startsWith('blob:https://chatgpt.com/'))return;
@@ -79,9 +124,7 @@
           });
         }
         await new Promise(resolve=>setTimeout(resolve,250));
-      }
-      throw error;
-    }
+      } while(Date.now()<deadline);
   }
   async function transfer(m) {
     const blob=await readOriginal(m,maxBytes);

@@ -210,6 +210,18 @@ async def manual_ads(request):
         return JSONResponse({"error": message}, status_code=503, headers=HEADERS)
 
 
+def _design_accepted():
+    # Refresh both displays only after the transaction committed. A display
+    # failure must never convert a durable receipt into a failed submission.
+    try:
+        from product_upload_staff_queue import _HEADER_DISPLAYS
+        from companion_display import invalidate
+        _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+        invalidate()
+    except Exception:
+        LOG.warning("home_design_display_invalidation_failed", exc_info=True)
+
+
 async def manual_designs(request):
     import home_manual_designs as manual
     if not _same_origin(request) or (request.method == "POST" and not request.headers.get("origin")):
@@ -235,6 +247,8 @@ async def manual_designs(request):
                 result = await run_in_threadpool(manual.create, data, include_list=True)
             else:
                 result = await run_in_threadpool(manual.change, action, data)
+                if action == "enqueue":
+                    _design_accepted()
         else:
             result = await run_in_threadpool(manual.read)
         return JSONResponse(result, headers=HEADERS)
@@ -261,6 +275,7 @@ async def enqueue_design(request):
         from uuid import UUID
         key = str(UUID(request.path_params['key']))
         added = await run_in_threadpool(enqueue_selected, key)
+        _design_accepted()
         return JSONResponse({'added': added}, headers=HEADERS)
     except ValueError as error:
         return JSONResponse({'error': str(error)}, status_code=409, headers=HEADERS)

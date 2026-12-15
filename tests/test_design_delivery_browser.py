@@ -173,7 +173,33 @@ def library_browser():
         browser.close()
 
 
-@pytest.mark.parametrize('mode', ['missing', 'html', 'loading', 'duplicate-id', 'denied', 'redirect', 'wrong-id', 'wrong-name', 'editable', 'ambiguous', 'truncated', 'oversize'])
+def test_large_psd_waits_for_named_viewer_and_detached_download(library_browser):
+    page = library_browser.new_page()
+    page.add_init_script(path=ROOT/'windows-upload-companion/design-download.js')
+    page.route('**/*', lambda route: route.fulfill(content_type='text/html',body='<main>Loading</main>'))
+    page.goto(LIB)
+    page.evaluate("""() => {
+      window.sent=[];
+      window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>window.listener=f},
+        sendMessage:async m=>{sent.push(m.action);return m.action==='start'?{state:'ready',offset:0}:{state:'complete'}}}};
+      setTimeout(()=>{
+        document.querySelector('main').innerHTML='<h2>Original(1).psd</h2><button aria-label="Download">Download</button>';
+        document.querySelector('button').onclick=()=>{
+          const a=document.createElement('a');
+          a.href=URL.createObjectURL(new Blob([new Uint8Array([56,66,80,83,0,1]),new Uint8Array(100)]));
+          a.download='Original(1).psd'; a.click(); URL.revokeObjectURL(a.href);
+        };
+      },600);
+    }""")
+    page.add_script_tag(path=ROOT/'windows-upload-companion/design-library.js')
+    result=page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',
+        dict(type='project:design-library-psd',url=LIB,name='Original(1).psd',nonce=OUTPUT,viewerFirst=True))
+    assert result == {'complete':True}
+    assert page.evaluate('sent') == ['start','chunk']
+    page.close()
+
+
+@pytest.mark.parametrize('mode', ['missing', 'html', 'loading', 'duplicate-id', 'denied', 'redirect', 'wrong-id', 'wrong-name', 'editable', 'ambiguous', 'truncated', 'oversize', 'late-editor', 'partial-editor'])
 def test_private_library_readonly_json_viewer(mode, library_browser):
     """Isolated Library layout with an extensionless header and named JSON editor."""
     name='Fixture – Test Wall Art.upload.json'
@@ -206,12 +232,18 @@ def test_private_library_readonly_json_viewer(mode, library_browser):
         const text=el.innerText;el.innerText='';setTimeout(()=>el.innerText=text,400);
       }
       if(mode==='ambiguous')el.after(el.cloneNode(true));
+      if(mode==='late-editor'){
+        const parent=el.parentNode;el.remove();setTimeout(()=>parent.append(el),2100);
+      }
+      if(mode==='partial-editor'){
+        const text=el.innerText;el.innerText='{';setTimeout(()=>el.innerText=text,600);
+      }
     }""",dict(name=name,value=value,mode=mode))
     page.add_script_tag(content=(ROOT/'windows-upload-companion/design-library.js').read_text(encoding='utf8'))
     result=page.evaluate('m=>new Promise(r=>listener(m,{id:"fixture"},r))',
-        dict(type='project:design-library-json',url=page.url,name=name,output=OUTPUT))
+        dict(type='project:design-library-json',url=page.url,name=name,output=OUTPUT,viewerFirst=mode.endswith('-editor')))
     assert not page.evaluate('Boolean(window.clicked)')
-    if mode in ('missing','html','loading'):
+    if mode in ('missing','html','loading','late-editor','partial-editor'):
         assert result=={'json':value}
     else:
         assert 'error' in result

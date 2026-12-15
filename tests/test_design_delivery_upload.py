@@ -383,6 +383,10 @@ def test_no_short_prompt_without_matching_host(store, monkeypatch, version):
         offer["value"]["source"]["subject"] = "substitution"
     job = queue.tick(desktop, [], version=version, protected=offer)["jobs"][0]
     assert "COMPANION REVIEW HANDOFF" in job["prompt"]
+    assert "Sports Cave Designs" in job["prompt"]
+    assert "Never rely on the default folder" in job["prompt"]
+    assert "actual saved PSD stem" in job["prompt"]
+    assert "SC_EDITION_PLAQUE" in job["prompt"]
 
 
 def test_protected_negotiation_and_readback(store, monkeypatch):

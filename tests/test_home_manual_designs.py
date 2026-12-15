@@ -180,6 +180,10 @@ def test_panel_and_new_edition(client, store):
         assert not rows.locator("img").count()
         assert page.locator(".sc-manual").evaluate("e => e.scrollWidth <= e.clientWidth")
         auto = page.locator(".sc-legends > article")
+        page.evaluate("""() => {
+          window.receipts = [];
+          document.addEventListener('sc-design-edit-queued', e => receipts.push(e.detail.id));
+        }""")
         for i in range(4):
             row = auto.nth(i)
             assert row.locator("summary").inner_text().startswith(f"{i+1}. Daily 20-{i}")
@@ -187,10 +191,14 @@ def test_panel_and_new_edition(client, store):
             with page.expect_response("**/enqueue") as result:
                 row.get_by_text("Add to Queue").click()
             assert result.value.json()["added"]
+            pw.expect(row.get_by_text("Accepted", exact=True)).to_be_disabled()
+            pw.expect(row.locator(".sc-brief-status")).to_contain_text("Job accepted")
+        assert len(page.evaluate("receipts")) == 4
         assert len(client.get(PATH).json()["drafts"]) == 3
         lost = True
         rows.nth(1).get_by_text("Add to Queue").click()
         pw.expect(page.locator(".sc-manual > [role=status]")).to_contain_text("unknown")
+        assert len(page.evaluate("receipts")) == 4
         pw.expect(headings).to_have_count(4)
         rows.nth(1).get_by_text("Add to Queue").click()
         pw.expect(headings).to_have_text(["5. Alpha (Canada)", "6. Gamma (Canada)", "7. +"])
@@ -198,6 +206,7 @@ def test_panel_and_new_edition(client, store):
             rows.first.get_by_text("Add to Queue").click()
             pw.expect(headings).to_have_count(count)
         pw.expect(headings).to_have_text(["5. +"])
+        assert len(set(page.evaluate("receipts"))) == 7
         cur.execute("SELECT * FROM morning_design_jobs")
         assert len(cur.fetchall()) == 7
         browser.close()

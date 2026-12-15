@@ -98,9 +98,17 @@ async function designDeliveryTick(jobs) {
       if(saved)tab=await chrome.tabs.get(saved).catch(()=>null);
       if(tab && tab.url!==job.chat)throw Error('Open the saved design chat after signing in to ChatGPT.');
     }
-    if(!tab){tab=await chrome.tabs.create({url:job.chat,active:false});await staffWrite(sourceKey,tab.id);await new Promise(r=>setTimeout(r,1500));}
+    const restoring=!tab || tab.status==='loading';
+    if(!tab){tab=await chrome.tabs.create({url:job.chat,active:false});await staffWrite(sourceKey,tab.id);}
     let found;
-    try{found=await chrome.tabs.sendMessage(tab.id,{type:'project:design-artifacts',chat:job.chat,output:job.output,protected:!!job.protected});}
+    try{
+      const deadline=Date.now()+(restoring?45000:0);
+      do {
+        found=await designDeliveryCall(tab.id,{type:'project:design-artifacts',chat:job.chat,output:job.output,protected:!!job.protected});
+        if(!restoring || !found?.waiting || found.generating || found.ambiguous)break;
+        await new Promise(r=>setTimeout(r,750));
+      } while(Date.now()<deadline);
+    }
     catch {
       // A completed, saved chat may still have pre-update content scripts.
       if(job.stage===5 && !await staffRead('designReloaded:106:'+job.output)) {
@@ -135,7 +143,8 @@ async function designDeliveryTick(jobs) {
     checkpoint='viewer';
     const jsonTab=await designDeliveryTab(jsonUrl);temporary.push(jsonTab.id);
     checkpoint='library_json';
-    const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl,name:found.json.name,output:job.output},150000);
+    const value=await designDeliveryCall(jsonTab.id,{type:'project:design-library-json',url:jsonUrl,name:found.json.name,output:job.output,viewerFirst:true},240000);
+    if(!value)throw Error('Library JSON reader did not respond');
     if(value?.error)throw Error(value.error);
     if(!value?.json || value.json.morning_design_job_id!==job.output || value.json.upload_intent!=='new_product' || value.json.existing_shopify_product_id)
       throw Error('Library JSON does not match the original queued design');
@@ -144,7 +153,7 @@ async function designDeliveryTick(jobs) {
     checkpoint='library_psd';
     nonce=crypto.randomUUID();
     designDeliverySessions.set(nonce,{job,tab:psdTab.id,url:psdUrl,name:found.psd.name});
-    const uploaded=await designDeliveryCall(psdTab.id,{type:'project:design-library-psd',url:psdUrl,name:found.psd.name,nonce},15*60000);
+    const uploaded=await designDeliveryCall(psdTab.id,{type:'project:design-library-psd',url:psdUrl,name:found.psd.name,nonce,viewerFirst:true},15*60000);
     if(uploaded?.error)throw Error(uploaded.error);
     if(!uploaded?.complete)throw Error('Original PSD transfer is not complete');
     checkpoint='receipt';
@@ -163,6 +172,15 @@ async function designDeliveryTick(jobs) {
       /receipts/i.test(message)?'receipt':designDeliverySessions.get(nonce)?.descriptor?'network':checkpoint;
     await staffWrite('designRecoveryReport',{id:job.id,output:job.output,revision:job.revision||0,code});
     await staffWrite('designDeliveryError:'+job.output,{message,time:Date.now()});
+    // In split mode the Design queue tab is the operator's diagnostic view.
+    // Never show private URLs, capabilities or arbitrary response bodies.
+    if(typeof document!=='undefined' && document.getElementById('state')) {
+      const line=document.getElementById('design-last-error') || document.createElement('p');
+      line.id='design-last-error';
+      const reason=/^(Library JSON (reader did not respond|document incomplete|identity does not match)|Original Library (page changed|redirect unavailable|bytes unavailable|file is empty)|Library download unavailable|Library access denied|Original transfer timed out; saved bytes are retained)$/.test(message) ? message : code;
+      line.textContent='Last delivery issue · '+new Date().toLocaleTimeString()+' · '+job.output.slice(0,8)+' · '+checkpoint+' · '+reason;
+      document.body.append(line);
+    }
   } finally {
     if(nonce)designDeliverySessions.delete(nonce);
     for(const id of temporary)await chrome.tabs.remove(id).catch(()=>{});

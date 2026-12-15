@@ -6,7 +6,7 @@ from companion_status_payload import payload
 def fixture():
     job = dict(id='job', title='Synthetic', stage=2, state='running', percent=45,
         label='Generating', detail='Keep this diagnostic', updated_at='v1', chat_url='https://chatgpt.com/c/fixture',
-        estimated=True, can_cancel=True, can_play=False, can_defer=True, control_action='', posting_id='posting',
+        estimated=True, can_cancel=True, can_play=False, can_defer=True, can_recover=True, control_action='', posting_id='posting',
         targeting={'geo_locations': {'custom_locations': [{'name':'Unused header target'}]*1000}},
         country='USA', sport='NFL', file_path='/synthetic/output.psd', created_at='v0', prompt='not a display field')
     return dict(online=True, display_state='ready', checked_at=1,

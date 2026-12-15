@@ -182,6 +182,15 @@
     dialog.addEventListener("close", () => pending?.abort());
     const toast = panel.querySelector(".sc-brief-toast");
     let hideToast;
+    function designAccepted(id, title, stage) {
+      // Wake the paired browser on commit, even when the click timers fired
+      // before the server responded. The header also refreshes its snapshot.
+      document.dispatchEvent(new CustomEvent('sc-design-edit-queued', {detail:{id,title,stage}}));
+      toast.textContent = title + ' · ' + stage;
+      toast.hidden = false;
+      clearTimeout(hideToast);
+      hideToast = setTimeout(() => { toast.hidden = true; }, 6000);
+    }
     // MANUAL_DESIGNS
     // MANUAL_ADS
     panel.addEventListener("click", async event => {
@@ -189,24 +198,31 @@
       if (enqueue) {
         if (enqueue.disabled) return;
         enqueue.disabled = true;
+        const row = enqueue.closest('.sc-brief-row');
+        const label = row.querySelector('.sc-brief-status') || document.createElement('small');
+        const title = row.querySelector('summary span').firstChild.textContent.trim();
+        if (!label.parentNode) row.querySelector('summary span').append(label);
+        label.setAttribute('role','status');
+        label.className = 'sc-brief-secondary sc-brief-status running';
+        label.textContent = 'Submitting…';
+        enqueue.textContent = 'Submitting…';
         try {
           const response = await fetch('/ops/morning-brief/designs/' + encodeURIComponent(enqueue.dataset.designKey) + '/enqueue', {
             method:'POST', credentials:'same-origin', signal:AbortSignal.timeout(20000),
           });
           const result = await response.json();
           if (!response.ok) throw Error(result.error || 'Could not add this design.');
-          enqueue.title = 'Add this design to the Design Companion queue';
-          toast.textContent = result.added ? 'Added to the Design Companion queue.' : 'This design is already queued or running.';
-          if (result.added) {
-            const label = enqueue.closest('.sc-brief-row').querySelector('.sc-brief-status');
-            if (label) {
-              label.className = 'sc-brief-secondary sc-brief-status pending';
-              label.textContent = '○ Pending';
-            }
-          }
+          if (typeof result.added !== 'boolean') throw Error('Queue unconfirmed.');
+          label.textContent = result.added ? '✓ Job accepted · Queued' : '✓ Already queued or running';
+          enqueue.textContent = 'Accepted';
+          enqueue.title = label.textContent;
+          designAccepted(enqueue.dataset.designKey, title, label.textContent);
+          return;
         } catch (error) {
           // A lost response may follow a successful enqueue. Refresh before retrying.
           toast.textContent = (error.name === 'TimeoutError' ? 'Queue request timed out.' : error.message) + ' Refresh Home to check its status.';
+          label.textContent = toast.textContent;
+          enqueue.textContent = 'Add to Queue';
         }
         enqueue.disabled = false;
         toast.hidden = false;

@@ -1917,7 +1917,21 @@
       lastStaffStatus = '';
       void refreshStaffProgress(false);
     };
-    doc.addEventListener('sc-design-edit-queued', () => {
+    doc.addEventListener('sc-design-edit-queued', event => {
+      const receipt = event.detail;
+      if (typeof receipt?.title === 'string' && /^[a-f0-9-]{36}$/.test(receipt.id)) {
+        const panel = companionPanels.design;
+        const entry = doc.createElement('p');
+        entry.setAttribute('role','status');
+        entry.textContent = receipt.title.slice(0,180) + ' · Job accepted';
+        panel.list.before(entry);
+        if (panel.panel.dataset.state !== 'running') {
+          panel.title.textContent = receipt.title.slice(0,180);
+          panel.stage.textContent = 'Job accepted';
+        }
+        later(() => entry.remove(), 10000);
+        later(() => { void refreshStaffProgress(false); }, 2500);
+      }
       lastStaffStatus = '';
       void refreshStaffProgress(false);
     }, listenerOptions);
