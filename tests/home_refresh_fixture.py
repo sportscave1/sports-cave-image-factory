@@ -1,27 +1,39 @@
 """Isolated Home refresh reproduction, with no external connections."""
 import sys
+from time import sleep
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import streamlit as st
 from datetime import date
 import home_fast, os_accounts
-from home_morning_brief_actions import brief_html
+import home_crm_ui
 st.set_page_config(layout='wide')
 st.session_state['sports_cave_current_user'] = {'id':'fixture'}
 os_accounts.is_reporting_owner=lambda _:True
 os_accounts.can_access_reporting=lambda _:True
 os_accounts.can_access_page=lambda *args:True
 home_fast.SNAPSHOTS.ttl=.5
-original=st.fragment
-st.fragment=lambda **kwargs:original(run_every=3 if 'manual' in st.query_params else .3)
+home_fast.SNAPSHOTS.retry=.5
+home_crm_ui.render=lambda *args: None
+class FixtureUI:
+    def fragment(self, **kwargs):
+        return st.fragment(**dict(kwargs, run_every=3 if 'manual' in st.query_params else .3))
+    def __getattr__(self, name):
+        return getattr(st, name)
+
 @st.cache_resource
 def count():return {'n':0}
+counter=count()
 def sports(today):
-    count()['n']+=1
-    return dict(saved={'date':str(today),'recommendations':[dict(title='Synthetic story '+str(count()['n']),recommendation='Test',links=[]) ]},editions=[],statuses={})
+    counter['n']+=1
+    if counter['n']==1:
+        sleep(.4)
+        raise TimeoutError('Synthetic first-read failure')
+    return dict(saved={'date':str(today),'recommendations':[dict(title='Synthetic story '+str(counter['n']),recommendation='Test',links=[]) ]})
 def meta(today):
     return dict(saved=dict(date=str(today),report_date=str(today),summary='Synthetic Meta',recommendations=['Saved recommendation']),refresh='')
-if 'ads' in st.query_params:
+show_ads='ads' in st.query_params
+if show_ads:
     from top_bar import component_html
     from tests.test_brief_opportunity_upgrade import ad, edition
     import streamlit.components.v1 as components
@@ -32,6 +44,9 @@ if 'ads' in st.query_params:
         return dict(saved=dict(edition(), date=str(today)), editions=[], statuses={},
                     ad_picks=[dict(ad(), product_id=str(i), market='CA', edition_date=str(today)) for i in range(101,106)])
 home_fast.sports_data=sports
+home_fast.sports_ads=lambda today: sports(today)['ad_picks'] if show_ads else []
+home_fast.sports_history=lambda today: []
+home_fast.sports_statuses=lambda day: {}
 home_fast.meta_data=meta
-home_fast.render_briefs(st,{'id':'fixture'},date(2026,11,18))
+home_fast.render_briefs(FixtureUI(),{'id':'fixture'},date(2026,11,18))
 st.button('Full rerun')
