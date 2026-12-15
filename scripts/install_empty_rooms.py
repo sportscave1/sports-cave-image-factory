@@ -1,0 +1,102 @@
+"""Patch the supported split Companion in place, keeping the installed local fixes."""
+from pathlib import Path
+import os, shutil, subprocess, sys, tempfile
+from datetime import datetime
+
+src=Path(__file__).resolve().parent
+js=src.parent/'windows-upload-companion'
+base=Path(os.environ['LOCALAPPDATA'])/'SportsCave'
+ext=base/'UploadCompanion/1.1.0'
+host=base/'Companion/MockupStudio'
+backup=base/'UploadCompanion/backups'/('empty-rooms-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
+
+def read(path):
+    return path.read_text(encoding='utf-8-sig')
+
+def replace(s,a,b):
+    if s.count(a)!=1:
+        raise ValueError(a)
+    return s.replace(a,b)
+
+def worker(s):
+    a='  const stage=record.protocol.stages[record.index];\n  const result=await companionMessage'
+    s=replace(s,a,"""  const stage=record.protocol.stages[record.index];
+  if(!local.adJob && record.plate && record.index<3 && sameRoomOrigin(record,local.chatTab,tab)){
+    const p=record.plate;
+    const check=record.roomReceipt && await companionMessage(local.chatTab,{type:'project:empty-room',
+      op:'check',marker:p.marker,chatUrl:record.chatUrl,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+    return {id:stage.id,index:record.index,plate_client:1,failure:record.roomFailure,image:false,complete:false,
+      review:Boolean(p.review),receipt:check?.state==='bound'?record.roomReceipt:undefined};
+  }
+  const result=await companionMessage""")
+    s=replace(s,'{failure,receipt:current.roomReceipt}', '{failure,plate_client:1,receipt:current.roomReceipt}')
+    s=replace(s,'if(status.room_ticket && status.index===record.index)',"""if(status.room_ticket && status.source_path && record.roomReceipt?.ticket?.nonce!==status.room_ticket.nonce){
+      await runEmptyRoom(local,record,key,status);return;
+    }
+    if(status.room_ticket && status.index===record.index)""")
+    s=replace(s,'const prior=record.protocol.stages[status.index-1];',"""const emptyFinish=!local.adJob && status.index===3 && record.plate && record.roomReceipt?.empty_frame &&
+    status.recovered?.includes(record.protocol.stages[2].id);
+  const prior=emptyFinish?{...record.protocol.stages[2],marker:record.plate.marker}:record.protocol.stages[status.index-1];""")
+    s=replace(s,'const observed=await companionMessage(local.chatTab,{type:\'project:room-state\'',"""const observed=emptyFinish ? {owned:true,complete:(await companionMessage(local.chatTab,
+    {type:'project:empty-room',op:'check',chatUrl:record.chatUrl,marker:prior.marker,
+     anchor:record.protocol.stages[0].marker},{frameId:0}))?.state==='bound'} :
+    await companionMessage(local.chatTab,{type:'project:room-state'""")
+    s=replace(s,'previousMarker:prior.marker,previousComplete:prior.complete,previousUnavailable,',
+              'previousMarker:prior.marker,previousComplete:prior.complete,previousUnavailable,emptyFinish:Boolean(emptyFinish),')
+    return s+'\n'+read(js/'empty-room-worker.js')
+
+def page(s):
+    s=replace(s,"if(message?.type==='project:room-state' && conversation.test(location.href)){","""if(message?.type==='project:empty-room' && !ad && !design){
+      emptyRoomPage(message).then(reply,()=>reply(null));return true;
+    }
+    if(message?.type==='project:room-state' && conversation.test(location.href)){""")
+    s=replace(s,'if(!ad && stage?.recoveredFailure)',"""if(!ad && stage?.emptyFinish && stage.index===3)
+        return prior.owned && !prior.generating && prior.userBody && Array.from(document.querySelectorAll('img[alt^="Generated image" i]')).some(
+          img=>img.naturalWidth>=768 && (prior.userBody.compareDocumentPosition(img)&Node.DOCUMENT_POSITION_FOLLOWING));
+      if(!ad && stage?.recoveredFailure)""")
+    return replace(s,'  watchDesignResponse();\n})();',read(js/'empty-room-page.js')+'\n  watchDesignResponse();\n})();')
+
+def native(s):
+    s=replace(s,'length <= 65536','length <= 21*1024**2')
+    return replace(s,"        if set(plan) == {'product_room'}:", """        if set(plan) == {'empty_room'}:
+            from automatic_product_room import run
+            try:
+                send(**run(plan['empty_room'], HERE.parent/'ProductUploadRooms', render))
+            except Exception as exc:
+                import traceback
+                with (HERE.parent/'ProductUploadRooms'/'placement.log').open('a',encoding='utf8') as log:
+                    traceback.print_exc(file=log)
+                send(state='review')
+            return
+        if set(plan) == {'product_room'}:""")
+
+if __name__=='__main__':
+    if 'async function runEmptyRoom(' in read(ext/'group-upload-stages.js'):
+        if (read(js/'empty-room-worker.js') in read(ext/'group-upload-stages.js')
+                and read(js/'empty-room-page.js') in read(ext/'composer.js')
+                and read(host/'automatic_product_room.py')==read(src/'automatic_product_room.py')
+                and "set(plan) == {'empty_room'}" in read(host/'mockup_host.py')):
+            print('Empty room recovery already installed')
+            sys.exit(0)
+        raise RuntimeError('Different recovery version installed. Reconcile before updating.')
+    changes={host/'automatic_product_room.py':read(src/'automatic_product_room.py'),
+             host/'mockup_host.py':native(read(host/'mockup_host.py')),
+             ext/'composer.js':page(read(ext/'composer.js')),
+             ext/'group-upload-stages.js':worker(read(ext/'group-upload-stages.js'))}
+    with tempfile.TemporaryDirectory() as tmp:
+        for path,body in changes.items():
+            check=Path(tmp)/path.name
+            check.write_text(body,encoding='utf8')
+            if path.suffix=='.js':
+                subprocess.run(['node','--check',str(check)],check=True)
+            else:
+                compile(body,str(check),'exec')
+        if '--install' in sys.argv:
+            backup.mkdir()
+            for path,body in changes.items():
+                if path.exists():
+                    shutil.copy2(path,backup/path.name)
+                stage=path.with_suffix('.empty-stage')
+                shutil.copyfile(Path(tmp)/path.name,stage)
+                stage.replace(path)
+            print(backup)

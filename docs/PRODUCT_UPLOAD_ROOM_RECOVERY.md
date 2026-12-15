@@ -1,4 +1,17 @@
-# Product Uploads room review
+# Product Uploads empty-frame recovery
+
+The split Windows Companion supports automatic recovery for an owner-approved PSD revision.
+Run `python scripts/install_empty_rooms.py` for a compatibility check and add `--install` to back up and update the local files.
+The existing Mockup Studio host, synced Dropbox, split Product Uploads worker and Photoshop dispatcher must be installed.
+In `%LOCALAPPDATA%/SportsCave/Companion/ProductUploadRooms/authorized.json`, set `sync` to the absolute Dropbox sync root and `sources` to an array of owner-approved Dropbox content hashes. Keep these local. Do not approve an entire directory.
+Reload the Product Uploads worker and the original chat after installation. Keep the original tab and window.
+
+For an explicit settled failure with no returned image, the new worker requests only an empty black frame in the assigned room. The prompt contains the scene and aspect ratio. It has no source attachment. The worker persists a per-room reservation before clicking Send and never automatically resends an uncertain turn. It accepts only one generated image after the matching marker in the same chat. The host checks the PSD hash, detects the black opening, uses Photoshop placement and verifies the output before delivery. The server requires the exact Dropbox file and content hash for each room. Remaining rooms use empty frames, followed by the existing text-only Shopify handoff.
+
+An unexpected destination, changed PSD, missing permission, invalid frame, or uncertain placement requires review. Inspect the request directory and placement.log before acting. Do not delete a placement directory or processor lock to force a retry.
+
+## Legacy manual client
+
 
 This change applies to newly armed version 2 staff uploads. It requires a matching browser extension, native host and server. The operator must verify the current upload in its original chat. No model receives a recovery prompt or source. No background service searches for a replacement PSD.
 
