@@ -467,6 +467,11 @@ def test_legacy_collector_names_require_exact_original_layer_ids_and_kinds(monke
     staged[0], staged[1] = copy(plaque), copy(number)
     staged[0].name, staged[1].name = 'SC_EDITION_PLAQUE', 'SC_EDITION_NUMBER'
     _inspect('original', 'trial', 'staging', collector_layers=mapping)
+    plaque.name = 'limited-edition-plaque'
+    number.text = number.name = staged[1].text = '001 / 100'
+    _inspect('original', 'trial', 'staging', companion_edit=True)
+    plaque.name = 'Generative Fill 5'
+    number.text = number.name = '#041/100'
     staged[0] = plaque
     staged[1] = layer('#041/100', 'type', 999, (20, 20, 60, 40))
     with pytest.raises(ValueError, match='exactly one visible'):

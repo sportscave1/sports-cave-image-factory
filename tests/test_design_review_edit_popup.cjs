@@ -31,7 +31,7 @@ function fixture({denied = false, failed = false, creating = false} = {}) {
   assert.equal(f.requests.length,1);assert.equal(f.tabs.length,0);
   assert.equal(f.requests[0].url,'/api/design-review/edit-queue');
   assert.equal(f.requests[0].options.method,'POST');
-  assert.deepEqual(JSON.parse(f.requests[0].options.body),{comments:'Improve the headline <b>without HTML</b>'});
+  assert.deepEqual(JSON.parse(f.requests[0].options.body),{comments:'Improve the headline <b>without HTML</b>',request_id:'11111111-2222-4333-8444-555555555555'});
   assert.equal(f.writes.length,0);
   assert.equal(f.action.getAttribute('aria-busy'),undefined);
   const g=fixture({failed:true});g.click();g.latest('textarea').value='Fix spacing';g.latest('form').events.submit({preventDefault(){}});await settle();

@@ -6,26 +6,29 @@ from pathlib import PurePosixPath
 MARKER = 'SC_REVIEW_EDIT_V1'
 
 
-def brief(comments, source, details):
-    from design_photo_prompt import MAIN, SPORT_CHECKS, is_nfl
+# Kept in the server snapshot only. The desktop receives the ordinary create job.
+SHARED = '\n' + MARKER + ' CREATE_BRIEF_V2\n'
+
+
+def brief(comments, source):
+    """The variable input for the ordinary Create design renderer."""
     original = {k: source[k] for k in ('id', 'rev', 'path_display', 'size', 'content_hash') if k in source}
-    checks = MAIN[MAIN.index('Inspect the finished PSD'):]
-    sport = details.get('sport') or ''
-    extra = SPORT_CHECKS['nfl'] if is_nfl(details.get('product_context') or '', sport) else ''
-    return f"""**USER-REQUESTED DESIGN CHANGES**
-{comments.strip() or 'Improve the selected collector artwork while preserving its story.'}
+    return (comments.strip() + '\n\nEdit this selected artwork according to the comments above. '
+            'Keep everything else unchanged. Use a local copy of this exact layered PSD as the master: '
+            + json.dumps(original, ensure_ascii=False) +
+            '\nPreserve the original plaque and editable number layer IDs. Rename those layers in the copy '
+            'to SC_EDITION_PLAQUE and SC_EDITION_NUMBER if needed. Keep the pre-edit artwork in a hidden '
+            'top-level ORIGINAL REVIEW SOURCE without duplicating the plaque or number.')
 
-{MARKER}
-Edit the exact selected Review PSD. The changes above take priority. Keep all unrequested elements and explicit locks. Work continuously without an approval pause.
-Selected source (read only): {json.dumps(original, ensure_ascii=False)}
-Inherited context (reference only): {json.dumps(details, ensure_ascii=False)}
 
-Download the selected PSD by ID and verify revision, path and size before editing a local copy. Inspect the artwork and layers. Never substitute a new master. For local corrections edit only the affected layers, masks or type. Skip unrelated research and regeneration. For photo changes verify the real original, subject, team and era. Preserve photographic identity and anatomy. Generate only surroundings if needed, once. Apply the following checks only within scope.
-{extra}
-Keep canvas, profile, resolution and editable layers. Preserve the original visible SC_EDITION_PLAQUE smart object and live SC_EDITION_NUMBER with their original layer IDs, text and alignment. If the plaque and number use older names such as limited-edition-plaque and 001 / 100, rename only those existing layers on the working copy to SC_EDITION_PLAQUE and SC_EDITION_NUMBER. Preserve their IDs and visible pixels. Include collector_source_layers in the export JSON keyed by SC_EDITION_PLAQUE and SC_EDITION_NUMBER, each with its original numeric layer_id and original name. Never duplicate these two layers, even inside a hidden group.
-Keep one hidden top-level ORIGINAL REVIEW SOURCE with the pre-edit artwork, one hidden ORIGINAL EDITABLE ARTWORK and one visible FINAL POLISHED ARTWORK. Verify the requested changes explicitly.
-{checks}
-Use the current title unless changed by request. Include only actual findings. For a missing source, changed revision or unfinished requested change report SC_DESIGN_BLOCKED with the reason and do not export a provisional replacement. Never update, move, back up or delete Dropbox originals. Design Studio handles replacement after Companion verifies the export."""
+def desktop_job(job):
+    """Expose only the shared design prompt and receipt to the installed Companion."""
+    if job.get('section') != 'edit' or SHARED not in job['prompt']:
+        return job
+    from design_delivery_upload import without_instructions
+    snapshot = without_instructions(job['prompt'])
+    creative = snapshot.rsplit(SHARED, 1)[0]
+    return dict(job, section='create', prompt=creative + job['prompt'][len(snapshot):])
 
 
 def source_for(provider, job):
@@ -99,9 +102,17 @@ def legacy_marker(details):
 
 def staged_value(provider, job, payload):
     from design_review_metadata import read_handoff_record
-    if (payload.get('review_edit_job_id') != str(job['id'])
-            or payload.get('review_edit_source_id') != job['file_id']
-            or payload.get('review_edit_source_revision') != job['file_rev']):
+    # The shared ZIP carries the ordinary job ID. Never infer a target from
+    # generated metadata. Older exports still require all three edit fields.
+    expected = dict(review_edit_job_id=str(job['id']), review_edit_source_id=job['file_id'],
+                    review_edit_source_revision=job['file_rev'])
+    if SHARED in job.get('prompt', ''):
+        if payload.get('morning_design_job_id') != str(job['id']):
+            raise ValueError('The exported design does not match the selected job.')
+        expected_fields = set(expected).intersection(payload)
+    else:
+        expected_fields = expected.keys()
+    if any(payload.get(k) != expected[k] for k in expected_fields):
         raise ValueError('The exported edit does not match the selected job and revision.')
     source = source_for(provider, job)
     record = read_handoff_record(provider, source)
@@ -117,8 +128,7 @@ def staged_value(provider, job, payload):
     for field in ('design_title', 'design_story', 'review_status', 'review_notes', 'psd_sha256', 'collector_source_layers'):
         if field in payload:
             value[field] = payload[field]
-    value.update(review_edit_job_id=str(job['id']), review_edit_source_id=job['file_id'],
-                 review_edit_source_revision=job['file_rev'])
+    value.update(expected)
     return value
 
 

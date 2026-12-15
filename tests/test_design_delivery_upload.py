@@ -672,7 +672,7 @@ def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
     side = review + '/JSON/Selected.upload.json'
     saved[side] = dict(meta=dict(id='id:side', rev='old-json', path_display=side), raw=json.dumps(old))
     chat = 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' + job['id']
-    prompt = edits.brief('Only move the title', source, {})
+    prompt = edits.brief('Only move the title', source) + edits.SHARED
     prompt += delivery.instructions(dict(id=job['id'], section='edit', file_id=source['id'], file_rev='old', prompt=prompt))
     cur.execute("""UPDATE morning_design_jobs SET section='edit', prompt=%s, file_id=%s, file_rev='old',
                    stage=2, chat_url=%s WHERE id=%s""", (prompt, source['id'], chat, job['id']))
@@ -682,8 +682,7 @@ def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
     delivery.transfer(token, 'start', descriptor)
     delivery.transfer(token, 'chunk', chunk=raw, offset=0, final=True)
     payload = dict(morning_design_job_id=job['id'], upload_intent='new_product', design_story='Updated',
-                   psd_sha256=hashlib.sha256(raw).hexdigest(), review_edit_job_id=job['id'],
-                   review_edit_source_id=source['id'], review_edit_source_revision='old')
+                   psd_sha256=hashlib.sha256(raw).hexdigest())
     with pytest.raises(ValueError, match='selected job'):
         delivery.transfer(token, 'receipt', dict(payload, review_edit_source_revision='wrong'))
     result = delivery.transfer(token, 'receipt', payload)
@@ -710,7 +709,7 @@ def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
 
 
 def test_legacy_edit_restores_only_byte_identical_mapped_review_copy(setup):
-    from design_edit_delivery import legacy_link, legacy_marker, brief, staged_value
+    from design_edit_delivery import legacy_link, legacy_marker, brief, staged_value, SHARED
     from design_review_metadata import _handoff_details
     from product_upload_services import Dropbox
     from psd_directory import ROOT
@@ -730,16 +729,15 @@ def test_legacy_edit_restores_only_byte_identical_mapped_review_copy(setup):
         legacy_link(provider, source)
     live['content_hash'] = 'identical'
     details = _handoff_details(legacy_link(provider, source), source)
-    prompt = brief('Keep the title', source, details) + legacy_marker(details)
+    prompt = brief('Keep the title', source) + SHARED + legacy_marker(details)
     row = dict(id=job['id'], file_id=source['id'], file_rev='before', section='edit', prompt=prompt)
     row['prompt'] += delivery.instructions(row)
-    payload = dict(review_edit_job_id=job['id'], review_edit_source_id=source['id'],
-                   review_edit_source_revision='before', collector_source_layers={'layer':'test'})
+    payload = dict(morning_design_job_id=job['id'], upload_intent='new_product')
     with pytest.raises(ValueError, match='mapping changed'):
         staged_value(provider,dict(row,prompt=prompt.replace(target,'wrong')),payload)
     assert len(saved) == 2
     value = staged_value(provider,row,payload)
     assert value['existing_shopify_product_id'] == target and value['upload_intent'] == 'existing_product_refresh'
-    assert value['collector_source_layers'] == payload['collector_source_layers']
+    assert value['review_edit_source_revision'] == 'before' and value['review_edit_job_id'] == job['id']
     assert len(saved) == 3 and review+'/JSON/Legacy.upload.json' in saved
     assert saved[live['path_display']]['meta'] == live

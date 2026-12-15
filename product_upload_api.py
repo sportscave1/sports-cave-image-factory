@@ -517,15 +517,15 @@ async def review_edit_enqueue(request):
             raise PermissionError('Request origin rejected.')
         body = await request.json()
         comments = body.get('comments', '')
-        if not isinstance(comments, str) or len(comments) > 20000:
-            raise ValueError('Edit instructions exceed the supported size.')
+        if not isinstance(comments, str) or not comments.strip() or len(comments) > 20000:
+            raise ValueError('Enter edit instructions of up to 20,000 characters.')
         def enqueue_edit():
             from pathlib import PurePosixPath
-            from uuid import uuid5, NAMESPACE_URL
+            from uuid import UUID, uuid5, NAMESPACE_URL
             import hashlib
             from design_review_metadata import read_handoff
-            from design_edit_delivery import brief
-            from morning_design_queue import connect
+            from design_edit_delivery import brief, SHARED
+            from morning_design_queue import connect, _job_prompt
             provider = Dropbox()
             source = _review_metadata(request, provider)
             details = read_handoff(provider, source)
@@ -536,11 +536,23 @@ async def review_edit_enqueue(request):
                 details = _handoff_details(legacy_link(provider, source), source)
                 legacy = legacy_marker(details)
             title = details.get('design_name') or PurePosixPath(source['name']).stem
-            prompt = brief(comments, source, details) + legacy
-            key = str(uuid5(NAMESPACE_URL, 'sports-cave-review-edit:' + source['id'] + ':' + source['rev'] + ':' + hashlib.sha256(prompt.encode()).hexdigest()))
+            if 'Queue output receipt:' in comments or 'Queue retry receipt:' in comments:
+                raise ValueError('Enter just your changes without internal queue receipts.')
+            request_id = body.get('request_id')
+            # Older open dialogs do not yet supply a per-submission UUID.
+            attempt = (str(UUID(str(request_id))) if request_id else
+                       hashlib.sha256(comments.strip().encode()).hexdigest())
+            key = str(uuid5(NAMESPACE_URL, f"sports-cave-review-edit-v2:{user['id']}:{source['id']}:{source['rev']}:{attempt}"))
+            request_text = brief(comments, source)
+            label = ' '.join(request_text.splitlines()[0].split())[:160]
+            prompt = _job_prompt(key, label, '**USER-REQUESTED NEW DESIGN**\n' + request_text) + SHARED + legacy
             from sports_sales_calendar import sydney_date
             with connect() as conn, conn.cursor() as cur:
                 cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
+                cur.execute("SELECT prompt FROM morning_design_jobs WHERE id=%s", (key,))
+                existing = cur.fetchone()
+                if existing and not existing['prompt'].startswith(prompt):
+                    raise ValueError('This submission has different instructions. Reopen Edit to start another.')
                 cur.execute('SELECT id FROM morning_design_jobs WHERE section=%s AND file_id=%s AND stage BETWEEN 0 AND 3', ('edit', source['id']))
                 active = cur.fetchone()
                 if active and str(active['id']) != key:

@@ -21,7 +21,7 @@
       url.pathname = creating ? '/api/design-review/create-queue' : '/api/design-review/edit-queue';
       const response = await fetch(url.pathname + url.search, {
         method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(creating ? {brief:comments, request_id:requestId} : {comments})
+        body:JSON.stringify(creating ? {brief:comments, request_id:requestId} : {comments, request_id:requestId})
       });
       const data = await response.json();
       if (!response.ok || !data.queued) throw new Error(data.error || 'Could not queue the edit.');
@@ -57,7 +57,7 @@
     event.stopImmediatePropagation?.();
     if (action.getAttribute('aria-busy') === 'true' || dialog?.open) return;
     const creating = Boolean(action.dataset.designCreate);
-    const requestId = creating ? crypto.randomUUID() : null;
+    const requestId = crypto.randomUUID();
     dialog = document.createElement('dialog');
     const activeDialog = dialog;
     activeDialog.className = 'sc-review-edit-dialog';
@@ -71,7 +71,7 @@
     comments.id = 'sc-review-edit-comments';
     comments.placeholder = creating ? 'Describe the athlete, team, rivalry or moment and the design you want…' : 'Describe what’s wrong or how to improve this design…';
     comments.maxLength = 20000;
-    comments.required = creating;
+    comments.required = true;
     const footer = document.createElement('footer');
     const cancel = document.createElement('button');
     cancel.type = 'button';
@@ -93,15 +93,10 @@
       submitEvent.preventDefault();
       if (apply.disabled) return;
       const instructions = comments.value.trim();
-      if (creating && !instructions) { comments.focus(); return; }
+      if (!instructions) { comments.focus(); return; }
       apply.disabled = true;
-      if (creating) {
-        if (await applyEdit(action, instructions, requestId, errorMessage)) activeDialog.close();
-        else apply.disabled = false;
-      } else {
-        activeDialog.close();
-        void applyEdit(action, instructions);
-      }
+      if (await applyEdit(action, instructions, requestId, errorMessage)) activeDialog.close();
+      else apply.disabled = false;
     });
     document.body.append(activeDialog);
     activeDialog.showModal();

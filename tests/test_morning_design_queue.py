@@ -209,14 +209,19 @@ def test_review_edit_apply_is_idempotent_and_uses_companion_export(store,monkeyp
         kwargs['json']=dict(comments='Conflicting request')
         assert client.post('/api/design-review/edit-queue',**kwargs).status_code>=400
     result=queue.tick(token,[])['jobs'][0]
-    assert result['kind']=='edit'
-    assert result['prompt'].startswith('**USER-REQUESTED DESIGN CHANGES**\nFix the spacing\n')
-    assert 'Original story' in result['prompt']
-    assert 'SC_REVIEW_EXPORT_V1' in result['prompt']
-    assert 'Apply staged replacement' not in result['prompt']
-    assert f'review_edit_job_id="{first.json()["id"]}"' in result['prompt']
-    assert 'review_edit_source_id="id:edit"' in result['prompt']
-    assert 'review_edit_source_revision="original"' in result['prompt']
+    from design_edit_delivery import brief
+    from design_delivery_upload import companion_prompt
+    text = brief('Fix the spacing', record)
+    expected = queue._job_prompt(first.json()['id'], 'Fix the spacing', '**USER-REQUESTED NEW DESIGN**\n' + text)
+    create = dict(id=first.json()['id'], section='create', prompt=expected, stage=1)
+    assert result['kind'] == 'create'
+    assert result['prompt'] == companion_prompt(create)
+    assert '**USER-REQUESTED NEW DESIGN**\nFix the spacing' in result['prompt']
+    assert 'id:edit' in result['prompt'] and 'original' in result['prompt']
+    assert result['prompt'].count('SC_REVIEW_EXPORT_V1') == 1
+    assert 'SC_REVIEW_EDIT_V1' not in result['prompt']
+    assert 'review_edit_job_id' not in result['prompt']
+    assert 'do not export a provisional replacement' not in result['prompt']
     cur.execute("SELECT count(*) AS n FROM morning_design_jobs WHERE section='edit'")
     assert cur.fetchone()['n']==1
 

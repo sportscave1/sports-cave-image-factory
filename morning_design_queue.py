@@ -661,6 +661,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
         enabled = cur.fetchone()['enabled']
         cur.execute('SELECT slot FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3')
         occupied = {row['slot'] for row in cur.fetchall()}
+        from design_edit_delivery import desktop_job
         for slot in (1,) if enabled else ():
             if occupied:
                 break
@@ -676,7 +677,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                     from design_delivery_upload import instructions, without_instructions
                     prompt = _waiting_prompt(dict(waiting, prompt=without_instructions(waiting['prompt'])))
                     short = enroll(dict(waiting, prompt=prompt), offer)
-                    prompt = short or prompt + instructions(dict(waiting, prompt=prompt))
+                    prompt = short or prompt + instructions(desktop_job(dict(waiting, prompt=prompt)))
                 except ValueError as error:
                     cur.execute('''UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now()
                         WHERE id=%s AND stage=0''', (str(error), waiting['id']))
@@ -692,9 +693,9 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
         # Preserve the send journal across a transient native-host outage.
         # Omitting a running job would tell the extension to cancel its tab.
     from home_morning_brief_actions import PROJECT_URL
-    return dict(enabled=enabled, jobs=[dict(id=str(r['id']), stage=r['stage'], kind=r['section'], project=PROJECT_URL,
-        prompt=companion_prompt(r) if matches(r, offer) else "",
-        receipt=_receipt(r)) for r in jobs], capacity=1, delivery_jobs=deliveries)
+    return dict(enabled=enabled, jobs=[dict(id=str(r['id']), stage=r['stage'], kind=outbound['section'], project=PROJECT_URL,
+        prompt=companion_prompt(outbound) if matches(r, offer) else "",
+        receipt=_receipt(r)) for r in jobs for outbound in [desktop_job(r)]], capacity=1, delivery_jobs=deliveries)
 
 
 async def tick_route(request):

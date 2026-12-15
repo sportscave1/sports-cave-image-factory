@@ -91,7 +91,7 @@ def keep_original(provider, original, paths):
     return _cleanup(provider, original, temporary)
 
 
-def _inspect(original, trial, staged, *, collector_layers=None):
+def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False):
     from auto_editions_colour_source import inspect_psd
     from psd_tools import PSDImage
 
@@ -108,6 +108,16 @@ def _inspect(original, trial, staged, *, collector_layers=None):
         items = {}
         for name in ('SC_EDITION_PLAQUE', 'SC_EDITION_NUMBER'):
             matches = [layer for layer in layers if layer.is_visible() and layer.name == name]
+            if not matches and companion_edit and path == original and not collector_layers:
+                # A normal Create ZIP has no edit-specific layer map. Resolve
+                # the legacy pair on the source and still compare both IDs.
+                if name == 'SC_EDITION_PLAQUE':
+                    matches = [layer for layer in layers if layer.is_visible() and layer.kind == 'smartobject'
+                               and layer.name == 'limited-edition-plaque']
+                else:
+                    import re
+                    matches = [layer for layer in layers if layer.is_visible() and layer.kind == 'type'
+                               and layer.name == layer.text and re.fullmatch(r'[0-9]+\s*/\s*[0-9]+', layer.text)]
             if not matches and collector_layers:
                 selected = collector_layers[name]
                 matches = [layer for layer in layers if layer.is_visible()
@@ -233,7 +243,10 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                     digest.update(block)
             if digest.hexdigest() != edit_receipt.get('psd_sha256'):
                 raise ValueError('Companion PSD digest does not match the staged JSON.')
-        _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
+        if companion and collector_layers is None:
+            _inspect(*files, companion_edit=True)
+        else:
+            _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
         if not _same(provider.metadata_if_present(original['id']), original):
             raise ValueError('The original changed during verification. The staged result was retained.')
         backup = provider.metadata_if_present(backup_path)
