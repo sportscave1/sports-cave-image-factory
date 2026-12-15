@@ -52,13 +52,13 @@ def test_all_design_handoffs_use_the_same_signature_free_composition():
         assert 'non-destructive colour, shading, exposure and lighting adjustments' in prompt
         assert 'never change its edition text, rasterise it' in prompt
         assert 'original editable text layer with the same name' in prompt
-        assert 'Record their paired position and proportional scale relative to the master canvas' in prompt
+        assert 'Check their paired position and proportional scale relative to the master canvas' in prompt
         assert 'Preserve the exact official badge asset' not in prompt
-        assert 'continue with an abstract fallback' in prompt
-        assert 'without introducing an extra approval stage' in prompt
-        assert 'Never fade or obscure the face, hands' in prompt
-        assert 'record the source and verified location' in prompt
-        assert 'Do not repeat the same sweep, stadium placement or fade' in prompt
+        assert 'continue with a clearly non-specific abstract environment' in prompt
+        assert 'Do not add searches, approval pauses, generations' in prompt
+        assert 'without fading the subject, defining gesture, hands' in prompt
+        assert 'Record the source, verified location' in prompt
+        assert 'repeated generic sweeps' in prompt
         assert 'Apply the treatment only to the background.' not in prompt
         assert 'Build a cohesive vintage background' not in prompt
     assert new.index(NEW_BACKGROUND_RESEARCH) < new.index('**Compose the complete collector artwork.**')

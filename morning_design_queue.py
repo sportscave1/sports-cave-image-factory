@@ -130,7 +130,7 @@ def _job_prompt(key, title, recommendation, *, primary_market="", approved_displ
     from home_morning_brief_actions import _prompt
     from design_photo_prompt import creative_prompt, is_nfl
     if is_nfl(recommendation, sport):
-        creative = creative_prompt(approved_display_title, recommendation, primary_market, sport=sport)
+        creative = creative_prompt(approved_display_title, recommendation, primary_market, sport=sport, label=title)
     else:
         creative = _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title)
     return creative + (
@@ -214,7 +214,8 @@ def _waiting_prompt(job):
             _, _, body = body.partition('\n\n')  # Legacy workflow introduction.
         brief, found, _ = body.partition('\n\n**1. Research the story, sources and master**')
         if found:
-            approved = job['title'] if APPROVED_DISPLAY_TITLE in prompt else None
+            approved = (prompt.partition(APPROVED_DISPLAY_TITLE)[2].partition('\n\n')[0]
+                        if APPROVED_DISPLAY_TITLE in prompt else None)
             upgraded = _job_prompt(_output_key(job), job['title'], brief, approved_display_title=approved)
             retry = re.search(r'\nQueue retry receipt: [a-f0-9-]{36}\n', prompt)
             output = re.search(r'\nQueue output receipt: [a-f0-9-]{36}\n', prompt)
@@ -232,13 +233,22 @@ def _waiting_prompt(job):
     raise ValueError('The original design brief could not be recovered from the waiting prompt.')
 
 
-def insert_suggestion(cur, day, section, item, *, key=None):
-    key = key or identity(day, section, item)
+def _suggestion_prompt(key, item):
     from home_brief_calendar import display_markets
     markets = display_markets(item)
     title = _display_title(item)
-    prompt = _job_prompt(key, title, item['recommendation'], approved_display_title=title,
-                         primary_market=markets[0] if markets else '', sport=item.get('sport'))
+    brief = item['recommendation']
+    subject = (item.get('subject') or '').strip()
+    if subject and subject != title.strip():
+        brief = f"Subject: {subject}\n\n{brief}"
+    return _job_prompt(key, title, brief, primary_market=markets[0] if markets else '',
+                       sport=item.get('sport'), approved_display_title=item.get('approved_display_title'))
+
+
+def insert_suggestion(cur, day, section, item, *, key=None):
+    key = key or identity(day, section, item)
+    title = _display_title(item)
+    prompt = _suggestion_prompt(key, item)
     cur.execute('''INSERT INTO morning_design_jobs(id,edition_date,section,title,prompt)
         VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING''',
         (key, day, section, title, prompt))
@@ -768,13 +778,7 @@ def enqueue_selected(key):
             if job['stage'] in (0, 1, 2):
                 return False  # Already queued/running; do not interrupt an active attempt.
             receipt = str(uuid4())
-            from home_brief_calendar import display_markets
-            markets = display_markets(suggestion['item'])
-            item = suggestion['item']
-            from design_photo_prompt import is_nfl
-            approved = _display_title(item) if is_nfl(item['recommendation'], item.get('sport')) else None
-            prompt = _job_prompt(receipt, item['title'], item['recommendation'], approved_display_title=approved,
-                                 primary_market=markets[0] if markets else '', sport=item.get('sport'))
+            prompt = _suggestion_prompt(receipt, suggestion['item'])
             prompt += f'\nQueue retry receipt: {receipt}\nQueue output receipt: {receipt}\n'
             cur.execute('''UPDATE morning_design_jobs SET stage=0,prompt=%s,message='',
                 chat_url='',file_id='',file_rev='',file_path='',updated_at=now() WHERE id=%s''', (prompt, key))

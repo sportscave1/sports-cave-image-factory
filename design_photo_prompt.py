@@ -1,6 +1,8 @@
 """Creative brief for new photographic designs. Delivery stays in the queue."""
 import re
 
+from design_collector_titles import NEW_DESIGN_TITLE_GUIDANCE
+
 HEADING = "SPORTS CAVE PHOTOGRAPHIC EDITION\n"
 
 SPORT_CHECKS = {
@@ -15,12 +17,12 @@ Weave one subtle abstract motif into the stadium architecture. Trace the sweep o
 NFL limited-edition lettering and plaque
 Set the title and original numbered plaque as one collector inscription in quiet negative space. Anchor their alignment to the same stadium feature that guides the abstract motif.
 
-Draw distinctive letterforms for this edition. For a player name, let a strong surname carry the weight with a finely spaced first name above. For a phrase, emphasise its key words. Preserve the supplied wording and punctuation. Optically kern each line and align its silhouette with the plaque. Echo the border and plaque metal in the type with a restrained brushed-foil grain, narrow bevel and directional highlights sampled from the scene. Pick up a team colour in the reflected light. Keep the letter faces crisp.
+Draw distinctive letterforms for this edition. Emphasise the key words of the chosen title and preserve its wording and punctuation. Optically kern each line and align its silhouette with the plaque. Echo the border and plaque metal in the type with a restrained brushed-foil grain, narrow bevel and directional highlights sampled from the scene. Pick up a team colour in the reflected light. Keep the letter faces crisp.
 
-Place the plaque close beneath the title on a shared centre or edge, with a deliberate gap and enough contrast for the live number. A fine engraved rule may connect them if it strengthens the alignment. Avoid generic floating text, stock gradients, heavy glows, separate badge boxes and extra edition labels. At thumbnail size the name and plaque must read as one unit. If either feels pasted on, refine spacing, light and alignment before export. At full size check foil edges, counters and number legibility."""
+Place the plaque close beneath the title on a shared centre or edge, with a deliberate gap and enough contrast for the live number. A fine engraved rule may connect them if it strengthens the alignment. Avoid generic floating text, stock gradients, heavy glows, separate badge boxes and extra edition labels. At thumbnail size the title and plaque must read as one unit. If either feels pasted on, refine spacing, light and alignment before export. At full size check foil edges, counters and number legibility."""
 }
 
-MAIN = """Work through this authorised job continuously. These creative directions supersede conflicting project defaults about title exploration, extra portraits and subject generation.
+MAIN = """Work through this authorised job continuously. These creative directions supersede conflicting project defaults about extra portraits and subject generation.
 
 Choose the photograph
 Verify the subject, team, era and moment against a reliable caption and an independent source. Compare available original photographs at native resolution. Choose one authorised, sharp action frame with a readable expression, intact pose and enough detail for the intended crop. Reject watermarks, synthetic images, motion blur over key features and low-resolution previews. Record the source URL, credit, pixel dimensions and any uncertain rights or attribution. Never claim an unverified event or licence.
@@ -50,9 +52,9 @@ def is_nfl(brief, sport=""):
     return label.casefold() in {"nfl", "national football league", "american football (nfl)", "nfl (american football)"}
 
 
-def creative_prompt(title, brief, market, *, sport=""):
+def creative_prompt(title, brief, market, *, sport="", label=""):
     addon = SPORT_CHECKS["nfl"] if is_nfl(brief, sport) else ""
     title_rule = (f'Use the exact supplied title "{title}" throughout. Keep the wording locked.'
-                  if title else "Keep any title supplied in the brief exactly. If absent, use the athlete's name.")
+                  if title else f"Queue label: {label}\n{NEW_DESIGN_TITLE_GUIDANCE}")
     context = f"{title_rule}\nPrimary market = {market or 'unspecified'}\n{brief}"
     return HEADING + "\n\n".join(filter(None, (context, MAIN, addon)))

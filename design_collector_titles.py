@@ -30,17 +30,30 @@ Check the title against the photograph and supporter language. Refine once withi
 
 _EXISTING_SELECTION = "Compare four to six short candidates from distinct emotional angles, including any title suggested in the brief. Judge supporter recognition, emotional truth, specificity, fit with the photograph and readability on a wall or as a thumbnail. Reject generic slogans and play-by-play descriptions. Use the athlete’s name alone only when that is a deliberate creative choice."
 
-_NEW_SELECTION = """Write from the supporter's point of view. Ask internally: What do fans actually call this athlete, and which verified nickname signals identity? What do supporters trust and opponents fear? Why does this club, rivalry or era matter? Could a nickname twist, double meaning or fierce word capture it? Would a fan proudly put these exact words on their wall?
-
-Internally compare four distinct short candidates: established fan language, original wordplay joining two verified meanings, the athlete's defining quality, and a phrase drawn from the sporting action. For each, identify the visible photographic detail or verified story that earns its wording. Choose the strongest combination of fan recognition, emotional weight, natural phrasing and photographic fit. Read it aloud and imagine it framed with the athlete's name underneath. Seek memorable collector language rather than a match-report label. A familiar nickname can win; never force a pun. Let the emotion set the voice: fierce for rivalry, defiant for a comeback, affectionate for a cult hero, understated for a farewell. For a rivalry, use this same four-candidate comparison to choose the strongest short headline for the verified rivalry and the selected face-off or hard competition. Make the words feel specific to these opponents and their sporting tension; avoid a generic versus label, invented hostility or an unsupported result. Fit the winning title around both rivals while honouring approved wording locks.
-
-Treat the brief's suggested title as one candidate unless explicitly locked. Replace interchangeable phrases such as New Chapter. Treat Statement, Greatness, Legacy and Chapter, or a place name carrying the whole idea, as signals to find a more specific emotional hook. Reject assumed feelings, invented relationships with a city and wording transferable to five other athletes. A transfer does not prove belonging. Verify nickname, team and era references and any implied result, record, farewell or decisive play; original wordplay is editorial, not an established nickname or quotation. Honour approved title locks.
-
-Keep scores, statistics, rounds, dates and times in non-artwork research context only; never turn them into supporting copy. A number integral to verified fan language or a meaningful sporting phrase may remain when it earns the title. Preserve authentic photographic numbers and the official edition badge. Carry only the winning title into lettering and generation. Fit the winning words, hero and plaque into one composition. Complete this decision within the existing pre-generation review."""
-
-
 COLLECTOR_TITLE_GUIDANCE = _TITLE_GUIDANCE.format(selection=_EXISTING_SELECTION, recheck="Before the first save and during the existing second-pass review")
-NEW_DESIGN_TITLE_GUIDANCE = _TITLE_GUIDANCE.format(selection=_NEW_SELECTION, recheck="Before generation and during final inspection")
+
+NEW_DESIGN_TITLE_GUIDANCE = """**STORY-LED COLLECTOR TITLES**
+
+Sports Cave movie-poster titles. Start here as you choose the hero photo. What does this piece mean to a fan, and why would they still put it on their wall years from now?
+
+Keep the athlete, team or rivalry as the subject. The queue label identifies the job and does not approve lettering. Honour explicit user locks on approved titles and artwork. For a locked title, use it verbatim and skip selection. On edits, preserve the existing title unless a title change is requested.
+
+Internally compare four distinct short candidates. Treat the brief's suggested title as one candidate unless explicitly locked.
+
+1. Fan language. What do fans actually call this athlete, team or rivalry? Verify a nickname or phrase supporters recognise.
+2. Wordplay. Try original wordplay joining two verified meanings. Keep it natural. Never force a pun.
+3. Defining quality. Name what makes this subject unmistakable to fans.
+4. The image. Find the gesture, pose or detail in the hero photograph that tells the story.
+
+For each, identify the visible photographic detail or verified story that earns its wording. Never invent a commentary line, fan chant or nickname. Never fabricate a quote or rivalry. Reject assumed feelings, invented relationships with a city and unsupported results. Verify the team, era and any implied record, farewell or decisive play. Never present editorial wordplay as a quotation or established nickname. For rivals, use the same four-candidate comparison for their shared tension and fit the words around both opponents.
+
+Choose for fan recognition, emotional weight, specificity and fit with the photo. Read it aloud and picture it on a poster. Reject wording that could go on five other athletes' prints. Use the athlete's name alone only if it genuinely beats the alternatives. Name a moment only when fans would want that exact moment on their wall. Keep scores, statistics, rounds, dates and times in non-artwork research context only, alongside routine news in Why Now. A number integral to verified fan language or a meaningful sporting phrase may remain. Preserve photographic and edition numbers.
+
+Benchmarks only, never templates. The Final Bow evokes Warne tipping his hat. Sweetness already means Walter Payton to Bears fans. Papaya Pressure ties the tension to McLaren in two words.
+
+Pick one winner before generation within the existing layout review. Internally form one sentence explaining its connection to the hero photo. Carry only the winning title into the lettering. Make the collector title the main lettering, with the subject name smaller underneath only if needed. Follow the hero's gesture or sightline into the dominant word. Align the original edition badge with a deliberate edge or centre of the lettering and tune the gap so they read as one group at 250 px. Before generation and during final inspection, check the words against the story and photo. Refine spacing and placement without renaming the piece.
+
+"""
 
 APPROVED_DISPLAY_TITLE = """**Approved display title**
 

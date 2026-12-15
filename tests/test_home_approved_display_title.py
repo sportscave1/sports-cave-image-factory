@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from design_collector_titles import APPROVED_DISPLAY_TITLE
+from design_collector_titles import APPROVED_DISPLAY_TITLE, NEW_DESIGN_TITLE_GUIDANCE
 from home_design_refresh import _refresh_prompt
 from home_morning_brief_actions import _prompt
 from morning_design_queue import _waiting_prompt, insert_suggestion
@@ -16,7 +16,7 @@ from morning_design_queue import _waiting_prompt, insert_suggestion
     ("design_recommendations", "  ", "Verified Rivals"),
     ("design_recommendations", None, "Verified Rivals"),
 ])
-def test_home_queue_carries_one_display_title(section, selected, expected):
+def test_home_label_does_not_lock_the_artwork(section, selected, expected):
     item = {"subject": "Verified Rivals", "recommendation": "A dated research hook.",
             "markets": ["USA"]}
     if selected is not None:
@@ -25,11 +25,13 @@ def test_home_queue_carries_one_display_title(section, selected, expected):
     insert_suggestion(cur, "2026-12-14", section, item)
     key, _, _, title, prompt = cur.execute.call_args.args[1]
     assert title == expected
-    assert APPROVED_DISPLAY_TITLE + expected + "\n\n" in prompt
+    assert APPROVED_DISPLAY_TITLE not in prompt
     assert item["recommendation"] in prompt
-    assert "compare four" not in prompt.lower()
-    assert "Choose the headline alongside" not in prompt
-    assert "Complete this decision within the existing pre-generation review" not in prompt
+    assert "Verified Rivals" in prompt
+    assert prompt.count(NEW_DESIGN_TITLE_GUIDANCE) == 1
+    assert prompt.index(NEW_DESIGN_TITLE_GUIDANCE) < prompt.index("**2.")
+    assert "Make the collector title the main lettering" in prompt
+    assert "one group at 250 px" in prompt
     assert "continue without pausing for approval" in prompt
     assert _waiting_prompt(dict(id=key, section=section, title=title, prompt=prompt)) == prompt
 
@@ -46,7 +48,7 @@ def test_edit_and_refresh_keep_their_existing_wording_locks():
     assert APPROVED_DISPLAY_TITLE not in edit and APPROVED_DISPLAY_TITLE not in refresh
 
 @pytest.mark.parametrize("manual", [True, False])
-def test_home_selection_queues_the_approved_words(monkeypatch, manual):
+def test_home_selection_preserves_label_and_explores_titles(monkeypatch, manual):
     import home_manual_designs
     import morning_design_queue as queue
 
@@ -74,4 +76,20 @@ def test_home_selection_queues_the_approved_words(monkeypatch, manual):
     inserted, = [call.args[1] for call in cur.execute.call_args_list
                  if "INSERT INTO morning_design_jobs" in call.args[0]]
     assert inserted[0] == key and inserted[3] == title
-    assert APPROVED_DISPLAY_TITLE + title + "\n\n" in inserted[4]
+    assert NEW_DESIGN_TITLE_GUIDANCE in inserted[4]
+    assert APPROVED_DISPLAY_TITLE not in inserted[4]
+
+
+def test_explicit_approval_skips_selection_and_survives_claim():
+    cur = Mock()
+    item = dict(title="Walter Payton", subject="Walter Payton", approved_display_title="Sweetness",
+                recommendation="Bears tribute", markets=["USA"])
+    insert_suggestion(cur, "2026-12-14", "manual", item)
+    key, _, section, title, prompt = cur.execute.call_args.args[1]
+    assert APPROVED_DISPLAY_TITLE + "Sweetness\n\n" in prompt
+    assert NEW_DESIGN_TITLE_GUIDANCE not in prompt
+    from design_new_composition import COMPLEMENTARY_IMAGES
+    stale = prompt.replace(COMPLEMENTARY_IMAGES, "Old sources")
+    upgraded = _waiting_prompt(dict(id=key, section=section, title=title, prompt=stale))
+    assert APPROVED_DISPLAY_TITLE + "Sweetness\n\n" in upgraded
+    assert _waiting_prompt(dict(id=key, section=section, title=title, prompt=prompt)) == prompt
