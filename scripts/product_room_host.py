@@ -51,16 +51,12 @@ def place(source, plate, output, render):
                 not 1024 <= room.width == room.height <= 4096):
             raise ValueError('Review room format')
         gray = np.asarray(room.convert('L'))
-        points = mockup_corners.detect(gray, w/h)
+        if __package__:
+            from .empty_frame_geometry import locate
+        else:
+            from empty_frame_geometry import locate
+        points = locate(gray,w/h,mockup_corners)
         if points is None:
-            if __package__:
-                from .empty_frame_geometry import thin_frame
-            else:
-                from empty_frame_geometry import thin_frame
-            points = thin_frame(gray, w/h, mockup_corners)
-        if points is None and hasattr(mockup_corners, 'recover_ad_glass'):
-            points = mockup_corners.recover_ad_glass(gray, w/h)
-        if points is None or not mockup_corners.geometry(points, gray.shape, w/h):
             raise ValueError('Review glass geometry')
         # Require a dark opening, allowing minor glaze highlights.
         import cv2

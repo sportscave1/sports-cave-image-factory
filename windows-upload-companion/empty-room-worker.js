@@ -28,11 +28,7 @@ async function runEmptyRoom(local,record,key,status){
         await staffDiagnostic('room-source-review',{room:t.index});return;
       }
       const marker='SC_UPLOAD_STAGE: '+t.nonce.repeat(2);
-      const prompt=[marker,
-        'Generate ONE square photorealistic interior photograph only. No artwork or reference attachments. Keep the selected room and camera below.',
-        ...Object.entries(t.scene).filter(([,v])=>v).map(([k,v])=>k+' — '+v),
-        'One large slim matte-black gallery frame on the wall. The entire opening is plain solid matte BLACK, completely empty. Landscape opening aspect ratio '+info.width+' by '+info.height+'. No mat, no border inside, no picture, lettering, logos, people or silhouettes.',
-        'Show all four inside corners clearly, with a narrow edge highlight on the black rail and subtle real glass sheen. No obstructions. Frame fills about 62% of the photo width. Premium natural lighting, realistic materials. Return just the square image at 1024 by 1024 or higher. Do not use any tools other than image generation.'].join('\n');
+      const prompt=emptyFramePrompt(t,info,marker);
       if(!await active())return;
       record={...record,index:t.index,roomFailure:t.failure,roomReceipt:null,
         plate:{ticket:t,marker,prompt,previous:next?old.marker:stage.marker,previousComplete:stage.complete,afterPlate:Boolean(next)}};
@@ -70,4 +66,21 @@ async function runEmptyRoom(local,record,key,status){
       await chrome.storage.local.set({[key]:{...record,plate:{...record.plate,review:true}}});
     await staffDiagnostic('room-placement-review',{room:t.index});
   }finally{placingRooms.delete(t.nonce);}
+}
+
+function emptyFramePrompt(ticket,info,marker){
+  const landscape=info.width>=info.height;
+  const width=landscape?87:62, height=landscape?62:87;
+  const room=ticket.scene['Selected room']||ticket.role;
+  const [item,cm]=/bedroom|bed suite/i.test(room)?['queen headboard',160]:
+    /office|study|workspace/i.test(room)?['desk',160]:
+    /living|lounge|sitting|sofa/i.test(room)?['sofa',220]:['low timber console',180];
+  return [marker,
+    'Generate ONE new square photorealistic interior product photograph. Use only this room description, without attachments or any imagery from earlier turns.',
+    ...Object.entries(ticket.scene).filter(([,v])=>v).map(([k,v])=>k+' — '+v),
+    'SIZE IS FIXED. Sports Cave XL, A1 print in a slim black frame. Outer size '+width+' cm wide × '+height+' cm high, '+(landscape?'landscape':'portrait')+'. Clear opening '+(landscape?'84.1 × 59.4':'59.4 × 84.1')+' cm. Preserve this rigid rectangle in perspective. Never print measurements.',
+    'Place it above a '+cm+' cm wide '+item+' against that wall. Show both furniture ends. Before perspective, the frame spans only '+Math.round(width/cm*100)+'% of the '+item+' width. Keep around 2.5 metres of wall visible across the square. Full room context with floor and furniture. No close-up or oversized statement piece. Keep foreground furniture clear of the frame.',
+    'The insert is solid black and empty, with no artwork, people, silhouettes, logos, lettering or mat. The front is one continuous sheet of premium clear reflective glass. A real daylight window reflection with softly defined mullions must be clearly visible at thumbnail size on one outer third of the glass, fading towards the deep black centre. Include a faint reflected room shape and a narrow glint along the inner bevel. Match the window direction, perspective and softness to the room. No opaque glare, graphic stripes or flat matte panel.',
+    'Show the entire slim black timber rail and all four inside corners. Give the rail a narrow edge highlight and believable side depth. Mount flush to the wall with a tight contact shadow along the back edge and a softer short cast shadow falling away from the window. No halo or floating edges.',
+    'Return only the square image, minimum 1024 × 1024. Use only image generation for this turn.'].join('\n');
 }

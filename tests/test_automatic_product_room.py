@@ -62,3 +62,16 @@ def test_thin_rail_needs_four_supported_edges():
     np.testing.assert_allclose(fit,[[194,233],[1055,233],[1055,764],[194,764]],atol=1)
     pane[225:233,:]=140
     assert thin_frame(pane,1.414,mockup_corners) is None
+
+
+def test_room_scale_pane_in_wide_view():
+    pytest.importorskip('cv2')
+    import numpy as np
+    from scripts import mockup_corners
+    from scripts.empty_frame_geometry import locate
+    room=np.full((1254,1254),155,dtype=np.uint8)
+    room[282:594,405:845]=44
+    room[290:586,413:837]=4
+    fit=locate(room,1.414,mockup_corners)
+    np.testing.assert_allclose(fit,[[413,290],[836,290],[836,585],[413,585]],atol=3)
+    assert locate(np.full_like(room,155),1.414,mockup_corners) is None

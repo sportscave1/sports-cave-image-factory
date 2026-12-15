@@ -277,3 +277,12 @@ def test_legacy_dispatched_upload_keeps_its_existing_protocol(env, monkeypatch):
     # Existing stage 4/5 runs are never replaced with an unrelated controller.
     queue.tick(token, {'id':job, 'state':'submitted'})
     verify.assert_called_once()
+
+
+def test_visual_prompt_sets_real_furniture_scale_and_reflections():
+    from product_upload_scene_execution import visual_brief
+    for index,label in enumerate(('Man Cave','Office','Living Room'),1):
+        brief=visual_brief(index,label,'Selected room: '+label)
+        for required in ('A1 print','87 cm wide × 62 cm high','2.5 metres','160 cm desk',
+                         '180 cm console','220 cm sofa','mullions','wall-contact shadows','cast shadow'):
+            assert required in brief

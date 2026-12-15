@@ -71,11 +71,14 @@ def native(s):
         if set(plan) == {'product_room'}:""")
 
 def pane_detection(body):
-    if 'from empty_frame_geometry import thin_frame' in body:
+    if 'from empty_frame_geometry import locate' in body:
         return body
     source=read(src/'product_room_host.py')
-    check='        if points is None or not mockup_corners.geometry'
-    return replace(body,check,source[source.index('        if points is None:'):source.index(check)]+check)
+    start='        points = mockup_corners.detect(gray, w/h)'
+    end="            raise ValueError('Review glass geometry')"
+    if body.count(start)!=1 or body.count(end)!=1:
+        raise ValueError('Unexpected room host')
+    return body[:body.index(start)]+source[source.index('        if __package__:',source.index('def place(')):source.index(end)]+body[body.index(end):]
 
 
 if __name__=='__main__':
