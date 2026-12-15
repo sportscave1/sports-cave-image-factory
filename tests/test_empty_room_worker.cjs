@@ -32,6 +32,8 @@ const assert=require('node:assert/strict'),vm=require('vm'),fs=require('fs');
   const prompt=brief(index,scene);
   const make=(width,height)=>c.emptyFramePrompt(t,{width,height},'MARK',prompt);
   const msg=make(4134,2923);
+  assert.match(msg,/one twentieth.*45-degree mitres.*four distinct corners/);
+  assert.doesNotMatch(msg,/slim black|slim front moulding|manual review|stop generation/i);
   assert.ok(msg.startsWith('MARK\n') && msg.includes('87 cm wide × 62 cm high'));
   assert.ok(msg.includes('84.1 × 59.4') && msg.includes('custom scene '+index+'!'.repeat(30000)));
   assert.ok(!msg.includes('Shopify') && make(2923,4134).includes('62 cm wide × 87 cm high'));

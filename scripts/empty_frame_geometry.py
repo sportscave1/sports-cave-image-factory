@@ -67,7 +67,7 @@ def thin_frame(gray, ratio, corners):
     return q if corners.geometry(q,gray.shape,ratio) else None
 
 
-def locate(gray, ratio, corners):
+def _coarse_opening(gray, ratio, corners):
     # Existing contour routines require 7–8% of their input area. A1 at
     # real room scale may occupy less. Use a padded crop for measurement
     # only and return the original unscaled image coordinates.
@@ -110,3 +110,83 @@ def locate(gray, ratio, corners):
             continue
         options.append(q+[left,top])
     return options[0] if len(options)==1 else None
+
+
+def inner_opening(gray, points):
+    """Refine a valid coarse quad without introducing a new review state.
+
+    The strongest contrast can be the wall/rail transition. Follow a second
+    continuous edge *inside* the rail instead. Work in the local coordinates
+    of each side so a receding rail need not be parallel to its outer edge.
+    """
+    q = np.asarray(points, dtype=float)
+    edges = np.roll(q, -1, axis=0) - q
+    lengths = np.linalg.norm(edges, axis=1)
+    short = min(lengths)
+    band = short * .082
+    if band < 4:
+        return points
+    pad = int(np.ceil(band)) + 2
+    x, y = np.maximum(q.min(axis=0).astype(int)-pad, 0)
+    right, bottom = q.max(axis=0).astype(int)+pad
+    roi = gray[y:bottom, x:right]
+    detector = cv.createLineSegmentDetector(cv.LSD_REFINE_NONE)
+    # Also propose edges at a softer scale to join separated highlights.
+    # All contrast checks still sample the untouched room.
+    segments = [detector.detect(view)[0] for view in (roi, cv.GaussianBlur(roi,(5,5),1))]
+    found = [lines for lines in segments if lines is not None]
+    if not found:
+        return points
+    lines = np.concatenate(found).reshape(-1, 2, 2) + [x, y]
+    sides = []
+    for origin, edge, length in zip(q, edges, lengths):
+        tangent = edge / length
+        normal = np.array([-tangent[1], tangent[0]])
+        along = (lines-origin) @ tangent
+        offset = (lines-origin) @ normal
+        span = np.abs(along[:, 1]-along[:, 0])
+        plausible = ((span > .51*length) & (along.min(axis=1) < .38*length)
+                     & (along.max(axis=1) > .62*length)
+                     & (np.abs(offset).max(axis=1) < band))
+        chosen = (0., origin, edge)
+        for segment, distance in zip(along[plausible], offset[plausible]):
+            slope = (distance[1]-distance[0])/(segment[1]-segment[0])
+            ends = distance[0]+slope*(np.array([0.,length])-segment[0])
+            # Never expand onto the moulding or chase an oblique reflection.
+            if (ends.min() < -1.5 or ends.max() > band or abs(slope) > .035
+                    or ends.mean() < max(2.,short*.006) or ends.mean() <= chosen[0]):
+                continue
+            start = origin + normal*ends[0]
+            vector = edge + normal*(ends[1]-ends[0])
+            samples = start + np.linspace(.09,.91,96)[:,None]*vector
+            def sample(d):
+                return cv.remap(gray, np.float32(samples+normal*d).reshape(1,-1,2),
+                                None, cv.INTER_LINEAR).ravel().astype(float)
+            # A substantial dark strip and a coherent signed transition across
+            # the full side distinguish a bevel from a short window highlight.
+            rail = np.median([sample(-ends.mean()*f) for f in (.25,.5,.75)],axis=0)
+            contrast = sample(1.25)-sample(-1.25)
+            if (np.mean(rail < 85) >= .80 and
+                    max(np.mean(contrast > 5),np.mean(contrast < -5)) >= .65):
+                chosen = (ends.mean(),start,vector)
+        _, start, vector = chosen
+        sides.append(np.cross(np.r_[start,1.],np.r_[start+vector,1.]))
+    intersections = np.cross(np.roll(sides,1,axis=0),sides)
+    if np.any(np.abs(intersections[:,2]) < 1e-6):
+        return points
+    refined = intersections[:,:2]/intersections[:,2,None]
+    if (not cv.isContourConvex(np.float32(refined)) or
+            np.linalg.norm(refined-q,axis=1).max() > 1.5*band):
+        return points
+    return refined.round(2)
+
+
+def locate(gray, ratio, corners):
+    points = _coarse_opening(gray, ratio, corners)
+    if points is None:
+        return None
+    try:
+        return inner_opening(gray, points)
+    except (cv.error, AttributeError):
+        # Optional refinement must not prevent placement on older CV builds.
+        return points

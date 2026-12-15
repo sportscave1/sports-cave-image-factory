@@ -80,11 +80,13 @@ function emptyFramePrompt(ticket,info,marker,prompt){
   if(stop<=start || !body.includes('\nSelected room: '+ticket.scene['Selected room']+'\n') ||
      !body.includes('\nSelected camera angle: '+ticket.scene['Selected camera angle']+'\n') ||
      /(?:BEGIN|END) IMAGE TOOL BRIEF /.test(body.slice(begin.length)))throw Error('Check room assignment');
-  const size=info.width>=info.height?'87 cm wide × 62 cm high, landscape, opening 84.1 × 59.4 cm':
-    '62 cm wide × 87 cm high, portrait, opening 59.4 × 84.1 cm';
-  const lock='The complete reference product for this photograph is a slim black Sports Cave XL frame, '+size+
+  const size=info.width>=info.height?'87 cm wide × 62 cm high, landscape, A1 proportions 84.1 × 59.4':
+    '62 cm wide × 87 cm high, portrait, A1 proportions 59.4 × 84.1';
+  const lock='The complete reference product for this photograph is a satin-black Sports Cave XL timber frame, '+size+
     '. The insert is solid black, completely empty under premium clear reflective glass. No print, picture, people, lettering, logos, plaque, mat or border inside. Preserve natural glass reflections, visible window mullions and shadows. Never show dimensions.';
+  const frame='Match the Sports Cave black product frame. Use a single flat-faced satin-black timber moulding, with the face of each rail about one twentieth of the long outside edge before perspective. Give it a restrained fine grain along each rail, flush 45-degree mitres and a small clean bevel where the glass meets the timber. The lit rail picks up soft charcoal highlights while the opposite rail stays deep black. Keep the side return shallow. All four rails have the same physical width, naturally foreshortened by the camera. Show the complete inner rectangle with four distinct corners and the glass seated just inside the rails.';
   const brief=body
+    .replaceAll('slim front moulding','flat satin-black front moulding')
     .replace(/^## 3\. ABSOLUTE PRODUCT AND ARTWORK LOCK\r?\n[\s\S]*?(?=^# 10\. ACTUAL HUMAN HOME REALISM)/m,'## 3. PRODUCT LOCK\n'+lock+'\n\n')
     .replace(/^Keep the original artwork's subjects,.*?Treat the whole frame/m,'Treat the whole frame')
     .replace('Display the supplied original Sports Cave black-framed print','Display the specified Sports Cave black frame with its solid black insert')
@@ -92,5 +94,5 @@ function emptyFramePrompt(ticket,info,marker,prompt){
     .replaceAll('the exact uploaded design and frame','the solid black insert and specified frame')
     .replaceAll('the uploaded image','the black-insert product description above');
   return [marker,'Generate ONE square room photograph using only the complete visual brief below. No other tools or prior images. The only change to the normal product is the insert. Throughout this brief, original, artwork, print, supplied product and reference all mean the following physical product. No image attachment is required. Instructions to preserve artwork details mean preserve an uninterrupted black insert. Keep all room, camera, scale, construction, lighting and glazing rules. The explicit Selected room and Selected camera angle take priority over legacy examples and the delivery slot name.',
-    lock,brief+end,'Final check before generation: '+lock+' Return only the single square image.'].join('\n');
+    lock,frame,brief+end,'Final check before generation: '+lock+' Return only the single square image.'].join('\n');
 }
