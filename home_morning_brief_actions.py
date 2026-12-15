@@ -235,6 +235,8 @@ def article_html(item, *, heading=None, allow_ads=False, legend=False, design_st
     if design_status:
         icon, tone = {
             'Completed · uploaded': ('✓', 'complete'),
+            'Done': ('✓', 'complete'),
+            'Ready for Review': ('◌', 'running'),
             'Delivered to Dropbox': ('✓', 'complete'),
             'Ready for review': ('✓', 'complete'),
             'Uploaded · needs review': ('!', 'attention'),

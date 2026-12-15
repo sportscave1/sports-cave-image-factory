@@ -380,6 +380,13 @@ def list_jobs(day=None, *, display_only=False):
                             else 'Deleted · ready to redo' if r['id'] in deleted
                             else 'Cancelled' if r['message'].startswith(CANCELLED)
                             else 'Deferred · queue continues' if r['stage'] == 5 and not r['file_path'] and r['message'].startswith('Moved to pending by user.')
+                            else 'Done' if r['file_id'] and r['file_rev'] and r['file_path']
+                            and (r['message'].startswith('PSD delivered to Design Studio Review. Delivery is verified;')
+                                 or r['message'] == 'Done')
+                            else 'Ready for Review' if not r['file_path'] and r['message'].startswith('Ready for Review.')
+                            and (str(r['id']) not in recovery or
+                                 'Waiting for the job ZIP' in recovery[str(r['id'])] and
+                                 datetime.now(timezone.utc) - r['updated_at'].astimezone(timezone.utc) < timedelta(minutes=5))
                             else 'Artwork saved · checking delivery' if r['stage'] == 5 and not r['file_path']
                             and r['message'].startswith('Artwork saved in chat.') and str(r['id']) not in recovery
                             and datetime.now(timezone.utc) - r['updated_at'].astimezone(timezone.utc) < timedelta(minutes=5)
@@ -403,6 +410,7 @@ def verify_outputs(jobs):
     if not jobs:
         return {}
     wanted = {_output_key(job): str(job['id']) for job in jobs if job.get('section') != 'edit'}
+    staged = {str(job['id']): _output_key(job) for job in jobs if 'SC_REVIEW_EXPORT_V1' in job.get('prompt', '')}
     protected = {str(job["id"]): job for job in jobs if job.get("prompt", "").startswith("SC_PROTECTED_V1 ")}
     edits, edit_ids = {}, {}
     for job in jobs:
@@ -484,6 +492,21 @@ def verify_outputs(jobs):
             except ValueError as error:
                 stage = 5
                 message = 'PSD delivered to Design Studio Review. Upload metadata needs review: ' + str(error)
+            if key in staged:
+                # Only the exact two revisions read back by the upload service
+                # may complete this export. A chat marker is never a receipt.
+                from design_delivery_upload import PREFIX, _load
+                with connect() as conn, conn.cursor() as cur:
+                    state = _load(cur, PREFIX + staged[key]) or {}
+                psd, side = state.get('metadata', {}), state.get('receipt', {})
+                if (not actual.get('id') or not actual.get('rev')
+                        or psd.get('id') != source.get('id') or psd.get('rev') != source.get('rev')
+                        or side.get('id') != actual['id'] or side.get('rev') != actual['rev']):
+                    continue
+                if stage == 4:
+                    message = 'Done'
+                elif message.startswith('PSD delivered to Design Studio Review. Delivery is verified;'):
+                    stage = 4
             result = dict(stage=stage, source=source, message=message)
             if key in results and results[key]['source']['id'] != source['id']:
                 result = dict(stage=5, source=source, message='Multiple final PSDs claim this job. Review them manually.')
@@ -563,7 +586,9 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                         and original['chat_url'] in ('', event['chat_url'])):
                     cur.execute('''UPDATE morning_design_jobs SET stage=5,chat_url=%s,message=%s,updated_at=now()
                         WHERE id=%s AND stage IN (1,2)''', (event['chat_url'],
-                        'Artwork saved in chat. Companion is verifying both originals for Review.', key))
+                        ('Ready for Review. Companion is verifying both originals.'
+                         if 'SC_REVIEW_EXPORT_V1' in original['prompt'] else
+                         'Artwork saved in chat. Companion is verifying both originals for Review.'), key))
                     continue
             if stage is None:
                 continue
@@ -637,7 +662,7 @@ async def tick_route(request):
         version = body.get('version', '')
         if body.get('library_transfer') is True and isinstance(version, str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
             from design_delivery_upload import companion_seen
-            await run_in_threadpool(companion_seen, version)
+            await run_in_threadpool(companion_seen, version, body.get('export_pair') is True)
         return JSONResponse(result, headers=HEADERS)
     except Exception as error:
         return failure(error)

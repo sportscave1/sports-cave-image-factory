@@ -49,15 +49,17 @@ def capability(job, cur):
     return encoded + '.' + signature
 
 
-def companion_seen(version):
+def companion_seen(version, export_pair=False):
     from datetime import datetime, timezone
     from morning_design_queue import connect
     with connect() as conn, conn.cursor() as cur:
-        _save(cur, PREFIX+'companion', dict(version=version, seen_at=datetime.now(timezone.utc).isoformat(), library_transfer=True))
+        _save(cur, PREFIX+'companion', dict(version=version, seen_at=datetime.now(timezone.utc).isoformat(), library_transfer=True, export_pair=export_pair))
 
 
 RECOVERY = PREFIX + 'recovery:'
 REASONS = {
+    'sync': 'Waiting for the job ZIP in Dropbox Companion Exports. Check desktop sync',
+    'host': 'Companion export reader unavailable. Check the paired native host',
     'links': 'Waiting for the original PSD and JSON Library links',
     'chat': 'Saved chat unavailable. Check the ChatGPT sign-in',
     'ambiguous': 'Multiple originals found. Check the saved chat',
@@ -101,6 +103,8 @@ def record_attempt(cur, report):
     code = report['code']
     count = previous.get('attempts', 0) + 1
     delay = (30, 120, 300, 900, 1800, 3600)[min(count-1, 5)]
+    if code == 'sync':
+        delay = 15 if count < 8 else 60
     hold = code in ('permission', 'identity', 'conflict', 'ambiguous')
     _save(cur, name, dict(code=code, attempts=count, hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
@@ -127,6 +131,7 @@ def pending_deliveries(cur, offer=None):
     for job in cur.fetchall():
         if eligible(job) and matches(job, offer):
             jobs.append(dict(id=str(job['id']), stage=job['stage'], output=_output_key(job), chat=job['chat_url'],
+                             **({"export_pair": True} if EXPORT_MARKER in job['prompt'] else {}),
                              **({"protected": binding(job)} if binding(job) else {}),
                              revision=(job['recovery'] or {}).get('revision', 0),
                              request_links=(job['recovery'] or {}).get('code') == 'links'
@@ -138,7 +143,7 @@ def pending_deliveries(cur, offer=None):
 def diagnostics(cur, jobs):
     from datetime import datetime, timezone
     from morning_design_queue import _output_key
-    ids = {str(j['id']): _output_key(j) for j in jobs if j['stage'] >= 2}
+    ids = {str(j['id']): _output_key(j) for j in jobs if j['stage'] >= 2 and not j.get('file_path')}
     if not ids:
         return {}
     keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY)]
@@ -186,7 +191,7 @@ def companion_prompt(job):
                     'Preserve generation 1. Report any real assembly failure with SC_DESIGN_BLOCKED: and keep completed originals.',
                     prompt, count=1, flags=re.S)
     prompt = re.sub(r'Save just the final \*\*.\[Product Title\]\.psd.\*\* directly in [^\n]*?Reopen that saved revision',
-                    'Use the private folder in the final Companion handoff for [Product Title].psd. Reopen that original', prompt, count=1)
+                    'Prepare the local original [Product Title].psd. Reopen that original', prompt, count=1)
     prompt = re.sub(r'After verifying the PSD, create the matching UTF-8 .*?Include design_title,',
                     'Save the matching UTF-8 [Final PSD stem].upload.json privately. Include design_title,', prompt, count=1)
     prompt = prompt.replace('Verify filename, JSON, Dropbox ID, revision and path together.',
@@ -196,8 +201,11 @@ def companion_prompt(job):
                             'Use the final Companion response format on success.')
     prompt = prompt.replace('On success, return only the artwork and verified PSD and JSON paths.',
                             'Use the Companion response format below.')
-    prompt = prompt.replace('verified final Review PSD', 'verified final Library PSD')
-    return prompt.replace('report verified PSD and JSON paths', 'report private PSD and JSON links') + handoff
+    prompt = prompt.replace('verified final Review PSD', 'verified final local PSD')
+    return prompt.replace('report verified PSD and JSON paths', 'follow the final Companion handoff') + handoff
+
+
+EXPORT_MARKER = "SC_REVIEW_EXPORT_V1"
 
 
 def instructions(job):
@@ -207,11 +215,15 @@ def instructions(job):
     return f"""
 
 **COMPANION REVIEW HANDOFF**
-For this queued new design, these instructions replace all external save, upload and delivery steps above. Keep the creative brief, source checks, editable layers, PSD inspection unchanged. Do not upload files, call a delivery service or publish. The paired Companion handles Review delivery.
-Resolve the existing private Library folder “Sports Cave Designs” by name and use its returned folder ID explicitly for both saves. Never rely on the default folder. If missing or stale, refresh the folder list and resolve it again. If still unavailable, use a verified writable private Library folder and preserve the originals. Never guess an ID.
-Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use the actual saved PSD stem, including any automatic suffix, for the JSON filename. Reuse this job’s verified files after an uncertain save. Never overwrite or reuse an earlier job. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Reopen and check the originals and display the final render.
-Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER together in the reopened PSD. Show the final composite with the badge in place. The Companion delivers only to Design Studio Review, never to the live product folders.
-Return a two-column table with exact filenames and their persistent https://chatgpt.com/library?file_id=libfile_ links, one .psd and one matching .upload.json. Never invent IDs. If links are unavailable preserve the originals and report the missing step. Do not regenerate or claim Dropbox delivery. On success return only the artwork, links table and this final Companion receipt line
+{EXPORT_MARKER}
+For this queued new design this replaces every previous save, delivery and response instruction. No Library save or persistent links. Never publish. Companion alone writes the Review PSD and JSON.
+1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
+2. Use the actual saved PSD stem for both files. Write [Title].psd and [Title].upload.json with morning_design_job_id="{_output_key(job)}", upload_intent="new_product", null Dropbox identity fields and psd_sha256 computed with hashlib.sha256 on the final PSD bytes (lowercase hex). Preserve the requested product metadata. Verify the JSON matches this job.
+3. ZIP exactly these two unchanged files at archive root using Python zipfile ZIP_DEFLATED. Name the archive {_output_key(job)}.zip. Verify both members by reading them back.
+4. Using the connected Dropbox upload tool, create only the ZIP in this existing export inbox
+/Sportscave Team Folder/02_TASKS/03_DESIGNS-LIVE-ONLINE-UPLOADED/99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/Companion Exports
+Use create-only, no overwrite or autorename. Check the exact destination and byte size after upload. For an uncertain result check the destination before retrying the same upload once. Never regenerate. If export fails preserve both originals and report the exact export error.
+5. On verified export show the final artwork, state Ready for Review and finish with this exact line. Companion confirms delivery separately.
 SC_DESIGN_FILES: {_output_key(job)}
 **END COMPANION REVIEW HANDOFF**
 """
@@ -277,8 +289,12 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                     not isinstance(content_hash, str) or not re.fullmatch('[a-f0-9]{64}', content_hash)):
                 raise ValueError('Choose one bounded, named PSD with its exact byte size and Dropbox hash.')
             descriptor = dict(path=REVIEW + '/' + name, size=size, content_hash=content_hash)
-            if protected:
-                review_hash = verify_start(job, payload)
+            staged = EXPORT_MARKER in job['prompt']
+            if protected or staged:
+                if protected:
+                    review_hash = verify_start(job, payload)
+                if staged:
+                    descriptor["original_name"] = name
                 if state:
                     descriptor["path"] = state["path"]
                 else:
@@ -290,7 +306,8 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                             break
                     else:
                         raise ValueError("No available Review pair")
-                descriptor.update(binding=protected, review_hash=review_hash)
+                if protected:
+                    descriptor.update(binding=protected, review_hash=review_hash)
                 name = PurePosixPath(descriptor["path"]).name
             if state and any(state.get(k) != v for k, v in descriptor.items()):
                 raise ValueError('This job already has a different transfer. Original files are preserved.')
@@ -356,9 +373,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             if not state.get('receipt') and job['stage'] == 5 and not job['file_id']:
                 # Bring older recoveries back into the normal bounded verifier scan.
                 cur.execute('UPDATE morning_design_jobs SET updated_at=now() WHERE id=%s', (job['id'],))
-            if protected and (not receipt.get("id") or not receipt.get("rev")
+            if (protected or EXPORT_MARKER in job["prompt"]) and (not receipt.get("id") or not receipt.get("rev")
                               or receipt.get("path_display") != path):
-                raise ValueError("Missing protected sidecar readback")
+                raise ValueError("Missing Review sidecar readback")
             state.update(receipt=receipt, metadata=meta, state='complete', offset=state['size'])
         else:
             raise ValueError('Unknown design delivery action.')

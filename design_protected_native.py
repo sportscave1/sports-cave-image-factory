@@ -72,6 +72,52 @@ def review_download(request, downloads, inspect=inspect_review):
                      inspection=inspection)
 
 
+EXPORT_ROOT = Path.home() / "Sportscave Dropbox/Sportscave Team Folder/02_TASKS/03_DESIGNS-LIVE-ONLINE-UPLOADED/99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/Companion Exports"
+
+
+def review_export(output, root, inspect=inspect_review):
+    """Read a single job archive without extracting paths supplied by a ZIP."""
+    import re
+    import zipfile
+    if str(UUID(output)) != output:
+        raise ValueError("Invalid output")
+    path = root / (output + ".zip")
+    if not path.exists():
+        return None, {"waiting": True}
+    if (path.is_symlink() or path.resolve().parent != root.resolve() or
+            not path.is_file() or path.stat().st_size > 513 * 1024 * 1024):
+        raise ValueError("Invalid archive")
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if len(entries) != 2 or any(f.compress_type not in (0, 8) or f.flag_bits & 1 for f in entries):
+            raise ValueError("Unexpected ZIP contents")
+        psd, side = sorted(entries, key=lambda f: f.filename)
+        if (not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]{1,196}\.psd', psd.filename)
+                or side.filename != psd.filename[:-4] + ".upload.json"
+                or not 26 <= psd.file_size <= 512*1024*1024 or not 1 <= side.file_size <= 30000):
+            raise ValueError("Invalid export pair")
+        review = json.loads(archive.read(side).decode("utf-8-sig"))
+        if (not isinstance(review, dict) or review.get("morning_design_job_id") != output or
+                review.get("upload_intent") != "new_product" or review.get("existing_shopify_product_id")
+                or any(review.get("dropbox_" + k) for k in ("path", "revision", "file_id"))):
+            raise ValueError("Wrong job")
+        raw = archive.read(psd)
+        if raw[:6] != b"8BPS\x00\x01" or sha256(raw).hexdigest() != review.get("psd_sha256"):
+            raise ValueError("PSD does not match manifest")
+    digest = sha256()
+    for pos in range(0, len(raw), BLOCK):
+        digest.update(sha256(raw[pos:pos+BLOCK]).digest())
+    with TemporaryDirectory(prefix="sc-export-") as directory:
+        copy = Path(directory) / (output + ".psd")
+        copy.write_bytes(raw)
+        try:
+            inspection = inspect(copy)
+        except Exception:
+            return None, {"failure": "photoshop"}
+    return raw, dict(review=review, inspection=inspection,
+                     descriptor=dict(name=psd.filename, size=len(raw), content_hash=digest.hexdigest()))
+
+
 def png(raw, mode):
     from io import BytesIO
     from PIL import Image
@@ -103,6 +149,17 @@ class Host:
 
     def handle(self, request):
         action = request["action"]
+        if action == "review_export" and self.psd is None and not self.inputs:
+            import zipfile
+            try:
+                self.psd, result = review_export(request["output"], EXPORT_ROOT)
+                return result
+            except ValueError:
+                return {"failure": "identity"}
+            except (OSError, zipfile.BadZipFile):
+                # Dropbox can expose a placeholder before its central directory
+                # is readable. Keep retrying without weakening identity checks.
+                return {"failure": "sync"}
         if action == "review_capabilities":
             return {"review_download": 1}
         if action == "review_download" and self.psd is None and not self.inputs:

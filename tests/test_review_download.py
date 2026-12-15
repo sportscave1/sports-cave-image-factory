@@ -28,3 +28,14 @@ def test_review_download_requires_new_exact_psd_and_inspects_private_copy(tmp_pa
     source.write_bytes(bytes(len(raw)))
     with pytest.raises(ValueError):
         review_download(req, tmp_path, inspect)
+
+
+def test_incomplete_sync_retries_without_releasing_bytes(tmp_path, monkeypatch):
+    import design_protected_native as native
+    monkeypatch.setattr(native, "EXPORT_ROOT", tmp_path)
+    job = str(uuid4())
+    host = native.Host(tmp_path, None, None)
+    (tmp_path / (job + ".zip")).write_bytes(b"PK")
+    assert host.handle(dict(action="review_export", output=job)) == {"failure": "sync"}
+    assert host.psd is None
+    assert host.handle(dict(action="review_export", output="../file")) == {"failure": "identity"}

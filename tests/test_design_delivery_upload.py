@@ -268,7 +268,7 @@ def test_poatan_recovery_preserves_chat_artwork_and_job_after_approval_failure(s
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s',(key,))
     verified=VERIFY_OUTPUTS([cur.fetchone()])[key]
     assert verified['source']['id']==result['metadata']['id']
-    assert verified['stage']==5 and 'Photographic review pending' in verified['message']
+    assert verified['stage']==4 and 'Photographic review pending' in verified['message']
 
 
 def test_handoff_frees_generation_slot_and_holds_mismatched_originals(store):
@@ -279,7 +279,7 @@ def test_handoff_frees_generation_slot_and_holds_mismatched_originals(store):
     event=dict(id=first['id'],state='submitted',finished=True,generating=False,chat_url=chat,files_ready=first['id'])
     result=queue.tick(token,[event])
     assert result['jobs'][0]['id']!=first['id']
-    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Artwork saved · checking delivery'
+    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Ready for Review'
     original=result['delivery_jobs'][0]
     assert original['stage']==5 and original['output']==first['id']
     report=dict(id=first['id'],output=first['id'],revision=0,code='identity')
@@ -383,8 +383,9 @@ def test_no_short_prompt_without_matching_host(store, monkeypatch, version):
         offer["value"]["source"]["subject"] = "substitution"
     job = queue.tick(desktop, [], version=version, protected=offer)["jobs"][0]
     assert "COMPANION REVIEW HANDOFF" in job["prompt"]
-    assert "Sports Cave Designs" in job["prompt"]
-    assert "Never rely on the default folder" in job["prompt"]
+    assert "Sports Cave Designs" not in job["prompt"].split("**COMPANION REVIEW HANDOFF**")[-1]
+    assert "Companion Exports" in job["prompt"] and "psd_sha256" in job["prompt"]
+    assert job["id"]+".zip" in job["prompt"] and "Ready for Review" in job["prompt"]
     assert "actual saved PSD stem" in job["prompt"]
     assert "SC_EDITION_PLAQUE" in job["prompt"]
 
@@ -461,3 +462,57 @@ def test_attested_upload(setup, request):
     record = cur.fetchone()
     assert saved_pair(record, result["metadata"], result["receipt"], value)
     assert not saved_pair(record, result["metadata"], dict(result["receipt"], rev="wrong"), value)
+
+
+def test_fresh_export_no_accept_waits_for_both_review_revisions(setup, store, tmp_path, monkeypatch):
+    import zipfile
+    import design_review_page
+    from design_protected_native import review_export
+    from test_morning_design_queue import VERIFY_OUTPUTS
+    cur, job, _, raw, descriptor, saved, _, root = setup
+    output = job["id"]
+    assert "SC_REVIEW_EXPORT_V1" in job["prompt"]
+    chat = "https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/" + output
+    cur.execute("UPDATE morning_design_jobs SET chat_url=%s,stage=2 WHERE id=%s", (chat, output))
+    task = delivery.pending_deliveries(cur)[0]
+    assert task["export_pair"] and task["output"] == output
+    token = task["capability"]
+    assert review_export(output, tmp_path) == (None, {"waiting": True})
+    review = dict(morning_design_job_id=output, design_title="Original", upload_intent="new_product",
+                  psd_sha256=hashlib.sha256(raw).hexdigest(), review_status="needs_attention",
+                  review_notes="Check print detail")
+    def write(meta):
+        with zipfile.ZipFile(tmp_path / (output + ".zip"), "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Original.psd", raw)
+            archive.writestr("Original.upload.json", json.dumps(meta))
+    for invalid in (dict(morning_design_job_id="other"), dict(psd_sha256="0"*64)):
+        write(review | invalid)
+        with pytest.raises(ValueError):
+            review_export(output, tmp_path)
+    write(review)
+    assert review_export(output, tmp_path, lambda _: 1/0)[1]["failure"] == "photoshop"
+    content, result = review_export(output, tmp_path, lambda _: "verified|28|001 / 100")
+    assert content == raw and result["descriptor"] == descriptor
+    monkeypatch.setattr(design_review_page, "_folder_entries", lambda provider, folder:
+                        [v["meta"] for k, v in saved.items() if k.rsplit("/",1)[0] == folder])
+    monkeypatch.setattr(queue, "verify_outputs", VERIFY_OUTPUTS)
+    queue._sidecar_cache.clear()
+    def scan():
+        cur.execute("SELECT * FROM morning_design_jobs WHERE id=%s", (output,))
+        return VERIFY_OUTPUTS([cur.fetchone()])
+    delivery.transfer(token, "start", result["descriptor"])
+    delivery.transfer(token, "chunk", chunk=content, offset=0, final=True)
+    assert not scan()
+    delivery.transfer(token, "receipt", result["review"])
+    receipt = saved[root + "/JSON/Original.upload.json"]["meta"]
+    revision = receipt["rev"]
+    receipt["rev"] = "unrelated"
+    assert not scan()
+    receipt["rev"] = revision
+    verified = scan()[output]
+    assert verified["stage"] == 4 and "Check print detail" in verified["message"]
+    queue.tick(store[1], [])
+    completed = next(j for j in queue.list_jobs(display_only=True) if j["id"] == output)
+    assert completed["label"] == "Done" and completed["file_path"] == root + "/Original.psd"
+    assert "Check print detail" in completed["detail"] and not completed["can_recover"]
+    assert len(saved) == 2

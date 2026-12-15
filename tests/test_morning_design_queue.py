@@ -605,6 +605,8 @@ def test_verified_review_delivery_advances_next_job_even_with_incomplete_metadat
     cur, token = store
     publish(cur, count=2)
     first = queue.tick(token, [])['jobs'][0]
+    # Legacy direct uploads have no Companion transfer receipt.
+    cur.execute("UPDATE morning_design_jobs SET prompt='legacy direct delivery' WHERE id=%s", (first['id'],))
     source = dict(id='id:delivered', rev='R1', path_display=REVIEW_FOLDER+'/Final.psd',
                   size=100, name='Final.psd', **{'.tag':'file'})
     sidecar = dict(id='id:receipt', rev='J1', name='Final.upload.json',

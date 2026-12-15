@@ -90,6 +90,35 @@ async function designDeliveryTick(jobs) {
   let nonce,checkpoint='chat';
   try {
     if(await staffRead(key) || await staffRead('designRecoveryReport'))return;
+    // A staged export survives a closed chat, a restarted browser and a lost
+    // receipt response. The host accepts only a UUID, never a remote path.
+    if(job.export_pair && !job.protected) {
+      checkpoint='host';
+      const port=chrome.runtime.connectNative(designSourceHost),call=protectedPort(port);
+      try {
+        const result=await call({action:'review_export',output:job.output});
+        if(result.waiting) {
+          if(job.stage===2)return; // Creative work is still in progress.
+          checkpoint='sync';
+          throw Error('Waiting for Dropbox sync');
+        }
+        if(result.failure) {
+          if(['sync','identity','photoshop'].includes(result.failure))checkpoint=result.failure;
+          throw Error('Export verification pending');
+        }
+        checkpoint='identity';
+        const {descriptor,review,inspection}=result;
+        if(!inspection?.startsWith('verified|') || !descriptor?.name?.endsWith('.psd') ||
+           !Number.isSafeInteger(descriptor.size) || descriptor.size<26 || descriptor.size>512*1024*1024 ||
+           !/^[a-f0-9]{64}$/.test(descriptor.content_hash) || !/^[a-f0-9]{64}$/.test(review?.psd_sha256) ||
+           review.morning_design_job_id!==job.output || review.upload_intent!=='new_product' ||
+           review.existing_shopify_product_id)throw Error('Mismatched Review export');
+        checkpoint='network';
+        const verified=await transferNativePair(job,call,descriptor,review);
+        await staffWrite(key,{...verified,inspection});
+      } finally {port.disconnect();}
+      return;
+    }
     const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'});
     let tab=tabs.find(t=>t.url===job.chat);
     const sourceKey='designSource:'+job.output;

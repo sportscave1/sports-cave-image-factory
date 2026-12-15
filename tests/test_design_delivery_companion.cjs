@@ -208,3 +208,43 @@ test('paired Edge download verifies the named PSD before transfer and rejects am
   chrome.downloads.search=async()=>[item(),item()];
   await assert.rejects(f.run('reviewDownloadItem')(name,psdUrl,started),/Ambiguous/);
 });
+
+test('export inbox runs without a chat or Accept and requires a verified pair',async()=>{
+  const f=worker(),{chrome}=f.ctx;
+  f.tabs.clear();
+  chrome.tabs.query=async()=>{throw Error('Chat is closed');};
+  const tick=()=>f.run('designDeliveryTick')([{...job,stage:2,export_pair:true}]);
+  let receive,mode='waiting';
+  chrome.runtime.connectNative=()=>({onMessage:{addListener:cb=>receive=cb},onDisconnect:{addListener(){}},
+    disconnect(){},postMessage(m){
+      if(m.action==='read')return receive({offset:m.offset,data:Buffer.alloc(30).toString('base64')});
+      assert.equal(m.action,'review_export');
+      assert.equal(m.output,uuid);
+      if(mode==='waiting')return receive({waiting:true});
+      receive({inspection:'verified|28|001 / 100',descriptor:{size:30,name,content_hash:'a'.repeat(64)},
+        review:{morning_design_job_id:mode==='wrong'?'other':uuid,upload_intent:'new_product',psd_sha256:'b'.repeat(64)}});
+    }});
+  await tick();
+  assert.equal(f.store.get('designRecoveryReport'),undefined);
+  mode='wrong';await tick();
+  assert.equal(f.store.get('designRecoveryReport').code,'identity');
+  assert.equal(f.requests.length,0);
+  f.store.delete('designRecoveryReport');
+  mode='missingReceipt';await tick();
+  assert.equal(f.store.get('designDelivered:'+uuid),undefined);
+  f.store.delete('designRecoveryReport');
+  const fetch=f.ctx.fetch;
+  f.ctx.fetch=async(...args)=>{
+    const res=await fetch(...args),json=await res.json();
+    if(json.metadata){
+      Object.assign(json.metadata,{name,size:30,content_hash:'a'.repeat(64)});
+      json.receipt.name='Original.upload.json';
+    }
+    return res;
+  };
+  await tick();
+  assert.equal(f.store.get('designDelivered:'+uuid).receipt_revision,'receipt-revision');
+  await tick();
+  assert.equal(f.requests.length,6);
+  assert.equal(f.tabs.size,0);
+});
