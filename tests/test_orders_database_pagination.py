@@ -456,3 +456,40 @@ def test_real_database_hydration_selects_exact_orders_before_enriching(sql,datab
     assert ids(listing.select_page({'id':'synthetic','admin':True},kind='attention'))==['1']
     snapshot=order_allocator.load_hybrid_orders_snapshot(order_ids=selected,limit=2)
     assert {str(r['edition_order_id']) for r in snapshot['rows']}=={'1','120'}
+
+
+def test_manual_production_is_an_item_scoped_display_only_handoff(sql,database,monkeypatch):
+    import orders_prodigi_grid as grid
+    import orders_artwork_repair
+    monkeypatch.setattr(orders_artwork_repair,'batch',lambda *_:{})
+    cur,_=sql
+    seed(cur,2)
+    actor={'id':'synthetic','admin':True}
+    saved=dict(status='Needs review',order_id='order',item_id='first',
+        production_review=dict(manual_status='in_production',manual_order_id='order',
+            manual_item_id='first',support_contacted=True,manual_handoff='Complete'),
+        submission=dict(confirmed=True,supplier_status='on_hold',artwork_checkpoint=dict(retrieval='failed')),
+        supplier_sync=dict(artwork_issue=dict(active=True,kind='artwork_download')))
+    for aid,item in [('1','first'),('2','second')]:
+        cur.execute("INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)",
+                    ('prodigi_prepare:'+aid,json.dumps(dict(saved,item_id=item))))
+    assert ids(listing.select_page(actor,kind='ready'))==['1']
+    assert ids(listing.select_page(actor,kind='attention'))==['2']
+    for summary in (True,False):
+        states=grid.batch_status(['1','2'],summary=summary,read_connection=database[0].connect)
+        def view(aid):
+            return grid.review(states[aid],{'edition_order_id':aid},'',summary=summary)
+        assert view('1')['manual_production'] and view('1')['status']=='Submitted'
+        assert view('1')['supplier_status']=='on_hold' and not view('1')['can_restart']
+        assert not view('2')['manual_production'] and view('2')['has_error']
+        assert states['1']['status']=='Needs review'
+        if not summary:
+            assert view('1')['checkpoints']['retrieval']=='failed'
+        states['1']['_inbox']={'blocking':True}
+        assert not view('1')['manual_production']
+    for change in [dict(order_id='other'),dict(production_review={}),
+                   dict(supplier_sync=dict(artwork_issue=dict(active=True,kind='supplier_reported_issue'))),
+                   *[dict(submission=dict(saved['submission'],supplier_status=s)) for s in ('cancelled','failed','shipped','in_production')]]:
+        cur.execute("SELECT "+listing.manual_production_sql('v')+" AS manual FROM (SELECT %s::jsonb v) x",
+                    (json.dumps(dict(saved,**change)),))
+        assert not cur.fetchone()['manual']
