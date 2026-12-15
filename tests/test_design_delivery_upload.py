@@ -296,7 +296,7 @@ def test_retry_schedule_rotates_backlog_without_renewing_old_chats(store, monkey
     batch=delivery.pending_deliveries(cur)
     assert len(batch)==12
     first=batch[0]
-    report=dict(id=first['id'], output=first['output'], code='links')
+    report=dict(id=first['id'], output=first['output'], code='network')
     now=int(delivery.time.time())
     for revision,delay in enumerate((30,120,300,900,1800,3600,3600)):
         delivery.record_attempt(cur, dict(report,revision=revision))
@@ -309,7 +309,50 @@ def test_retry_schedule_rotates_backlog_without_renewing_old_chats(store, monkey
     assert not delivery.pending_deliveries(cur)
     state['due']=0
     delivery._save(cur,delivery.RECOVERY+first['output'],state)
+    assert not delivery.pending_deliveries(cur)
+    cur.execute("UPDATE morning_design_jobs SET prompt=%s WHERE id=%s", (delivery.EXPORT_MARKER,first['id']))
     assert [j['id'] for j in delivery.pending_deliveries(cur)]==[first['id']]
+
+
+def test_missing_legacy_links_pause_until_manual_recover(setup, monkeypatch):
+    import product_upload_staff_queue as staff
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt='legacy brief',
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (key,))
+    name = delivery.RECOVERY + key
+    for revision in range(4):
+        retry, = delivery.pending_deliveries(cur)
+        assert retry['request_links'] == (revision == 2)
+        delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code='links'))
+        state = delivery._load(cur, name)
+        state['due'] = 0
+        delivery._save(cur, name, state)
+    assert state['hold'] and not delivery.pending_deliveries(cur)
+    delivery.record_attempt(cur, dict(id=key, output=key, revision=4, code='network'))
+    assert delivery._load(cur, name) == state
+    monkeypatch.setattr(staff, 'can_control_queues', lambda user: True)
+    status = queue.list_jobs(display_only=True)[0]
+    assert 'paused for inspection' in status['detail']
+    queue.control(key, {}, status['updated_at'], 'recover')
+    resumed, = delivery.pending_deliveries(cur)
+    assert resumed['output'] == key and resumed['revision'] == 5
+
+
+def test_archive_wait_does_not_open_legacy_chat_or_hit_chat_limit(setup):
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s,
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (delivery.EXPORT_MARKER, key))
+    for revision in range(6):
+        delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code='sync'))
+    state = delivery._load(cur, delivery.RECOVERY + key)
+    assert not state['hold']
+    delivery._save(cur, delivery.RECOVERY + key, dict(state, due=0))
+    retry, = delivery.pending_deliveries(cur)
+    assert retry['export_pair'] and not retry['request_links']
 
 
 def test_admin_saved_pair_uses_same_receipt_and_refuses_mismatches(setup, monkeypatch):

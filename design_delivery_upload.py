@@ -57,6 +57,8 @@ def companion_seen(version, export_pair=False):
 
 
 RECOVERY = PREFIX + 'recovery:'
+# Legacy chats get two link checks, one request and one final recheck.
+LEGACY_CHAT_LIMIT = 4
 REASONS = {
     'sync': 'Waiting for the job ZIP in Dropbox Companion Exports. Check desktop sync',
     'host': 'Companion export reader unavailable. Check the paired native host',
@@ -98,6 +100,8 @@ def record_attempt(cur, report):
         return
     name = RECOVERY + _output_key(job)
     previous = _load(cur, name) or {}
+    if previous.get('hold'):
+        return  # Only an explicit Recover action can release a paused job.
     if type(report.get('revision')) is not int or report['revision'] != previous.get('revision', 0):
         return
     code = report['code']
@@ -105,28 +109,34 @@ def record_attempt(cur, report):
     delay = (30, 120, 300, 900, 1800, 3600)[min(count-1, 5)]
     if code == 'sync':
         delay = 15 if count < 8 else 60
-    hold = code in ('permission', 'identity', 'conflict', 'ambiguous')
+    from design_protected_contract import binding
+    legacy_chat = job['stage'] == 5 and EXPORT_MARKER not in job['prompt'] and not binding(job)
+    hold = (code in ('permission', 'identity', 'conflict', 'ambiguous')
+            or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
+                ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
     _save(cur, name, dict(code=code, attempts=count, hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
 
 
 def pending_deliveries(cur, offer=None):
-    from design_protected_contract import binding, matches
+    from design_protected_contract import MARKER, binding, matches
     from morning_design_queue import _output_key
-    # Keep enrolled work until verified. Do not re-open unrelated historical chats on upgrade.
+    # A recovery row must not keep an old chat eligible forever. Manual Recover
+    # refreshes updated_at. ZIP and signed transfers retain their own lifecycle.
     cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_path,j.message,r.value AS recovery FROM morning_design_jobs j
         LEFT JOIN app_settings r ON r.key='design_delivery_upload:recovery:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         LEFT JOIN app_settings saved ON saved.key='design_delivery_upload:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         WHERE saved.value->'receipt' IS NULL AND j.stage IN (2,3,5) AND j.file_id='' AND j.file_path='' AND j.chat_url<>''
-        AND (j.updated_at>now()-interval '48 hours' OR r.key IS NOT NULL OR j.prompt LIKE '%%**COMPANION REVIEW HANDOFF**%%')
+        AND (j.updated_at>now()-interval '48 hours' OR strpos(j.prompt,%s)>0
+             OR starts_with(j.prompt,%s))
         AND j.section<>'edit' AND j.prompt NOT LIKE 'SPORTS CAVE EXISTING DESIGN REFRESH%%'
         AND j.message NOT LIKE 'Cancelled by user.%%' AND j.message NOT LIKE 'Moved to pending by user.%%'
         AND COALESCE(r.value->>'hold','false')='false'
         AND COALESCE((r.value->>'due')::bigint,0)<=extract(epoch from now())
         AND j.chat_url ~ '^https://chatgpt[.]com/g/g-p-6a1e449948e881919c1e345006d63654(-[a-z0-9-]+)?/c/[a-f0-9-]{36}$'
-        ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""")
+        ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""", (EXPORT_MARKER, MARKER))
     jobs = []
     for job in cur.fetchall():
         if eligible(job) and matches(job, offer):
