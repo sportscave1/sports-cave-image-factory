@@ -1,6 +1,7 @@
 """Split a frozen ad brief without reselecting creative, copy or delivery slots."""
 import hashlib
 import json
+import random
 import re
 
 
@@ -10,6 +11,46 @@ def stage_id(job, index):
 
 RACING = {"formula one", "formula 1", "f1", "horse racing", "indycar", "motocross",
           "motogp", "motorsport", "nascar", "rally", "road racing", "v8 supercars"}
+
+
+# One optical treatment per shot, drawn without replacement for the saved set.
+_REFLECTIONS = (
+    "a fine vertical sliver of the window reveal tapering along one side",
+    "a soft sky gradient just inside the top edge",
+    "a blurred reflection of the lit wall return partway up one side",
+    "a pale horizontal trace of the ceiling line fading towards the far edge",
+    "a feathered strip of floor bounce near the lower edge",
+    "a muted band of reflected daylight following the room perspective",
+)
+
+
+def _photograph(visual, number, reflection, angle):
+    """Replace the old glazing and styling paragraph, retaining the actual room draw."""
+    def scene_text(match):
+        room, _, old = match[0].partition(" GLAZING:")
+        if number == 3:
+            room = room.replace("tiny residential glimpse", "partial room view").replace(
+                "small decanter-and-glasses arrangement", "decanter-and-glasses arrangement")
+            room += (" Scale the room to the supplied frame dimensions. Keep the one selected prop "
+                     "life-size with natural perspective. Crop it at the photo edge if needed. "
+                     "No miniatures or extra ornaments.")
+            if "cue rack" in room.lower() or "pool cues" in room.lower():
+                room += " Show only part of the upright 145 cm pool cues, much longer than the frame."
+        if "Verified unframed or unglazed" in old:
+            glass = "Preserve the unglazed surface without adding a pane."
+        else:
+            glass = (f"Clear premium glass with {reflection}. Follow the room light and camera angle. "
+                     "Keep it visible, translucent and peripheral, fading before faces, lettering or the seal. "
+                     "No window grid or white glare.")
+        return (room + " Keep the frame dominant with clear corners. Use only the selected room detail. "
+                "No decorative plants, trophies, invented memorabilia, neon or competing displays. "
+                f"GLAZING: {glass} A narrow contact shadow behind the frame falls away from the main light, "
+                "softening with distance. Catch a fine highlight on the lit bevel.")
+
+    visual = re.sub(r"^SCENE: .+$", scene_text, visual, flags=re.M)
+    return re.sub(r"^Camera: (LEFT|RIGHT): camera physically .+$",
+                  lambda m: f"Camera: {m[1]}: view from {angle}° to the {m[1].lower()} of centre, facing the artwork.",
+                  visual, flags=re.M)
 
 
 def _standard(master):
@@ -62,14 +103,17 @@ def _standard(master):
         "Use the original artwork unchanged, including faces, lettering, signatures, logos, colours, proportions "
         "and frame finish. Keep the full frame visible against the assigned neutral wall. No collage or competing art. "
         "Keep the product at its real size. Use camera distance for prominence, with straight verticals, "
-        "realistic mounting, frame depth and contact shadows. Show natural glass reflections on framed products at "
-        "256 px without obscuring the design. Preserve unframed construction when supplied.\n" + evidence
+        "realistic mounting and frame depth. Preserve unframed construction when supplied.\n" + evidence
     )
     groups = re.split(r"(?m)(?=^GROUP [123] )",
                       section("GROUP 1 ", "COMPLETED DOWNLOADABLE CSV"))
     groups = [group.strip() for group in groups if group.strip()]
     if len(groups) != 3:
         raise ValueError("Missing saved cover group")
+    draw = random.Random("\n".join(re.findall(r"^SCENE: .+$", master, re.M)))
+    reflections = draw.sample(_REFLECTIONS, 3)
+    first, third = draw.sample((8, 11, 14, 17, 20), 2)
+    angles = (first, 0, third)
     images = []
     for number, group in enumerate(groups, 1):
         visual, fields = group.split("\nAD COPY\n")
@@ -82,6 +126,7 @@ def _standard(master):
         if kind:
             choice = 1 if kind[1] == "CTA" else 2
             selected_footer = alternatives.sub(lambda m: "Render " + m[choice].strip() + "\n", footer)
+        visual = _photograph(visual, number, reflections[number - 1], angles[number - 1])
         images.append("\n\n".join([product, visual.strip(), selected_footer]))
     # Posting setup belongs to the Companion. Preserve the complete frozen CSV contract.
     export = section("Exact column order:", "INSTANT EXPERIENCE SETUP")

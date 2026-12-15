@@ -41,6 +41,9 @@ def ad_scene(visual, portrait):
         if prefix in glass:
             reflection = glass.partition(prefix)[2].split(', consistent with', 1)[0].split('. ', 1)[0]
             break
+    optics = f"Glass reflection from {reflection}."
+    if glass.strip().startswith("Clear premium glass with "):
+        optics = glass.strip().replace(", fading before faces, lettering or the seal", "")
     second = re.search(r'^FOOTER SECOND LINE \((CTA|FOMO)\): (.+)$', visual, re.M)
     if not second:
         raise ValueError('Missing selected footer typography.')
@@ -51,7 +54,7 @@ def ad_scene(visual, portrait):
     if portrait:
         framing = re.sub(r'target width [^;]+;', 'target height 78–86% of the photograph;', framing)
     return (f"{field('Camera').replace('artwork', 'frame')}\n{scene}\n"
-           f"Glass reflection from {reflection}. Framing: {framing}\n"
+           f"{optics} Framing: {framing}\n"
            "Restrained collector home, realistic materials, no plants, fake memorabilia, neon or competing displays. "
            "The full frame fits in the 1024 × 864 photo above a separate 160 px opaque matte black footer. "
            "Thin champagne-gold shimmer at y=864. Only two centred lines in the footer, 64 px side margins, "
@@ -82,14 +85,18 @@ def build(record, mode, seed, portrait=False):
 
 def room_prompt(marker, scene, portrait):
     size = 'portrait 62 × 87 cm' if portrait else 'landscape 87 × 62 cm'
+    assigned_glass = "Clear premium glass with " in scene
+    mounting = "coherent mounting" if assigned_glass else "contact shadow and coherent mounting"
+    pane = ("Show one continuous glass pane. " if assigned_glass else
+            "Show one continuous glass pane with a soft, clearly visible "
+            "peripheral window reflection and natural falloff across the black, no opaque glare. ")
     return (
         f"{marker} (tracking only, never print this code)\n"
         "Generate one standalone 1024 × 1024 sRGB photorealistic interior photograph now. "
         "One image only. Return the image directly.\n"
         f"Hero: one complete wall-mounted {size} premium satin black timber picture frame, slim "
-        "straight mitred moulding, subtle bevel, realistic depth, contact shadow and coherent mounting. "
+        f"straight mitred moulding, subtle bevel, realistic depth, {mounting}. "
         "The entire opening inside the frame is solid deep black behind clear glass. No artwork, print, "
-        "mat, border, lettering or objects inside. Show one continuous glass pane with a soft, clearly visible "
-        "peripheral window reflection and natural falloff across the black, no opaque glare. "
+        f"mat, border, lettering or objects inside. {pane}"
         "All four inner edges and corners must be visible and sharp. Natural perspective, straight verticals. "
         "Use camera distance for prominence. No people, watermarks or collage.\n" + scene)
