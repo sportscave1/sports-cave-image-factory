@@ -1,12 +1,18 @@
-"""Creative brief for a single new-design pilot. Delivery stays in the queue."""
+"""Creative brief for new photographic designs. Delivery stays in the queue."""
 import re
 
-PILOT_ID = "88a86946-f44e-502a-99eb-fae236ca10a9"
 HEADING = "SPORTS CAVE PHOTOGRAPHIC EDITION\n"
 
 SPORT_CHECKS = {
     "nfl": """NFL check
-Match the helmet shell, facemask bars, chinstrap, team uniform and jersey number to the verified game photograph. Inspect the throwing hand against the laces and ball contour wherever visible. Preserve the exact finger contact and natural occlusions."""
+Match the helmet shell, facemask bars, chinstrap, team uniform and jersey number to the verified game photograph. Inspect the throwing hand against the laces and ball contour wherever visible. Preserve the exact finger contact and natural occlusions.
+
+NFL limited-edition lettering and plaque
+Plan the title and original numbered plaque as one collector inscription before generating the stadium. Follow the quarterback's gaze or the line of play into a quiet pool of light. Anchor the lettering to a real feature such as a fascia, sideline perspective or light falloff. Leave the athlete dominant.
+
+Draw distinctive letterforms for this edition. For a player name, let a strong surname carry the weight with a finely spaced first name above. For a phrase, emphasise its key words. Preserve the supplied wording and punctuation. Optically kern each line and align its silhouette with the plaque. Echo the border and plaque metal in the type with a restrained brushed-foil grain, narrow bevel and directional highlights sampled from the scene. Pick up a team colour in the reflected light. Keep the letter faces crisp.
+
+Place the plaque close beneath the title on a shared centre or edge, with a deliberate gap and enough contrast for the live number. A fine engraved rule may connect them if it strengthens the alignment. Avoid generic floating text, stock gradients, heavy glows, separate badge boxes and extra edition labels. At thumbnail size the name and plaque must read as one unit. If either feels pasted on, refine spacing, light and alignment before export. At full size check foil edges, counters and number legibility."""
 }
 
 MAIN = """Work through this authorised job continuously. These creative directions supersede conflicting project defaults about title exploration, extra portraits and subject generation.
@@ -28,10 +34,20 @@ Product metadata
 Include design_title, design_story, sport, league, teams, athletes, intended_collections (confirmed handles or IDs only), primary_market, existing_shopify_product_id, dropbox_file_id, dropbox_revision and dropbox_path. Use null or empty arrays for unknown values."""
 
 
-def creative_prompt(title, brief, market):
-    match = re.search(r"^Sport:[ \t]*(.+)$", brief, re.MULTILINE | re.IGNORECASE)
-    sport = match[1].strip().casefold() if match else ""
-    addon = SPORT_CHECKS.get(sport)
-    context = (f'Use the exact supplied title "{title}" throughout. Keep the wording locked.\n'
-               f'Primary market = {market}\n{brief}')
+def is_nfl(brief, sport=""):
+    """Prefer the queue's sport over incidental mentions in research notes."""
+    label = sport.strip() if isinstance(sport, str) else ""
+    if not label:
+        match = re.search(r"^[ \t]*(?:sport|league)[ \t]*:[ \t]*([^\r\n]+)", brief, re.I | re.M)
+        label = match[1].strip() if match else ""
+        if not label:
+            return bool(re.search(r"^[ \t]*NFL(?:[ \t]*$|[ \t]*[:–—-][ \t]+)", brief, re.I | re.M))
+    return label.casefold() in {"nfl", "national football league", "american football (nfl)", "nfl (american football)"}
+
+
+def creative_prompt(title, brief, market, *, sport=""):
+    addon = SPORT_CHECKS["nfl"] if is_nfl(brief, sport) else ""
+    title_rule = (f'Use the exact supplied title "{title}" throughout. Keep the wording locked.'
+                  if title else "Keep any title supplied in the brief exactly. If absent, use the athlete's name.")
+    context = f"{title_rule}\nPrimary market = {market or 'unspecified'}\n{brief}"
     return HEADING + "\n\n".join(filter(None, (context, MAIN, addon)))

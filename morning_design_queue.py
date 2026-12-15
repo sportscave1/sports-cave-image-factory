@@ -126,11 +126,11 @@ def reconcile_published():
     return True
 
 
-def _job_prompt(key, title, recommendation, *, primary_market="", approved_display_title=None):
+def _job_prompt(key, title, recommendation, *, primary_market="", approved_display_title=None, sport=""):
     from home_morning_brief_actions import _prompt
-    from design_photo_prompt import PILOT_ID, creative_prompt
-    if str(key) == PILOT_ID and approved_display_title:
-        creative = creative_prompt(approved_display_title, recommendation, primary_market)
+    from design_photo_prompt import creative_prompt, is_nfl
+    if is_nfl(recommendation, sport):
+        creative = creative_prompt(approved_display_title, recommendation, primary_market, sport=sport)
     else:
         creative = _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title)
     return creative + (
@@ -172,8 +172,8 @@ def _waiting_refresh_prompt(job):
 def _waiting_prompt(job):
     """Upgrade only unclaimed snapshots, keeping the saved brief and job ID."""
     prompt = job['prompt']
-    from design_photo_prompt import HEADING, PILOT_ID
-    if job.get('section') == 'manual' and str(job.get('id')) == PILOT_ID and prompt.startswith(HEADING):
+    from design_photo_prompt import HEADING
+    if job.get('section') != 'edit' and prompt.startswith(HEADING):
         return prompt
     if job.get('section') == 'edit':
         from design_execution_flow import CONTINUOUS_DESIGN_FLOW
@@ -238,7 +238,7 @@ def insert_suggestion(cur, day, section, item, *, key=None):
     markets = display_markets(item)
     title = _display_title(item)
     prompt = _job_prompt(key, title, item['recommendation'], approved_display_title=title,
-                         primary_market=markets[0] if markets else '')
+                         primary_market=markets[0] if markets else '', sport=item.get('sport'))
     cur.execute('''INSERT INTO morning_design_jobs(id,edition_date,section,title,prompt)
         VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING''',
         (key, day, section, title, prompt))
@@ -770,8 +770,11 @@ def enqueue_selected(key):
             receipt = str(uuid4())
             from home_brief_calendar import display_markets
             markets = display_markets(suggestion['item'])
-            prompt = _job_prompt(receipt, suggestion['item']['title'], suggestion['item']['recommendation'],
-                                 primary_market=markets[0] if markets else '')
+            item = suggestion['item']
+            from design_photo_prompt import is_nfl
+            approved = _display_title(item) if is_nfl(item['recommendation'], item.get('sport')) else None
+            prompt = _job_prompt(receipt, item['title'], item['recommendation'], approved_display_title=approved,
+                                 primary_market=markets[0] if markets else '', sport=item.get('sport'))
             prompt += f'\nQueue retry receipt: {receipt}\nQueue output receipt: {receipt}\n'
             cur.execute('''UPDATE morning_design_jobs SET stage=0,prompt=%s,message='',
                 chat_url='',file_id='',file_rev='',file_path='',updated_at=now() WHERE id=%s''', (prompt, key))
