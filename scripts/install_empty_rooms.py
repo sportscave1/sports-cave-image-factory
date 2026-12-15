@@ -1,6 +1,6 @@
 """Patch the supported split Companion in place, keeping the installed local fixes."""
 from pathlib import Path
-import os, shutil, subprocess, sys, tempfile
+import hashlib, os, shutil, subprocess, sys, tempfile
 from datetime import datetime
 
 src=Path(__file__).resolve().parent
@@ -88,7 +88,16 @@ if __name__=='__main__':
     installed=read(ext/'group-upload-stages.js')
     if 'async function runEmptyRoom(' in installed:
         marker='// A ticket is never a permit to submit twice.'
-        if (installed.count(marker)!=1 or read(js/'empty-room-page.js') not in read(ext/'composer.js')
+        composer=read(ext/'composer.js')
+        current=read(js/'empty-room-page.js')
+        if current not in composer:
+            start=composer.index('// Included inside the Product Upload composer')
+            stop=composer.index('  watchDesignResponse();',start)
+            previous=composer[start:stop].rstrip()+'\n'
+            if hashlib.sha256(previous.encode()).hexdigest()!='73d8442016315be2411c31e3676632e2c4e4d3be8ca03a956a8a3ddee93e7318':
+                raise RuntimeError('Unknown installed empty room composer')
+            changes[ext/'composer.js']=replace(composer,previous,current)
+        if (installed.count(marker)!=1
                 or "set(plan) == {'empty_room'}" not in read(host/'mockup_host.py')):
             raise RuntimeError('Different recovery version installed. Reconcile before updating.')
         changes[ext/'group-upload-stages.js']=installed.split(marker)[0]+read(js/'empty-room-worker.js')

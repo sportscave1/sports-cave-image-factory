@@ -1,4 +1,5 @@
 // Included inside the Product Upload composer so the same ownership checks apply.
+const emptyRoomDrafts=new WeakMap();
 async function emptyRoomPage(m) {
   if (ad || design || busy || cancelled || location.href!==m.chatUrl ||
       !conversation.test(location.href) || !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(m.marker)) return;
@@ -35,30 +36,49 @@ async function emptyRoomPage(m) {
     return;
   }
   if(!['prepare','send'].includes(m.op) || !m.prompt?.startsWith(m.marker+'\n'))return;
+  // A long visual brief can become a pasted-text file. Bind its actual
+  // control to this invocation, never adopt an existing attachment or draft.
   const ready=()=>{
     const prior=inspect(m.previous), node=input(), form=node && formFor(node);
-    if(!node || !form || cancelled || busy || attachments(form).length ||
+    if(!node || !form || cancelled || busy ||
         !prior.owned || prior.generating || location.href!==m.chatUrl ||
         (m.afterPlate ? images(prior).length!==1 : !m.failure || prior.roomFailure!==m.failure))return;
     return node;
   };
   const node=ready();
   if(!node)return;
-  if(m.op==='prepare' && !hasDraft(node)){
+  const form=formFor(node);
+  const visible=m.marker+'\nRead the attached complete room brief. Generate one photograph with the specified solid black insert behind premium glass.';
+  const prepared=emptyRoomDrafts.get(node);
+  if(m.op==='prepare' && !prepared){
+    if(hasDraft(node) || attachments(form).length)return;
     node.focus();
-    const data=new DataTransfer();
-    data.setData('text/plain',m.prompt);
-    node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
-    await delay(500);
-    if(ready()===node && !hasDraft(node) && document.activeElement===node)
-      document.execCommand('insertText',false,m.prompt);
+    if(document.activeElement!==node || ready()!==node)return;
+    emptyRoomDrafts.set(node,{prompt:m.prompt});
+    await fill(node,form,m.prompt,undefined,()=>ready()===node,true);
   }
+  const draft=emptyRoomDrafts.get(node);
+  if(!draft || draft.prompt!==m.prompt)return;
   const button=await waitFor(()=>{
-    const editor=ready();
-    return editor && exactText(editor,m.prompt) && sendButton(formFor(editor));
-  },3000);
+    if(ready()!==node || formFor(node)!==form)return;
+    const files=attachments(form);
+    if(files.length){
+      if(files.length!==1 || files[0].getAttribute('aria-label')!==pastedText)return;
+      if(!draft.file && m.op==='prepare' && !hasDraft(node)){
+        draft.file=files[0];
+        node.focus();
+        if(document.activeElement===node && ready()===node && !hasDraft(node))
+          document.execCommand('insertText',false,visible);
+        return;
+      }
+      if(draft.file!==files[0] || !(exactText(node,visible) || exactText(node,visible.replace('\n','\n\n'))))return;
+    }else if(draft.file || !exactText(node,m.prompt))return;
+    const send=sendButton(form);
+    return send && !send.disabled && send.getAttribute('aria-disabled')!=='true' && send;
+  },4500);
   if(!button)return;
   if(m.op==='prepare')return {state:'prepared'};
+  emptyRoomDrafts.delete(node);
   button.click();
   return {state:'clicked'};
 }
