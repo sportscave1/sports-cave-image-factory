@@ -9,7 +9,7 @@ const assert=require('node:assert/strict'),vm=require('vm'),fs=require('fs');
   stageStopped:()=>false,sameRoomOrigin:()=>active,ownedRoomFailure:async()=>true,
   groupTabs:{get:async()=>({})},staffDiagnostic:async()=>{},
   chrome:{storage:{local:{set:async o=>{record=structuredClone(o.k)}}},runtime:{sendNativeMessage:async (_, {empty_room:x})=>
-    x.bytes?{state:'saved',receipt:{ticket}}:{state:'ready',width:4134,height:2923}}},
+    x.bytes||x.receipt_only?{state:'saved',receipt:{ticket}}:{state:'ready',width:4134,height:2923}}},
   companionMessage:async(_,m)=>{
     if(m.op==='send'){sent++;throw Error('lost acknowledgement')}
     return {state:{prepare:'prepared',check:'bound',collect:'image'}[m.op],bytes:'test'};
@@ -19,5 +19,8 @@ const assert=require('node:assert/strict'),vm=require('vm'),fs=require('fs');
  active=false;await run();assert.equal(sent,0);
  active=true;await run();assert.equal(sent,1);assert.match(record.plate.prompt,/solid matte BLACK/);
  await run();await run();assert.equal(sent,1);assert.equal(record.roomReceipt.ticket.nonce,ticket.nonce);
+ record.roomReceipt=null; record.plate.review=true;
+ await run();assert.equal(sent,1);assert.equal(record.roomReceipt.ticket.nonce,ticket.nonce);
+ assert.equal(record.plate.review,false);
  console.log('Ownership, lost ack, single send, receipt passed');
 })();

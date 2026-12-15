@@ -16,8 +16,8 @@ async function runEmptyRoom(local,record,key,status){
       !fresh.retired && fresh.chatUrl===record.chatUrl && fresh.index===record.index &&
       sameRoomOrigin(fresh,local.chatTab,await groupTabs.get(local.chatTab).catch(()=>null));
   };
-  const native=bytes=>chrome.runtime.sendNativeMessage('au.com.sportscave.mockup_studio',
-    {empty_room:{ticket:t,path:status.source_path,bytes}});
+  const native=(bytes,receipt_only=false)=>chrome.runtime.sendNativeMessage('au.com.sportscave.mockup_studio',
+    {empty_room:{ticket:t,path:status.source_path,bytes,receipt_only}});
   placingRooms.add(t.nonce);
   try{
     if(!await active())return;
@@ -50,7 +50,13 @@ async function runEmptyRoom(local,record,key,status){
       if(await active())await page('send');
       return;
     }
-    if(p.review)return;
+    if(p.review){
+      if((await page('check'))?.state!=='bound' || !await active())return;
+      const saved=await native(undefined,true);
+      if(saved?.state==='saved' && saved.receipt?.ticket?.nonce===t.nonce && await active())
+        await chrome.storage.local.set({[key]:{...record,plate:{...p,review:false},roomReceipt:saved.receipt}});
+      return;
+    }
     const image=await page('collect');
     if(image?.state==='review')throw Error('Check empty room');
     if(image?.state!=='image' || !await active())return;

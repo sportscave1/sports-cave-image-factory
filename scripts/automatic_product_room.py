@@ -50,6 +50,11 @@ def run(plan, base, render):
     result = work/'result.json'
     if (folder/name).exists() and not result.exists():
         raise ValueError('Occupied destination')
+    if plan.get('receipt_only'):
+        if not result.exists() or not (root/'qa.json').exists():
+            return dict(state='review')
+        deliver(root,ticket,sync)
+        return dict(state='saved',receipt=dict(json.loads((root/'qa.json').read_text()),empty_frame=True))
     master = root/'source.psd'
     if not master.exists():
         if digest(source, True) != ticket['psd']['content_hash']:
@@ -78,9 +83,12 @@ def run(plan, base, render):
     if not result.exists():
         if (Path.home()/'Documents/SportsCavePrintJobs/processor.lock').exists():
             return dict(state='busy')
-        work.mkdir()
         jpg = work/'placed.jpg'
-        place(master, plate, jpg, render)
+        def dispatch(*args):
+            # Only reserve a Photoshop call after the pane is validated.
+            work.mkdir()
+            render(*args)
+        place(master, plate, jpg, dispatch)
         with Image.open(jpg) as image:
             rgb = image.convert('RGB').resize((1024,1024),Image.Resampling.LANCZOS)
             rgb.save(work/name, 'WEBP', lossless=True, method=1)

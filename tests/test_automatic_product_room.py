@@ -32,14 +32,33 @@ def test_authorized_source_and_no_repeat(tmp_path, monkeypatch):
     plan['bytes']=base64.b64encode(buf.getvalue()).decode()
     calls=[]
     def fake(master,plate,output,render):
+        render()
         calls.append(plate)
         Image.new('RGB',(1024,1024),'blue').save(output,'JPEG')
     monkeypatch.setattr(auto,'place',fake)
     monkeypatch.setattr(auto.Path,'home',lambda:tmp_path)
-    saved=auto.run(plan,tmp_path,None)
+    saved=auto.run(plan,tmp_path,lambda:None)
     assert saved['receipt']['content_hash']==auto.digest(folder/name,True)
     assert auto.run(plan,tmp_path,None)==saved and len(calls)==1
     (folder/name).write_bytes(b'changed')
     with pytest.raises(ValueError):
         auto.run(plan,tmp_path,None)
     assert (folder/name).read_bytes()==b'changed'
+    with pytest.raises(ValueError):
+        auto.run(dict(plan,receipt_only=True),tmp_path,None)
+
+
+def test_thin_rail_needs_four_supported_edges():
+    pytest.importorskip('cv2')
+    import numpy as np
+    from scripts import mockup_corners
+    from scripts.empty_frame_geometry import thin_frame
+    pane=np.full((1254,1254),140,dtype=np.uint8)
+    pane[233:765,194:1056]=5
+    assert thin_frame(pane,1.414,mockup_corners) is None
+    pane[225:774,186:1065]=44
+    pane[233:765,194:1056]=5
+    fit=thin_frame(pane,1.414,mockup_corners)
+    np.testing.assert_allclose(fit,[[194,233],[1055,233],[1055,764],[194,764]],atol=1)
+    pane[225:233,:]=140
+    assert thin_frame(pane,1.414,mockup_corners) is None

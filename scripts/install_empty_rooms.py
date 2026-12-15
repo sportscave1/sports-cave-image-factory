@@ -70,19 +70,33 @@ def native(s):
             return
         if set(plan) == {'product_room'}:""")
 
+def pane_detection(body):
+    if 'from empty_frame_geometry import thin_frame' in body:
+        return body
+    source=read(src/'product_room_host.py')
+    check='        if points is None or not mockup_corners.geometry'
+    return replace(body,check,source[source.index('        if points is None:'):source.index(check)]+check)
+
+
 if __name__=='__main__':
-    if 'async function runEmptyRoom(' in read(ext/'group-upload-stages.js'):
-        if (read(js/'empty-room-worker.js') in read(ext/'group-upload-stages.js')
-                and read(js/'empty-room-page.js') in read(ext/'composer.js')
-                and read(host/'automatic_product_room.py')==read(src/'automatic_product_room.py')
-                and "set(plan) == {'empty_room'}" in read(host/'mockup_host.py')):
-            print('Empty room recovery already installed')
-            sys.exit(0)
-        raise RuntimeError('Different recovery version installed. Reconcile before updating.')
-    changes={host/'automatic_product_room.py':read(src/'automatic_product_room.py'),
-             host/'mockup_host.py':native(read(host/'mockup_host.py')),
-             ext/'composer.js':page(read(ext/'composer.js')),
-             ext/'group-upload-stages.js':worker(read(ext/'group-upload-stages.js'))}
+    changes={host/'empty_frame_geometry.py':read(src/'empty_frame_geometry.py'),
+             host/'product_room_host.py':pane_detection(read(host/'product_room_host.py')),
+             host/'automatic_product_room.py':read(src/'automatic_product_room.py')}
+    installed=read(ext/'group-upload-stages.js')
+    if 'async function runEmptyRoom(' in installed:
+        marker='// A ticket is never a permit to submit twice.'
+        if (installed.count(marker)!=1 or read(js/'empty-room-page.js') not in read(ext/'composer.js')
+                or "set(plan) == {'empty_room'}" not in read(host/'mockup_host.py')):
+            raise RuntimeError('Different recovery version installed. Reconcile before updating.')
+        changes[ext/'group-upload-stages.js']=installed.split(marker)[0]+read(js/'empty-room-worker.js')
+    else:
+        changes.update({host/'mockup_host.py':native(read(host/'mockup_host.py')),
+                        ext/'composer.js':page(read(ext/'composer.js')),
+                        ext/'group-upload-stages.js':worker(installed)})
+    changes={p:body for p,body in changes.items() if not p.exists() or read(p)!=body}
+    if not changes:
+        print('Empty room recovery already installed')
+        sys.exit(0)
     with tempfile.TemporaryDirectory() as tmp:
         for path,body in changes.items():
             check=Path(tmp)/path.name
