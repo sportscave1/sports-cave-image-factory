@@ -1312,6 +1312,7 @@
       elements.title.textContent = job?.title || 'No current job';
       elements.title.style.textDecoration = job?.crossed_out ? 'line-through' : '';
       elements.stage.textContent = label;
+      if (name === 'ads') elements.stage.dataset.lastStage = job ? label : '';
       elements.panel.title = '';
       elements.panel.dataset.state = job?.state || 'idle';
       elements.panel.dataset.stale = String(Boolean(control.unavailable));
@@ -1938,6 +1939,12 @@
     doc.addEventListener('visibilitychange', () => {
       if (!doc.hidden && state.config.staffUploadProgress) void refreshStaffProgress();
     }, listenerOptions);
+    const showAdRefresh = message => {
+      const {panel, stage} = companionPanels.ads;
+      const last = stage.dataset.lastStage;
+      stage.textContent = last ? message + ' · Last: ' + last : message;
+      panel.title = stage.textContent;
+    };
     let staffValidator = null;
     const renderStaffStatus = (status, revision = queueRevision) => {
         staffSnapshot = {scope:state.config.uploadScope, status};
@@ -2110,6 +2117,18 @@
         if (!response.ok) throw new Error([401,403].includes(response.status) ? 'Session needs refreshing' : 'Companion status unavailable');
         const status = await response.json();
         if (listenerController.signal.aborted || scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
+        // A cold or invalidated display cache starts a background read. Its
+        // empty response says nothing about the outcome of the current ad.
+        if (status.display_state === 'loading' || status.display_state === 'busy') {
+          staffValidator = null;
+          lastStaffStatus = '';
+          staffDelay = 1000;
+          for (const button of Object.values(queueButtons)) button.disabled = true;
+          for (const {panel} of Object.values(companionPanels)) panel.dataset.stale = 'true';
+          staffProgress.dataset.stale = 'true';
+          showAdRefresh('Refreshing');
+          return;
+        }
         if (status.display_state && !["ready", "stale"].includes(status.display_state)) throw new Error("Status refreshing");
         const tag = response.headers?.get('ETag');
         staffValidator = tag ? {key:validatorKey,tag} : null;
@@ -2123,6 +2142,7 @@
         for (const {panel,stage} of Object.values(companionPanels)) {
           panel.dataset.stale='true';if(panel.id==='sc-os-editions-status'){const stamp=root.querySelector('#sc-os-editions-freshness');stamp.textContent='Status delayed · last successful update: '+(stamp.dataset.checkedAt||'not available')+' · showing last known state';}stage.textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
         }
+        if (_error.message !== 'Session needs refreshing') showAdRefresh('Retrying status');
         staffProgress.dataset.stale='true';
         root.querySelector('#sc-os-staff-upload-stage').textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
       } finally {
@@ -4321,8 +4341,9 @@
           root.querySelector('#sc-os-staff-upload-title').textContent='';
           root.querySelector('#sc-os-staff-upload-stage').textContent='';
           root.querySelector('#sc-os-staff-upload-list').replaceChildren();
-          for (const {title,stage,list,meter} of Object.values(companionPanels)) {
-            title.textContent='';stage.textContent='';list.replaceChildren();meter.value=0;
+          for (const {panel,title,stage,list,meter} of Object.values(companionPanels)) {
+            panel.title='';
+            title.textContent='';stage.textContent='';delete stage.dataset.lastStage;list.replaceChildren();meter.value=0;
           }
           renderCompanions({});renderQueueButtons();
         }
