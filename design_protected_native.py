@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import struct
 import sys
+import time
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
@@ -19,7 +20,7 @@ MAX_MESSAGE = 40 * 1024 * 1024
 
 
 def inspect_native(path):
-    from scripts.photoshop_dispatch import run
+    from scripts.design_processor import run
     jsx = Path(__file__).parent / "scripts/photoshop/verify_design_original.jsx"
     result = run("var SC_PSD_INSPECT_REQUEST = " + json.dumps({"path": str(path)}) +
                  ";\n" + jsx.read_text(encoding="utf-8"))
@@ -31,12 +32,12 @@ def inspect_native(path):
 
 def inspect_review(path):
     """Inspect a private copy of an already assembled regular Review PSD."""
-    from scripts.photoshop_dispatch import run
+    from scripts.design_processor import run
     jsx = Path(__file__).parent / "scripts/photoshop/verify_review_badge.jsx"
     result = run("var SC_PSD_INSPECT_REQUEST = " + json.dumps({"path": str(path)}) +
-                 ";\n" + jsx.read_text(encoding="utf-8"))
+                 ";\n" + jsx.read_text(encoding="utf-8"), review=True)
     if not result.startswith("verified|"):
-        raise ValueError("Unverified Review plaque")
+        raise ValueError("Unverified Review plaque: " + result[:100])
     return result
 
 
@@ -112,7 +113,16 @@ def review_export(output, root, inspect=inspect_review):
         copy.write_bytes(raw)
         try:
             inspection = inspect(copy)
-        except Exception:
+        except Exception as error:
+            # Preserve a bounded local diagnostic without leaking paths to Edge.
+            reason = type(error).__name__
+            if isinstance(error, ValueError) and str(error).startswith("Unverified Review plaque: "):
+                reason = str(error)
+            try:
+                (HOME / ("review-" + output + ".log")).write_text(
+                    json.dumps(dict(failed_at=time.time(), reason=reason)), encoding="utf8")
+            except OSError:
+                pass
             return None, {"failure": "photoshop"}
     return raw, dict(review=review, inspection=inspection,
                      descriptor=dict(name=psd.filename, size=len(raw), content_hash=digest.hexdigest()))
