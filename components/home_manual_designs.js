@@ -10,6 +10,8 @@ function manualDesigns(root) {
   const template = panel.querySelector("template.sc-manual-template");
   let ready = false;
   let busy = false;
+  const submitting = new Set();
+  const accepted = new Set();
 
   async function request(body) {
     const response = await fetch(endpoint, {
@@ -35,7 +37,9 @@ function manualDesigns(root) {
     } finally {
       busy = false;
       root.removeAttribute("aria-busy");
-      root.querySelectorAll("button").forEach(button => button.disabled = false);
+      root.querySelectorAll("button").forEach(button => {
+        button.disabled = submitting.has(button.closest("article")?.dataset.id);
+      });
     }
   }
 
@@ -43,7 +47,7 @@ function manualDesigns(root) {
   // with their original revisions so stale saves still produce a conflict.
   function render(drafts, savedId) {
     const existing = new Map([...list.children].map(row => [row.dataset.id, row]));
-    const rows = drafts.map(draft => {
+    const rows = drafts.filter(draft => !accepted.has(draft.id)).map(draft => {
       const old = existing.get(draft.id);
       if (old && draft.id !== savedId &&
           (old.dataset.revision === String(draft.revision) || !old.querySelector("form").hidden)) return old;
@@ -91,15 +95,37 @@ function manualDesigns(root) {
       copy.children[0].textContent = "Moment or hook: " + draft.hook;
       copy.children[1].textContent = draft.details;
       copy.querySelector("button").onclick = () => edit(true);
-      actions.querySelector("button").onclick = () => run(async () => {
-        message.textContent = "Checking Design Studio acceptance…";
-        const result = await request({action:"enqueue", ...target});
-        if (result.job_id !== draft.id || typeof result.added !== "boolean") throw Error("Queue unconfirmed. Reload Home.");
-        const index = [...list.children].indexOf(row);
-        render(result.drafts);
-        (list.children[index] || list.lastElementChild).querySelector("summary").focus();
-        message.textContent = (result.added ? "Added to Design Studio" : "Already accepted") + " · " + result.stage;
-      });
+      const submit = actions.querySelector("button");
+      submit.onclick = async () => {
+        if (submitting.has(draft.id) || accepted.has(draft.id)) return;
+        submitting.add(draft.id);
+        submit.disabled = true;
+        submit.textContent = "Submitting…";
+        copy.querySelector("button").disabled = true;
+        message.textContent = draft.title + " · Submitting…";
+        try {
+          const result = await request({action:"enqueue", ...target});
+          if (result.job_id !== draft.id || typeof result.added !== "boolean") throw Error("Queue unconfirmed. Reload Home.");
+          accepted.add(draft.id);
+          // Remove only this accepted draft. A concurrent response can contain
+          // an older list, and must never restore another accepted design.
+          row.remove();
+          [...list.children].forEach((item,i) => {
+            item.querySelector("summary span").textContent = (i+5) + "." + (item===add ? "" : " " + item.dataset.label);
+          });
+          add.querySelector("summary").setAttribute("aria-label", (list.children.length+4)+". Add a new design");
+          const stage = (result.added ? "Job accepted" : "Already accepted") + " · " + result.stage;
+          message.textContent = draft.title + " · " + stage;
+          designAccepted(result.job_id, draft.title, stage);
+        } catch (error) {
+          message.textContent = draft.title + " · " + (error.name === "Error" ? error.message : "Queue status unknown. Retry to check this same job.");
+          reload.hidden = false;
+          submit.textContent = "Add to Queue";
+          submit.disabled = copy.querySelector("button").disabled = false;
+        } finally {
+          submitting.delete(draft.id);
+        }
+      };
     }
     form.querySelector('[type=button]').onclick = () => {
       if (draft) edit(false);

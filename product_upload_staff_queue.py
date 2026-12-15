@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import secrets
+from time import monotonic
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from threading import BoundedSemaphore
@@ -512,7 +513,7 @@ def desktop_online():
     return bool(row and row['online'])
 
 
-def header_queue_status():
+def header_queue_status(*, include_ads=True):
     from companion_header import enrich_queues
     with connect() as conn, conn.cursor() as cur:
         cur.execute('''SELECT
@@ -523,12 +524,13 @@ def header_queue_status():
             (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CANCEL_KEY, CONTROL_KEY))
         row = cur.fetchone()
     from auto_editions_header import snapshot
-    return enrich_queues({
+    queues = {
         'editions': snapshot(connect),
         'orders': __import__('orders_companion_header').snapshot(connect),
         'design': dict(waiting=row['design_waiting'], enabled=bool(row['design_enabled'])),
         'upload': dict(waiting=row['upload_waiting'], enabled=row['upload_enabled'] is not False),
-    })
+    }
+    return enrich_queues(queues) if include_ads else enrich_queues(queues, include_ads=False)
 
 
 def can_control_queues(user):
@@ -536,7 +538,7 @@ def can_control_queues(user):
     return os_accounts.is_admin(user) and os_accounts.can_access_page(user, 'Upload Companion')
 
 
-def desktop_tick(token):
+def desktop_tick(token, *, room_recovery=False):
     from companion_poll_transaction import connection, authenticate_and_touch
     with connection(connect, slots=_UPLOAD_POLL_SLOTS) as conn, conn.cursor() as cur:
         # Always authenticate; pace the heartbeat and skip its row when another
@@ -552,8 +554,11 @@ def desktop_tick(token):
             WHERE (stage BETWEEN 1 AND 5 OR stage=0) AND EXISTS(SELECT 1 FROM app_settings
             WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
                     (CANCELLED + ' Automatic processing stopped; completed files and listings are retained.', CANCEL_KEY))
-        cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,'true'::jsonb,now())
-            ON CONFLICT(key) DO UPDATE SET updated_at=now()''', (POLL_KEY,))
+        # Capability telemetry only. Never grant access or advance a room from this field.
+        poll = {'room_recovery': 1} if room_recovery else True
+        cur.execute('''INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()''',
+                    (POLL_KEY, json.dumps(poll)))
         cur.execute('SELECT * FROM product_upload_staff_jobs WHERE stage BETWEEN 1 AND 5')
         job = cur.fetchone()
         if not job and _enabled(cur):
@@ -658,17 +663,41 @@ from display_snapshot import Snapshots
 _HEADER_DISPLAYS = Snapshots(workers=2, ttl=2, retry=3, max_age=120, limit=32, byte_limit=8_000_000)
 
 
+# Keep the ad checkpoint independent of the sequential upload, design,
+# orders and editions reads. No database work on the request thread.
+_AD_DISPLAYS = Snapshots(workers=1, ttl=4, retry=3, max_age=120, limit=16)
+
+
+def _header_read(name, loader, *args, **kwargs):
+    started = monotonic()
+    try:
+        return loader(*args, **kwargs)
+    finally:
+        elapsed = monotonic() - started
+        if elapsed >= 2:
+            LOG.warning('slow_header_read section=%s seconds=%.2f', name, elapsed)
+
+
 def _header_display(user):
     from workspace_display_cache import user_scope
     admin = can_control_queues(user)
     def load():
-        result = list_jobs(None if admin else user['id'], display_only=True)
+        result = _header_read('uploads', list_jobs, None if admin else user['id'], display_only=True)
         if admin:
-            result['queues'] = header_queue_status()
+            result['queues'] = _header_read('other_queues', header_queue_status, include_ads=False)
         return result
-    snapshot = _HEADER_DISPLAYS.read((user_scope(user), admin), load)
-    return {**(snapshot['value'] or {}), 'display_state': snapshot['state'],
-            'checked_at': snapshot['checked_at']}
+    scope = user_scope(user)
+    if admin:
+        from companion_header import ads_status
+        ads = _AD_DISPLAYS.read(scope, lambda: _header_read('ads', ads_status))
+    snapshot = _HEADER_DISPLAYS.read((scope, admin), load)
+    result = {**(snapshot['value'] or {}), 'display_state': snapshot['state'],
+              'checked_at': snapshot['checked_at']}
+    if admin:
+        result['ads_display_state'] = ads['state']
+        if ads['value'] is not None:
+            result.setdefault('queues', {})['ads'] = ads['value']
+    return result
 
 
 def requested_status(user, key):
@@ -744,6 +773,8 @@ async def queue_control_route(request):
         control = await run_in_threadpool(update, body['enabled'])
         from workspace_display_cache import user_scope
         _HEADER_DISPLAYS.invalidate((user_scope(user), True))
+        if body['queue'] == 'ads':
+            _AD_DISPLAYS.invalidate_matching(lambda _: True)
         return JSONResponse({'enabled': control['enabled']}, headers=HEADERS)
     except Exception as error:
         return failure(error)
@@ -788,7 +819,7 @@ async def pair_route(request):
 def tick(token, event):
     if event.get('control') == 'cancel':
         return _cancel_checkpoint(token, event.get('id'))
-    job = desktop_tick(token)
+    job = desktop_tick(token, room_recovery=event.get('room_recovery') == 1)
     stop = {}
     try:
         reported = UUID(str(event.get('id')))
@@ -836,7 +867,7 @@ def tick(token, event):
                 advance(key, actor, 5, label, storefront=job.get('storefront', ''), allowed=[5])
             elif (room_status is not None and room_status['index'] == 3
                   and room_event and room_event.get('index') == 2
-                  and ' · one room at a time' in job.get('message', '')):
+                  and (' · one room at a time' in job.get('message', '') or room_status.get('recovered'))):
                 detail = ('Three rooms generated · ChatGPT is converting, saving and running the existing Shopify upload'
                           if room_status['version'] == 2 else 'Three rooms saved · ChatGPT is running the existing Shopify upload')
                 advance(key, actor, 5, detail,

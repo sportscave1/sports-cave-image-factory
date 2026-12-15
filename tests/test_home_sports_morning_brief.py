@@ -560,20 +560,24 @@ def test_full_edition_and_selected_story_design_prompt(monkeypatch):
         "Keep a photo-only fallback clearly provisional",
         "Do not search for, source, generate, trace, reproduce or include athlete signatures",
         "VISIBLE COLLECTOR TRANSFORMATION",
-        "Build every visible athlete and sporting object from the verified original photographs",
-        "Completely cover generated renditions",
+        "MANDATORY PHOTOGRAPHIC AUTHENTICITY AND INTEGRATION CHECK",
+        "separate editable masked layers",
         "If it passes, proceed directly to the final save",
-        "Correct only the border for a rule defect",
-        "contact shadows only at actual points of contact",
-        "Record unresolved quality or identity as needs_attention",
-        "ORIGINAL EDITABLE ARTWORK", "FINAL POLISHED ARTWORK", "REVIEW NOTES",
+        "Story-led collector border and print safety",
+        "number editable and aligned inside the plaque",
+        "Continue the authorised Review handoff",
+        "ORIGINAL EDITABLE ARTWORK", "FINAL POLISHED ARTWORK", "SC_EDITION_NUMBER",
         "create-only mode", "Reopen that saved revision", "parser plus a rendered preview",
         "99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/JSON/", "intended_collections", "dropbox_revision",
         "Read the JSON back and verify it points to that exact saved PSD",
         "Completion requires one full generation", "Shopify publication is a separate action",
     ):
         assert guard in result
-    assert len(result.split()) < 4100  # Includes focused hero-selection and background hierarchy refinements.
+    # The shared composition rules now include sport modules. Guard against
+    # duplicate inclusion and measure the actual new-design baseline.
+    assert "Completely cover generated renditions" not in result
+    assert result.count("**3. Generate the collector treatment once**") == 1
+    assert len(result.split()) < 12000
 
     data = json.loads(edition())
     data["full_brief"] = "Other sports and updates\n" + ("Additional source detail. " * 130)

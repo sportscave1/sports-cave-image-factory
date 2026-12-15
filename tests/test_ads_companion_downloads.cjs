@@ -13,7 +13,7 @@ function fixture(records=new Map()) {
   const ClockDate=class extends Date {constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}};
   const chrome={runtime:{onStartup:{addListener(){}},onInstalled:{addListener(){}}},
     alarms:{onAlarm:{addListener(){}}},
-    tabs:{get:async id=>({id,url:opens[id-1]?.url||chat}),query:async()=>[],create:async options=>{opens.push(options);return {id:opens.length,...options};},
+    tabs:{get:async id=>({id,...opens[id-1],url:opens[id-1]?.url||chat}),query:async()=>[],create:async options=>{opens.push(options);return {id:opens.length,...options};},
       update:async()=>{},reload:async tab=>reloads.push(tab),sendMessage:async(tab,message)=>{messages.push(message);if(message.type==='project:ad-library'){now+=libraryDelay;if(libraryBytes)return {data:libraryBytes};}return message.type==='project:ad-download-status'?{error:downloadError}:message.type==='project:ad-repair-status'?{ready:true,found:false,staged}:{clicked:message.type==='project:ad-library'?libraryReady:true,response:'response-1',chat,library};}},
     downloads:{search:async()=>downloads}};
   const context=vm.createContext({chrome,setTimeout,clearTimeout,URL,URLSearchParams,AbortSignal,Uint8Array,Date:ClockDate,atob,
@@ -29,9 +29,29 @@ function fixture(records=new Map()) {
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../windows-upload-companion/ad-queue.js'),'utf8'),context);
   context.job=job;
   return {records,calls,opens,messages,reloads,job,run:()=>vm.runInContext("collectAd(job,'paired-token')",context),
-    downloads:value=>downloads=value,valid:value=>valid=value,downloadError:value=>downloadError=value,claim:value=>claim=value,
+    advance:ms=>now+=ms,downloads:value=>downloads=value,valid:value=>valid=value,downloadError:value=>downloadError=value,claim:value=>claim=value,
     staged:value=>staged=value,library:value=>library=value,libraryReady:value=>libraryReady=value,libraryDelay:value=>libraryDelay=value,libraryBytes:value=>libraryBytes=value,now:()=>now};
 }
+
+test('preflight checks slow receipts and Library loading promptly without clicking twice',async()=>{
+  const f=fixture();f.job.preflight=true;
+  await f.run();f.library('https://chatgpt.com/library?file_id=libfile_123abc');
+  assert.equal(await f.run(),'download-started');
+  f.advance(1000);assert.equal(await f.run(),'download-pending');
+  f.advance(3000);assert.equal(await f.run(),undefined);
+  f.downloadError('Download unavailable');f.libraryReady(false);
+  assert.equal(await f.run(),'library-opened');
+  const viewer=f.opens.at(-1);
+  Object.assign(viewer,{pendingUrl:viewer.url,url:'about:blank',status:'loading'});
+  f.advance(2500);assert.equal(await f.run(),'download-pending');
+  assert.equal(f.messages.some(m=>m.type==='project:ad-library'),false);
+  Object.assign(viewer,{url:viewer.pendingUrl,status:'complete'});
+  f.advance(3000);assert.equal(await f.run(),undefined);
+  assert.deepEqual(f.opens.map(tab=>tab.url),[chat,viewer.pendingUrl]);
+  assert.equal(f.messages.filter(m=>m.type==='project:ad-library').length,1);
+  assert.equal(f.messages.filter(m=>m.type==='project:ad-artifact').length,1);
+  assert.equal(f.calls.length,0);
+});
 
 test('a Library viewer without a Download button exhausts the same retry budget',async()=>{
   const f=fixture();await f.run();f.library('https://chatgpt.com/library?file_id=libfile_123abc');f.libraryReady(false);

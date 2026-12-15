@@ -57,6 +57,19 @@ def test_initial_failure_recovery_remount_and_identity(tmp_path):
             page.clock.fast_forward(2100)
             expect(page.locator('#sc-os-staff-upload-title')).to_have_text('True Blue')
             expect(page.locator('#sc-os-ads-title')).to_have_text('Greek Freak ad')
+            payload['display_state'] = 'loading'
+            page.clock.fast_forward(2100)
+            expect(page.locator('#sc-os-ads-stage')).to_have_text('Refreshing · Last: Waiting for catalogue')
+            payload['ads_display_state'] = 'ready'
+            payload['queues']['ads']['jobs'][0].update(state='complete', label='Paused for review', percent=100)
+            page.clock.fast_forward(1100)
+            expect(page.locator('#sc-os-ads-stage')).to_have_text('Paused for review')
+            expect(page.locator('#sc-os-ads-status')).to_have_attribute('data-stale', 'false')
+            expect(page.locator('#sc-os-staff-upload-title')).to_have_text('True Blue')
+            payload['queues']['ads']['jobs'][0].update(state='running', label='Waiting for catalogue', percent=40)
+            payload['display_state'] = 'ready'
+            page.clock.fast_forward(1100)
+            expect(page.locator('#sc-os-ads-stage')).to_have_text('Waiting for catalogue')
             payload['jobs'].append(dict(id='current',title='Bound in Gold',stage=2,label='Generating mockups',percent=34))
             page.clock.fast_forward(2100)
             expect(page.locator('#sc-os-staff-upload-title')).to_have_text('Bound in Gold')
@@ -70,6 +83,7 @@ def test_initial_failure_recovery_remount_and_identity(tmp_path):
             expect(page.locator('#sc-os-design-title')).to_have_text('Alice design')
             expect(page.locator('#sc-os-design-card')).to_be_visible()
             expect(page.locator('#sc-os-design-stage')).to_have_text('Status delayed · retrying')
+            expect(page.locator('#sc-os-ads-stage')).to_have_text('Retrying status · Last: Waiting for catalogue')
             count = status['requests']
             page.clock.fast_forward(4100)
             expect(page.locator('#sc-os-design-stage')).to_have_text('Status delayed · retrying')

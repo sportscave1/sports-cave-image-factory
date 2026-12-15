@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 from ads_image_workflow import AdsImageValidationError, prepare_meta_posting_image
 from ads_meta_contract import META_AD_URL_PARAMETERS, META_DEFAULT_CTA
 from meta_collection_template_copy import (
+    collection_tracking_specs,
+    tracking_matches,
+    RENAME_READBACK_DELAYS_SECONDS,
     MetaCollectionTemplateCopySafetyError,
     MetaCollectionTemplateCopyService,
     MetaCollectionTemplateCopyVerificationError,
@@ -807,6 +810,8 @@ class PostingRequest:
     carousel_primary_texts: tuple[str, ...] = ()
     carousel_card_count: int = CAROUSEL_CARD_COUNT
     partial_pack: bool = False
+    # None keeps the original IA contract, including its durable fingerprint.
+    catalogue_primary_text: str | tuple[str, ...] | None = None
 
 
 def normalize_account_id(value):
@@ -954,6 +959,8 @@ def _request_fingerprint(clean):
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    if clean.get("catalogue_primary_text"):
+        payload["catalogue_primary_text"] = clean["catalogue_primary_text"]
     payload["creatives"] = [
         {
             "image_checksum": creative["image_checksum"],
@@ -982,9 +989,12 @@ def posting_ad_results(value, *, ad_names=(), expected_count=None):
             isinstance(row, dict) and type(row.get('expected_ad_count')) is int
             and row['expected_ad_count'] == count for row in value
         )
-        expected_count = count if marked else 3
-    if type(expected_count) is not int or expected_count not in (1, 2, 3):
-        raise PostingValidationError('The posting ledger requires one, two or three ads.')
+        # Retain the fourth slot even if an interrupted read omitted its row.
+        catalogue = any(isinstance(row, dict) and row.get("expected_ad_count") == 4
+                        for row in value or ())
+        expected_count = 4 if catalogue else count if marked else 3
+    if type(expected_count) is not int or expected_count not in (1, 2, 3, 4):
+        raise PostingValidationError('The posting ledger requires one to four ads.')
     existing = {}
     for row in value or ():
         if not isinstance(row, dict):
@@ -993,16 +1003,19 @@ def posting_ad_results(value, *, ad_names=(), expected_count=None):
             index = int(row.get("index") or 0)
         except (TypeError, ValueError):
             continue
-        if index in {1, 2, 3}:
+        if 1 <= index <= expected_count:
             existing[index] = dict(row)
     names = tuple(str(name or "") for name in ad_names)
     results = []
     for index in range(1, expected_count + 1):
         row = existing.get(index, {})
-        if expected_count < 3:
+        if expected_count != 3:
             row['expected_ad_count'] = expected_count
         row.setdefault("index", index)
         row.setdefault("ad_name", names[index - 1] if len(names) >= index else "")
+        if index == 4:
+            row["catalogue"] = True
+            row["instant_experience_name"] = ""
         row.setdefault("instant_experience_name", f"{row['ad_name']} | Storefront" if row["ad_name"] else "")
         row.setdefault("status", "PENDING")
         row.setdefault("safe_error", "")
@@ -1190,6 +1203,18 @@ def validate_carousel_posting_request(request):
 
 
 def validate_posting_request(request):
+    catalogue_text = getattr(request, "catalogue_primary_text", None)
+    if catalogue_text is not None:
+        from ads_catalogue import validate_options
+        try:
+            options = validate_options(catalogue_text)
+        except ValueError as error:
+            raise PostingValidationError(str(error)) from error
+        catalogue_text = options[0] if isinstance(catalogue_text, str) else options
+        if (getattr(request, "partial_pack", False)
+                or getattr(request, "ad_type", AD_TYPE) != AD_TYPE
+                or getattr(request, "posting_mode", POSTING_MODE_NEW) != POSTING_MODE_NEW):
+            raise PostingValidationError("IA + Catalogue requires three new ads and short Primary Catalogue text.")
     if str(getattr(request, "ad_type", AD_TYPE) or AD_TYPE) == CAROUSEL_AD_TYPE:
         return validate_carousel_posting_request(request)
     try:
@@ -1302,6 +1327,7 @@ def validate_posting_request(request):
         "product_handle": str(request.product_handle or "").strip(),
         "destination_url": destination_url,
         "creatives": tuple(creatives),
+        **({"catalogue_primary_text": catalogue_text} if catalogue_text is not None else {}),
         "country": country,
         "sport": sport,
         "catalog_id": catalog_id,
@@ -3213,6 +3239,62 @@ class MetaPostingService:
             )
             raise PostingError(safe_error, result=result) from error
 
+    def _create_catalogue_ad(self, submission_id, adset_id, rows, clean, adset, tracking_specs):
+        """Use the same write journal and lease as IA without creating another canvas."""
+        from ads_catalogue import creative_payload, creative_mismatches, unconfirmed_enhancements
+
+        row = rows[3]
+        promoted = (adset or {}).get("promoted_object") or {}
+        if (str(promoted.get("product_set_id")) != clean["product_set_id"]
+                or promoted.get("smart_pse_enabled")):
+            raise MetaAdsApiError("The ad set did not confirm the selected catalogue set without expansion.")
+        payload = creative_payload(
+            name=f"{row['ad_name']} | {submission_id}", page_id=self.client.page_id,
+            instagram_user_id=self.client.instagram_user_id, product_set_id=clean["product_set_id"],
+            primary_text=clean["catalogue_primary_text"], url_tags=self.url_tags,
+        )
+        if not row["meta_creative_id"]:
+            row["meta_creative_id"] = self.client.create_carousel_creative(payload)
+            row["status"] = "CREATIVE_CREATED"
+            self.store.update_stage(submission_id, "CREATIVE_CREATED", ad_results=rows)
+        creative_id = row["meta_creative_id"]
+        for delay in RENAME_READBACK_DELAYS_SECONDS:
+            if delay:
+                time.sleep(delay)
+            actual = self.client.creative(creative_id)
+            missing = creative_mismatches(actual, creative_id, payload)
+            if not missing:
+                break
+        else:
+            raise MetaAdsApiError("Meta did not confirm catalogue settings for " + ", ".join(missing) + ".")
+        row["unavailable_requested_enhancements"] = unconfirmed_enhancements(actual)
+
+        row["meta_ad_reused"] = bool(row["meta_ad_id"])
+        if not row["meta_ad_id"]:
+            row["meta_ad_id"] = self.client.create_paused_ad(
+                ad_name=row["ad_name"], adset_id=adset_id, creative_id=creative_id,
+                tracking_specs=tracking_specs,
+            )
+            row["status"] = "VERIFICATION_PENDING"
+            self.store.update_stage(submission_id, "AD_CREATED", ad_results=rows)
+        for delay in RENAME_READBACK_DELAYS_SECONDS:
+            if delay:
+                time.sleep(delay)
+            ad = self.client.ad(row["meta_ad_id"]) or {}
+            if tracking_matches(ad, tracking_specs):
+                break
+        else:
+            raise MetaAdsApiError("Catalogue ad did not confirm website and Sports Cave OS App events.")
+        if (not row["meta_ad_id"] or str(ad.get("id")) != row["meta_ad_id"]
+                or len({item["meta_ad_id"] for item in rows if item["meta_ad_id"]}) != 4
+                or str(ad.get("adset_id")) != adset_id
+                or ad.get("name") != row["ad_name"]
+                or str((ad.get("creative") or {}).get("id")) != creative_id
+                or ad.get("status") != "PAUSED" or ad.get("configured_status") != "PAUSED"):
+            raise MetaAdsApiError("Catalogue ad could not be verified paused in the original ad set.")
+        row.update(status="CREATED", meta_ad_configured_status="PAUSED", safe_error="")
+        return self.store.update_stage(submission_id, "AD_CREATED", ad_results=rows)
+
     def create_paused_campaign(self, request):
         if str(getattr(request, "ad_type", AD_TYPE) or AD_TYPE) == CAROUSEL_AD_TYPE:
             return self.create_paused_carousel_campaign(request)
@@ -3249,7 +3331,13 @@ class MetaPostingService:
         proposed_ad_names = next_instant_experience_ad_names(
             clean["product_title"], existing_ad_names, count=len(clean['creatives'])
         )
-        initial_ad_results = posting_ad_results((), ad_names=proposed_ad_names, expected_count=len(clean['creatives']))
+        if clean.get("catalogue_primary_text"):
+            from ads_catalogue import ad_name
+            try:
+                proposed_ad_names += (ad_name(product_set.get("name")),)
+            except ValueError as error:
+                raise PostingValidationError(str(error)) from error
+        initial_ad_results = posting_ad_results((), ad_names=proposed_ad_names, expected_count=len(proposed_ad_names))
         fingerprint = _request_fingerprint(clean)
         submission_id = str(request.submission_id)
         claim = self.store.claim(
@@ -3370,7 +3458,7 @@ class MetaPostingService:
         campaign_label = str(record.get("campaign_name") or campaign_label)
         adset_label = str(record.get("adset_name") or adset_label)
         ad_results = posting_ad_results(
-            record.get("ad_results"), ad_names=proposed_ad_names, expected_count=len(clean['creatives'])
+            record.get("ad_results"), ad_names=proposed_ad_names, expected_count=len(proposed_ad_names)
         )
         active_ad_index = None
 
@@ -3572,6 +3660,7 @@ class MetaPostingService:
                     )
 
             self._checkpoint("adset_resolution")
+            tracking_specs = collection_tracking_specs(pixel["id"])
 
             source_ad_id = configured_collection_template_ad_id()
             source_snapshot_loader = getattr(
@@ -3588,9 +3677,12 @@ class MetaPostingService:
             for index, (creative, ad_result) in enumerate(
                 zip(clean["creatives"], ad_results), start=1
             ):
-                self._progress(f"Creating Ad {index} of {len(clean['creatives'])}…")
+                self._progress(f"Creating Ad {index} of {len(ad_results)}…")
                 active_ad_index = index - 1
                 ad_label = str(ad_result.get("ad_name") or proposed_ad_names[index - 1])
+                # Never retrofit an earlier release's already-recorded ads on resume.
+                if not ad_result.get("meta_ad_id") and not self.store.completed_route_copy_id():
+                    ad_result["app_events_requested"] = True
                 persisted_route_ids = {
                     key: str(ad_result.get(key) or "")
                     for key in (
@@ -3831,6 +3923,7 @@ class MetaPostingService:
                     "target_adset_id": adset_id,
                     "expected_ad_name": ad_label,
                     "creative_parameters": creative_payload,
+                    "tracking_specs": tracking_specs if ad_result.get("app_events_requested") else None,
                     "persisted_ad_id": (
                         self.store.completed_route_copy_id()
                         or str(ad_result.get("meta_ad_id") or "")
@@ -3871,6 +3964,13 @@ class MetaPostingService:
                     ),
                 )
                 self._checkpoint(f"route_{index}")
+
+            if clean.get("catalogue_primary_text"):
+                active_ad_index = 3
+                self._progress("Creating Ad 4 of 4…")
+                record = self._create_catalogue_ad(
+                    submission_id, adset_id, ad_results, clean, configured_adset, tracking_specs
+                )
 
             self._progress("Verifying paused Meta ads…")
             campaign_status = self._configured_status(

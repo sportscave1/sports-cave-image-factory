@@ -7,8 +7,14 @@ let adHeartbeatRunning = false;
 let adFollowupTimer = null;
 function followUpAdTransfer(outcome) {
   // One prompt-free fast check after progress, with the durable alarm as fallback.
-  if (!['download-started','received'].includes(outcome) || adFollowupTimer !== null) return;
-  adFollowupTimer = setTimeout(() => {adFollowupTimer=null;void adQueueTick();}, outcome==='received'?250:1000);
+  const delay={'download-started':1000,received:250,'cover-settling':1700,'library-opened':2500,'download-pending':3000}[outcome];
+  if (!Number.isFinite(delay) || adFollowupTimer !== null) return;
+  adFollowupTimer = setTimeout(() => {adFollowupTimer=null;return adQueueTick();}, delay);
+}
+function pendingAdDownload(job,started) {
+  // One extra receipt check for a slow browser download. Never repeat the click.
+  const age=Date.now()-Date.parse(started);
+  if(job.preflight && age>=0 && age<3000)return 'download-pending';
 }
 const adChat = /^https:\/\/chatgpt\.com\/g\/g-p-6a6bd98cd6f081918788b544dcdecfc2(?:-[a-z0-9-]+)?\/c\/[a-f0-9-]{36}$/;
 const adLibrary=/^https:\/\/chatgpt\.com\/library\?file_id=libfile_[a-f0-9]+$/;
@@ -73,7 +79,12 @@ async function collectAd(job, token) {
   if(!adChat.test(job.chat_url||'') || !queueId.test(job.id) || !suppliedReceipt.test(job.receipt))return;
   let local=await staffRead(adStorage);
   if(local?.id!==job.id)local={id:job.id,receipt:job.receipt};
+  const pinned=await staffRead('adOwner:'+job.receipt);
+  if(pinned && (pinned.id!==job.id || local.tab!==pinned.tab || local.windowId!==pinned.windowId ||
+      job.chat_url!==pinned.chat_url || !local.adRooms))return;
   let tab=local.tab ? await chrome.tabs.get(local.tab).catch(()=>null) : null;
+  // Staged ads must never adopt a duplicate chat or open a replacement tab.
+  if((local.staged || local.adRooms) && (!adTabMatches(local,tab) || job.chat_url!==local.chat_url))return;
   if(tab?.url!==job.chat_url) {
     tab=(await chrome.tabs.query({url:'https://chatgpt.com/*'})).find(item=>item.url===job.chat_url);
     if(!tab)tab=await chrome.tabs.create({url:job.chat_url,active:false});
@@ -151,10 +162,16 @@ async function collectAd(job, token) {
           await failedAdDownload(job,local,tab,'Library original did not become downloadable');return;
         }
         let original=transfer.libraryTab?await chrome.tabs.get(transfer.libraryTab).catch(()=>null):null;
+        if(local.adRooms) {
+          return failedAdDownload(job,local,tab,'Library viewer requires another tab; keep the original chat');
+        }
         if(!original) {
           original=await chrome.tabs.create({url:transfer.library,active:false});
-          await staffWrite(adStorage,{...local,transfer:{...transfer,libraryTab:original.id,libraryOpenedAt:new Date().toISOString()}});return;
+          await staffWrite(adStorage,{...local,transfer:{...transfer,libraryTab:original.id,libraryOpenedAt:new Date().toISOString()}});
+          return job.preflight ? 'library-opened' : undefined;
         }
+        if(job.preflight && original.status==='loading' && original.pendingUrl===transfer.library)
+          return pendingAdDownload(job,transfer.libraryOpenedAt);
         if(original.url!==transfer.library){await failedAdDownload(job,local,tab,'Library original changed');return;}
         // Record before clicking: a fast native download can start before the
         // content-script reply. Recording after it loses that exact receipt.
@@ -169,17 +186,17 @@ async function collectAd(job, token) {
         if(restored?.clicked) {
           await staffWrite(adStorage,{...local,transfer:{...transfer,started:libraryStarted,librarySent:true}});return 'download-started';
         }
-        return; // Let this viewer finish loading within its bounded wait.
+        return pendingAdDownload(job,transfer.libraryOpenedAt);
       }
-      await failedAdDownload(job,local,tab,status?.error||'No browser download receipt');
+      await failedAdDownload(job,local,tab,status?.error||'No browser download receipt');return;
     }
-    return;
+    return candidates.length===0 ? pendingAdDownload(job,transfer.started) : undefined;
   }
   const item=candidates[0];
   if(item.state==='interrupted'){await failedAdDownload(job,local,tab,'Attachment download interrupted');return;}
   if(item.state!=='complete') {
     if(Date.now()-Date.parse(transfer.started)>120000)await failedAdDownload(job,local,tab,'Attachment download did not finish');
-    return;
+    return pendingAdDownload(job,transfer.started);
   }
   const url=new URL(item.finalUrl||item.url);
   let data;
@@ -235,7 +252,7 @@ async function receiveAdFile(job,token,local,name,responseId,data) {
 
 async function rememberAdTab(id, tab) {
   const job = await staffRead(adStorage);
-  if (job?.id === id) await staffWrite(adStorage, {...job, tab});
+  if (job?.id === id && !job.tab) await staffWrite(adStorage, {...job,tab:tab.id,windowId:tab.windowId});
 }
 
 function validAdStages(protocol,id) {
@@ -325,8 +342,20 @@ async function saveAdCards(local,journal,count,placed=[]){
     await staffWrite(key,{download,attempts:(saved?.attempts||0)+1});
   }
 }
-// The isolated room tab never owns an Ads turn. Reconnect only the exact
-// original server URL, and only when both durable local bindings agree.
+// Bind to the tab created for the initial Ads turn. A duplicate URL is not ownership.
+function adTabMatches(owner,tab) {
+  return Number.isInteger(owner.windowId) && owner.windowId>=0 && tab?.id===owner.tab &&
+    tab.windowId===owner.windowId && !tab.pendingUrl && adChat.test(owner.chat_url||'') &&
+    tab.url===owner.chat_url;
+}
+
+async function ownedAdTab(owner) {
+  const fresh=await staffRead(adStorage);
+  if(!fresh || fresh.id!==owner.id || fresh.receipt!==owner.receipt || fresh.tab!==owner.tab ||
+     fresh.windowId!==owner.windowId || fresh.chat_url!==owner.chat_url || fresh.stopRequested)return false;
+  return adTabMatches(owner,await chrome.tabs.get(owner.tab).catch(()=>null));
+}
+
 async function originalAdRoute(local,job,matched) {
   const route=job.recovery_chat, url=route?.url;
   const record=await staffRead(uploadStagesKey(local.receipt));
@@ -339,21 +368,14 @@ async function originalAdRoute(local,job,matched) {
     return false;
   }
   const entry={job:job.id,chat:url.split('/').pop(),index:job.cover_stage.index};
-  if(matched) {
+  if(matched && await ownedAdTab(local)) {
     if(audit?.state!=='bound' || audit.index!==entry.index)
       await staffWrite(key,{...entry,state:'bound',time:Date.now()});
     return true;
   }
-  // Record the attempt before opening. If a redirect, sign-in or browser
-  // failure intervenes, wait for the user to reopen it. Never spawn a loop.
-  const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'}).catch(()=>null);
-  let target=tabs?.find(t=>t.url===url || t.pendingUrl===url);
-  if(audit?.state!=='pending-original') {
+  if(audit?.state!=='pending-original')
     await staffWrite(key,{...entry,state:'pending-original',time:Date.now()});
-    if(tabs && !target)target=await chrome.tabs.create({url,active:false}).catch(()=>null);
-  }
-  if(target?.id && target.id!==local.tab)await rememberAdTab(local.id,target.id);
-  return false; // re-check the owned turn and editor on the next normal poll
+  return false;
 }
 
 async function adQueueTick() {
@@ -366,17 +388,26 @@ async function adQueueTick() {
     const token = await staffRead(staffDeviceKey);
     if (!token) return;
     const local = await staffRead(adStorage);
-    const repairStatus=local?.repair && local.repair.state!=='submitted' && local.tab
-      ? await companionMessage(local.tab,{type:'project:ad-repair-status',job:local.id,repair:local.repair.id,
-          chat:local.chat_url,names:local.repair.names},{frameId:0}).catch(()=>null) : null;
     const report = local?.receipt ? await health(local.receipt) : {};
     // A missed send receipt is not a failed generation. Reconcile only the
     // exact tab created for this job; never resend or adopt an unrelated chat.
     const observing = ['submitted','uncertain','sending'].includes(report.state);
     const tab = local?.tab && observing ? await chrome.tabs.get(local.tab).catch(()=>null) : null;
-    const progress = tab && adChat.test(tab.url||'')
+    // Keep polling for cancellation even when the original tab is unavailable.
+    let routePending=false;
+    if(local?.adRooms) {
+      const bound=adTabMatches(local,tab) && await companionMessage(tab.id,
+        {type:'studio:bind',chat:local.chat_url,rooms:local.adRooms},{frameId:0}).catch(()=>null);
+      routePending=!bound?.ok;
+      if(routePending)await staffWrite('adReturn:'+local.receipt,{job:local.id,state:'pending-original',time:Date.now()});
+    }
+    const repairStatus=!routePending && local?.repair && local.repair.state!=='submitted' && local.tab
+      ? await companionMessage(local.tab,{type:'project:ad-repair-status',job:local.id,repair:local.repair.id,
+          chat:local.chat_url,names:local.repair.names},{frameId:0}).catch(()=>null) : null;
+    const progress = !routePending && tab && adChat.test(tab.url||'')
       ? await companionMessage(local.tab, {type:'project:progress'}, {frameId:0}).catch(() => null) : null;
     const staged=local?.staged ? {...local,adJob:local.id,chatTab:local.tab} : null;
+    const observedAt=Date.now();
     const proof=staged && progress ? await observeUploadStage(staged) : null;
     const journal=staged && progress ? await staffRead(uploadStagesKey(local.receipt)) : null;
     const matched = (!staged || journal?.retired || journal?.chatUrl===tab?.url) && progress && progress.chat_url === tab?.url && adChat.test(progress.chat_url||'') &&
@@ -401,11 +432,11 @@ async function adQueueTick() {
     const {job, busy, stop} = await response.json();
     if(stop?.id===local?.id && local) {
       const operation=pending.get(local.receipt);if(operation)operation.cancelled=true;
-      if(local.tab)await companionMessage(local.tab,{type:'project:cancel'},{frameId:0}).catch(()=>null);
+      if(!routePending && local.tab)await companionMessage(local.tab,{type:'project:cancel'},{frameId:0}).catch(()=>null);
       if(staged)await retireUploadStages(staged);
       await chrome.storage.local.remove(adStorage);return;
     }
-    if (busy) return;
+    if (busy || (routePending && job?.id===local?.id)) return;
     if (!job) {
       // An interrupted dependency or deferred tick can also return no job.
       // Keep the bound chat and journal until explicit cancellation or handoff.
@@ -416,7 +447,7 @@ async function adQueueTick() {
     else if (job.studio) {
       if(staged && matched && job.id===local.id && job.studio.ad===local.id &&
           journal?.job===local.id && !journal.retired && journal.providerRejected && !progress.generating)
-        await runAdStudio(token,job.studio);
+        await runAdStudio(token,job.studio,staged,journal);
     }
     else if (job.cover_stage) {
       if(staged && job.id===local.id && job.cover_stage.placed?.length) {
@@ -426,6 +457,12 @@ async function adQueueTick() {
       if(staged && matched && job.id===local.id){
         await saveAdCards(staged,journal,job.cover_stage.index,job.cover_stage.placed).catch(()=>{});
         await continueUploadStages(staged,job.cover_stage);
+        // Re-observe a freshly completed cover after the normal 1.5s settling window.
+        // Only the next verified checkpoint can advance the stage.
+        if(!proof && journal?.job===local.id && !journal.retired && journal.index===job.cover_stage.index &&
+           journal.index<3 && journal.completeSince && journal.completeSince>=observedAt &&
+           !journal.unavailable && !progress.generating && !progress.blocked)
+          followUpAdTransfer('cover-settling');
       }
     } else if (job.stage === 'generating') {
       if(staged && job.id===local.id)await retireUploadStages(staged);

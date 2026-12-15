@@ -76,9 +76,10 @@ def action(user, job, operation):
             cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()',
                         (PREFIX+job,json.dumps(dict(action=operation,actor=str(user['id'])))))
     # Invalidate only after commit, including the separate Streamlit queue view.
-    from product_upload_staff_queue import _HEADER_DISPLAYS
+    from product_upload_staff_queue import _HEADER_DISPLAYS, _AD_DISPLAYS
     from companion_display import invalidate
     _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+    _AD_DISPLAYS.invalidate_matching(lambda _: True)
     invalidate()
     logging.getLogger(__name__).info('ads_queue_control job=%s action=%s',job,operation)
     receipt=None

@@ -170,6 +170,16 @@ install();
  assert.equal(nodes.get('#sc-os-ads-meter').value,40);
  const adControl=nodes.get('#sc-os-queue-ads');
  assert.equal(adControl.hidden,false,'active queue can be paused without waiting jobs');
+ const saved=payload, adStage=nodes.get('#sc-os-ads-stage');
+ for(const display_state of ['loading','busy']) {
+   payload={display_state};await context.refresh();
+   assert.equal(adStage.textContent,'Refreshing · Last: Waiting for covers');
+   assert.equal(adControl.disabled,true);
+   assert.equal(timers.at(-1).ms,1000);
+ }
+ payload=saved;await context.refresh();
+ assert.equal(adStage.textContent,'Waiting for covers');
+ assert.equal(adControl.disabled,false);
  const beforeWrites=writes.length;
  await adControl.events.click();
  assert.deepEqual(writes[beforeWrites].body,{queue:'ads',enabled:false});
@@ -186,7 +196,11 @@ install();
  disconnected=true;await context.refresh();
  assert.equal(nodes.get('#sc-os-design-status').dataset.stale,'true');
  assert.equal(nodes.get('#sc-os-design-stage').textContent,'Status delayed · retrying');
+ assert.equal(adStage.textContent,'Retrying status · Last: Ad needs attention');
+ await context.refresh();
+ assert.equal(adStage.textContent,'Retrying status · Last: Ad needs attention');
  disconnected=false;await context.refresh();
+ assert.equal(adStage.textContent,'Ad needs attention');
  assert.equal(nodes.get('#sc-os-design-status').dataset.stale,'false');
  assert.equal(nodes.get('#sc-os-design-title').textContent,'Design in progress');
  payload.queues={};await context.refresh();

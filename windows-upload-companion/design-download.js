@@ -18,7 +18,7 @@
       try{return click.apply(this,args);}
       finally{if(this.parentNode===document.body)this.remove();}
     }
-    const timer=setTimeout(()=>restore?.(),46000);
+    const timer=setTimeout(()=>restore?.(),name.endsWith('.psd')?181000:46000);
     restore=()=>{
       clearTimeout(timer);
       if(proto.click===connectedClick)delete proto.click;

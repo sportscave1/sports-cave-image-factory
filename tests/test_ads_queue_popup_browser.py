@@ -24,7 +24,7 @@ def test_compact_controls_and_quick_add(tmp_path):
             if req.url=='https://fixture.test/':route.fulfill(body=html,content_type='text/html')
             elif req.url.split('?')[0].endswith('/status'):route.fulfill(json=payload)
             elif req.url.endswith('/ad-quick-add') and req.method=='GET':
-                route.fulfill(json=dict(products=[dict(id='id:123',name='Joe Namath Wall Art',sport='NFL',country='USA')],sports=['NFL','AFL'],countries=['Australia','USA','Canada'],types=['Instant Experience']))
+                route.fulfill(json=dict(products=[dict(id='id:123',name='Joe Namath Wall Art',sport='NFL',country='USA')],sports=['NFL','AFL'],countries=['Australia','USA','Canada'],types=['Instant Experience','IA + Catalogue']))
             elif req.method=='POST':
                 writes.append(req.post_data_json)
                 if req.post_data_json.get('action')=='delete':payload['queues']['ads']['jobs']=[]
@@ -56,6 +56,10 @@ def test_compact_controls_and_quick_add(tmp_path):
         token=writes[-1]['request_id'];page.locator('#sc-ad-submit').click()
         expect(page.locator('#sc-ad-submit')).to_be_enabled()
         assert writes[-1]['request_id']!=token
+        page.locator('#sc-ad-type').select_option('IA + Catalogue')
+        page.locator('#sc-ad-submit').click()
+        expect(page.locator('#sc-ad-submit')).to_be_enabled()
+        assert writes[-1]['type']=='IA + Catalogue' and writes[-1]['product']=='id:123'
         page.screenshot(path=str(tmp_path/'ads-queue-compact.png'))
         page.get_by_role('button',name='Delete from queue · Joe Namath Wall Art',exact=True).click()
         expect(page.locator('#sc-os-ads-list article')).to_have_count(0)

@@ -1,4 +1,4 @@
-// Ads use the same helper, with a separate tab and versioned Ads checkpoint.
+// Ads share the desktop helper but retain their original project tab.
 
 (() => {
   'use strict';
@@ -24,9 +24,10 @@
   async function pause(token, step, reason) {
     await request(token, 'pause', step, {reason}).catch(()=>{});
   }
-  async function desktop(token, initial) {
+  async function desktop(token, initial, ownsRoom) {
     const plan = await request(token, 'plan', initial);
     if (!plan.source || plan.rooms?.length !== 3 || initial.outputs !== plan.first) return;
+    if(ownsRoom && !await ownsRoom())return;
     const port = chrome.runtime.connectNative(host);
     let step = initial, chunks = [], size = 0;
     try {
@@ -42,6 +43,7 @@
         const next = async () => {
           const check = await request(token, 'poll', step.ad ? step : undefined);
           if (!step.id || check.version !== step.version) return finish();
+          if(ownsRoom && !await ownsRoom())return finish();
           port.postMessage({next:step.outputs});
         };
         async function receive(message) {
@@ -61,6 +63,7 @@
             if (size > 15*1024**2) throw Error('File too large');
             chunks.push(data);
           } else if (message.type === 'ready' && size) {
+            if(ownsRoom && !await ownsRoom())return finish();
             step = await request(token, 'output', step, {slot:step.outputs}, new Blob(chunks));
             chunks = [];
             size = 0;
@@ -84,7 +87,8 @@
     } finally { port.disconnect(); }
   }
   async function room(token, step) {
-    const tabKey = step.ad ? 'adsStudioTabV1' : key;
+    if(step.ad)return;
+    const tabKey = key;
     let tab = await staffRead(tabKey);
     if (tab?.marker !== step.marker) {
       if (step.sent) return pause(token, step, 'chat');
@@ -122,15 +126,53 @@
       await pause(token, step, 'chat');
     }
   }
-  globalThis.runAdStudio = async (token, step) => {
+  async function adRoom(token,step,owner,journal) {
+    const stage=journal.protocol.stages[journal.index];
+    const chat=owner.chat_url;
+    if(!stage || !journal.providerRejected || journal.chatUrl!==chat || journal.job!==owner.id ||
+        step.ad!==owner.id || !await ownedAdTab(owner))return;
+    const rooms=owner.adRooms||{};
+    const saved=rooms[step.id];
+    const same=()=>ownedAdTab(owner);
+    if(saved && (saved.stage!==stage.marker || saved.chat!==chat))return;
+    const message=async op=>{
+      if(!await same())return null;
+      return chrome.tabs.sendMessage(owner.tab,{type:'studio:room',op,chat,stage:stage.marker,
+        marker:step.marker||saved?.marker,prompt:step.prompt},{frameId:0}).catch(()=>null);
+    };
+    if(step.rooms===1) {
+      if(!saved)return;
+      return desktop(token,step,async()=>await same() && (await message('check'))?.state==='bound');
+    }
+    if(!step.marker?.startsWith('SC_STUDIO_'+step.id+'_') || (saved && saved.marker!==step.marker))return;
+    if(!step.sent) {
+      const ping=await chrome.runtime.sendNativeMessage(host,{ping:true}).catch(()=>null);
+      if(ping?.version!==1 || ping.type!=='ready')return pause(token,step,'host');
+      if((await message('prepare'))?.state!=='prepared' || !await same())return;
+      const fresh=await staffRead(adStorage);
+      if(!fresh || fresh.id!==owner.id || fresh.tab!==owner.tab)return;
+      await staffWrite('adOwner:'+owner.receipt,{id:owner.id,tab:owner.tab,windowId:owner.windowId,chat_url:chat});
+      await staffWrite(adStorage,{...fresh,adRooms:{...rooms,[step.id]:{stage:stage.marker,marker:step.marker,chat,order:saved?.order??Object.keys(rooms).length}}});
+      if(!await same())return;
+      const permit=await request(token,'send',step);
+      if(permit.sent && permit.marker===step.marker)await message('send');
+      return;
+    }
+    if(!saved)return;
+    const result=await message('collect');
+    if(!await same())return;
+    if(result?.state==='image')await request(token,'room',step,{marker:step.marker},bytes(result.bytes));
+    else if(result?.state==='blocked' || Date.now()/1000-step.sentAt>1200)await pause(token,step,'image');
+    else if((!result || result.state==='waiting') && Date.now()/1000-step.sentAt>120)await pause(token,step,'chat');
+  }
+  globalThis.runAdStudio = async (token, step, owner, journal) => {
     if (running) {
       setTimeout(()=>void adQueueTick(), 6000);
       return;
     }
     running = true;
     try {
-      if (step.rooms === 1) await desktop(token, step);
-      else await room(token, step);
+      await adRoom(token,step,owner,journal);
     } catch {
       await pause(token, step, 'transfer');
     } finally {

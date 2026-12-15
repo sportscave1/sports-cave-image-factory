@@ -1,15 +1,13 @@
-# Sports Cave Meta Ads project instructions — 12 December 2026
+# Sports Cave Meta Ads project instructions - 15 December 2026
 
-The [live project](https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2-sports-cave-meta-ads/project?tab=sources)
-uses [PROJECT_INSTRUCTIONS.txt](PROJECT_INSTRUCTIONS.txt). The saved field was
-verified after reloading the project. The numbered Ads messages come from
-[ads_companion_stages.py](../../ads_companion_stages.py).
+Local revision for the [ChatGPT project](https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2-sports-cave-meta-ads/project?tab=sources).
+Apply [PROJECT_INSTRUCTIONS.txt](PROJECT_INSTRUCTIONS.txt) alongside the updated
+[Companion prompts](../../ads_companion_stages.py) when released. The live
+project was last verified against the previous instructions on 12 December.
 
-For Companion jobs the current numbered brief determines the turn. Keep the
-three copy records with cover 1, then make covers 2 and 3 separately. Review
-each returned draft in its own turn and allow one focused correction for a
-visible defect. The fourth turn only exports files. The existing Companion
-receipts and incomplete-package checks still apply.
+Keep the three copy records with cover 1. Generate each cover once in its own
+turn and report whether the image was returned. Turn four exports files only.
+The existing Companion receipts and incomplete-package checks still apply.
 
 The two-line typography and true-to-scale sources guide the design.
 PROJECT_ROLE_AND_TASK_PRIORITY_TWO_RESERVES_V2.txt describes the old combined

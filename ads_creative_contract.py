@@ -43,6 +43,9 @@ def replace_unposted(value):
         product_metadata=old.get('product_metadata'),
         instant_experience_settings=old.get('instant_experience_settings'),
         recent_instant_experience_fingerprints=old.get('recent_instant_experience_fingerprints', []))
+    if old.get('include_catalogue'):
+        from ads_catalogue import with_catalogue
+        result = with_catalogue(result)
     if old.get('posting_settings'):
         result['posting_settings'] = old['posting_settings']
     identity = str(uuid5(NAMESPACE_URL, 'sports-cave-creative-revision:' + value['upload'] + ':' + VERSION))

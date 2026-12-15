@@ -41,13 +41,11 @@ _SOURCE_FINISH = (
     "clearer verified source or crop within the existing allowance when necessary; preserve "
     "successful surrounding generated artwork.\n\n"
 )
-_REVIEW_STATUS = (
-    "Use needs_attention for unresolved identity or integration. "
-    "Continue authorised review saves and delivery. Report the actual source comparison and any "
-    "unverified checks. Reserve print approval for its separate process.\n\n"
+_DELIVERY = (
+    "Continue authorised review saves and delivery.\n\n"
 )
 
-AUTHENTICITY_CHECK = f"{AUTHENTICITY_HEADING}\n\n{_SOURCE_COMPARISON}{_SOURCE_FINISH}{_REVIEW_STATUS}"
+AUTHENTICITY_CHECK = f"{AUTHENTICITY_HEADING}\n\n{_SOURCE_COMPARISON}{_SOURCE_FINISH}{_DELIVERY}"
 
 CREATE_DESIGN_AUTHENTICITY_CHECK = (
     f"{AUTHENTICITY_HEADING}\n\n"
@@ -63,7 +61,7 @@ CREATE_DESIGN_AUTHENTICITY_CHECK = (
       "lighting. Apply contact shadows only at actual contact points and keep an airborne "
       "subject visibly separated from the ground. Correct source integration during the "
       "existing finishing pass.\n\n"
-    + _REVIEW_STATUS
+    + _DELIVERY
 )
 
 
@@ -73,7 +71,7 @@ REVIEW_SUBJECT_PRESERVATION = (
     "If verified originals remain unavailable, compare the revision with the exact pre-edit PSD "
     "at 100% and thumbnail size. Restore protected regions from those exact pixels when needed. "
     "Account for authorised placement or proportional scale and require no visible deterioration "
-    "in identity, features or expression. Use needs_attention for inherited source limitations. The pre-edit PSD establishes preservation only. "
+    "in identity, features or expression. The pre-edit PSD establishes preservation only. "
     "If the edit wins and required PSD and collector-layer checks pass, continue verified replacement "
     "and cleanup in Review. If preservation cannot be verified, a discrepancy is visible, or a "
     "required file check fails, keep the current PSD and deliver available staged work.\n\n"
@@ -95,5 +93,5 @@ EDIT_AUTHENTICITY_CHECK = (
     "the face. If repair fails, use a clearer copy or adjust the crop and scale. Allow slight "
     "body and positioning changes within the requested scope while preserving believable anatomy, "
     "sporting details and the original face.\n\n"
-    f"{REVIEW_SUBJECT_PRESERVATION}{_REVIEW_STATUS}"
+    f"{REVIEW_SUBJECT_PRESERVATION}{_DELIVERY}"
 )

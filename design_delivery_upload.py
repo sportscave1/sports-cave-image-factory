@@ -49,15 +49,19 @@ def capability(job, cur):
     return encoded + '.' + signature
 
 
-def companion_seen(version):
+def companion_seen(version, export_pair=False):
     from datetime import datetime, timezone
     from morning_design_queue import connect
     with connect() as conn, conn.cursor() as cur:
-        _save(cur, PREFIX+'companion', dict(version=version, seen_at=datetime.now(timezone.utc).isoformat(), library_transfer=True))
+        _save(cur, PREFIX+'companion', dict(version=version, seen_at=datetime.now(timezone.utc).isoformat(), library_transfer=True, export_pair=export_pair))
 
 
 RECOVERY = PREFIX + 'recovery:'
+# Legacy chats get two link checks, one request and one final recheck.
+LEGACY_CHAT_LIMIT = 4
 REASONS = {
+    'sync': 'Waiting for the job ZIP in Dropbox Companion Exports. Check desktop sync',
+    'host': 'Companion export reader unavailable. Check the paired native host',
     'links': 'Waiting for the original PSD and JSON Library links',
     'chat': 'Saved chat unavailable. Check the ChatGPT sign-in',
     'ambiguous': 'Multiple originals found. Check the saved chat',
@@ -66,6 +70,8 @@ REASONS = {
     'conflict': 'File conflict or invalid original. Inspect the preserved files',
     'library_json': 'Could not read the private Library JSON',
     'library_psd': 'Could not read the original Library PSD',
+    'download': 'Waiting for the matching original PSD in Edge Downloads',
+    'photoshop': 'Photoshop could not confirm the editable number inside the original plaque',
     'viewer': 'The Library viewer did not finish loading',
     'network': 'Transfer interrupted. Saved bytes retained',
     'receipt': 'Waiting for verified Review receipts',
@@ -94,37 +100,48 @@ def record_attempt(cur, report):
         return
     name = RECOVERY + _output_key(job)
     previous = _load(cur, name) or {}
+    if previous.get('hold'):
+        return  # Only an explicit Recover action can release a paused job.
     if type(report.get('revision')) is not int or report['revision'] != previous.get('revision', 0):
         return
     code = report['code']
     count = previous.get('attempts', 0) + 1
     delay = (30, 120, 300, 900, 1800, 3600)[min(count-1, 5)]
-    hold = code in ('permission', 'identity', 'conflict', 'ambiguous')
+    if code == 'sync':
+        delay = 15 if count < 8 else 60
+    from design_protected_contract import binding
+    legacy_chat = job['stage'] == 5 and EXPORT_MARKER not in job['prompt'] and not binding(job)
+    hold = (code in ('permission', 'identity', 'conflict', 'ambiguous')
+            or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
+                ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
     _save(cur, name, dict(code=code, attempts=count, hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
 
 
 def pending_deliveries(cur, offer=None):
-    from design_protected_contract import binding, matches
+    from design_protected_contract import MARKER, binding, matches
     from morning_design_queue import _output_key
-    # Keep enrolled work until verified. Do not re-open unrelated historical chats on upgrade.
+    # A recovery row must not keep an old chat eligible forever. Manual Recover
+    # refreshes updated_at. ZIP and signed transfers retain their own lifecycle.
     cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_path,j.message,r.value AS recovery FROM morning_design_jobs j
         LEFT JOIN app_settings r ON r.key='design_delivery_upload:recovery:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         LEFT JOIN app_settings saved ON saved.key='design_delivery_upload:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         WHERE saved.value->'receipt' IS NULL AND j.stage IN (2,3,5) AND j.file_id='' AND j.file_path='' AND j.chat_url<>''
-        AND (j.updated_at>now()-interval '48 hours' OR r.key IS NOT NULL OR j.prompt LIKE '%%**COMPANION REVIEW HANDOFF**%%')
+        AND (j.updated_at>now()-interval '48 hours' OR strpos(j.prompt,%s)>0
+             OR starts_with(j.prompt,%s))
         AND j.section<>'edit' AND j.prompt NOT LIKE 'SPORTS CAVE EXISTING DESIGN REFRESH%%'
         AND j.message NOT LIKE 'Cancelled by user.%%' AND j.message NOT LIKE 'Moved to pending by user.%%'
         AND COALESCE(r.value->>'hold','false')='false'
         AND COALESCE((r.value->>'due')::bigint,0)<=extract(epoch from now())
         AND j.chat_url ~ '^https://chatgpt[.]com/g/g-p-6a1e449948e881919c1e345006d63654(-[a-z0-9-]+)?/c/[a-f0-9-]{36}$'
-        ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""")
+        ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""", (EXPORT_MARKER, MARKER))
     jobs = []
     for job in cur.fetchall():
         if eligible(job) and matches(job, offer):
             jobs.append(dict(id=str(job['id']), stage=job['stage'], output=_output_key(job), chat=job['chat_url'],
+                             **({"export_pair": True} if EXPORT_MARKER in job['prompt'] else {}),
                              **({"protected": binding(job)} if binding(job) else {}),
                              revision=(job['recovery'] or {}).get('revision', 0),
                              request_links=(job['recovery'] or {}).get('code') == 'links'
@@ -133,39 +150,85 @@ def pending_deliveries(cur, offer=None):
     return jobs
 
 
+TIMING = PREFIX + 'timing:'
+
+
+def checkpoint(cur, output, **times):
+    """Record first observations only. Retries and duplicate receipts cannot reset clocks."""
+    cur.execute("""INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)
+        ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value || app_settings.value,updated_at=now()""",
+        (TIMING + output, json.dumps(times)))
+
+
+def _elapsed(times):
+    pairs = [('queued', 'claimed', 'Queue'), ('claimed', 'submitted', 'Opening'),
+             ('submitted', 'transfer', 'Preparing'), ('transfer', 'psd', 'PSD'),
+             ('psd', 'done', 'Verification'), ('queued', 'done', 'Total')]
+    return ' · '.join(f"{label} {max(0, times[b]-times[a]):.1f}s"
+                      for a, b, label in pairs if a in times and b in times)
+
+
 def diagnostics(cur, jobs):
     from datetime import datetime, timezone
     from morning_design_queue import _output_key
-    ids = {str(j['id']): _output_key(j) for j in jobs if j['stage'] >= 2}
+    ids = {}
+    for job in jobs:
+        if job['stage'] >= 1:
+            output = job.get('display_output') or ''
+            ids[str(job['id'])] = output if re.fullmatch('[a-f0-9-]{36}', output) else _output_key(job)
     if not ids:
         return {}
-    keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY)]
-    cur.execute('''SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
+    keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY, TIMING)]
+    cur.execute("""SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
         value->>'hold' AS hold, value->>'due' AS due, value->>'offset' AS bytes,
         value->>'size' AS size, value->'receipt'->>'rev' AS json_rev,
-        value->'metadata'->>'rev' AS psd_rev FROM app_settings WHERE key=ANY(%s::text[])''', (keys,))
+        value->'metadata'->>'rev' AS psd_rev, updated_at,
+        CASE WHEN left(key,%s)=%s THEN value END AS timing
+        FROM app_settings WHERE key=ANY(%s::text[])""", (len(TIMING), TIMING, keys))
     rows = {r['key']: r for r in cur.fetchall()}
     details = {}
-    for key, output in ids.items():
+    now = datetime.now(timezone.utc)
+    for job in jobs:
+        key = str(job['id'])
+        if key not in ids:
+            continue
+        output = ids[key]
         state = rows.get(RECOVERY + output)
         upload = rows.get(PREFIX + output)
+        times = (rows.get(TIMING + output) or {}).get('timing') or {}
         parts = []
+        label, percent = '', 0
+        active = not job.get('file_path') and not job['message'].startswith(
+            ('Cancelled by user.', 'Moved to pending by user.'))
+        ready = job['message'].startswith(('Ready for Review.', 'Artwork saved in chat.'))
+        recent = (now - (upload or job)['updated_at'].astimezone(timezone.utc)).total_seconds() < 300
+        failed = state and (not upload or state['updated_at'] >= upload['updated_at'])
         if upload and upload['json_rev'] and upload['psd_rev']:
             parts.append(f"Verified PSD revision {upload['psd_rev']} and JSON revision {upload['json_rev']}")
-        else:
-            if upload:
-                parts.append(f"PSD {upload['bytes'] or 0} / {upload['size']} bytes. JSON pending")
-            if state and state['code'] in REASONS:
-                parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
-                if state['hold'] == 'true':
-                    parts.append('Automatic retries paused for inspection')
-                else:
-                    due = datetime.fromtimestamp(int(state['due']), timezone.utc)
-                    parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
-            elif state:
-                parts.append('Original files queued for recovery')
-        if parts:
-            details[key] = ' · '.join(parts)
+            if active and recent:
+                label, percent = 'Confirming Review', 99
+        elif active and upload and recent and not failed:
+            size, offset = int(upload['size'] or 0), int(upload['bytes'] or 0)
+            if size and offset >= size:
+                label, percent = 'PSD uploaded · verifying JSON', 99
+            elif size:
+                percent = min(99, max(0, offset * 100 // size))
+                label = f'Uploading PSD · {percent}%'
+            parts.append(f'PSD {offset:,} / {size:,} bytes')
+        elif active and ready and recent and (not state or state['code'] == 'sync'):
+            label = 'Ready for Review' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
+        elif active and failed and state['code'] in REASONS:
+            parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
+            if state['hold'] == 'true':
+                parts.append('Automatic retries paused for inspection')
+            else:
+                due = datetime.fromtimestamp(int(state['due']), timezone.utc)
+                parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
+        elif active and upload and not recent:
+            parts.append('No transfer progress for five minutes')
+        if times:
+            parts.append(_elapsed(times))
+        details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)))
     return details
 
 
@@ -180,17 +243,25 @@ def companion_prompt(job):
     if not handoff:
         return prompt
     prompt = without_instructions(prompt)
-    prompt = re.sub(r'For Dropbox uploads, discover and follow the actual tool input schema.*?without the saved files\.',
+    prompt = re.sub(r'For Dropbox uploads, discover and follow the actual tool input schema.*?(?:without the saved files|visual-quality concerns)\.',
                     'Preserve generation 1. Report any real assembly failure with SC_DESIGN_BLOCKED: and keep completed originals.',
                     prompt, count=1, flags=re.S)
     prompt = re.sub(r'Save just the final \*\*.\[Product Title\]\.psd.\*\* directly in [^\n]*?Reopen that saved revision',
-                    'Save the final [Product Title].psd privately in Library. Reopen that original', prompt, count=1)
+                    'Prepare the local original [Product Title].psd. Reopen that original', prompt, count=1)
     prompt = re.sub(r'After verifying the PSD, create the matching UTF-8 .*?Include design_title,',
                     'Save the matching UTF-8 [Final PSD stem].upload.json privately. Include design_title,', prompt, count=1)
     prompt = prompt.replace('Verify filename, JSON, Dropbox ID, revision and path together.',
                             'Verify the filename and JSON stem. Companion binds the saved Dropbox revision.')
     prompt = prompt.replace('Save only to Design Studio Review;', 'Save privately for the Companion to deliver to Design Studio Review;')
-    return prompt.replace('report verified PSD and JSON paths', 'report private PSD and JSON links') + handoff
+    prompt = prompt.replace('Return only the final artwork and file links on success.',
+                            'Use the final Companion response format on success.')
+    prompt = prompt.replace('On success, return only the artwork and verified PSD and JSON paths.',
+                            'Use the Companion response format below.')
+    prompt = prompt.replace('verified final Review PSD', 'verified final local PSD')
+    return prompt.replace('report verified PSD and JSON paths', 'follow the final Companion handoff') + handoff
+
+
+EXPORT_MARKER = "SC_REVIEW_EXPORT_V1"
 
 
 def instructions(job):
@@ -200,9 +271,15 @@ def instructions(job):
     return f"""
 
 **COMPANION REVIEW HANDOFF**
-For this queued new design, these instructions replace all external save, upload and delivery steps above. Keep the creative brief, source checks, editable layers, PSD inspection unchanged. Do not upload files, call a delivery service or publish. The paired Companion handles Review delivery.
-Save the finished original layered PSD and its matching UTF-8 .upload.json privately in Library. Use morning_design_job_id="{_output_key(job)}" and upload_intent="new_product". Leave Dropbox identity fields null for Companion verification. Reopen and check the originals and display the final render.
-Return a two-column table with exact filenames and their persistent https://chatgpt.com/library?file_id=libfile_ links, one .psd and one matching .upload.json. Never invent IDs. If links are unavailable preserve the originals and report the missing step. Do not regenerate or claim Dropbox delivery. When both originals are available finish with this line
+{EXPORT_MARKER}
+For this queued new design this replaces every previous save, delivery and response instruction. No Library save or persistent links. Never publish. Companion alone writes the Review PSD and JSON.
+1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
+2. Use the actual saved PSD stem for both files. Write [Title].psd and [Title].upload.json with morning_design_job_id="{_output_key(job)}", upload_intent="new_product", null Dropbox identity fields and psd_sha256 computed with hashlib.sha256 on the final PSD bytes (lowercase hex). Preserve the requested product metadata. Verify the JSON matches this job.
+3. ZIP exactly these two unchanged files at archive root using Python zipfile ZIP_DEFLATED. Name the archive {_output_key(job)}.zip. Verify both members by reading them back.
+4. Using the connected Dropbox upload tool, create only the ZIP in this existing export inbox
+/Sportscave Team Folder/02_TASKS/03_DESIGNS-LIVE-ONLINE-UPLOADED/99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/Companion Exports
+Use create-only, no overwrite or autorename. Check the exact destination and byte size after upload. For an uncertain result check the destination before retrying the same upload once. Never regenerate. If export fails preserve both originals and report the exact export error.
+5. On verified export show the final artwork, state Ready for Review and finish with this exact line. Companion confirms delivery separately.
 SC_DESIGN_FILES: {_output_key(job)}
 **END COMPANION REVIEW HANDOFF**
 """
@@ -253,6 +330,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
         protected = binding(job)
         key = PREFIX + _output_key(job)
         state = _load(cur, key)
+        new_transfer = not state
+        had_psd = bool(state and state.get('metadata'))
+        started = time.time()
         if job['file_id'] and (not state or state.get('metadata', {}).get('id') != job['file_id']):
             raise ValueError('This job already has a delivered artwork. No second file may be created.')
         provider = Dropbox()
@@ -268,8 +348,12 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                     not isinstance(content_hash, str) or not re.fullmatch('[a-f0-9]{64}', content_hash)):
                 raise ValueError('Choose one bounded, named PSD with its exact byte size and Dropbox hash.')
             descriptor = dict(path=REVIEW + '/' + name, size=size, content_hash=content_hash)
-            if protected:
-                review_hash = verify_start(job, payload)
+            staged = EXPORT_MARKER in job['prompt']
+            if protected or staged:
+                if protected:
+                    review_hash = verify_start(job, payload)
+                if staged:
+                    descriptor["original_name"] = name
                 if state:
                     descriptor["path"] = state["path"]
                 else:
@@ -281,7 +365,8 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                             break
                     else:
                         raise ValueError("No available Review pair")
-                descriptor.update(binding=protected, review_hash=review_hash)
+                if protected:
+                    descriptor.update(binding=protected, review_hash=review_hash)
                 name = PurePosixPath(descriptor["path"]).name
             if state and any(state.get(k) != v for k, v in descriptor.items()):
                 raise ValueError('This job already has a different transfer. Original files are preserved.')
@@ -325,7 +410,7 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             if not meta:
                 raise ValueError('The original PSD is not yet delivered.')
             value = dict(payload, dropbox_file_id=meta['id'], dropbox_revision=meta['rev'], dropbox_path=meta['path_display'])
-            _handoff_details(value, meta)
+            details = _handoff_details(value, meta)
             raw = json.dumps(value, ensure_ascii=False, indent=2).encode()
             if len(raw) > 32768:
                 raise ValueError('The artwork receipt exceeds 32 KiB.')
@@ -347,9 +432,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             if not state.get('receipt') and job['stage'] == 5 and not job['file_id']:
                 # Bring older recoveries back into the normal bounded verifier scan.
                 cur.execute('UPDATE morning_design_jobs SET updated_at=now() WHERE id=%s', (job['id'],))
-            if protected and (not receipt.get("id") or not receipt.get("rev")
+            if (protected or EXPORT_MARKER in job["prompt"]) and (not receipt.get("id") or not receipt.get("rev")
                               or receipt.get("path_display") != path):
-                raise ValueError("Missing protected sidecar readback")
+                raise ValueError("Missing Review sidecar readback")
             state.update(receipt=receipt, metadata=meta, state='complete', offset=state['size'])
         else:
             raise ValueError('Unknown design delivery action.')
@@ -361,8 +446,44 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                 raise ValueError('The completed PSD cannot be verified.')
             invalidate_directory_cache(REVIEW, handoff_paths(state['path'])[0].rsplit('/', 1)[0])
             invalidate_thumbnail_cache(state['path'])
+        stamps = {}
+        if new_transfer:
+            stamps['transfer'] = started
+        if state.get('metadata') and not had_psd:
+            stamps['psd'] = time.time()
+        if action == 'receipt' and EXPORT_MARKER in job['prompt'] and not protected:
+            from design_review_validation import final_psd
+            # The sidecar was downloaded and compared above. Recheck the exact
+            # PSD after that read, before committing the pair and Done together.
+            final_meta = state['metadata']
+            if (not final_psd(final_meta) or final_meta['path_display'] != state['path']
+                    or any(final_meta[k] != meta[k] for k in ('id', 'rev', 'path_display'))
+                    or any(actual.get(k) != receipt[k] for k in ('id', 'rev', 'path_display'))):
+                raise ValueError('Review revisions changed during verification.')
+            if job['stage'] in (2, 3, 5) and not job['file_id'] and not job['file_path']:
+                message = 'Done'
+                if details['review_status'] == 'needs_attention':
+                    message = ('PSD delivered to Design Studio Review. Delivery is verified; '
+                               'check artwork and upload metadata before publishing. ' + details.get('review_notes', '')).strip()
+                cur.execute('''UPDATE morning_design_jobs SET stage=4, file_id=%s, file_rev=%s,
+                    file_path=%s, message=%s, updated_at=clock_timestamp() WHERE id=%s''',
+                    (meta['id'], meta['rev'], state['path'], message, job['id']))
+                stamps['done'] = time.time()
+        if stamps:
+            checkpoint(cur, _output_key(job), **stamps)
         _save(cur, key, state)
-        return {k: state[k] for k in ('state', 'offset', 'size', 'metadata', 'receipt') if k in state}
+        response = {k: state[k] for k in ('state', 'offset', 'size', 'metadata', 'receipt') if k in state}
+    if new_transfer or 'done' in stamps:
+        # Invalidate only after commit. A cache error cannot undo a real receipt.
+        try:
+            from product_upload_staff_queue import _HEADER_DISPLAYS
+            from companion_display import CACHE
+            _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+            CACHE.invalidate_matching(lambda k: k[-1] == 'Design queue')
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning('Design display refresh failed', exc_info=True)
+    return response
 
 
 def recover_pair(user, key, expected, files):

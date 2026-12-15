@@ -1,13 +1,46 @@
 # Automatic ad collection (Companion 1.5)
 
 New Ads Add to queue and Design Studio Publish + Ad share the same delivery
-worker. Manual Submit is unchanged. Only Meta Instant Experience is supported.
+worker. Manual Submit is unchanged. Instant Experience remains the default.
+New Ads, the Ads header and the Companion queue also offer **IA + Catalogue**.
+
+## IA + Catalogue
+
+Selecting this type keeps the three IA covers, copy and names. In the final
+export turn, ChatGPT combines the strongest ideas from the three primary texts
+into three distinct sport-wide options of up to 300 characters each. The CSV
+column `catalogue_primary_text` holds one option on each of the three rows.
+The same paired Companion delivers the same four files. The OS checks all
+three options for missing, repeated, near-duplicate or player-specific text
+before posting. Earlier saved briefs retain their single-text contract.
+
+Ad four uses the IA ad set and its selected product set. The name follows
+the product set, for example `Ice Hockey Wall Art` becomes `ICE HOCKEY CATALOGUE`.
+One Graph creative carries all three primary texts, a `{{product.name}}` headline,
+the base description **Limited Edition** and Shop Now. Meta can show Carousel
+or Collection without a custom first card, cover or canvas. The product links
+come from the catalogue with https://www.sportscaveshop.com/ as the website
+fallback. Shop and product browsing are enabled. The OS requests automatic music,
+image touch-ups, placement adaptation and dynamic descriptions. Meta may vary
+the displayed description by placement. Generated backgrounds and dynamic
+overlays stay off. The draft shows all three options under **Primary Catalogue text**.
+
+New IA copies and the catalogue ad request Sports Cave OS App events alongside
+the selected website pixel. Meta continues to manage automatic offline tracking.
+The OS checks both event sources, the catalogue destination and text options on
+readback. Review any unconfirmed enhancements in the posting result.
+
+The posting receipt tracks four paused ads under one submission ID. Check
+that receipt before retrying. If Meta has not acknowledged a write, reconcile
+the saved submission before creating any replacement.
+
+## Shared delivery
 
 The queued prompt requests `ad_copy.csv`, `collector-hallway.jpg`,
 `architectural-wall.jpg` and `man-cave.jpg`, followed by `SC_AD_READY: <job-id>`.
 The marker is advisory: actual readiness requires all four files, valid copy,
 distinct original JPEG covers, verified catalog membership and valid targeting.
-The current CSV format stays unchanged; no Dropbox URLs need to be pasted.
+Standard Instant Experience keeps its original CSV format. No Dropbox URLs are required.
 
 The extension locates attachments only after the exact queued user prompt and
 before the next user turn. Each file is pinned to its assistant response ID.

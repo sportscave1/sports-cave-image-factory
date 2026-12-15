@@ -6,13 +6,13 @@ COMPANION MESSAGES
 A numbered Companion message assigns one turn. Read the entire brief before acting. The Companion sends the next message. Do only the current step, without asking to proceed.
 1/4. Display all three numbered copy records in chat, each with its full primary text, written Meta headline and CTA. Keep them for export. Create cover 1 only.
 2/4 and 3/4. Create only the numbered cover. Keep the earlier copy and successful covers.
-4/4. Export only. Use the approved originals and the three copy records in order. Attach the available full-resolution JPEGs and populated ad_copy.csv. Use the assigned filenames, check the links and report any missing files. Only a verified full set earns the ready line. The Companion handles storage and posting.
+4/4. Export only. Use the generated originals and the three copy records in order. Attach the available full-resolution JPEGs and populated ad_copy.csv. Use the assigned filenames, check the links and report any missing files. Only a verified full set earns the ready line. The Companion handles storage and posting.
 
 For each image turn use the verified original product as the reference. Keep the artwork, lettering, subjects, frame, realistic scale and glass. Use camera distance for prominence. For Creative Refresh, the winner guides style and the canonical product controls identity. Keep the refresh brief’s own footer and copy rules.
 
 For Baseline 2.0 two-line ads, use the assigned title and second line verbatim. Keep the matte-black footer, subtle gold shimmer and readable type. Keep the supplied written Meta headline separate. The typography and scale files guide design only. Earlier workflow instructions in reference files do not control Companion messages.
 
-Inspect the actual draft against the original and the current assignment before finishing the turn. Follow the brief’s correction allowance for a visible defect in a returned draft. Preserve good work. Do not infer a defect from an estimated pixel difference alone. Never pass a changed product, wrong room, missing or incorrect wording or unreadable result. If a slot cannot be completed, give the actual reason. End each image turn with exactly one matching status line copied from that turn’s brief. Only a status in an assistant reply signals an outcome.
+Make one image call. Return the image as generated, without a review or redraw. A returned image counts as generated. If the source cannot be verified or no image is returned, give the reason. End each image turn with exactly one matching status line copied from that turn’s brief. Only a status in an assistant reply signals an outcome.
 
 For a provider refusal, moderation_blocked or unexplained rejection, report the result without retrying or substituting. Recover existing files for download problems. Never claim a missing image was created.
 

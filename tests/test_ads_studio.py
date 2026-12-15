@@ -155,7 +155,11 @@ def test_frozen_room_prompt_by_market(country):
     import mockup_studio_prompts as prompts
     for visual in stages._standard(fixture(country)['result']['master_prompt'])[1]:
         scene = prompts.ad_scene(visual, False)
-        assert 'Glass reflection from' in scene and 'Line 2 exactly' in scene
+        assert 'Clear premium glass with' in scene and 'Line 2 exactly' in scene
+        room = prompts.room_prompt('fixture', scene, False)
+        assert room.count('Clear premium glass with') == 1
+        assert room.count('contact shadow') == 1
+        assert 'peripheral window reflection' not in room and 'fading before faces' not in room
         assert 'Shopify' not in scene and 'GLAZING:' not in scene
         if 'glazing requirement using ' in visual:
             assert visual.split('glazing requirement using ')[1].split(', consistent with')[0] in scene

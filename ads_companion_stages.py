@@ -1,6 +1,7 @@
 """Split a frozen ad brief without reselecting creative, copy or delivery slots."""
 import hashlib
 import json
+import random
 import re
 
 
@@ -10,6 +11,47 @@ def stage_id(job, index):
 
 RACING = {"formula one", "formula 1", "f1", "horse racing", "indycar", "motocross",
           "motogp", "motorsport", "nascar", "rally", "road racing", "v8 supercars"}
+
+
+# One optical treatment per shot, drawn without replacement for the saved set.
+_REFLECTIONS = (
+    "the tapered reflection of a tall side window",
+    "a high window reflecting a gradient of sky light",
+    "the reflection of a sunlit wall turning into shade",
+    "a wide clerestory window reflected in perspective",
+    "the angled reflection of a bright open doorway",
+    "a sweep of reflected daylight shaped by a curtain edge",
+)
+
+
+def _photograph(visual, number, reflection, angle):
+    """Replace the old glazing and styling paragraph, retaining the actual room draw."""
+    def scene_text(match):
+        room, _, old = match[0].partition(" GLAZING:")
+        if number == 3:
+            room = room.replace("tiny residential glimpse", "partial room view").replace(
+                "small decanter-and-glasses arrangement", "decanter-and-glasses arrangement")
+            room += (" Scale the room to the supplied frame dimensions. Keep the one selected prop "
+                     "life-size with natural perspective. Crop it at the photo edge if needed. "
+                     "No miniatures or extra ornaments.")
+            if "cue rack" in room.lower() or "pool cues" in room.lower():
+                room += " Show only part of the upright 145 cm pool cues, much longer than the frame."
+        if "Verified unframed or unglazed" in old:
+            glass = "Preserve the unglazed surface without adding a pane."
+        else:
+            glass = (f"Clear premium glass with {reflection}. Make the reflection clearly visible at "
+                     "thumbnail size across about a fifth of the pane, even head-on. Match the room light "
+                     "and camera angle. Give it a luminous edge and a soft translucent falloff, fading "
+                     "before faces, lettering or the seal. No window grid or white glare.")
+        return (room + " Keep the frame dominant with clear corners. Use only the selected room detail. "
+                "No decorative plants, trophies, invented memorabilia, neon or competing displays. "
+                f"GLAZING: {glass} A narrow contact shadow behind the frame falls away from the main light, "
+                "softening with distance. Catch a fine highlight on the lit bevel.")
+
+    visual = re.sub(r"^SCENE: .+$", scene_text, visual, flags=re.M)
+    return re.sub(r"^Camera: (LEFT|RIGHT): camera physically .+$",
+                  lambda m: f"Camera: {m[1]}: view from {angle}° to the {m[1].lower()} of centre, facing the artwork.",
+                  visual, flags=re.M)
 
 
 def _standard(master):
@@ -62,14 +104,17 @@ def _standard(master):
         "Use the original artwork unchanged, including faces, lettering, signatures, logos, colours, proportions "
         "and frame finish. Keep the full frame visible against the assigned neutral wall. No collage or competing art. "
         "Keep the product at its real size. Use camera distance for prominence, with straight verticals, "
-        "realistic mounting, frame depth and contact shadows. Show natural glass reflections on framed products at "
-        "256 px without obscuring the design. Preserve unframed construction when supplied.\n" + evidence
+        "realistic mounting and frame depth. Preserve unframed construction when supplied.\n" + evidence
     )
     groups = re.split(r"(?m)(?=^GROUP [123] )",
                       section("GROUP 1 ", "COMPLETED DOWNLOADABLE CSV"))
     groups = [group.strip() for group in groups if group.strip()]
     if len(groups) != 3:
         raise ValueError("Missing saved cover group")
+    draw = random.Random("\n".join(re.findall(r"^SCENE: .+$", master, re.M)))
+    reflections = draw.sample(_REFLECTIONS, 3)
+    first, third = draw.sample((8, 11, 14, 17, 20), 2)
+    angles = (first, 0, third)
     images = []
     for number, group in enumerate(groups, 1):
         visual, fields = group.split("\nAD COPY\n")
@@ -82,6 +127,7 @@ def _standard(master):
         if kind:
             choice = 1 if kind[1] == "CTA" else 2
             selected_footer = alternatives.sub(lambda m: "Render " + m[choice].strip() + "\n", footer)
+        visual = _photograph(visual, number, reflections[number - 1], angles[number - 1])
         images.append("\n\n".join([product, visual.strip(), selected_footer]))
     # Posting setup belongs to the Companion. Preserve the complete frozen CSV contract.
     export = section("Exact column order:", "INSTANT EXPERIENCE SETUP")
@@ -111,7 +157,7 @@ def _refresh(master, category):
         "Retrieve available references before requesting uploads. If the edition, frame variant or image is ambiguous/unavailable, request only the missing reference rather than guessing.",
         "If either original cannot be verified, report this slot as unavailable.",
     ).replace("Use these exact distinct approved headlines through individual calls, retries and export.",
-              "Use this assigned headline through review and export.")
+              "Use this assigned headline.")
     for number in range(1, 4):
         lines = [line for line in visual.splitlines()
                  if not line.startswith("Deliver three separate")
@@ -139,6 +185,9 @@ def build(value):
         reference = reference.replace("for all three covers", "for this cover").replace(
             "for each of the three separate covers", "for this cover")
         paths = delivery[delivery.index("\n- "):delivery.index("\n\nReturn actual JPEGs")].strip()
+        # OS already owns the Dropbox destination. Library only needs the export names.
+        filenames = "\n".join(line.split(": ", 1)[0] + ": " + line.rsplit("/", 1)[1]
+                              for line in paths.splitlines())
         copy, images, export = (_refresh(master, value["result"].get("category", ""))
                                 if refresh else _standard(master))
     except (ValueError, IndexError) as exc:
@@ -162,42 +211,43 @@ def build(value):
                          f'Include the bottom footer inside the square. Line 1: "{lines[1]}". '
                          f'Line 2: "{lines[2]}".')
         prompt = f"""{marker}
-Companion message {index+1}/4. {task} Review this cover before handing it off. End with one matching status line.
+Companion message {index+1}/4. {task} Generate once. End with one matching status line.
 {reference}
 
 {writing}{visual}
 
 Use the verified original product image as the image tool input, never a previous cover.
 Send only this visual assignment and its exact two footer lines to the image tool. Keep written copy separate.
-Review the returned draft against the original, room, camera and both footer lines at full and thumbnail size.
-Use the specified geometry as the design target. An estimated pixel difference alone is not a defect.
-For a visible defect in a returned draft, make one focused correction to this same cover now using
-the original reference, then inspect again. Keep the assigned scene, text and all good details.
+Make one image call. Return the image as generated, without a review or redraw.
 Never retry a provider refusal, unexplained rejection or uncertain result. Recover existing files if available.
 Only the Companion advances to the next turn. End with one exact line on its own:
-If the source is unverified, the image is missing or a material defect persists, explain why and write
+If the source cannot be verified or no image is returned, explain why and write
 SC_AD_UNAVAILABLE: {identity}
-On success, return only the final image for this slot with any required copy, then write
+If an image is returned, include any required copy and write
 {complete}"""
         stages.append(dict(id=identity, marker=marker, complete=complete, prompt=prompt))
     marker = "Sports Cave automatic ad job " + job
     prompt = f"""{marker}
-Companion message 4/4. Generate no images. Export the approved JPEGs and the three-row ad_copy.csv.
+Companion message 4/4. Generate no images. Export the available JPEGs and the three-row ad_copy.csv.
 Read the three assistant replies in order. Use their final status lines, never examples in user prompts.
-Use only the final approved original for each successful slot. Exclude rejected drafts but keep all copy rows.
+Use the original image from each successful slot. Keep all three copy rows.
 Before export, recover the three copy records from turn 1. If a record was omitted, complete it from
 the first brief now. Display any missing copy and keep all existing text unchanged.
-Check each available cover against its original product and assigned footer at full and thumbnail size.
-Use the filenames below. The paths are for the Companion only. Export in this chat.
-The Companion handles storage, targeting and posting. Do not open or save to the destination folders.
-{paths}
+Export each cover as a 1024 × 1024 sRGB JPEG. Use these exact filenames:
+{filenames}
 
 {export}
 
-Attach the full-resolution sRGB JPEGs and populated UTF-8 CSV together. Verify the attachments open.
-Use a table with columns Filename | Download | Original Library link. Put the exact filename first.
-Include the original Library link for each file, including ad_copy.csv, when available.
-For missing files give the filename and reason. Never substitute a draft or another slot.
+Save the three JPEGs and populated ad_copy.csv individually to your private ChatGPT Library.
+Use the default location without a folder. Omit the folder field entirely.
+If the folder is unavailable, use another Library upload method in this turn for only the unsaved originals.
+Attach the same four files together in this reply.
+Return one table with columns Filename | Download | Original Library link.
+Use one row per file with its exact filename first, a download and the clickable Library link
+returned for that file. Check the saved files open. A local file or preview alone is insufficient.
+Companion saves the originals to the assigned Dropbox folder and starts the existing Ads workflow.
+Leave Dropbox and Meta to Companion.
+For missing files give the filename and reason. Never substitute another slot.
 Only when all three verified JPEGs and the verified CSV are downloadable, end with this exact line:
 SC_AD_READY: {job}"""
     stages.append(dict(id=stage_id(job, 3), marker=marker, text_only=True, prompt=prompt))

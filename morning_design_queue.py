@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import re
+import time
 from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,7 @@ LABELS = ('Pending', 'Opening ChatGPT', 'Generating', 'Uploaded · checking revi
 CHAT = re.compile(r'https://chatgpt\.com/g/g-p-6a1e449948e881919c1e345006d63654(?:-[a-z0-9-]+)?/c/[a-f0-9-]{36}')
 LOG = logging.getLogger(__name__)
 CANCELLED = 'Cancelled by user.'
+DELIVERED = 'Delivered to Dropbox'
 
 # Dropbox scans can outlive the desktop's HTTP deadline. One bounded background
 # scan returns on a later poll; the existing prompt snapshot check rejects stale
@@ -124,15 +126,18 @@ def reconcile_published():
     return True
 
 
-def _job_prompt(key, title, recommendation, *, primary_market="", approved_display_title=None):
+def _job_prompt(key, title, recommendation, *, primary_market="", approved_display_title=None, sport=""):
     from home_morning_brief_actions import _prompt
-    return _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title) + (
+    from design_photo_prompt import creative_prompt, is_nfl
+    if is_nfl(recommendation, sport):
+        creative = creative_prompt(approved_display_title, recommendation, primary_market, sport=sport)
+    else:
+        creative = _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title)
+    return creative + (
         '\n\nAUTOMATIC DESIGN QUEUE RECEIPT\n'
         f'Include morning_design_job_id = "{key}" in the final .upload.json handoff. '
         'Keep this receipt field exact. Do not put it in the artwork. '
         'Save only to Design Studio Review; do not publish a product. '
-        'Report Review delivery and artwork quality separately. Mark unresolved identity or other visual '
-        'concerns needs_attention in the matching JSON even if delivery succeeds. '
         'Always continue the complete design flow without a confirmation or approval pause. Report actual '
         'technical failures accurately and preserve completed work.\n')
 
@@ -167,6 +172,9 @@ def _waiting_refresh_prompt(job):
 def _waiting_prompt(job):
     """Upgrade only unclaimed snapshots, keeping the saved brief and job ID."""
     prompt = job['prompt']
+    from design_photo_prompt import HEADING
+    if job.get('section') != 'edit' and prompt.startswith(HEADING):
+        return prompt
     if job.get('section') == 'edit':
         from design_execution_flow import CONTINUOUS_DESIGN_FLOW
         from design_review_prompt import EDIT_EXECUTION_RULES
@@ -230,7 +238,7 @@ def insert_suggestion(cur, day, section, item, *, key=None):
     markets = display_markets(item)
     title = _display_title(item)
     prompt = _job_prompt(key, title, item['recommendation'], approved_display_title=title,
-                         primary_market=markets[0] if markets else '')
+                         primary_market=markets[0] if markets else '', sport=item.get('sport'))
     cur.execute('''INSERT INTO morning_design_jobs(id,edition_date,section,title,prompt)
         VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING''',
         (key, day, section, title, prompt))
@@ -362,12 +370,17 @@ def list_jobs(day=None, *, display_only=False):
         if not display_only:
             cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
             _release_delivered(cur)
-        cur.execute('''SELECT * FROM morning_design_jobs WHERE (%s::date IS NULL OR edition_date=%s::date)
+        # The display needs the refresh prefix and retry identity, never the
+        # full creative briefs. Limit the projected payload even on history pages.
+        cur.execute(r'''SELECT id,title,stage,section,message,chat_url,file_id,file_rev,file_path,
+                    created_at,updated_at,left(prompt,64) AS prompt,
+                    nullif(split_part(split_part(prompt,E'\nQueue output receipt: ',2),E'\n',1),'') AS display_output
+                    FROM morning_design_jobs WHERE (%s::date IS NULL OR edition_date=%s::date)
             ORDER BY (stage BETWEEN 0 AND 3) DESC,
                      CASE WHEN stage>3 THEN updated_at END DESC,edition_date,created_at,id LIMIT 100''', (day, day))
         jobs = cur.fetchall()
         from design_delivery_upload import diagnostics, eligible
-        recovery = diagnostics(cur, jobs)
+        progress = diagnostics(cur, jobs)
         published = _published_designs(cur, jobs)
         posted = _posted_designs(cur, jobs, published)
     # Network checks must not hold the desktop claim lock.
@@ -381,17 +394,20 @@ def list_jobs(day=None, *, display_only=False):
                             else 'Deleted · ready to redo' if r['id'] in deleted
                             else 'Cancelled' if r['message'].startswith(CANCELLED)
                             else 'Deferred · queue continues' if r['stage'] == 5 and not r['file_path'] and r['message'].startswith('Moved to pending by user.')
-                            else 'Artwork saved · checking delivery' if r['stage'] == 5 and not r['file_path']
-                            and r['message'].startswith('Artwork saved in chat.') and str(r['id']) not in recovery
-                            and datetime.now(timezone.utc) - r['updated_at'].astimezone(timezone.utc) < timedelta(minutes=5)
+                            else 'Done' if r['file_id'] and r['file_rev'] and r['file_path']
+                            and (r['message'].startswith('PSD delivered to Design Studio Review. Delivery is verified;')
+                                 or r['message'] == 'Done')
+                            else status['label'] if status.get('label')
                             else 'Delivery incomplete · needs attention' if r['stage'] == 5 and not r['file_path']
+                            else DELIVERED if r['stage'] == 4 and r['message'] == DELIVERED
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
+                     transferring=bool(status.get('label')), percent=status.get('percent', 0),
                      cancelled=r['message'].startswith(CANCELLED),
                      can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path']) and not r['message'].startswith(CANCELLED),
                      can_defer=1 <= r['stage'] <= 3,
-                     chat_url=r['chat_url'], detail=' · '.join(filter(None, (r['message'], recovery.get(str(r['id']))))), file_path=r['file_path'],
-                     can_recover=r['stage'] == 5 and eligible(r),
-                     updated_at=r['updated_at'].isoformat(), created_at=r['created_at'].isoformat()) for r in jobs]
+                     chat_url=r['chat_url'], detail=' · '.join(filter(None, (r['message'], status.get('detail')))), file_path=r['file_path'],
+                     can_recover=r['stage'] == 5 and not status.get('label') and eligible(r),
+                     updated_at=r['updated_at'].isoformat(), created_at=r['created_at'].isoformat()) for r in jobs for status in [progress.get(str(r['id']), {})]]
 
 
 def verify_outputs(jobs):
@@ -403,6 +419,19 @@ def verify_outputs(jobs):
     if not jobs:
         return {}
     wanted = {_output_key(job): str(job['id']) for job in jobs if job.get('section') != 'edit'}
+    staged = {str(job['id']): _output_key(job) for job in jobs if 'SC_REVIEW_EXPORT_V1' in job.get('prompt', '')}
+    # Only scan staged jobs as a fallback when both receipt revisions already
+    # exist. While rendering or transferring, folder scans cannot confirm them.
+    records = {}
+    if staged:
+        from design_delivery_upload import PREFIX
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute('''SELECT key,value->'receipt' AS receipt,value->'metadata' AS metadata
+                FROM app_settings WHERE key=ANY(%s::text[]) AND value->'receipt'->>'rev' IS NOT NULL''',
+                        ([PREFIX + output for output in staged.values()],))
+            records = {row['key'][len(PREFIX):]: row for row in cur.fetchall()}
+        if not records and len(staged) == len(jobs):
+            return {}
     protected = {str(job["id"]): job for job in jobs if job.get("prompt", "").startswith("SC_PROTECTED_V1 ")}
     edits, edit_ids = {}, {}
     for job in jobs:
@@ -476,14 +505,27 @@ def verify_outputs(jobs):
             # where creative generation failed. Quality remains a review concern.
             try:
                 details = _handoff_details(value, source)
-                stage = 4 if details['review_status'] == 'ready_for_review' else 5
-                message = details.get('review_notes', '')
+                stage = 4 if details['review_status'] in ('delivered', 'ready_for_review') else 5
+                message = DELIVERED if details['review_status'] == 'delivered' else details.get('review_notes', '')
                 if stage == 5:
                     message = ('PSD delivered to Design Studio Review. Delivery is verified; '
                                'check artwork and upload metadata before publishing. ' + message).strip()
             except ValueError as error:
                 stage = 5
                 message = 'PSD delivered to Design Studio Review. Upload metadata needs review: ' + str(error)
+            if key in staged:
+                # Only the exact two revisions read back by the upload service
+                # may complete this export. A chat marker is never a receipt.
+                state = records.get(staged[key], {})
+                psd, side = state.get('metadata') or {}, state.get('receipt') or {}
+                if (not actual.get('id') or not actual.get('rev')
+                        or psd.get('id') != source.get('id') or psd.get('rev') != source.get('rev')
+                        or side.get('id') != actual['id'] or side.get('rev') != actual['rev']):
+                    continue
+                if stage == 4:
+                    message = 'Done'
+                elif message.startswith('PSD delivered to Design Studio Review. Delivery is verified;'):
+                    stage = 4
             result = dict(stage=stage, source=source, message=message)
             if key in results and results[key]['source']['id'] != source['id']:
                 result = dict(stage=5, source=source, message='Multiple final PSDs claim this job. Review them manually.')
@@ -533,6 +575,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
         if recovery:
             from design_delivery_upload import record_attempt
             record_attempt(cur, recovery)
+        from design_delivery_upload import checkpoint
         snapshots = {str(job['id']): job['prompt'] for job in active}
         for key, result in verified.items():
             cur.execute('SELECT prompt FROM morning_design_jobs WHERE id=%s', (key,))
@@ -544,6 +587,8 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 message=%s,updated_at=CASE WHEN stage<>%s THEN now() ELSE updated_at END
                 WHERE id=%s AND (stage BETWEEN 1 AND 3 OR (stage=5 AND (%s=4 OR file_path='')))''',
                 (result['stage'], source['id'], source['rev'], source['path_display'], result['message'], result['stage'], key, result['stage']))
+            if result['stage'] == 4 or result['message'].startswith('PSD delivered to Design Studio Review. Delivery is verified;'):
+                checkpoint(cur, _output_key(dict(id=key, prompt=current['prompt'])), done=time.time())
         for event in events:
             try:
                 key = str(UUID(str(event.get('id'))))
@@ -563,7 +608,10 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                         and original['chat_url'] in ('', event['chat_url'])):
                     cur.execute('''UPDATE morning_design_jobs SET stage=5,chat_url=%s,message=%s,updated_at=now()
                         WHERE id=%s AND stage IN (1,2)''', (event['chat_url'],
-                        'Artwork saved in chat. Companion is verifying both originals for Review.', key))
+                        ('Ready for Review. Companion is verifying both originals.'
+                         if 'SC_REVIEW_EXPORT_V1' in original['prompt'] else
+                         'Artwork saved in chat. Companion is verifying both originals for Review.'), key))
+                    checkpoint(cur, _output_key(original), ready=time.time())
                     continue
             if stage is None:
                 continue
@@ -573,8 +621,11 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 cur.execute('UPDATE morning_design_jobs SET chat_url=%s WHERE id=%s AND stage BETWEEN 1 AND 5', (chat, key))
             cur.execute('''UPDATE morning_design_jobs SET stage=%s,message=%s,
                 chat_url=CASE WHEN %s<>'' THEN %s ELSE chat_url END,updated_at=now()
-                WHERE id=%s AND (stage=1 OR (stage BETWEEN 2 AND 3 AND %s=5))''',
+                WHERE id=%s AND (stage=1 OR (stage BETWEEN 2 AND 3 AND %s=5)) RETURNING id,prompt''',
                 (stage, str(event.get('reason') or '')[:1600], chat, chat, key, stage))
+            changed = cur.fetchone()
+            if changed and stage == 2:
+                checkpoint(cur, _output_key(changed), submitted=time.time())
         from design_queue_watchdog import release_stalled
         release_stalled(cur)
         cur.execute('''UPDATE morning_design_jobs SET stage=5,
@@ -590,7 +641,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 break
             if slot in occupied:
                 continue
-            cur.execute('''SELECT id,title,prompt,section,created_at FROM morning_design_jobs
+            cur.execute('''SELECT id,title,prompt,section,created_at,updated_at FROM morning_design_jobs
                 WHERE stage=0 ORDER BY edition_date,created_at,id LIMIT 1 FOR UPDATE''')
             waiting = cur.fetchone()
             if waiting:
@@ -607,6 +658,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 else:
                     cur.execute('''UPDATE morning_design_jobs SET stage=1,slot=%s,prompt=%s,updated_at=now()
                         WHERE id=%s AND stage=0''', (slot, prompt, waiting['id']))
+                    checkpoint(cur, _output_key(waiting), queued=waiting['updated_at'].timestamp(), claimed=time.time())
                     occupied.add(slot)
         cur.execute('SELECT * FROM morning_design_jobs WHERE stage BETWEEN 1 AND 3 ORDER BY slot')
         jobs = cur.fetchall()
@@ -637,7 +689,7 @@ async def tick_route(request):
         version = body.get('version', '')
         if body.get('library_transfer') is True and isinstance(version, str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
             from design_delivery_upload import companion_seen
-            await run_in_threadpool(companion_seen, version)
+            await run_in_threadpool(companion_seen, version, body.get('export_pair') is True)
         return JSONResponse(result, headers=HEADERS)
     except Exception as error:
         return failure(error)
@@ -718,8 +770,11 @@ def enqueue_selected(key):
             receipt = str(uuid4())
             from home_brief_calendar import display_markets
             markets = display_markets(suggestion['item'])
-            prompt = _job_prompt(receipt, suggestion['item']['title'], suggestion['item']['recommendation'],
-                                 primary_market=markets[0] if markets else '')
+            item = suggestion['item']
+            from design_photo_prompt import is_nfl
+            approved = _display_title(item) if is_nfl(item['recommendation'], item.get('sport')) else None
+            prompt = _job_prompt(receipt, item['title'], item['recommendation'], approved_display_title=approved,
+                                 primary_market=markets[0] if markets else '', sport=item.get('sport'))
             prompt += f'\nQueue retry receipt: {receipt}\nQueue output receipt: {receipt}\n'
             cur.execute('''UPDATE morning_design_jobs SET stage=0,prompt=%s,message='',
                 chat_url='',file_id='',file_rev='',file_path='',updated_at=now() WHERE id=%s''', (prompt, key))

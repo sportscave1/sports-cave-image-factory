@@ -50,6 +50,8 @@ def status(row, job, details):
         return 'Ready for Shopify handoff'
     if (job or {}).get('state') == 'Ready':
         return 'Mockups ready'
+    if details.get('review_status') == 'delivered':
+        return 'Delivered to Dropbox'
     if details.get('review_status') == 'ready_for_review':
         return 'Ready to publish'
     return 'Needs attention' if details.get('review_status') == 'needs_attention' else 'In review'
@@ -306,7 +308,7 @@ def _card(app, user, source, details, reason, key, row, *, editing=False, eager=
     staged = is_refresh_staging(source['name'])
     cleanup_pending = staged or details.get('cleanup_status') == 'pending'
     current = status(row, job, details)
-    if editing and current in ('Ready to publish', 'In review'):
+    if editing and current in ('Ready to publish', 'In review', 'Delivered to Dropbox'):
         current = 'Editing'
     with st.container(key=f'design-review-card-{card_key}'):
         _artwork(source, title, eager=eager)
@@ -324,7 +326,7 @@ def _card(app, user, source, details, reason, key, row, *, editing=False, eager=
         else:
             name, edit_button, delete_button, publish, publish_ad = st.columns((4, .6, .6, 1.5, 1.5), vertical_alignment='center', gap='small')
         note = (job or {}).get('error') or reason or details.get('review_notes') or current
-        label = 'Needs attention' if reason and current in ('In review', 'Ready to publish') else current
+        label = 'Needs attention' if reason and current in ('In review', 'Ready to publish', 'Delivered to Dropbox') else current
         if cleanup_pending:
             if label == 'Ready to publish' and staged:
                 label = 'Ready for review'

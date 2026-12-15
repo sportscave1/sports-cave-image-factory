@@ -18,7 +18,18 @@ def valid_url(url):
         return False
 
 
-def check_group(order):
+def original_key(order, item):
+    """Bind a fresh byte check to this exact draft slot, including its URL."""
+    return str(order['id']), str(item['id']), prep.digest(item['assets'][0])
+
+
+def proved_pending(order, item, originals):
+    return (order.get('status') == 'draft'
+            and item['assets'][0].get('status') == 'NotYetDownloaded'
+            and original_key(order, item) in originals)
+
+
+def check_group(order, *, originals=()):
     """An editor preview or an image library entry alone cannot authorise a POST."""
     if order.get('issues'):
         raise ValueError('Prodigi reports an issue. Review this order before submission.')
@@ -27,7 +38,8 @@ def check_group(order):
         if (not isinstance(assets, list) or len(assets) != 1 or not isinstance(assets[0], dict)
                 or assets[0].get('printArea') != 'default'
                 or not valid_url(assets[0].get('url'))
-                or str(assets[0].get('status')).casefold() != 'complete'):
+                or (str(assets[0].get('status')).casefold() != 'complete'
+                    and not proved_pending(order, item, originals))):
             raise ValueError('Verify the production download for every numbered print before submission.')
 
 

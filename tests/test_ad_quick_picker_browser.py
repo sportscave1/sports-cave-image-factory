@@ -54,7 +54,9 @@ def test_searchable_scrollable_picker_submits_exact_identity():
             field.fill('Same title');page.get_by_role('option',name='Same title',exact=True).nth(1).click()
             expect(page.locator('#sc-ad-sport')).to_have_value('AFL')
             field.click();field.press('Escape');expect(page.locator('#sc-ad-products')).to_be_hidden()
+            page.locator('#sc-ad-type').select_option(label='IA + Catalogue')
             page.set_viewport_size(dict(width=390,height=800));field.click()
+            expect(page.locator('#sc-ad-type option:checked')).to_have_text('IA + Catalogue')
             expect(page.locator('#sc-ad-products').get_by_role('option')).to_have_count(80)
             assert len(reads)==1 and not errors
         finally:browser.close()

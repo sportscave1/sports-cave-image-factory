@@ -17,6 +17,8 @@ def enqueue(user, result, selection, *, request_key=None, home_draft=None):
     if (result.get('campaign_type') != 'Instant Experience'
             or result.get('platform', 'meta').lower() != 'meta'):
         raise ValueError('The companion queue supports Meta Instant Experience campaigns.')
+    if refresh and result.get('include_catalogue'):
+        raise ValueError('IA + Catalogue is available for New Ads only.')
     if refresh:
         from ads_refresh_companion import validate
         validate(result, selection)
@@ -52,14 +54,17 @@ def enqueue(user, result, selection, *, request_key=None, home_draft=None):
             inserted = cur.fetchone() is not None
         cur.execute('SELECT value FROM app_settings WHERE key=%s', (companion.PREFIX + key,))
         saved = cur.fetchone()['value']
-        if request_key and any(saved.get(field)!=payload.get(field) for field in ('product_gid','country','sport','source','refresh_identity')):
+        changed_type = bool((saved.get('result') or {}).get('include_catalogue')) != bool(result.get('include_catalogue'))
+        if request_key and (changed_type or any(saved.get(field) != payload.get(field)
+                for field in ('product_gid', 'country', 'sport', 'source', 'refresh_identity'))):
             raise ValueError('This request already queued different selections. Choose the product again for a new request.')
         if home_draft is not None:
             from home_manual_ads import accept
             receipt = accept(cur, home_draft, saved, key, inserted)
-    from product_upload_staff_queue import _HEADER_DISPLAYS
+    from product_upload_staff_queue import _HEADER_DISPLAYS, _AD_DISPLAYS
     from companion_display import invalidate
     _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+    _AD_DISPLAYS.invalidate_matching(lambda _: True)
     invalidate()
     response = dict(id=key, **companion.public(saved))
     if home_draft is not None:

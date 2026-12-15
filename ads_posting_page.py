@@ -955,11 +955,13 @@ def _build_posting_request(
     carousel_cards=(),
     carousel_primary_texts=(),
     partial_pack=False,
+    catalogue_primary_text=None,
 ):
     """Map reviewed local creative state into the existing Meta request contract."""
 
     return PostingRequest(
         partial_pack=partial_pack,
+        catalogue_primary_text=catalogue_primary_text,
         submission_id=submission_id,
         product_id=product_id,
         product_title=product_title,
@@ -1419,6 +1421,10 @@ def _render_object_result(result, *, title, show_technical_details=True):
         canvas_id = str(ad_result.get("meta_instant_experience_id") or "")
         ad_id = str(ad_result.get("meta_ad_id") or "")
         state = str(ad_result.get("status") or "PENDING").replace("_", " ").title()
+        if ad_result.get("catalogue"):
+            rows.append({"Object": "Catalogue ad", "Name": ad_result.get("ad_name"),
+                         "ID": ad_id, "State": ad_result.get("meta_ad_configured_status") or state})
+            continue
         rows.extend(
             (
                 {
@@ -1537,6 +1543,12 @@ def _render_success(result, *, compact=False):
             title="Created Meta objects",
             show_technical_details=False,
         )
+    if not carousel_mode:
+        for row in posting_ad_results(result.get("ad_results")):
+            missing = row.get("unavailable_requested_enhancements")
+            if row.get("catalogue") and missing:
+                st.warning("Check catalogue enhancements in Ads Manager. Meta did not confirm "
+                           + ", ".join(setting.replace("_", " ") for setting in missing) + ".")
     first_ad = (
         carousel_ad_result(result.get("ad_results"))
         if carousel_mode

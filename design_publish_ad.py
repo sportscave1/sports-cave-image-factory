@@ -420,7 +420,18 @@ def _post_request(value):
             product_set_id=set_id, dataset_id=refs['dataset_resolution']['id'],
             identities_ready=refs.get('page') and refs.get('instagram'), expected_ads=len(routes)):
         raise ValueError('The completed Dropbox files did not pass the Posting form checks.')
+    catalogue = {}
+    if result.get('include_catalogue'):
+        if not preflight or len(creatives) != 3 or not creatives[0].get('catalogue_primary_text'):
+            raise ValueError('Verify all three IA covers and Primary Catalogue text before posting.')
+        if result.get('catalogue_text_count') == 3:
+            from ads_catalogue import validate_options
+            catalogue['catalogue_primary_text'] = validate_options(
+                [c.get('catalogue_primary_text') for c in creatives])
+        else:
+            catalogue['catalogue_primary_text'] = creatives[0]['catalogue_primary_text']
     return posting._build_posting_request(
+        **catalogue,
         submission_id=_posting_id(value['upload']), product_id=result['product_id'],
         product_title=result['product_name'], product_handle=value['handle'], product_url=result['product_url'],
         country=canonical_posting_country(result['country']), sport=result['category'], catalog_id=catalog_id, product_set_id=set_id,
@@ -700,6 +711,8 @@ def _step(key, value, job, event, age):
     if stage == 'posting':
         row = JOBS.snapshot(value['posting_id'])
         expected_ads = len(value['partial_routes']) if value.get('partial_posting') else 3
+        if (value.get('result') or {}).get('include_catalogue'):
+            expected_ads = 4
         if row.get('status') == 'COMPLETE' and confirmed_ads(row) == (expected_ads, expected_ads):
             value.update(stage='complete', detail='')
             if value.get('auto_recovery'):

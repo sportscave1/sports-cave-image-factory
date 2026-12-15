@@ -275,8 +275,8 @@ def test_edit_uses_shared_authenticity_and_retains_review_limitations(refresh):
     prompt = _prompt('Collector', 'Verified story', edit={
         'source': {'id': 'id:Original', 'rev': ORIGINAL_REV, 'path_display': ORIGINAL_PATH}, 'metadata': metadata})
     assert CREATE_DESIGN_AUTHENTICITY_CHECK in prompt
-    assert 'Keep inherited source limitations accurately marked needs_attention' in prompt
-    assert 'never invent detail or claim missing verification passed' in prompt
+    assert 'needs_attention' not in prompt and 'review_status' not in prompt
+    assert 'never invent detail or claim missing verification passed' in prompt.lower()
     assert 'continue independent work without a new approval pause' in prompt
     assert 'Apply staged replacement' in prompt
 

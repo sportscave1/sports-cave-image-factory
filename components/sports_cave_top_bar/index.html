@@ -1085,9 +1085,12 @@
       #${ROOT_ID} #sc-os-companion-status {display:flex;grid-template-columns:none;}
       #sc-os-companion-status > .sc-companion-card:not(.sc-mobile-current) {display:none;}
       #sc-os-companion-status > .sc-companion-card.sc-mobile-current:not([hidden]) {display:flex;flex:1;}
-      body:has(#${ROOT_ID}.sc-mobile-idle) {--sc-topbar-height:104px!important;}
-      #${ROOT_ID}.sc-mobile-idle.sc-has-staff-upload {grid-template-rows:56px 48px 0;}
-      #${ROOT_ID}.sc-mobile-idle #sc-os-companion-status {padding:0;}
+      /* Keep an open Ads form visible across resizes while queue rotation is suspended. */
+      #sc-os-companion-status:has(#sc-os-ads-status[open]) > .sc-companion-card:not(#sc-os-ads-card) {display:none;}
+      #sc-os-companion-status > #sc-os-ads-card:not([hidden]):has(#sc-os-ads-status[open]) {display:flex;flex:1;}
+      body:has(#${ROOT_ID}.sc-mobile-idle):not(:has(#sc-os-ads-status[open])) {--sc-topbar-height:104px!important;}
+      #${ROOT_ID}.sc-mobile-idle.sc-has-staff-upload:not(:has(#sc-os-ads-status[open])) {grid-template-rows:56px 48px 0;}
+      #${ROOT_ID}.sc-mobile-idle:not(:has(#sc-os-ads-status[open])) #sc-os-companion-status {padding:0;}
     }
   `;
 
@@ -1159,7 +1162,7 @@
       <div id="sc-os-ads-card" class="sc-companion-card" hidden>
         <details id="sc-os-ads-status" class="sc-companion-details">
           <summary><span class="sc-companion-name">Ads</span><span id="sc-os-ads-title" class="sc-companion-title"></span><span id="sc-os-ads-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-ads-meter" max="100" aria-label="Ads stage progress"></progress></summary>
-          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-ads-close" type="button" aria-label="Close ads status">×</button><div id="sc-os-ads-list"></div><button id="sc-os-queue-ads" class="sc-os-queue-control" type="button" hidden></button><div id="sc-ad-message" role="status" aria-live="polite"></div><details id="sc-ad-quick" class="sc-ad-quick"><summary>Add to queue</summary><form id="sc-ad-form"><label>Product<input id="sc-ad-product" role="combobox" aria-autocomplete="list" aria-controls="sc-ad-products" aria-expanded="false" placeholder="Search products" required autocomplete="off"><div id="sc-ad-products" role="listbox" aria-label="Edition Ops products" hidden></div></label><label>Sport<select id="sc-ad-sport" required></select></label><label>Country<select id="sc-ad-country" required></select></label><label>Type<select id="sc-ad-type"><option>Instant Experience</option></select></label><button id="sc-ad-reload" type="button">Reload products</button><button id="sc-ad-submit" type="submit">Add to queue</button></form></details></div>
+          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-ads-close" type="button" aria-label="Close ads status">×</button><div id="sc-os-ads-list"></div><button id="sc-os-queue-ads" class="sc-os-queue-control" type="button" hidden></button><div id="sc-ad-message" role="status" aria-live="polite"></div><details id="sc-ad-quick" class="sc-ad-quick"><summary>Add to queue</summary><form id="sc-ad-form"><label>Product<input id="sc-ad-product" role="combobox" aria-autocomplete="list" aria-controls="sc-ad-products" aria-expanded="false" placeholder="Search products" required autocomplete="off"><div id="sc-ad-products" role="listbox" aria-label="Edition Ops products" hidden></div></label><label>Sport<select id="sc-ad-sport" required></select></label><label>Country<select id="sc-ad-country" required></select></label><label>Type<select id="sc-ad-type"><option>Instant Experience</option><option>IA + Catalogue</option></select></label><button id="sc-ad-reload" type="button">Reload products</button><button id="sc-ad-submit" type="submit">Add to queue</button></form></details></div>
         </details>
       </div>
       <div id="sc-os-editions-card" class="sc-companion-card" hidden>
@@ -1312,6 +1315,7 @@
       elements.title.textContent = job?.title || 'No current job';
       elements.title.style.textDecoration = job?.crossed_out ? 'line-through' : '';
       elements.stage.textContent = label;
+      if (name === 'ads') elements.stage.dataset.lastStage = job ? label : '';
       elements.panel.title = '';
       elements.panel.dataset.state = job?.state || 'idle';
       elements.panel.dataset.stale = String(Boolean(control.unavailable));
@@ -1427,23 +1431,26 @@
     // Controller state is initialized below. Bind the scope on first render,
     // after install supplies the account configuration.
     let adActionScope;
-    const renderCompanions = status => {
+    const renderCompanions = (status, adsOnly = false) => {
       if(adActionScope!==state.config.uploadScope) {
         pendingAdActions.clear();deletedAdJobs.clear();adRows.clear();adControlReceipts.clear();adActionScope=state.config.uploadScope;
       }
-      lastCompanionStatus = status;
-      const editionFreshness=root.querySelector('#sc-os-editions-freshness');
-      if(!status.queues?.editions) delete editionFreshness.dataset.checkedAt;
-      if(status.queues?.editions && status.display_state!=='stale' && !status.queues.editions.unavailable){
-        const checked=Date.parse(status.checked_at||'');
-        editionFreshness.dataset.checkedAt=Number.isFinite(checked)?new Date(checked).toLocaleTimeString():new Date().toLocaleTimeString();
-      }
-      editionFreshness.textContent='Last successful status: '+(editionFreshness.dataset.checkedAt||'not available')+(status.display_state==='stale'||status.queues?.editions?.unavailable?' · delayed, showing last known state':'');
-      if(adQuickScope && adQuickScope!==state.config.uploadScope) {
-        adProducts=[];adQuickScope='';adRequest='';quick.open=false;adProduct.value='';adMessage.textContent='';
-        root.querySelector('#sc-ad-products').replaceChildren();
+      if (!adsOnly) {
+        lastCompanionStatus = status;
+        const editionFreshness=root.querySelector('#sc-os-editions-freshness');
+        if(!status.queues?.editions) delete editionFreshness.dataset.checkedAt;
+        if(status.queues?.editions && status.display_state!=='stale' && !status.queues.editions.unavailable){
+          const checked=Date.parse(status.checked_at||'');
+          editionFreshness.dataset.checkedAt=Number.isFinite(checked)?new Date(checked).toLocaleTimeString():new Date().toLocaleTimeString();
+        }
+        editionFreshness.textContent='Last successful status: '+(editionFreshness.dataset.checkedAt||'not available')+(status.display_state==='stale'||status.queues?.editions?.unavailable?' · delayed, showing last known state':'');
+        if(adQuickScope && adQuickScope!==state.config.uploadScope) {
+          adProducts=[];adQuickScope='';adRequest='';quick.open=false;adProduct.value='';adMessage.textContent='';
+          root.querySelector('#sc-ad-products').replaceChildren();
+        }
       }
       for (const [name, elements] of Object.entries(companionPanels)) {
+        if (adsOnly && name !== 'ads') continue;
         const rawControl = queues[name];
         const control = name==='ads' && Array.isArray(rawControl?.jobs)
           ? {...rawControl, jobs:rawControl.jobs.filter(item=>!deletedAdJobs.has(item.id)).map(item=>{
@@ -1917,13 +1924,33 @@
       lastStaffStatus = '';
       void refreshStaffProgress(false);
     };
-    doc.addEventListener('sc-design-edit-queued', () => {
+    doc.addEventListener('sc-design-edit-queued', event => {
+      const receipt = event.detail;
+      if (typeof receipt?.title === 'string' && /^[a-f0-9-]{36}$/.test(receipt.id)) {
+        const panel = companionPanels.design;
+        const entry = doc.createElement('p');
+        entry.setAttribute('role','status');
+        entry.textContent = receipt.title.slice(0,180) + ' · Job accepted';
+        panel.list.before(entry);
+        if (panel.panel.dataset.state !== 'running') {
+          panel.title.textContent = receipt.title.slice(0,180);
+          panel.stage.textContent = 'Job accepted';
+        }
+        later(() => entry.remove(), 10000);
+        later(() => { void refreshStaffProgress(false); }, 2500);
+      }
       lastStaffStatus = '';
       void refreshStaffProgress(false);
     }, listenerOptions);
     doc.addEventListener('visibilitychange', () => {
       if (!doc.hidden && state.config.staffUploadProgress) void refreshStaffProgress();
     }, listenerOptions);
+    const showAdRefresh = message => {
+      const {panel, stage} = companionPanels.ads;
+      const last = stage.dataset.lastStage;
+      stage.textContent = last ? message + ' · Last: ' + last : message;
+      panel.title = stage.textContent;
+    };
     let staffValidator = null;
     const renderStaffStatus = (status, revision = queueRevision) => {
         staffSnapshot = {scope:state.config.uploadScope, status};
@@ -2096,10 +2123,47 @@
         if (!response.ok) throw new Error([401,403].includes(response.status) ? 'Session needs refreshing' : 'Companion status unavailable');
         const status = await response.json();
         if (listenerController.signal.aborted || scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
+        // A cold or invalidated display cache starts a background read. Its
+        // empty response says nothing about the outcome of the current ad.
+        const adState = status.ads_display_state;
+        const adQueue = status.queues?.ads;
+        if (['loading','busy'].includes(status.display_state) || (adQueue && status.display_state === 'unavailable')) {
+          staffValidator = null;
+          lastStaffStatus = '';
+          staffDelay = 1000;
+          for (const button of Object.values(queueButtons)) button.disabled = true;
+          for (const {panel} of Object.values(companionPanels)) panel.dataset.stale = 'true';
+          staffProgress.dataset.stale = 'true';
+          if (adState && adQueue && revision === queueRevision && !pendingQueues.size) {
+            queues = {...queues, ads:adQueue};
+            renderCompanions(status, true);
+            companionStatus.hidden = false;
+            renderQueueButtons();
+            for (const [name, button] of Object.entries(queueButtons)) {
+              if (name !== 'ads' || adState !== 'ready') button.disabled = true;
+            }
+            companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
+            rotateMobileQueues();
+          } else {
+            showAdRefresh('Refreshing');
+          }
+          return;
+        }
         if (status.display_state && !["ready", "stale"].includes(status.display_state)) throw new Error("Status refreshing");
         const tag = response.headers?.get('ETag');
         staffValidator = tag ? {key:validatorKey,tag} : null;
+        // A delayed Ads read must not erase a known job or block other queues.
+        if (adState && !adQueue && queues.ads) status.queues = {...status.queues, ads:queues.ads};
         renderStaffStatus(status, revision);
+        if (adState) {
+          companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
+          if (adState === 'stale') staffDelay = Math.min(staffDelay, 2000);
+          if (!adQueue) {
+            showAdRefresh(adState === 'unavailable' ? 'Retrying status' : 'Refreshing');
+            queueButtons.ads.disabled = true;
+            staffDelay = 1500;
+          }
+        }
       } catch (_error) {
         if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
         staffValidator = null;
@@ -2109,6 +2173,7 @@
         for (const {panel,stage} of Object.values(companionPanels)) {
           panel.dataset.stale='true';if(panel.id==='sc-os-editions-status'){const stamp=root.querySelector('#sc-os-editions-freshness');stamp.textContent='Status delayed · last successful update: '+(stamp.dataset.checkedAt||'not available')+' · showing last known state';}stage.textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
         }
+        if (_error.message !== 'Session needs refreshing') showAdRefresh('Retrying status');
         staffProgress.dataset.stale='true';
         root.querySelector('#sc-os-staff-upload-stage').textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
       } finally {
@@ -4307,8 +4372,9 @@
           root.querySelector('#sc-os-staff-upload-title').textContent='';
           root.querySelector('#sc-os-staff-upload-stage').textContent='';
           root.querySelector('#sc-os-staff-upload-list').replaceChildren();
-          for (const {title,stage,list,meter} of Object.values(companionPanels)) {
-            title.textContent='';stage.textContent='';list.replaceChildren();meter.value=0;
+          for (const {panel,title,stage,list,meter} of Object.values(companionPanels)) {
+            panel.title='';
+            title.textContent='';stage.textContent='';delete stage.dataset.lastStage;list.replaceChildren();meter.value=0;
           }
           renderCompanions({});renderQueueButtons();
         }

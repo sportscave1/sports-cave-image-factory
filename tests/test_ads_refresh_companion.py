@@ -81,6 +81,24 @@ def test_actual_winner_attachment_uses_archive_and_preserves_pixels(winner):
         refresh.opening_reference(value)
 
 
+def test_refresh_single_pass_without_queue(winner, monkeypatch):
+    import ads_companion_stages
+    import os_accounts
+
+    package, _, _ = winner
+    monkeypatch.setattr(os_accounts, "can_access_page", lambda *_: True)
+    monkeypatch.setattr(queue, "enqueue", lambda user, result, selection, **kwargs: result)
+    result = refresh.enqueue_from_review(USER, package)
+    prompt = companion.delivery_prompt(result, "Original", "/fixture", "fixture-job")
+    plan = ads_companion_stages.build(dict(result=result, source="creative_refresh",
+                                           prompt=prompt, upload="fixture-job"))
+    for stage in plan["stages"][:3]:
+        assert "Make one image call" in stage["prompt"]
+        assert "If an image is returned" in stage["prompt"]
+        for stale in ("focused correction", "material defect", "Regenerate a near-duplicate"):
+            assert stale not in stage["prompt"]
+
+
 def test_prepare_reuses_refresh_builder_with_actual_winner_and_independent_product(queued_store, winner, monkeypatch):
     import ads_product_catalog
     import product_upload_mapping
@@ -109,7 +127,8 @@ def test_prepare_reuses_refresh_builder_with_actual_winner_and_independent_produ
         assert f"Refresh {i} headline:" in stage["prompt"]
         assert "request only the missing reference" not in stage["prompt"]
         assert "request only the intended winning reference" not in stage["prompt"]
-        assert "one focused correction" in stage["prompt"]
+        assert "Make one image call" in stage["prompt"]
+        assert "focused correction" not in stage["prompt"] and "material defect" not in stage["prompt"]
         assert "Use the Baseline 2.0" not in stage["prompt"]
         assert "Continue all independent requested ads" not in stage["prompt"]
         assert "Continue automatically through ALL THREE" not in stage["prompt"]

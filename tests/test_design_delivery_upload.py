@@ -113,7 +113,8 @@ def test_protected_pair_through_home_and_delivery(setup, sport):
     result = delivery.transfer(token, "receipt", value)
     assert delivery.transfer(token, "receipt", value) == result and len(saved) == 2
     sidecar = json.loads(saved[review + "/JSON/" + names[1]]["raw"])
-    assert sidecar["review_status"] == "needs_attention"
+    assert "review_status" not in sidecar and "review_notes" not in sidecar
+    assert _handoff_details(sidecar, result["metadata"])["review_status"] == "delivered"
     assert sidecar["psd_sha256"] == hashlib.sha256(saved[review + "/" + names[0]]["raw"]).hexdigest()
     assert sidecar["dropbox_revision"] == result["metadata"]["rev"]
     with pytest.raises(ValueError):
@@ -267,7 +268,7 @@ def test_poatan_recovery_preserves_chat_artwork_and_job_after_approval_failure(s
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s',(key,))
     verified=VERIFY_OUTPUTS([cur.fetchone()])[key]
     assert verified['source']['id']==result['metadata']['id']
-    assert verified['stage']==5 and 'Photographic review pending' in verified['message']
+    assert verified['stage']==4 and 'Photographic review pending' in verified['message']
 
 
 def test_handoff_frees_generation_slot_and_holds_mismatched_originals(store):
@@ -278,7 +279,7 @@ def test_handoff_frees_generation_slot_and_holds_mismatched_originals(store):
     event=dict(id=first['id'],state='submitted',finished=True,generating=False,chat_url=chat,files_ready=first['id'])
     result=queue.tick(token,[event])
     assert result['jobs'][0]['id']!=first['id']
-    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Artwork saved · checking delivery'
+    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Ready for Review'
     original=result['delivery_jobs'][0]
     assert original['stage']==5 and original['output']==first['id']
     report=dict(id=first['id'],output=first['id'],revision=0,code='identity')
@@ -295,7 +296,7 @@ def test_retry_schedule_rotates_backlog_without_renewing_old_chats(store, monkey
     batch=delivery.pending_deliveries(cur)
     assert len(batch)==12
     first=batch[0]
-    report=dict(id=first['id'], output=first['output'], code='links')
+    report=dict(id=first['id'], output=first['output'], code='network')
     now=int(delivery.time.time())
     for revision,delay in enumerate((30,120,300,900,1800,3600,3600)):
         delivery.record_attempt(cur, dict(report,revision=revision))
@@ -308,7 +309,50 @@ def test_retry_schedule_rotates_backlog_without_renewing_old_chats(store, monkey
     assert not delivery.pending_deliveries(cur)
     state['due']=0
     delivery._save(cur,delivery.RECOVERY+first['output'],state)
+    assert not delivery.pending_deliveries(cur)
+    cur.execute("UPDATE morning_design_jobs SET prompt=%s WHERE id=%s", (delivery.EXPORT_MARKER,first['id']))
     assert [j['id'] for j in delivery.pending_deliveries(cur)]==[first['id']]
+
+
+def test_missing_legacy_links_pause_until_manual_recover(setup, monkeypatch):
+    import product_upload_staff_queue as staff
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt='legacy brief',
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (key,))
+    name = delivery.RECOVERY + key
+    for revision in range(4):
+        retry, = delivery.pending_deliveries(cur)
+        assert retry['request_links'] == (revision == 2)
+        delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code='links'))
+        state = delivery._load(cur, name)
+        state['due'] = 0
+        delivery._save(cur, name, state)
+    assert state['hold'] and not delivery.pending_deliveries(cur)
+    delivery.record_attempt(cur, dict(id=key, output=key, revision=4, code='network'))
+    assert delivery._load(cur, name) == state
+    monkeypatch.setattr(staff, 'can_control_queues', lambda user: True)
+    status = queue.list_jobs(display_only=True)[0]
+    assert 'paused for inspection' in status['detail']
+    queue.control(key, {}, status['updated_at'], 'recover')
+    resumed, = delivery.pending_deliveries(cur)
+    assert resumed['output'] == key and resumed['revision'] == 5
+
+
+def test_archive_wait_does_not_open_legacy_chat_or_hit_chat_limit(setup):
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s,
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (delivery.EXPORT_MARKER, key))
+    for revision in range(6):
+        delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code='sync'))
+    state = delivery._load(cur, delivery.RECOVERY + key)
+    assert not state['hold']
+    delivery._save(cur, delivery.RECOVERY + key, dict(state, due=0))
+    retry, = delivery.pending_deliveries(cur)
+    assert retry['export_pair'] and not retry['request_links']
 
 
 def test_admin_saved_pair_uses_same_receipt_and_refuses_mismatches(setup, monkeypatch):
@@ -382,6 +426,11 @@ def test_no_short_prompt_without_matching_host(store, monkeypatch, version):
         offer["value"]["source"]["subject"] = "substitution"
     job = queue.tick(desktop, [], version=version, protected=offer)["jobs"][0]
     assert "COMPANION REVIEW HANDOFF" in job["prompt"]
+    assert "Sports Cave Designs" not in job["prompt"].split("**COMPANION REVIEW HANDOFF**")[-1]
+    assert "Companion Exports" in job["prompt"] and "psd_sha256" in job["prompt"]
+    assert job["id"]+".zip" in job["prompt"] and "Ready for Review" in job["prompt"]
+    assert "actual saved PSD stem" in job["prompt"]
+    assert "SC_EDITION_PLAQUE" in job["prompt"]
 
 
 def test_protected_negotiation_and_readback(store, monkeypatch):
@@ -407,8 +456,8 @@ def test_attested_upload(setup, request):
     key, approval = request.node.callspec.params["setup"]
     sport = approval["source"]["subject"]
     assert ".plate.png" in job["prompt"] and "Generate the subject" not in job["prompt"]
-    value = dict(morning_design_job_id=job["id"], sport=sport, review_status="needs_attention",
-                 review_notes="Synthetic only", design_story="Fixture", upload_intent="new_product",
+    value = dict(morning_design_job_id=job["id"], sport=sport,
+                 design_story="Fixture", upload_intent="new_product",
                  teams=[], intended_collections=[], athletes=[sport])
     if os.getenv("SC_TEST_NATIVE_DESIGN") == "1":
         import base64
@@ -456,3 +505,131 @@ def test_attested_upload(setup, request):
     record = cur.fetchone()
     assert saved_pair(record, result["metadata"], result["receipt"], value)
     assert not saved_pair(record, result["metadata"], dict(result["receipt"], rev="wrong"), value)
+
+
+def test_fresh_export_no_accept_waits_for_both_review_revisions(setup, store, tmp_path, monkeypatch):
+    import zipfile
+    import design_review_page
+    from design_protected_native import review_export
+    from test_morning_design_queue import VERIFY_OUTPUTS
+    cur, job, _, raw, descriptor, saved, _, root = setup
+    output = job["id"]
+    assert "SC_REVIEW_EXPORT_V1" in job["prompt"]
+    chat = "https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/" + output
+    cur.execute("UPDATE morning_design_jobs SET chat_url=%s,stage=2 WHERE id=%s", (chat, output))
+    task = delivery.pending_deliveries(cur)[0]
+    assert task["export_pair"] and task["output"] == output
+    token = task["capability"]
+    assert review_export(output, tmp_path) == (None, {"waiting": True})
+    review = dict(morning_design_job_id=output, design_title="Original", upload_intent="new_product",
+                  psd_sha256=hashlib.sha256(raw).hexdigest(), review_status="needs_attention",
+                  review_notes="Check print detail")
+    def write(meta):
+        with zipfile.ZipFile(tmp_path / (output + ".zip"), "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Original.psd", raw)
+            archive.writestr("Original.upload.json", json.dumps(meta))
+    for invalid in (dict(morning_design_job_id="other"), dict(psd_sha256="0"*64)):
+        write(review | invalid)
+        with pytest.raises(ValueError):
+            review_export(output, tmp_path)
+    write(review)
+    assert review_export(output, tmp_path, lambda _: 1/0)[1]["failure"] == "photoshop"
+    content, result = review_export(output, tmp_path, lambda _: "verified|28|001 / 100")
+    assert content == raw and result["descriptor"] == descriptor
+    monkeypatch.setattr(design_review_page, "_folder_entries", lambda provider, folder:
+                        [v["meta"] for k, v in saved.items() if k.rsplit("/",1)[0] == folder])
+    monkeypatch.setattr(queue, "verify_outputs", VERIFY_OUTPUTS)
+    queue._sidecar_cache.clear()
+    def scan():
+        cur.execute("SELECT * FROM morning_design_jobs WHERE id=%s", (output,))
+        return VERIFY_OUTPUTS([cur.fetchone()])
+    delivery.transfer(token, "start", result["descriptor"])
+    delivery.transfer(token, "chunk", chunk=content, offset=0, final=True)
+    assert not scan()
+    delivery.transfer(token, "receipt", result["review"])
+    receipt = saved[root + "/JSON/Original.upload.json"]["meta"]
+    revision = receipt["rev"]
+    receipt["rev"] = "unrelated"
+    assert not scan()
+    receipt["rev"] = revision
+    verified = scan()[output]
+    assert verified["stage"] == 4 and "Check print detail" in verified["message"]
+    queue.tick(store[1], [])
+    completed = next(j for j in queue.list_jobs(display_only=True) if j["id"] == output)
+    assert completed["label"] == "Done" and completed["file_path"] == root + "/Original.psd"
+    assert "Check print detail" in completed["detail"] and not completed["can_recover"]
+    assert len(saved) == 2
+
+
+def test_header_tracks_real_bytes_and_commits_pair_without_another_tick(setup, store, monkeypatch):
+    from companion_header import enrich_queues
+    import design_publish_ad
+    import design_review_metadata
+    import product_upload_staff_queue
+    cur, job, token, raw, descriptor, saved, _, review = setup
+    output = job["id"]
+    desktop = store[1]
+    chat = "https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/" + output
+    event = dict(id=output, state="submitted", chat_url=chat, generating=True)
+    queue.tick(desktop, [event])
+    monkeypatch.setattr(design_publish_ad, "dashboard", lambda: dict(jobs=[], online=True, enabled=True))
+
+    def header():
+        rows = enrich_queues(dict(upload={}, design={}))["design"]["jobs"]
+        return next(j for j in rows if j["id"] == output)
+
+    assert header()["estimated"]
+    delivery.transfer(token, "start", descriptor)
+    delivery.transfer(token, "chunk", chunk=raw[:40], offset=0)
+    assert header()["percent"] == 37
+    queue.tick(desktop, [dict(event, finished=True, generating=False, files_ready=output)])
+    job = header()
+    assert job["state"] == "running" and job["label"] == "Uploading PSD · 37%"
+    assert not job["estimated"] and not job["can_recover"]
+    delivery.transfer(token, "chunk", chunk=raw[40:], offset=40, final=True)
+    assert header()["label"] == "PSD uploaded · verifying JSON"
+    assert header()["state"] == "running" and header()["percent"] < 100
+    receipt = dict(morning_design_job_id=output, upload_intent="new_product", design_title="Original")
+    read = design_review_metadata._read_sidecar
+    monkeypatch.setattr(design_review_metadata, "_read_sidecar",
+                        lambda provider, meta: (read(provider, meta)[0], dict(meta, rev="changed")))
+    with pytest.raises(ValueError, match="revisions changed"):
+        delivery.transfer(token, "receipt", receipt)
+    assert header()["state"] == "running"
+    monkeypatch.setattr(design_review_metadata, "_read_sidecar", read)
+    invalidated = []
+    monkeypatch.setattr(product_upload_staff_queue._HEADER_DISPLAYS, "invalidate_matching",
+                        lambda predicate: invalidated.append(predicate(None)))
+    delivery.transfer(token, "receipt", receipt)
+    assert invalidated == [True]
+    done = header()
+    assert done["state"] == "complete" and done["label"] == "Done" and done["percent"] == 100
+    assert "Total " in done["detail"] and "Verification " in done["detail"]
+    before = delivery._load(cur, delivery.TIMING + output)
+    assert {"queued", "claimed", "submitted", "ready", "transfer", "psd", "done"} <= before.keys()
+    delivery.transfer(token, "receipt", receipt)
+    assert before == delivery._load(cur, delivery.TIMING + output)
+    assert len(saved) == 2
+
+
+def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup, monkeypatch):
+    import design_review_page
+    from test_morning_design_queue import VERIFY_OUTPUTS
+    cur, job, _, raw, descriptor, _, _, _ = setup
+    attempt = "33333333-3333-4333-8333-333333333333"
+    cur.execute("""UPDATE morning_design_jobs SET prompt=prompt || %s,stage=5,
+        message='Ready for Review. Companion is verifying both originals.' WHERE id=%s RETURNING *""",
+        ("\nQueue output receipt: " + attempt + "\n", job["id"]))
+    retry = cur.fetchone()
+    monkeypatch.setattr(design_review_page, "_folder_entries", lambda *a: pytest.fail("early scan"))
+    assert not VERIFY_OUTPUTS([retry])
+    delivery.checkpoint(cur, attempt, queued=100, claimed=103)
+    token = delivery.capability(retry, cur)
+    delivery.transfer(token, "start", descriptor)
+    delivery.transfer(token, "chunk", chunk=raw[:53], offset=0)
+    displayed = queue.list_jobs(display_only=True)[0]
+    assert displayed["percent"] == 50 and "Queue 3.0s" in displayed["detail"]
+    cur.execute("UPDATE app_settings SET updated_at=now()-interval '6 minutes' WHERE key=%s",
+                (delivery.PREFIX + attempt,))
+    stalled = queue.list_jobs(display_only=True)[0]
+    assert not stalled["transferring"] and "No transfer progress" in stalled["detail"]

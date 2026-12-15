@@ -317,7 +317,12 @@
         node=>({role:node.getAttribute('data-message-author-role'),body:node}));
     const text=body=>(body?.innerText||'').replace(/[*`]/g,'');
     const hasLine=(body,line)=>text(body).split('\n').some(value=>value.trim()===line);
-    const users=turns.filter(turn=>turn.role==='user');
+    let users=turns.filter(turn=>turn.role==='user');
+    const auxiliary=ad && globalThis.adRoomBoundary?.(marker,users.map(turn=>turn.body));
+    if(auxiliary) {
+      turns.splice(turns.findIndex(turn=>turn.body===auxiliary));
+      users=turns.filter(turn=>turn.role==='user');
+    }
     const first=users.find(turn=>hasLine(turn.body,anchor));
     const current=users.filter(turn=>hasLine(turn.body,marker));
     const user=current[0];
@@ -353,7 +358,15 @@
       (marked || !/^SC_AD_(?:GENERATED|UNAVAILABLE):/m.test(answer)) &&
       (failedReview || refusal.some(pattern=>pattern.test(answer)));
     const unavailable=eligible && (marked || providerRejected);
+    const roomFailure=!ad && detectRejection && !generating && !image &&
+      complete==='SC_ROOM_GENERATED: '+marker.slice('SC_UPLOAD_STAGE: '.length) &&
+      !hasLine(body,complete) && !/^SC_UPLOAD_BLOCKED:\s*(?:SHOPIFY|DROPBOX|APPROVAL|PSD|EDITION)/m.test(answer) &&
+      (refusal.some(pattern=>pattern.test(answer)) ||
+       /\b(?:the )?(?:safety system|safety filter|image safety system|moderation system) (?:has )?(?:blocked|rejected|refused) (?:the |this |your )?(?:input|request|image|prompt|generation)\b/i.test(answer) ||
+       /\b(?:input|request|generation) (?:was |has been )?(?:blocked|rejected) by (?:the )?(?:safety system|safety filter|moderation system)\b/i.test(answer) ? 'refusal' :
+       /^(?:The )?image (?:tool|generation|provider) (?:failed|timed out)(?: due to a (?:server error|timeout))?[.!]?$/i.test(answer) ? 'fault' : null);
     return {owned:true,sent:true,generating,
+      ...(roomFailure?{roomFailure}:{}),
       ...(providerRejected?{providerRejected:true}:{}),
       ...(unavailable?{unavailable:true,reason:text(body).trim().split('\n').slice(0,-1).join('\n').trim().slice(-300)}:{}),
       complete:!generating &&
@@ -370,6 +383,8 @@
       if (!continuation) return inProject() && !existingTurn();
       if (design || location.href!==chatUrl) return false;
       const prior=roomState(stage?.previousMarker,stage?.previousComplete,stage?.anchor,chatUrl);
+      if(!ad && stage?.recoveredFailure)
+        return prior.roomFailure===stage.recoveredFailure && (stage.index===3 || prior.roomFailure==='fault');
       return ad && stage?.previousUnavailable ? prior.unavailable===true : prior.complete===true;
     };
     if (!destination() || busy || typeof prompt !== 'string') return {sent:false};

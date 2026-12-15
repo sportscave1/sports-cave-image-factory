@@ -29,6 +29,95 @@ def inspect_native(path):
     return result
 
 
+def inspect_review(path):
+    """Inspect a private copy of an already assembled regular Review PSD."""
+    from scripts.photoshop_dispatch import run
+    jsx = Path(__file__).parent / "scripts/photoshop/verify_review_badge.jsx"
+    result = run("var SC_PSD_INSPECT_REQUEST = " + json.dumps({"path": str(path)}) +
+                 ";\n" + jsx.read_text(encoding="utf-8"))
+    if not result.startswith("verified|"):
+        raise ValueError("Unverified Review plaque")
+    return result
+
+
+def review_download(request, downloads, inspect=inspect_review):
+    """Only a new, named, browser-completed PSD in the local Downloads root."""
+    import re
+    import time
+    name, actual = request["name"], request["filename"]
+    size, started = request["size"], request["started"]
+    if (str(UUID(request["output"])) != request["output"] or
+            not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]{1,196}\.psd', name) or
+            not re.fullmatch(re.escape(name[:-4]) + r'(?: \([1-9][0-9]*\))?\.psd', actual) or
+            type(size) is not int or not 26 <= size <= 512*1024*1024 or
+            type(started) is not int or not 0 <= time.time() - started/1000 <= 600):
+        raise ValueError("Invalid download receipt")
+    path = downloads / actual
+    info = path.stat()
+    if (path.is_symlink() or not path.is_file() or path.resolve().parent != downloads.resolve()
+            or info.st_nlink != 1 or info.st_size != size
+            or getattr(info, "st_birthtime", info.st_ctime) < started/1000 - 2):
+        raise ValueError("Download identity changed")
+    raw = path.read_bytes()
+    if len(raw) != size or raw[:6] != b"8BPS\x00\x01":
+        raise ValueError("Invalid PSD")
+    digest = sha256()
+    for pos in range(0, size, BLOCK):
+        digest.update(sha256(raw[pos:pos+BLOCK]).digest())
+    with TemporaryDirectory(prefix="sc-review-") as directory:
+        copy = Path(directory) / (request["output"] + ".psd")
+        copy.write_bytes(raw)
+        inspection = inspect(copy)
+    return raw, dict(descriptor=dict(name=name, size=size, content_hash=digest.hexdigest()),
+                     inspection=inspection)
+
+
+EXPORT_ROOT = Path.home() / "Sportscave Dropbox/Sportscave Team Folder/02_TASKS/03_DESIGNS-LIVE-ONLINE-UPLOADED/99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/Companion Exports"
+
+
+def review_export(output, root, inspect=inspect_review):
+    """Read a single job archive without extracting paths supplied by a ZIP."""
+    import re
+    import zipfile
+    if str(UUID(output)) != output:
+        raise ValueError("Invalid output")
+    path = root / (output + ".zip")
+    if not path.exists():
+        return None, {"waiting": True}
+    if (path.is_symlink() or path.resolve().parent != root.resolve() or
+            not path.is_file() or path.stat().st_size > 513 * 1024 * 1024):
+        raise ValueError("Invalid archive")
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if len(entries) != 2 or any(f.compress_type not in (0, 8) or f.flag_bits & 1 for f in entries):
+            raise ValueError("Unexpected ZIP contents")
+        psd, side = sorted(entries, key=lambda f: f.filename)
+        if (not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]{1,196}\.psd', psd.filename)
+                or side.filename != psd.filename[:-4] + ".upload.json"
+                or not 26 <= psd.file_size <= 512*1024*1024 or not 1 <= side.file_size <= 30000):
+            raise ValueError("Invalid export pair")
+        review = json.loads(archive.read(side).decode("utf-8-sig"))
+        if (not isinstance(review, dict) or review.get("morning_design_job_id") != output or
+                review.get("upload_intent") != "new_product" or review.get("existing_shopify_product_id")
+                or any(review.get("dropbox_" + k) for k in ("path", "revision", "file_id"))):
+            raise ValueError("Wrong job")
+        raw = archive.read(psd)
+        if raw[:6] != b"8BPS\x00\x01" or sha256(raw).hexdigest() != review.get("psd_sha256"):
+            raise ValueError("PSD does not match manifest")
+    digest = sha256()
+    for pos in range(0, len(raw), BLOCK):
+        digest.update(sha256(raw[pos:pos+BLOCK]).digest())
+    with TemporaryDirectory(prefix="sc-export-") as directory:
+        copy = Path(directory) / (output + ".psd")
+        copy.write_bytes(raw)
+        try:
+            inspection = inspect(copy)
+        except Exception:
+            return None, {"failure": "photoshop"}
+    return raw, dict(review=review, inspection=inspection,
+                     descriptor=dict(name=psd.filename, size=len(raw), content_hash=digest.hexdigest()))
+
+
 def png(raw, mode):
     from io import BytesIO
     from PIL import Image
@@ -60,6 +149,22 @@ class Host:
 
     def handle(self, request):
         action = request["action"]
+        if action == "review_export" and self.psd is None and not self.inputs:
+            import zipfile
+            try:
+                self.psd, result = review_export(request["output"], EXPORT_ROOT)
+                return result
+            except ValueError:
+                return {"failure": "identity"}
+            except (OSError, zipfile.BadZipFile):
+                # Dropbox can expose a placeholder before its central directory
+                # is readable. Keep retrying without weakening identity checks.
+                return {"failure": "sync"}
+        if action == "review_capabilities":
+            return {"review_download": 1}
+        if action == "review_download" and self.psd is None and not self.inputs:
+            self.psd, result = review_download(request, Path.home() / "Downloads")
+            return result
         if action == "read":
             offset = request["offset"]
             if not self.psd or type(offset) is not int or not 0 <= offset < len(self.psd):
@@ -88,7 +193,7 @@ class Host:
         if not isinstance(metadata, dict) or len(canonical(metadata)) > 22000:
             raise ValueError("Invalid metadata")
         if (not all(isinstance(metadata.get(k), str) and metadata[k].strip()
-                    for k in ("review_notes", "design_story", "sport"))
+                    for k in ("design_story", "sport"))
                 or metadata.get("athletes") != [src.subject]
                 or not all(isinstance(metadata.get(k), list) for k in ("teams", "intended_collections"))
                 or any(metadata.get(k) for k in ("existing_shopify_product_id", "review_edit_job_id",
@@ -114,8 +219,6 @@ class Host:
             review["native_inspection"] = self.inspect(copy)
             if sha256(copy.read_bytes()).hexdigest() != review["psd_sha256"]:
                 raise ValueError("Inspection changed PSD")
-        review["review_notes"] = ("Manual review required: check identity, rights and final composite. " +
-                                  metadata["review_notes"])
         digest = sha256()
         for start in range(0, len(raw), BLOCK):
             digest.update(sha256(raw[start:start+BLOCK]).digest())

@@ -22,6 +22,7 @@ function worker({wrongJson=false,missing=false,ambiguous=false}={}) {
         if(m.type==='project:design-links'){store.set('followups',(store.get('followups')||0)+1);return {sent:true};}
         if(m.type==='project:design-artifacts' && (missing||ambiguous))return {waiting:true,ambiguous};
         if(m.type==='project:design-artifacts')return {psd:{name,url:psdUrl},json:{name:'Original.upload.json',url:jsonUrl}};
+        if(m.type==='project:design-library-json')assert.equal(m.output,uuid);
         if(m.type==='project:design-library-json')return {json:{morning_design_job_id:wrongJson?'another':uuid,upload_intent:'new_product',review_status:'needs_attention'}};
         const sender={id:'companion',tab:{id},frameId:0,url:tabs.get(id).url};
         await vm.runInContext('designDeliveryMessage',ctx)({nonce:m.nonce,action:'start',payload:{name,size:30,content_hash:'a'.repeat(64)}},sender);
@@ -135,6 +136,7 @@ test('protected job reads only matching assets, streams from native host, and ve
     json:{name:uuid+'.upload.json',url:jsonUrl}};
   chrome.tabs.sendMessage=async(id,m)=>{
     if(m.type==='project:design-artifacts'){assert.ok(m.protected);return files;}
+    if(m.type==='project:design-library-json')assert.equal(m.output,uuid);
     if(m.type==='project:design-library-json')return {json:{morning_design_job_id:uuid,upload_intent:'new_product'}};
     assert.equal(m.type,'project:design-library-png');
     return {data:'YWJj'};
@@ -147,7 +149,7 @@ test('protected job reads only matching assets, streams from native host, and ve
       if(m.action==='read')return answer({offset:m.offset,data:Buffer.alloc(30).toString('base64')});
       assert.equal(m.output,uuid);assert.equal(m.binding,binding);
       if(m.action==='assemble')return answer({descriptor:{name,size:30,content_hash:'a'.repeat(64)},
-        review:{morning_design_job_id:uuid,review_status:'needs_attention'}});
+        review:{morning_design_job_id:uuid}});
       answer({accepted:m.action});
     }
   });
@@ -169,4 +171,80 @@ test('protected job reads only matching assets, streams from native host, and ve
   await run();
   assert.equal(f.store.get('designDelivered:'+uuid).receipt_revision,'receipt-revision');
   assert.equal(f.tabs.size,1);
+});
+
+test('paired Edge download verifies the named PSD before transfer and rejects ambiguity',async()=>{
+  const f=worker(),{chrome}=f.ctx;
+  const send=chrome.tabs.sendMessage,fetch=f.ctx.fetch;
+  let started,receive;
+  chrome.runtime.sendNativeMessage=async()=>({review_download:1});
+  chrome.tabs.sendMessage=async(id,m)=>{
+    if(m.type!=='project:design-library-psd')return send(id,m);
+    assert.ok(m.nativeDownload);
+    return {downloadStarted:started=Date.now()};
+  };
+  const item=()=>({url:'blob:https://chatgpt.com/'+uuid,filename:'Downloads/Original (2).psd',
+    startTime:new Date(started).toISOString(),state:'complete',exists:true,danger:'safe',fileSize:30});
+  chrome.downloads={search:async()=>[item(),{...item(),url:'https://other.example/file'}]};
+  chrome.runtime.connectNative=()=>({onMessage:{addListener:cb=>receive=cb},onDisconnect:{addListener(){}},
+    disconnect(){},postMessage(m){
+      if(m.action==='read')return receive({offset:m.offset,data:Buffer.alloc(30).toString('base64')});
+      assert.equal(m.action,'review_download');
+      assert.equal(m.filename,'Original (2).psd');
+      assert.equal(m.output,uuid);
+      receive({inspection:'verified|28|001 / 100',descriptor:{size:30,name,content_hash:'a'.repeat(64)}});
+    }});
+  f.ctx.fetch=async(...args)=>{
+    const res=await fetch(...args),json=await res.json();
+    if(json.metadata){
+      Object.assign(json.metadata,{name,size:30,content_hash:'a'.repeat(64)});
+      json.receipt.name='Original.upload.json';
+    }
+    return res;
+  };
+  await f.run('designDeliveryTick')([job]);
+  assert.deepEqual(f.requests.map(r=>r.url.split('/').pop()),['start','chunk','receipt']);
+  assert.equal(f.store.get('designDelivered:'+uuid).inspection,'verified|28|001 / 100');
+  chrome.downloads.search=async()=>[item(),item()];
+  await assert.rejects(f.run('reviewDownloadItem')(name,psdUrl,started),/Ambiguous/);
+});
+
+test('export inbox runs without a chat or Accept and requires a verified pair',async()=>{
+  const f=worker(),{chrome}=f.ctx;
+  f.tabs.clear();
+  chrome.tabs.query=async()=>{throw Error('Chat is closed');};
+  const tick=()=>f.run('designDeliveryTick')([{...job,stage:2,export_pair:true}]);
+  let receive,mode='waiting';
+  chrome.runtime.connectNative=()=>({onMessage:{addListener:cb=>receive=cb},onDisconnect:{addListener(){}},
+    disconnect(){},postMessage(m){
+      if(m.action==='read')return receive({offset:m.offset,data:Buffer.alloc(30).toString('base64')});
+      assert.equal(m.action,'review_export');
+      assert.equal(m.output,uuid);
+      if(mode==='waiting')return receive({waiting:true});
+      receive({inspection:'verified|28|001 / 100',descriptor:{size:30,name,content_hash:'a'.repeat(64)},
+        review:{morning_design_job_id:mode==='wrong'?'other':uuid,upload_intent:'new_product',psd_sha256:'b'.repeat(64)}});
+    }});
+  await tick();
+  assert.equal(f.store.get('designRecoveryReport'),undefined);
+  mode='wrong';await tick();
+  assert.equal(f.store.get('designRecoveryReport').code,'identity');
+  assert.equal(f.requests.length,0);
+  f.store.delete('designRecoveryReport');
+  mode='missingReceipt';await tick();
+  assert.equal(f.store.get('designDelivered:'+uuid),undefined);
+  f.store.delete('designRecoveryReport');
+  const fetch=f.ctx.fetch;
+  f.ctx.fetch=async(...args)=>{
+    const res=await fetch(...args),json=await res.json();
+    if(json.metadata){
+      Object.assign(json.metadata,{name,size:30,content_hash:'a'.repeat(64)});
+      json.receipt.name='Original.upload.json';
+    }
+    return res;
+  };
+  await tick();
+  assert.equal(f.store.get('designDelivered:'+uuid).receipt_revision,'receipt-revision');
+  await tick();
+  assert.equal(f.requests.length,6);
+  assert.equal(f.tabs.size,0);
 });

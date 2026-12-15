@@ -33,7 +33,7 @@ async function startDesign(job) {
   const previous = (await chrome.storage.local.get(keyFor(job.receipt)))[keyFor(job.receipt)];
   // Even an interrupted opening needs inspection, not a second automatic chat.
   if (previous) return;
-  await updateDesignJobs(jobs => ({...jobs, [job.id]:{id:job.id, receipt:job.receipt}}));
+  await updateDesignJobs(jobs => ({...jobs, [job.id]:{id:job.id, receipt:job.receipt, outputId}}));
   const operation = {tab:null, sending:false, project:designProject, designJob:job.id};
   pending.set(job.receipt, operation);
   await save(job.receipt, 'opening');
@@ -100,7 +100,7 @@ async function designQueueTick() {
     const approval=typeof designSourceOffer==='function' ? await designSourceOffer() : null;
     const response = await fetch(osOrigin + '/api/morning-designs/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
-      body:JSON.stringify({events, recovery, capacity:1,library_transfer:true,version:chrome.runtime.getManifest().version,
+      body:JSON.stringify({events, recovery, capacity:1,library_transfer:true,export_pair:true,version:chrome.runtime.getManifest().version,
         ...(approval ? {protected:approval} : {})}), credentials:'omit', signal:AbortSignal.timeout(25000),
     });
     if (!response.ok) return;
@@ -117,7 +117,12 @@ async function designQueueTick() {
         const progress=await companionMessage(job.tab,{type:'project:progress'},{frameId:0}).catch(()=>null);
         if(progress?.generating)return; // Let the original finish its fallback table.
       }
-      if(activeReceipts.get(job.id)!==job.receipt && !await retireDesign(job))return;
+      if(activeReceipts.get(job.id)!==job.receipt) {
+        // The archive can arrive while the chat is still rendering its final
+        // response. A verified pair must never trigger a Stop click.
+        if(job.outputId && await staffRead('designDelivered:'+job.outputId))continue;
+        if(!await retireDesign(job))return;
+      }
     }
     // Reload after asynchronous stopping so concurrent tab references survive.
     await updateDesignJobs(current => Object.fromEntries(Object.entries(current).filter(([id,job]) => activeReceipts.get(id)===job.receipt)));

@@ -20,7 +20,7 @@ New-Item -ItemType Directory -Path "$Stage\scripts\photoshop" | Out-Null
 foreach ($file in @('design_protected_contract.py','design_protected_native.py','design_protected_photo.py',
     'design_protected_handoff.py','design_protected_source.py','product_upload_lifecycle.py','product_upload_intake.py',
     'product_upload_dropbox.py','psd_directory.py','scripts\photoshop_dispatch.py',
-    'scripts\photoshop\verify_design_original.jsx')) {
+    'scripts\photoshop\verify_design_original.jsx','scripts\photoshop\verify_review_badge.jsx')) {
     Copy-Item -LiteralPath (Join-Path $repo $file) -Destination (Join-Path $Stage $file)
 }
 # Reuse the reviewed Edge stdio launcher with the same explicit extension origin.

@@ -526,6 +526,9 @@ def test_real_file_verification_rejects_wrong_revision_and_missing_metadata(monk
     assert queue.verify_outputs([repeated])[key]['stage'] == 4
     value['morning_design_job_id'] = key
 
+    del value['review_status']
+    delivered = queue.verify_outputs([{'id': key}])[key]
+    assert delivered['stage'] == 4 and delivered['message'] == 'Delivered to Dropbox'
     value['review_status'] = 'needs_attention'
     value['review_notes'] = 'Creative generation moderation-blocked; provisional photographic proof.'
     provisional = queue.verify_outputs([{'id': key}])[key]
@@ -602,6 +605,8 @@ def test_verified_review_delivery_advances_next_job_even_with_incomplete_metadat
     cur, token = store
     publish(cur, count=2)
     first = queue.tick(token, [])['jobs'][0]
+    # Legacy direct uploads have no Companion transfer receipt.
+    cur.execute("UPDATE morning_design_jobs SET prompt='legacy direct delivery' WHERE id=%s", (first['id'],))
     source = dict(id='id:delivered', rev='R1', path_display=REVIEW_FOLDER+'/Final.psd',
                   size=100, name='Final.psd', **{'.tag':'file'})
     sidecar = dict(id='id:receipt', rev='J1', name='Final.upload.json',

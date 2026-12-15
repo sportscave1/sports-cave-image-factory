@@ -96,8 +96,8 @@ def change(action, data):
         raise ValueError("Invalid draft operation.")
     key = _uuid(data["id"])
     with queue.connect() as conn, conn.cursor() as cur:
-        if action == "enqueue":
-            cur.execute("SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE")
+        # The draft lock serializes acceptance and the job primary key protects
+        # retries. Inserting a new waiting row needs no desktop heartbeat lock.
         rows = _rows(cur, lock=True)
         draft = next((row for row in rows if row["id"] == key), None)
         if not draft and action == "enqueue":

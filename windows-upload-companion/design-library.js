@@ -6,32 +6,114 @@
   const hex=buffer=>Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,'0')).join('');
   async function original(url,limit) {
     if(location.href!==url || location.origin!=='https://chatgpt.com' || location.pathname!=='/library')throw Error('Original Library page changed');
-    const id=new URL(url).searchParams.get('file_id');
+    const ids=new URL(url).searchParams.getAll('file_id');
+    if(ids.length!==1)throw Error('Invalid saved Library identity');
+    const [id]=ids;
     if(!/^libfile_[A-Za-z0-9_-]{8,200}$/.test(id||''))throw Error('Invalid saved Library identity');
     const path='/api/library/files/'+id+'/content';
     const response=await fetch(path,{credentials:'same-origin',signal:AbortSignal.timeout(120000)});
     if(response.status===401 || response.status===403)throw Error('Library access denied');
     const actual=new URL(response.url);
-    if(!response.ok || actual.origin!==location.origin || actual.pathname!==path)throw Error('Original Library bytes unavailable');
+    if(response.redirected || actual.origin!==location.origin || actual.pathname!==path || actual.search)
+      throw Error('Original Library redirect unavailable');
+    if(!response.ok || /^text\/html\b/i.test(response.headers?.get('content-type')||''))throw Error('Original Library bytes unavailable');
     const chunks=[],reader=response.body.getReader();let size=0;
     for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;
       if(size>limit){await reader.cancel();throw Error('Original Library file exceeds its bound');}chunks.push(value);}
     if(!size)throw Error('Original Library file is empty');
     return new Blob(chunks);
   }
+  // Library renders the saved JSON document in a named, read-only editor.
+  // Never consume a chat response, editable composer or a partial code view.
+  function savedJson(m,limit) {
+    if(m.type!=='project:design-library-json' || !/^[a-f0-9-]{36}$/.test(m.output||'') ||
+       !/^[^\\/\r\n]+\.upload\.json$/.test(m.name))return;
+    const editors=[...document.querySelectorAll('section [role="textbox"][aria-label$=".upload.json"]')]
+      .filter(e=>e.getClientRects().length);
+    if(!editors.length)return;
+    const [editor]=editors;
+    if(editors.length!==1 || editor.getAttribute('aria-label')!==m.name ||
+       editor.getAttribute('aria-readonly')!=='true' || editor.getAttribute('contenteditable')!=='false' ||
+       editor.isContentEditable)throw Error('Library JSON identity does not match');
+    const text=editor.innerText;
+    if(!text.trim())return null;
+    const body=new Blob([text]);
+    if(body.size>limit)throw Error('Original Library file exceeds its bound');
+    let value;
+    try{value=JSON.parse(text);}catch{throw Error('Library JSON document incomplete');}
+    if(value?.morning_design_job_id!==m.output || value.upload_intent!=='new_product' ||
+       value.existing_shopify_product_id || value.review_edit_job_id)
+      throw Error('Library JSON does not match the original job');
+    return body;
+  }
   async function readOriginal(m,limit) {
-    try{return await original(m.url,limit);}
+    // The tab's load event precedes the private Library editor. Read the
+    // identified viewer first. Do not require an undocumented content route
+    // for a document that is already open and readable in this account.
+    if(typeof document!=='undefined' && m.viewerFirst && m.type==='project:design-library-json' && m.output && m.name) {
+      const target=new URL(m.url);
+      if(target.origin!=='https://chatgpt.com' || target.pathname!=='/library' ||
+         target.searchParams.getAll('file_id').length!==1 ||
+         !/^libfile_[A-Za-z0-9_-]{8,200}$/.test(target.searchParams.get('file_id')||''))
+        throw Error('Invalid saved Library identity');
+      const deadline=Date.now()+45000;
+      let partial=false;
+      do {
+        if(location.href!==m.url)throw Error('Original Library page changed');
+        try {
+          const saved=savedJson(m,limit);
+          if(saved)return saved;
+        } catch(error) {
+          if(error.message!=='Library JSON document incomplete')throw error;
+          partial=true;
+        }
+        await new Promise(resolve=>setTimeout(resolve,300));
+      } while(Date.now()<deadline);
+      if(partial)throw Error('Library JSON document incomplete');
+    }
+    if(m.viewerFirst && m.type==='project:design-library-psd' && typeof document!=='undefined') {
+      const target=new URL(m.url);
+      if(target.origin!=='https://chatgpt.com' || target.pathname!=='/library' ||
+         target.searchParams.getAll('file_id').length!==1 ||
+         !/^libfile_[A-Za-z0-9_-]{8,200}$/.test(target.searchParams.get('file_id')||'') ||
+         !/^[^\\/\r\n]+\.psd$/.test(m.name))throw Error('Invalid saved Library identity');
+      const visible=await viewerOriginal(m,limit,45000);
+      if(visible)return visible;
+    }
+    try{
+      const body=await original(m.url,limit);
+      if(m.type==='project:design-library-json' && m.output) {
+        try{JSON.parse(await body.text());}catch{throw Error('Original Library bytes unavailable');}
+      }
+      return body;
+    }
     catch(error) {
       if(!m.name || typeof document==='undefined' || !/bytes unavailable|failed to fetch|file is empty/i.test(error.message))throw error;
+      return await viewerOriginal(m,limit,10000) || Promise.reject(error);
+    }
+  }
+  async function viewerOriginal(m,limit,wait) {
       // Use only the exact Library viewer opened by this job, never a preview.
-      for(let i=0;i<40;i++) {
+      const deadline=Date.now()+wait;
+      do {
         if(location.href!==m.url)throw Error('Original Library page changed');
-        const controls=[...document.querySelectorAll('button[aria-label="Download"]')].filter(b=>!b.disabled && b.getClientRects().length);
-        const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].map(n=>n.getAttribute('aria-label')||n.textContent.trim());
+        const saved=savedJson(m,limit);
+        if(saved)return saved;
+        if(saved===null){await new Promise(resolve=>setTimeout(resolve,250));continue;}
+        const visible=b=>!b.disabled && b.getClientRects().length;
+        const controls=[...document.querySelectorAll('button[aria-label="Download"]')].filter(visible);
+        const names=[...document.querySelectorAll('h2,[role="textbox"][aria-label]')].filter(visible).map(n=>n.getAttribute('aria-label')||n.textContent.trim());
         if(controls.length===1 && names.includes(m.name)) {
+          // On the paired Photoshop desktop let Edge complete its normal
+          // download. An attachment response may never create a blob anchor.
+          if(m.nativeDownload && m.type==='project:design-library-psd') {
+            const started=Date.now();
+            controls[0].click();
+            return {downloadStarted:started};
+          }
           return new Promise((resolve,reject)=>{
             const done=()=>{clearTimeout(timer);document.removeEventListener('click',capture,true);document.dispatchEvent(new CustomEvent('sc-design-original'));};
-            const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},45000);
+            const timer=setTimeout(()=>{done();reject(Error('Library download unavailable'));},m.name.endsWith('.psd')?180000:45000);
             function capture(event) {
               const a=event.target.closest?.('a[download]');
               if(location.href!==m.url || a?.download!==m.name || !a.href.startsWith('blob:https://chatgpt.com/'))return;
@@ -49,12 +131,11 @@
           });
         }
         await new Promise(resolve=>setTimeout(resolve,250));
-      }
-      throw error;
-    }
+      } while(Date.now()<deadline);
   }
   async function transfer(m) {
     const blob=await readOriginal(m,maxBytes);
+    if(blob?.downloadStarted)return blob;
     const head=new Uint8Array(await blob.slice(0,6).arrayBuffer());
     if(String.fromCharCode(...head)!=='8BPS\x00\x01')throw Error('Library original is not a PSD');
     const hashes=[];

@@ -1,3 +1,4 @@
+import re
 from uuid import uuid4
 
 import pytest
@@ -28,15 +29,59 @@ def test_frozen_brief(country):
         assert "Verified original" in prompt
         assert "Immediately generate Image" not in prompt and "COMPLETED DOWNLOADABLE CSV" not in prompt
         assert prompt.count("IMAGE GENERATION PROMPT") == 1
-        assert original.split(f"GROUP {i} ")[1].split("\nAD COPY\n")[0].strip() in prompt
+        frozen = original.split(f"GROUP {i} ")[1].split("\nAD COPY\n")[0].strip()
+        for line in frozen.splitlines():
+            if line.startswith("Camera:"):
+                assert line.split(": ", 2)[1] == prompt.split("Camera: ")[1].split(":")[0]
+            elif line.startswith("SCENE:"):
+                assert line.split(" GLAZING:")[0] in prompt
+            else:
+                assert line in prompt
         assert prompt.count("META HEADLINE — copy/display/CSV only") == (3 if i == 1 else 0)
     final = plan[-1]["prompt"]
     assert plan[-1]["text_only"] and "IMAGE GENERATION PROMPT" not in final
     assert "SC_AD_READY: " + value["upload"] in final
     for name in [*ads.COVERS.values(), "ad_copy.csv"]:
-        assert "/fixture/" + name in final
+        assert ": " + name in final
+    assert "/fixture/" not in final
     assert original.split("Exact column order:")[1].split("INSTANT EXPERIENCE SETUP")[0] in final
     assert value["result"]["master_prompt"] == original
+
+
+@pytest.mark.parametrize("country", ["Australia", "USA", "Canada", "UK", "New Zealand"])
+def test_pane_and_shadow_are_resolved_once_per_cover(country):
+    value = fixture(country)
+    plan = stages.build(value)
+    assert stages.build(value) == plan
+    shots = [s["prompt"] for s in plan["stages"][:3]]
+    treatments = set()
+    for i, shot in enumerate(shots, 1):
+        assert shot.count("GLAZING: Clear premium glass with") == shot.count("contact shadow") == 1
+        assert "translucent" in shot and "main light" in shot and "seal" in shot
+        assert shot.count("clearly visible at thumbnail size") == 1
+        assert "a fifth of the pane, even head-on" in shot and "luminous edge" in shot
+        assert "translucent and peripheral" not in shot
+        assert "peripheral window reflection" not in shot and "VISIBLE PREMIUM GLASS" not in shot
+        assert "Keep it small" not in shot and "GLAZING CHECK" not in shot
+        assert ("life-size" in shot) == (i == 3)
+        assert ("145 cm" in shot) == ("pool cues" in shot)
+        choices = [r for r in stages._REFLECTIONS if r in shot]
+        assert len(choices) == 1
+        treatments.update(choices)
+    assert len(treatments) == 3
+    assert "Camera: FRONT: camera centred" in shots[1]
+    angles = re.findall(r"Camera: (LEFT|RIGHT): view from (\d+)°", "\n".join(shots))
+    assert len(angles) == 2 and angles[0][0] != angles[1][0] and angles[0][1] != angles[1][1]
+    assert "GLAZING:" not in plan["stages"][3]["prompt"]
+    assert "private ChatGPT Library" in plan["stages"][3]["prompt"]
+
+
+def test_legacy_cue_rack_stays_full_length_and_unglazed_products_stay_unglazed():
+    room = "SCENE: Room 3 — PERIPHERAL CUE: peripheral cue rack secured to a background wall."
+    shot = stages._photograph(room + " GLAZING: previous treatment. Keep it small.", 3, "daylight", 14)
+    assert "145 cm" in shot and "Keep it small" not in shot and "Crop it" in shot
+    bare = stages._photograph(room + " GLAZING: Verified unframed or unglazed: no added glazing.", 3, "daylight", 14)
+    assert "without adding a pane" in bare and "Clear premium glass" not in bare
 
 
 def test_queue_requires_ordered_evidence_before_collection(monkeypatch):
@@ -149,10 +194,12 @@ def test_staged_handoff_requires_full_new_ads_pack(monkeypatch, returned, approv
         assert ads.public(value)['label'].startswith('1 Meta ad created' if len(approved)==1 else '2 Meta ads created')
 
 
-def test_project_and_messages_share_the_same_review_and_export_sequence():
+def test_project_and_messages_share_the_same_single_pass_and_export_sequence():
     from pathlib import Path
 
     project = (Path(__file__).resolve().parents[1] / "docs/meta_ads_project/PROJECT_INSTRUCTIONS.txt").read_text(encoding="utf8")
+    assert "Make one image call" in project
+    assert "correction allowance" not in project and "Never pass a changed product" not in project
     assert "Companion sends the next message" in project
     assert "End each image turn with exactly one matching status line" in project
     assert "only when a non-staged brief explicitly supplies them" in project
@@ -165,10 +212,13 @@ def test_project_and_messages_share_the_same_review_and_export_sequence():
     for index, turn in enumerate(stages_sent[:3], 1):
         prompt = turn["prompt"]
         assert f"Generate ONLY image {index} in this turn." in prompt.splitlines()[1]
-        assert "one focused correction to this same cover" in prompt
-        assert "estimated pixel difference alone" in prompt
+        assert "Generate once." in prompt.splitlines()[1]
+        assert "If an image is returned" in prompt
+        for stale in ("Review this cover", "Review the returned draft", "focused correction",
+                      "material defect", "inspect again", "estimated pixel difference"):
+            assert stale not in prompt
         assert "Never retry a provider refusal" in prompt
-        assert "Make one image call" not in prompt
+        assert "Make one image call" in prompt
         assert prompt.count("SC_AD_UNAVAILABLE: " + turn["id"]) == 1
         assert prompt.splitlines()[-1] == turn["complete"]
         assert ("include the three copy records" in prompt) == (index == 1)
@@ -176,10 +226,15 @@ def test_project_and_messages_share_the_same_review_and_export_sequence():
     handoff = stages_sent[3]["prompt"]
     assert "Generate no images" in handoff
     assert "never examples in user prompts" in handoff
-    assert "Exclude rejected drafts but keep all copy rows" in handoff
-    assert "Do not open or save to the destination folders" in handoff
+    assert "Keep all three copy rows" in handoff
+    assert "Check each available cover" not in handoff and "rejected drafts" not in handoff
+    assert "Leave Dropbox and Meta to Companion" in handoff
     assert "Filename | Download | Original Library link" in handoff
-    assert "including ad_copy.csv, when available" in handoff
+    assert "populated ad_copy.csv individually to your private ChatGPT Library" in handoff
+    assert "default location without a folder" in handoff
+    assert "Omit the folder field entirely" in handoff and "only the unsaved originals" in handoff
+    assert "including ad_copy.csv, when available" not in handoff
+    assert "clickable Library link" in handoff
     assert "INSTANT EXPERIENCE SETUP" not in handoff
     assert handoff.splitlines()[-1] == "SC_AD_READY: " + value["upload"]
 

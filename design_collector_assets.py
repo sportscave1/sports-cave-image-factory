@@ -13,7 +13,7 @@ Use a shared centreline or edge alignment with the title group. The gap to the n
 
 {COLLECTOR_LAYER_RULES}
 
-**Mandatory assembly check.** Compare at least two badge arrangements that test different sizes and positions using PSD transforms only. Inspect the complete artwork at full size and thumbnail size and retain the strongest arrangement. Honour explicit locks. Confirm full opacity and fill on both layers and their containing groups, with no fading masks or blend effects. Confirm that the badge reads as collector identification at thumbnail size, its text is legible at the intended size, and it feels part of the title group while the subject and title remain dominant. Check clearance from the subject, typography and safe border, and verify both original layers. If placement fails, adjust scale, position or nearby spacing within scope. Record unresolved placement or legibility as needs_attention even if the PSD saves and its layers pass verification.
+**Mandatory assembly check.** Compare at least two badge arrangements that test different sizes and positions using PSD transforms only. Inspect the complete artwork at full size and thumbnail size and retain the strongest arrangement. Honour explicit locks. Confirm full opacity and fill on both layers and their containing groups, with no fading masks or blend effects. Confirm that the badge reads as collector identification at thumbnail size, its text is legible at the intended size, and it feels part of the title group while the subject and title remain dominant. Check clearance from the subject, typography and safe border, and verify both original layers. If placement fails, adjust scale, position or nearby spacing within scope.
 
 """
 
@@ -37,6 +37,6 @@ Review the live edition number (001 / 100) with the badge before generation and 
 
 Make two views of the same locked layout: review with the real plaque and live number visible, then hide both for the generation reference, leaving the underlying artwork visible. Check their paired position and proportional scale relative to the master canvas. Keep that area continuous, without a generated badge or placeholder. Restore the reviewed paired transform during final assembly, then verify the title–badge relationship in the actual composite. Correct detached placement, excessive gaps or unreadable collector text by moving or proportionally scaling the original plaque pair and refining the title group within the existing finishing pass. Preserve exact assets and wording; do not retain a weak relationship merely because it matches the recorded or master transform.
 
-Without master access, review the reserved footprint provisionally and run them once the master is available, before saving the final PSD. Record unresolved placement or legibility as needs_attention. Continue independent work without an approval pause.
+Without master access, review the reserved footprint provisionally and run them once the master is available, before saving the final PSD. Continue independent work without an approval pause.
 
 """
