@@ -86,76 +86,57 @@ def prefetch(user, today, local_now, weekly_loader):
 def sports_panel(st, user, today):
     scope = user_scope(user)
     key = (scope, str(today), 'Sports Updates')
-    # This panel contains only HTML and text. Keep it mounted between checks
-    # so a cache hit cannot interrupt an open brief or reset the calendar.
-    slot = st.empty()
-    previous = None
-    pending = []
     reporting = os_accounts.can_access_reporting(user)
+    first = True
 
+    @st.fragment(run_every=5, parallel=True)
     def content():
-        nonlocal previous
-        pending.clear()
+        nonlocal first
         if not _on_home(st, scope):
             return
+        # One shared startup budget in this panel's worker. Later ticks never
+        # block other fragments on storage or wait for a refresh of cached data.
+        deadline = monotonic() + (.35 if first else 0)
+        first = False
+        status = st.empty()
         result = _sports_snapshot(scope, today)
         history = SPORTS_ARCHIVE.read(key, lambda: sports_history(today))['value']
         ads = SPORTS_ADS.read(key, lambda: sports_ads(today))['value'] if reporting else []
-        value = result['value']
-        if value is None:
-            if result['state'] == 'loading':
-                pending.append((SNAPSHOTS, key))
-            message = ('Sports Updates · temporarily unavailable. Retrying automatically…'
-                       if result['state'] == 'unavailable' else 'Sports Updates · loading…')
-            if previous != message:
-                slot.caption(message)
-                previous = message
+
+        def completed(cache, cache_key):
+            remaining = deadline - monotonic()
+            return remaining > 0 and cache.wait(cache_key, remaining) and _on_home(st, scope)
+
+        if result['state'] == 'loading' and completed(SNAPSHOTS, key):
+            result = _sports_snapshot(scope, today)
+        if not _on_home(st, scope):
+            return
+        if result['value'] is None:
+            status.caption('Sports Updates · temporarily unavailable. Retrying automatically…'
+                           if result['state'] == 'unavailable' else 'Sports Updates · loading…')
             return
 
-        saved = value['saved']
+        saved = result['value']['saved']
         day = saved['date'] if saved else None
         statuses = _statuses(scope, today, day) if day else {}
-        if statuses is None:
-            pending.append((SNAPSHOTS, (scope, str(today), day, 'Sports Updates')))
-        if ads is None:
-            pending.append((SPORTS_ADS, key))
-        if history is None:
-            pending.append((SPORTS_ARCHIVE, key))
-        snapshot = dict(saved=saved, ad_picks=ads or [], statuses=statuses, editions=history or [])
+        if statuses is None and completed(SNAPSHOTS, (scope, str(today), day, 'Sports Updates')):
+            statuses = _statuses(scope, today, day)
+        if ads is None and completed(SPORTS_ADS, key):
+            ads = SPORTS_ADS.read(key, lambda: sports_ads(today))['value']
+        if history is None and completed(SPORTS_ARCHIVE, key):
+            history = SPORTS_ARCHIVE.read(key, lambda: sports_history(today))['value']
         if not _on_home(st, scope):
             return
         if result['state'] == 'stale':
             stamp = datetime.fromtimestamp(result['checked_at'], ZoneInfo('Australia/Sydney')).strftime('%H:%M')
-            st.caption(f'Showing saved information checked at {stamp} Sydney · refreshing')
-        if previous == snapshot:
-            return
+            status.caption(f'Showing saved information checked at {stamp} Sydney · refreshing')
+        # Streamlit clears omitted elements on a fragment rerun. Always emit
+        # the brief at the same position, even when all four reads are unchanged.
         from home_sports_morning_brief import render
-        with slot.container():
-            render(st, user, today, snapshot=snapshot)
-        previous = snapshot
+        render(st, user, today, snapshot=dict(saved=saved, ad_picks=ads or [],
+                                               statuses=statuses, editions=history or []))
 
-    st.fragment(run_every=1)(content)()
-
-    def finish_first_read():
-        # All panels are now in flight. Reuse the active reads and the same
-        # placeholder rather than waiting for the first periodic fragment tick.
-        # Never wait on refreshes of already visible data.
-        deadline = monotonic() + .35
-        # The main brief can unlock a second batch of optional reads.
-        for _ in range(2):
-            if not pending or not _on_home(st, scope):
-                return
-            awaiting_brief = pending[0] == (SNAPSHOTS, key)
-            for cache, pending_key in pending:
-                remaining = deadline - monotonic()
-                if remaining <= 0 or not _on_home(st, scope):
-                    break
-                cache.wait(pending_key, remaining)
-            content()
-            if not awaiting_brief or monotonic() >= deadline:
-                return
-
-    return finish_first_read if pending else None
+    content()
 
 
 # Only the bounded Home workers submit these independent saved reads.
@@ -230,18 +211,18 @@ def render_briefs(st, user, today):
     reporting = os_accounts.can_access_reporting(user)
     def sports():
         if owner:
-            return sports_panel(st, user, today)
+            sports_panel(st, user, today)
     if reporting:
         left, right = st.columns([3, 2], gap='medium')
         with left:
-            finish = sports()
+            sports()
         with right, st.container(key='home-meta-brief'):
             def show(value):
                 from home_meta_morning_brief import render
                 render(st, user, today, snapshot=value)
             panel(st, user, today, 'CRM Morning Brief', lambda: meta_data(today), show)
-        return finish
-    return sports()
+    else:
+        sports()
 
 
 def _weekly_data(user, local_now, loader):

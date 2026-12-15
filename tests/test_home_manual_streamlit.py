@@ -112,3 +112,33 @@ def test_direct_ad_after_streamlit_mount(home_url):
         pw.expect(buttons).to_have_count(5)
         pw.expect(page.locator("#sc-ad-product")).not_to_be_visible()
         browser.close()
+
+
+def test_unchanged_sports_brief_stays_visible_through_refresh_and_reload(home_url):
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1800, "height": 1000})
+            page.route("**/api/staff-product-uploads/**", lambda route: route.fulfill(json={}))
+            page.route("**/ops/home/**", lambda route: route.fulfill(json=dict(drafts=[])))
+            page.goto(home_url + "/?ads=1")
+            heading = page.get_by_role("heading", name="Sports Updates", exact=False)
+            for width in (1800, 390):
+                page.set_viewport_size({"width": width, "height": 1000})
+                pw.expect(heading).to_be_visible(timeout=15000)
+                pw.expect(page.locator(".sc-daily-summary")).to_be_visible()
+                page.locator(".sc-full-brief").click()
+                # Multiple 300 ms fragment ticks and 500 ms cache refreshes,
+                # with identical data throughout (including on a warm reload).
+                page.wait_for_timeout(2200)
+                pw.expect(heading).to_be_visible()
+                pw.expect(page.locator(".sc-sports-full[open]")).to_have_count(1)
+                page.keyboard.press("Escape")
+                pw.expect(page.locator(".sc-daily-summary")).to_be_visible()
+                pw.expect(page.locator(".sc-meta-brief")).to_have_count(1)
+                pw.expect(page.locator('[data-testid="stException"]')).to_have_count(0)
+                if width == 1800:
+                    page.reload()
+        finally:
+            browser.close()

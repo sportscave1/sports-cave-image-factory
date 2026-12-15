@@ -79,7 +79,6 @@ def test_home_settings_use_bounded_read_pool_only_when_requested(monkeypatch):
 
 @pytest.mark.parametrize('leave', [False, True])
 def test_sports_first_pass_completes_without_timer_or_cross_route_render(monkeypatch, leave):
-    from contextlib import nullcontext
     from threading import Event
     import home_sports_morning_brief as brief
 
@@ -102,14 +101,16 @@ def test_sports_first_pass_completes_without_timer_or_cross_route_render(monkeyp
     monkeypatch.setattr(brief, 'render', render)
     st = Mock(session_state={'sports_cave_current_user': user})
     st.fragment.return_value = lambda fn: fn
-    st.empty.return_value.container.side_effect = nullcontext
-    try:
-        finish = home_fast.sports_panel(st, user, today)
+    wait = caches[0].wait
+    def release_on_wait(key, timeout):
         render.assert_not_called()
         if leave:
             st.session_state['current_page'] = 'Orders'
         release.set()
-        finish()
+        return wait(key, timeout)
+    monkeypatch.setattr(caches[0], 'wait', release_on_wait)
+    try:
+        home_fast.sports_panel(st, user, today)
         if leave:
             render.assert_not_called()
         else:

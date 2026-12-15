@@ -12404,13 +12404,11 @@ def render_lightweight_dashboard_page():
     today = sports_sales_calendar.sydney_date(local_now)
     with st.container(key="home-ops-dashboard"):
         import home_fast
-        finish_sports = home_fast.render_briefs(st, user, today)
+        home_fast.render_briefs(st, user, today)
         home_daily_planner.render_status(st, user, local_now)
         with st.container(key="home-weekly-card"):
             home_fast.render_weekly(st, user, local_now,
                 sports_cave_dashboard.build_home_weekly_work_snapshot, render_home_weekly_work)
-        if finish_sports:
-            finish_sports()
     # The weekly-work fragment completes independently of shell dispatch.
     safe_startup_print(f"PERF Dashboard shell_dispatch={(time.perf_counter() - started):.3f}s")
 

@@ -77,7 +77,7 @@ def test_home_panel_native_widgets_belong_to_the_fragment(monkeypatch):
     finally:
         cache.close()
 
-def test_sports_loads_automatically_and_recovers_without_redrawing(monkeypatch):
+def test_sports_replays_unchanged_brief_and_recovers_without_full_rerun(monkeypatch):
     from contextlib import nullcontext
     from unittest.mock import Mock
     import home_sports_morning_brief as brief
@@ -107,7 +107,7 @@ def test_sports_loads_automatically_and_recovers_without_redrawing(monkeypatch):
     st.fragment.return_value = register
     try:
         home_fast.sports_panel(st, user, today)
-        st.fragment.assert_called_once_with(run_every=1)
+        st.fragment.assert_called_once_with(run_every=5, parallel=True)
         tick, = ticks
         assert cache.wait(key, 1)
         tick()
@@ -129,8 +129,11 @@ def test_sports_loads_automatically_and_recovers_without_redrawing(monkeypatch):
         assert cache.wait(key, 1)
         tick()
         assert source.call_count == 3
-        assert render.call_count == 2
-        st.caption.assert_called()
+        assert render.call_count == 4
+        last = render.call_args
+        tick()
+        assert render.call_count == 5 and render.call_args == last
+        assert 'refreshing' in st.empty.return_value.caption.call_args.args[0]
         st.button.assert_not_called()
         st.rerun.assert_not_called()
         st.session_state['sports_cave_current_user'] = {'id': 'other'}
