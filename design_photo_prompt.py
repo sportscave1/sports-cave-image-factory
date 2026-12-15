@@ -62,6 +62,8 @@ def creative_prompt(title, brief, market, *, sport="", studio_selects_title=Fals
             "Pick a short, emotional, specific movie-poster title fans would put on their wall. "
             "The Final Bow, Sweetness and Papaya Pressure illustrate the standard; do not reuse them. "
             "Reject generic hype and temporary headlines. Use the athlete's name only if it is strongest. "
+            "Make the collector title the main line of lettering; the athlete name may sit beneath it. "
+            "Name a specific moment only when it is a defining, enduring milestone fans would collect on its own. "
             "Lock the winning wording before composition and use it in design_title. Do not pause."
         )
     context = f"{title_rule}\nPrimary market = {market or 'unspecified'}\n{brief}"
