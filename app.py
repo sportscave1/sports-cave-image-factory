@@ -10570,6 +10570,11 @@ def render_home_weekly_work(user, local_now, *, snapshot=None):
     cards[4].metric("Focused time", _home_duration_label(metrics.get("actual_seconds")))
     cards[5].metric("Meaningful actions", int(metrics.get("meaningful_actions") or 0))
 
+    from home_weekly_table import render_table
+    interactive = False
+    if snapshot.get("completed_work") or (snapshot.get("is_team_view") and snapshot.get("team")):
+        interactive = st.toggle("Interactive tables", key="home-weekly-interactive",
+                                help="Enable sorting, search and download for weekly work.")
     if snapshot.get("is_team_view"):
         team_rows = []
         for row in snapshot.get("team") or []:
@@ -10591,12 +10596,9 @@ def render_home_weekly_work(user, local_now, *, snapshot=None):
                 }
             )
         if team_rows:
-            st.dataframe(
-                team_rows,
-                hide_index=True,
-                width="stretch",
+            render_table(
+                st, team_rows, interactive=interactive,
                 height=min(286, 42 + len(team_rows) * 34),
-                row_height=TABLE_ROW_HEIGHT,
                 key="home-weekly-team-summary",
             )
 
@@ -10615,12 +10617,9 @@ def render_home_weekly_work(user, local_now, *, snapshot=None):
         for row in snapshot.get("completed_work") or []
     ]
     if work_rows:
-        st.dataframe(
-            work_rows,
-            hide_index=True,
-            width="stretch",
+        render_table(
+            st, work_rows, interactive=interactive,
             height=min(360, max(190, 42 + len(work_rows) * 34)),
-            row_height=TABLE_ROW_HEIGHT,
             key="home-completed-work-week",
         )
     else:
@@ -13915,6 +13914,15 @@ def main():
         f"PERF route_resolution duration_ms={(time.perf_counter() - route_started) * 1000:.2f} "
         f"route={current_page}"
     )
+    if current_page == "Dashboard" and os_accounts.can_access_page(current_os_user(), "Dashboard"):
+        try:
+            import home_fast
+            home_user = current_os_user()
+            home_now = account_local_now(home_user)
+            home_fast.prefetch(home_user, sports_sales_calendar.sydney_date(home_now), home_now,
+                               sports_cave_dashboard.build_home_weekly_work_snapshot)
+        except Exception as error:
+            logging.warning("Home prefetch unavailable type=%s", type(error).__name__)
     if current_page == 'Reviews' and os_accounts.can_access_page(current_os_user(), 'Reviews'):
         # Start authorised reads before shell/sidebar serialisation, using the
         # same session cache consumed by the normal page renderer below.

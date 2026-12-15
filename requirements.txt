@@ -1,4 +1,5 @@
-streamlit>=1.58,<2
+# Use stock Starlette compression to preserve ASGI response order for media.
+streamlit==1.68.0
 # Public framework bundles are compressed once off the HTTP event loop.
 brotli==1.2.1
 # IANA timezone database for recipient-local scheduling, including Windows.
