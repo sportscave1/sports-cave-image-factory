@@ -139,6 +139,9 @@ def build(value):
         reference = reference.replace("for all three covers", "for this cover").replace(
             "for each of the three separate covers", "for this cover")
         paths = delivery[delivery.index("\n- "):delivery.index("\n\nReturn actual JPEGs")].strip()
+        # OS already owns the Dropbox destination. Library only needs the export names.
+        filenames = "\n".join(line.split(": ", 1)[0] + ": " + line.rsplit("/", 1)[1]
+                              for line in paths.splitlines())
         copy, images, export = (_refresh(master, value["result"].get("category", ""))
                                 if refresh else _standard(master))
     except (ValueError, IndexError) as exc:
@@ -184,15 +187,18 @@ Read the three assistant replies in order. Use their final status lines, never e
 Use the original image from each successful slot. Keep all three copy rows.
 Before export, recover the three copy records from turn 1. If a record was omitted, complete it from
 the first brief now. Display any missing copy and keep all existing text unchanged.
-Use the filenames below. The paths are for the Companion only. Export in this chat.
-The Companion handles storage, targeting and posting. Do not open or save to the destination folders.
-{paths}
+Export each cover as a 1024 × 1024 sRGB JPEG. Use these exact filenames:
+{filenames}
 
 {export}
 
-Attach the full-resolution sRGB JPEGs and populated UTF-8 CSV together. Verify the attachments open.
-Use a table with columns Filename | Download | Original Library link. Put the exact filename first.
-Include the original Library link for each file, including ad_copy.csv, when available.
+Save the three JPEGs and populated ad_copy.csv individually to your private ChatGPT Library.
+Use the default location without a folder. Attach the same four files together in this reply.
+Return one table with columns Filename | Download | Original Library link.
+Use one row per file with its exact filename first, a download and the clickable Library link
+returned for that file. Check the saved files open. A local file or preview alone is insufficient.
+Companion saves the originals to the assigned Dropbox folder and starts the existing Ads workflow.
+Leave Dropbox and Meta to Companion.
 For missing files give the filename and reason. Never substitute another slot.
 Only when all three verified JPEGs and the verified CSV are downloadable, end with this exact line:
 SC_AD_READY: {job}"""

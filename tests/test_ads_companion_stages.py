@@ -34,7 +34,8 @@ def test_frozen_brief(country):
     assert plan[-1]["text_only"] and "IMAGE GENERATION PROMPT" not in final
     assert "SC_AD_READY: " + value["upload"] in final
     for name in [*ads.COVERS.values(), "ad_copy.csv"]:
-        assert "/fixture/" + name in final
+        assert ": " + name in final
+    assert "/fixture/" not in final
     assert original.split("Exact column order:")[1].split("INSTANT EXPERIENCE SETUP")[0] in final
     assert value["result"]["master_prompt"] == original
 
@@ -183,9 +184,12 @@ def test_project_and_messages_share_the_same_single_pass_and_export_sequence():
     assert "never examples in user prompts" in handoff
     assert "Keep all three copy rows" in handoff
     assert "Check each available cover" not in handoff and "rejected drafts" not in handoff
-    assert "Do not open or save to the destination folders" in handoff
+    assert "Leave Dropbox and Meta to Companion" in handoff
     assert "Filename | Download | Original Library link" in handoff
-    assert "including ad_copy.csv, when available" in handoff
+    assert "populated ad_copy.csv individually to your private ChatGPT Library" in handoff
+    assert "default location without a folder" in handoff
+    assert "including ad_copy.csv, when available" not in handoff
+    assert "clickable Library link" in handoff
     assert "INSTANT EXPERIENCE SETUP" not in handoff
     assert handoff.splitlines()[-1] == "SC_AD_READY: " + value["upload"]
 
