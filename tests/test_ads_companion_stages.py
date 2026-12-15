@@ -149,10 +149,12 @@ def test_staged_handoff_requires_full_new_ads_pack(monkeypatch, returned, approv
         assert ads.public(value)['label'].startswith('1 Meta ad created' if len(approved)==1 else '2 Meta ads created')
 
 
-def test_project_and_messages_share_the_same_review_and_export_sequence():
+def test_project_and_messages_share_the_same_single_pass_and_export_sequence():
     from pathlib import Path
 
     project = (Path(__file__).resolve().parents[1] / "docs/meta_ads_project/PROJECT_INSTRUCTIONS.txt").read_text(encoding="utf8")
+    assert "Make one image call" in project
+    assert "correction allowance" not in project and "Never pass a changed product" not in project
     assert "Companion sends the next message" in project
     assert "End each image turn with exactly one matching status line" in project
     assert "only when a non-staged brief explicitly supplies them" in project
@@ -165,10 +167,13 @@ def test_project_and_messages_share_the_same_review_and_export_sequence():
     for index, turn in enumerate(stages_sent[:3], 1):
         prompt = turn["prompt"]
         assert f"Generate ONLY image {index} in this turn." in prompt.splitlines()[1]
-        assert "one focused correction to this same cover" in prompt
-        assert "estimated pixel difference alone" in prompt
+        assert "Generate once." in prompt.splitlines()[1]
+        assert "If an image is returned" in prompt
+        for stale in ("Review this cover", "Review the returned draft", "focused correction",
+                      "material defect", "inspect again", "estimated pixel difference"):
+            assert stale not in prompt
         assert "Never retry a provider refusal" in prompt
-        assert "Make one image call" not in prompt
+        assert "Make one image call" in prompt
         assert prompt.count("SC_AD_UNAVAILABLE: " + turn["id"]) == 1
         assert prompt.splitlines()[-1] == turn["complete"]
         assert ("include the three copy records" in prompt) == (index == 1)
@@ -176,7 +181,8 @@ def test_project_and_messages_share_the_same_review_and_export_sequence():
     handoff = stages_sent[3]["prompt"]
     assert "Generate no images" in handoff
     assert "never examples in user prompts" in handoff
-    assert "Exclude rejected drafts but keep all copy rows" in handoff
+    assert "Keep all three copy rows" in handoff
+    assert "Check each available cover" not in handoff and "rejected drafts" not in handoff
     assert "Do not open or save to the destination folders" in handoff
     assert "Filename | Download | Original Library link" in handoff
     assert "including ad_copy.csv, when available" in handoff

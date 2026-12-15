@@ -111,7 +111,7 @@ def _refresh(master, category):
         "Retrieve available references before requesting uploads. If the edition, frame variant or image is ambiguous/unavailable, request only the missing reference rather than guessing.",
         "If either original cannot be verified, report this slot as unavailable.",
     ).replace("Use these exact distinct approved headlines through individual calls, retries and export.",
-              "Use this assigned headline through review and export.")
+              "Use this assigned headline.")
     for number in range(1, 4):
         lines = [line for line in visual.splitlines()
                  if not line.startswith("Deliver three separate")
@@ -162,32 +162,28 @@ def build(value):
                          f'Include the bottom footer inside the square. Line 1: "{lines[1]}". '
                          f'Line 2: "{lines[2]}".')
         prompt = f"""{marker}
-Companion message {index+1}/4. {task} Review this cover before handing it off. End with one matching status line.
+Companion message {index+1}/4. {task} Generate once. End with one matching status line.
 {reference}
 
 {writing}{visual}
 
 Use the verified original product image as the image tool input, never a previous cover.
 Send only this visual assignment and its exact two footer lines to the image tool. Keep written copy separate.
-Review the returned draft against the original, room, camera and both footer lines at full and thumbnail size.
-Use the specified geometry as the design target. An estimated pixel difference alone is not a defect.
-For a visible defect in a returned draft, make one focused correction to this same cover now using
-the original reference, then inspect again. Keep the assigned scene, text and all good details.
+Make one image call. Return the image as generated, without a review or redraw.
 Never retry a provider refusal, unexplained rejection or uncertain result. Recover existing files if available.
 Only the Companion advances to the next turn. End with one exact line on its own:
-If the source is unverified, the image is missing or a material defect persists, explain why and write
+If the source cannot be verified or no image is returned, explain why and write
 SC_AD_UNAVAILABLE: {identity}
-On success, return only the final image for this slot with any required copy, then write
+If an image is returned, include any required copy and write
 {complete}"""
         stages.append(dict(id=identity, marker=marker, complete=complete, prompt=prompt))
     marker = "Sports Cave automatic ad job " + job
     prompt = f"""{marker}
-Companion message 4/4. Generate no images. Export the approved JPEGs and the three-row ad_copy.csv.
+Companion message 4/4. Generate no images. Export the available JPEGs and the three-row ad_copy.csv.
 Read the three assistant replies in order. Use their final status lines, never examples in user prompts.
-Use only the final approved original for each successful slot. Exclude rejected drafts but keep all copy rows.
+Use the original image from each successful slot. Keep all three copy rows.
 Before export, recover the three copy records from turn 1. If a record was omitted, complete it from
 the first brief now. Display any missing copy and keep all existing text unchanged.
-Check each available cover against its original product and assigned footer at full and thumbnail size.
 Use the filenames below. The paths are for the Companion only. Export in this chat.
 The Companion handles storage, targeting and posting. Do not open or save to the destination folders.
 {paths}
@@ -197,7 +193,7 @@ The Companion handles storage, targeting and posting. Do not open or save to the
 Attach the full-resolution sRGB JPEGs and populated UTF-8 CSV together. Verify the attachments open.
 Use a table with columns Filename | Download | Original Library link. Put the exact filename first.
 Include the original Library link for each file, including ad_copy.csv, when available.
-For missing files give the filename and reason. Never substitute a draft or another slot.
+For missing files give the filename and reason. Never substitute another slot.
 Only when all three verified JPEGs and the verified CSV are downloadable, end with this exact line:
 SC_AD_READY: {job}"""
     stages.append(dict(id=stage_id(job, 3), marker=marker, text_only=True, prompt=prompt))
