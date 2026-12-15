@@ -159,3 +159,34 @@ def test_native_entrypoint_isolated_review_without_photoshop(tmp_path):
     directory = tmp_path/'ProductUploadRooms'/ticket['nonce']
     assert json.loads((directory/'request.json').read_text()) == ticket
     assert not (directory/'placement').exists()
+
+
+def test_empty_only_continuation(env, monkeypatch):
+    queue, token, job, key, result, output, verify = setup_staged(env, monkeypatch)
+    store, _, provider = env
+    stages = result['room_stages']['stages']
+    def tick(i, **event):
+        return queue.tick(token, dict(id=job, state='submitted', room_stage=dict(
+            id=stages[i]['id'], index=i, plate_client=1, **event)))['job']['room_stage']
+    for i,color in enumerate(['red','green','blue']):
+        failed = dict(failure='plate_only' if i else 'refusal', image=False, complete=False)
+        status = tick(i, **failed)
+        request = status['room_ticket']
+        assert status['hold'] and request['index']==i and status['source_path'].endswith('.psd')
+        assert tick(i,complete=True,image=True)['hold']
+        buf=BytesIO()
+        Image.new('RGB',(1024,1024),color).save(buf,'WEBP',lossless=True)
+        data=buf.getvalue()
+        sha=hashlib.sha256(hashlib.sha256(data).digest()).hexdigest()
+        path=request['folder']+'/'+request['filename']
+        meta=dict(id='id:'+color,rev='123',name=request['filename'],path_display=path,
+                  content_hash=sha,size=len(data))
+        provider.files[path]=meta
+        provider.api.get_psd_file_response.return_value=meta,Mock(iter_content=lambda **kw:[data])
+        receipt=dict(ticket=request,qa=True,empty_frame=True,content_hash=sha,plate=str(i)*64)
+        status=tick(i,receipt=receipt,**failed)
+        assert status['index']==i+1
+        if i<2:
+            assert status['hold'] and tick(i,receipt=receipt,**failed)['hold']
+    assert len(status['recovered'])==3 and 'STEP 2 — Convert' not in status['recovery_finish']
+    verify.assert_not_called()

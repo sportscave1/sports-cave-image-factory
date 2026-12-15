@@ -164,7 +164,7 @@ def checkpoint(connect, job, event=None, *, provider=None):
         from product_upload_room_recovery import ticket, verified_room, recovery_status, REVIEW
         if any('pin' in item for item in state['completed']):
             status = recovery_status(status, state, provider or Dropbox(), saved)
-            if status.get('hold'):
+            if status.get('hold') and not (index < 3 and state.get('plate_only') and 'held' in state):
                 return status
         if index < 3:
             stage = protocol['stages'][index]
@@ -186,6 +186,11 @@ def checkpoint(connect, job, event=None, *, provider=None):
             if 'held' in state:
                 request = state['held']
                 waiting = dict(status, hold=True, pending=REVIEW, room_ticket=request)
+                if request and event and event.get('plate_client') == 1:
+                    waiting['source_path'] = saved['source']['path_display']
+                    waiting['pending'] = f"{LABELS[index]} · Companion preparing empty frame and Photoshop placement"
+                    if event.get('review') is True:
+                        waiting['pending'] = f"{LABELS[index]} · Check Companion for empty frame or Photoshop review"
                 if request:
                     from product_upload_live_refresh import check_master
                     try:
@@ -245,6 +250,15 @@ def checkpoint(connect, job, event=None, *, provider=None):
                 or not all(meta.get(k) for k in ('id', 'rev', 'content_hash', 'size'))):
             raise ValueError('The current room save does not match its exact filename and folder.')
         meta = {k: meta[k] for k in ('id', 'rev', 'content_hash', 'size', 'name', 'path_display')}
+    # A verified empty-frame client continues with empty rooms only. Never
+    # reattach refused artwork, including on a lost response or legacy tick.
+    plate_only = recovery and 'held' in state and 'pin' in meta and (
+        state.get('plate_only') or (event.get('plate_client') == 1 and event.get('receipt', {}).get('empty_frame') is True))
+    following = None
+    if plate_only and index < 2:
+        following = ticket(saved, index+1, 'plate_only')
+        if following and (provider or Dropbox()).metadata_if_present(saved['folder'] + '/' + following['filename']):
+            following = None
     # Recheck ownership before recording progress. No remote files are changed.
     with Intakes(connect).locked(str(row['id']), job['worker_actor']) as (current, cur):
         require_job(cur, job['id'], current, stages=(5,))
@@ -258,7 +272,13 @@ def checkpoint(connect, job, event=None, *, provider=None):
             raise ValueError('The room save reused another image’s file identity.')
         actual.pop('held', None)
         actual['completed'].append(meta)
+        if plate_only:
+            actual['plate_only'] = True
+            if index < 2:
+                actual['held'] = following
     advanced = dict(version=protocol['version'], index=index + 1)
+    if plate_only and index < 2:
+        return dict(advanced, hold=True, pending='Photoshop placement verified · preparing next empty frame')
     if recovery and any('pin' in item for item in actual['completed']):
         return recovery_status(advanced, actual, provider or Dropbox(), saved)
     return advanced

@@ -839,7 +839,7 @@ def tick(token, event):
                 advance(key, actor, 5, label, storefront=job.get('storefront', ''), allowed=[5])
             elif (room_status is not None and room_status['index'] == 3
                   and room_event and room_event.get('index') == 2
-                  and ' · one room at a time' in job.get('message', '')):
+                  and (' · one room at a time' in job.get('message', '') or room_status.get('recovered'))):
                 detail = ('Three rooms generated · ChatGPT is converting, saving and running the existing Shopify upload'
                           if room_status['version'] == 2 else 'Three rooms saved · ChatGPT is running the existing Shopify upload')
                 advance(key, actor, 5, detail,
