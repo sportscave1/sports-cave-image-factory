@@ -105,6 +105,13 @@ if __name__=='__main__':
         changes.update({host/'mockup_host.py':native(read(host/'mockup_host.py')),
                         ext/'composer.js':page(read(ext/'composer.js')),
                         ext/'group-upload-stages.js':worker(installed)})
+    composer_path=ext/'composer.js'
+    composer=changes.get(composer_path, read(composer_path))
+    original="(refusal.some(pattern=>pattern.test(answer)) ? 'refusal' :"
+    source=read(js/'composer.js')
+    updated=source[source.index('(refusal.some(pattern=>pattern.test(answer)) ||'):source.index(" ? 'refusal' :")+len(" ? 'refusal' :")]
+    if updated not in composer:
+        changes[composer_path]=replace(composer,original,updated)
     changes={p:body for p,body in changes.items() if not p.exists() or read(p)!=body}
     if not changes:
         print('Empty room recovery already installed')

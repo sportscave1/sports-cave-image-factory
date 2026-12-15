@@ -361,7 +361,9 @@
     const roomFailure=!ad && detectRejection && !generating && !image &&
       complete==='SC_ROOM_GENERATED: '+marker.slice('SC_UPLOAD_STAGE: '.length) &&
       !hasLine(body,complete) && !/^SC_UPLOAD_BLOCKED:\s*(?:SHOPIFY|DROPBOX|APPROVAL|PSD|EDITION)/m.test(answer) &&
-      (refusal.some(pattern=>pattern.test(answer)) ? 'refusal' :
+      (refusal.some(pattern=>pattern.test(answer)) ||
+       /\b(?:the )?(?:safety system|safety filter|image safety system|moderation system) (?:has )?(?:blocked|rejected|refused) (?:the |this |your )?(?:input|request|image|prompt|generation)\b/i.test(answer) ||
+       /\b(?:input|request|generation) (?:was |has been )?(?:blocked|rejected) by (?:the )?(?:safety system|safety filter|moderation system)\b/i.test(answer) ? 'refusal' :
        /^(?:The )?image (?:tool|generation|provider) (?:failed|timed out)(?: due to a (?:server error|timeout))?[.!]?$/i.test(answer) ? 'fault' : null);
     return {owned:true,sent:true,generating,
       ...(roomFailure?{roomFailure}:{}),
