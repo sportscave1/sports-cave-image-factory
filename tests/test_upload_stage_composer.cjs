@@ -7,7 +7,7 @@ const done='SC_ROOM_SAVED: '+'a'.repeat(64);
 const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',type:'image/webp',
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const uploadChat=chat,uploadNext=next;
-function fixture({dialogs=[],ads=false,assignment='',missingPower=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
+function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLabel='',sticky=false,closeOnFocus=false,openAfterPermit=false,hiddenStage=false,focused=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
   timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
   const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
@@ -32,9 +32,13 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,cards=[]
     turns.push(turn('user',editor.innerText),turn('assistant','Generating this room'));
     editor.innerText='';files.length=0;location.href=chat;
   }};
-  const picker={getAttribute:name=>name==='aria-controls'?'picker':String(expanded),focus(){},
-    dispatchEvent(event){if(event.key==='Enter')expanded=!expanded;},click(){expanded=!expanded;}};
-  const power={getAttribute:()=> 'Power',focus(){},dispatchEvent(event){if(event.key==='Escape')expanded=false;}};
+  let opened=0;
+  function toggle(){if(expanded && sticky)return;expanded=!expanded;if(expanded)opened++;}
+  const picker={innerText:pickerLabel,getAttribute:name=>name==='aria-controls'?'picker':String(expanded),
+    focus(){if(closeOnFocus)expanded=false;},
+    dispatchEvent(event){if(event.key==='Enter')toggle();},click:toggle};
+  const power={getAttribute:()=> 'Power',focus(){},dispatchEvent(event){
+    if(event.key==='Escape'&&!sticky&&!closeOnFocus)expanded=false;}};
   const menu={matches:()=>true,querySelectorAll:selector=>selector==='[role="menuitem"]'?(missingPower?[]:[power]):[{textContent:'5 of 6.'}]};
   const form={querySelector:()=>picker,querySelectorAll:selector=>selector.includes('send-button')?[button]:
     selector==='input[type="file"]'?[]:files};
@@ -48,7 +52,11 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,cards=[]
         else files.push({getAttribute:()=> 'Remove pasted text attachment'});
       }else this.innerText=event.clipboardData.value;
     }};
-  const document={activeElement:null,querySelector(selector){
+  let jumps=0;
+  const document={activeElement:null,hasFocus:()=>focused,querySelector(selector){
+    if(hiddenStage && selector==='button[aria-label="Scroll to bottom"]')return {
+      getClientRects:()=>[{}],click(){jumps++;turns.push(turn('user',next),turn('assistant','SC_AD_GENERATED: '+'b'.repeat(64)));}};
+    if(selector.includes('aria-expanded="true"') && expanded)return picker;
     if(selector.includes('stop-button'))return generating?{}:null;
     if(selector.includes('data-message-author-role'))return turns.length?{}:null;
     if(selector.startsWith('[role="textbox"]'))return editor;
@@ -62,6 +70,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,cards=[]
   class Transfer{files=[];items={add:file=>{this.image=true;this.files.push(file);}};setData(_mime,value){this.value=value;}}
   const chrome={runtime:{id:'fixture',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{
     permits++;
+    if(openAfterPermit)expanded=true;
     if(intervene)turns.push(turn('user','Manual user work'));
     if(resetAfterPermit)editor.innerText='';
     return {ok:true};
@@ -80,7 +89,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,cards=[]
   const stage={id:marker.slice(17),index:stageIndex,marker,anchor:first,previousMarker:first,previousComplete:done};
   const send=()=>invoke({type:'project:send',id:stage.id,stage,continuation:stageIndex!==0,chatUrl:chat,
     prompt:marker+'\n'+(assignment || (stageIndex<3?'Create one room image only.':'Continue the existing Shopify workflow only.')),reference:stageIndex<3?reference:undefined});
-  return {send,invoke,sent,files,turns,get editor(){return editor;},attached,pasted,permits:()=>permits,location};
+  return {send,invoke,sent,files,turns,get editor(){return editor;},attached,pasted,permits:()=>permits,opens:()=>opened,jumps:()=>jumps,location};
 }
 
 test('all four stages send exactly once when ChatGPT converts the paste after the initial check and replaces the editor',async()=>{
@@ -298,6 +307,62 @@ test('timestamp rename after image verification allows all four turns to send ex
     assert.equal(f.permits(),1);
     assert.equal(f.pasted.length,1);
   }
+});
+
+test('Ads reveals an unmounted latest turn, then requires independent receipt verification',async()=>{
+  const marker='SC_AD_STAGE: '+'b'.repeat(64),anchor='SC_AD_STAGE: '+'a'.repeat(64);
+  const message={type:'project:room-state',marker,anchor,complete:'SC_AD_GENERATED: '+'b'.repeat(64)};
+  const f=fixture({ads:true,hiddenStage:true});
+  const request={...message,chatUrl:f.location.href};
+  assert.equal((await f.invoke(request)).owned,false);
+  assert.equal(f.jumps(),1);
+  assert.equal((await f.invoke(request)).complete,true);
+  assert.equal(f.jumps(),1);
+  assert.equal(f.permits(),0);assert.equal(f.sent.length,0);
+  for(const fault of [{ads:false},{draft:'keep'},{focused:true},{generating:true}]){
+    const blocked=fixture({ads:true,hiddenStage:true,...fault});
+    await blocked.invoke({...message,chatUrl:blocked.location.href});
+    assert.equal(blocked.jumps(),0);
+  }
+  const other=fixture({ads:true,hiddenStage:true});
+  for(const change of [{chatUrl:chat},{chatUrl:undefined},{complete:'bad'},{checkEditor:true}]){
+    await other.invoke({...request,...change});assert.equal(other.jumps(),0);
+  }
+});
+
+test('Ads leaves the verified Astra Medium project picker closed',async()=>{
+  const f=fixture({ads:true,stageIndex:0,pickerLabel:'6.3 Astra Medium',sticky:true});
+  assert.equal((await f.send()).sent,true);
+  assert.equal(f.opens(),0);
+  assert.equal(f.permits(),1);
+  assert.equal(f.sent.length,1);
+  const other=fixture({stageIndex:0,pickerLabel:'6.3 Astra Medium'});
+  assert.equal((await other.send()).sent,true);
+  assert.equal(other.opens(),1);
+});
+
+test('Ads checks other models numerically and never reopens a picker closed by focus',async()=>{
+  const f=fixture({ads:true,stageIndex:0,pickerLabel:'Other Medium',closeOnFocus:true});
+  assert.equal((await f.send()).sent,true);
+  assert.equal(f.opens(),1);
+  assert.equal(f.sent.length,1);
+});
+
+test('Ads blocks an undismissed menu before attaching or requesting a permit',async()=>{
+  const f=fixture({ads:true,stageIndex:0,sticky:true});
+  const result=await f.send();
+  assert.equal(result.sent,false);
+  assert.match(result.reason,/model menu stayed open/);
+  assert.deepEqual(f.attached,[]);
+  assert.equal(f.permits(),0);
+  assert.equal(f.sent.length,0);
+});
+
+test('Ads rechecks for an open menu after a send permit',async()=>{
+  const f=fixture({ads:true,stageIndex:0,openAfterPermit:true});
+  assert.equal((await f.send()).sent,false);
+  assert.equal(f.permits(),1);
+  assert.equal(f.sent.length,0);
 });
 
 test('staged Ads can use the current setting when the model menu lacks Power',async()=>{

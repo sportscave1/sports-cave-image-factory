@@ -84,15 +84,36 @@
     if (current < 1 || current > total || total <= stepsFromMaximum) return null;
     return {power, current, total};
   }
-  async function setThinkingLevel() {
+  // Ads uses a portal menu labelled by its trigger, not always by aria-label.
+  function adPickerOpen() {
+    if (document.querySelector('button[aria-label="Select ChatGPT model"][aria-expanded="true"], [role="menu"][aria-label="Select ChatGPT model"]:not([data-state="closed"])')) return true;
+    return Array.from(document.querySelectorAll('[role="menu"][aria-labelledby]')).some(menu => {
+      const id = menu.getAttribute('aria-labelledby');
+      return menu.getAttribute('data-state') !== 'closed' && id &&
+        document.getElementById(id)?.matches?.(pickerSelector);
+    });
+  }
+
+  async function setThinkingLevel(firstAd=false) {
     const currentTrigger = () => {
       if (cancelled || !inProject() || existingTurn()) return null;
       const inside = formFor(input())?.querySelector(pickerSelector);
       const pickers = document.querySelectorAll(pickerSelector);
       return inside || (pickers.length === 1 ? pickers[0] : null);
     };
-    const trigger = await waitFor(currentTrigger, 10000);
+    let trigger = await waitFor(currentTrigger, 10000);
     if (!trigger) return false;
+    // The live Ads project reports "6.3 Astra Medium" as 5 of 6. Don't
+    // open and toggle an already-correct picker on an empty project page.
+    // Other labels and models must use the numeric control as before.
+    const selected = button => button?.getAttribute('aria-expanded') === 'false' &&
+      button.innerText?.trim() === '6.3 Astra Medium' && !adPickerOpen();
+    if (firstAd && selected(trigger)) {
+      await delay(250);
+      trigger = currentTrigger();
+      if (!trigger) return false;
+      if (selected(trigger)) return true;
+    }
     // Never retain the old trigger/menu across React updates.
     if (trigger.getAttribute('aria-expanded') !== 'true') {
       trigger.focus();
@@ -118,7 +139,33 @@
       }
       if (cancelled || !inProject() || control.current !== target) return false;
     } finally {
-      if (currentTrigger()?.getAttribute('aria-expanded') === 'true') {
+      if (firstAd && currentTrigger()?.getAttribute('aria-expanded') === 'true') {
+        // Escape and focus transfer can finish asynchronously. Never toggle
+        // a picker again after focus or a React remount has already closed it.
+        const closed = () => currentTrigger()?.getAttribute('aria-expanded') === 'false' && !adPickerOpen();
+        const expanded = () => {
+          const button = currentTrigger();
+          return button?.getAttribute('aria-expanded') === 'true' ? button : null;
+        };
+        const button = expanded();
+        if (button) keyDown(powerControl(button)?.power || button, 'Escape');
+        if (!await waitFor(closed, 1800)) {
+          expanded()?.focus();
+          await delay(250);
+          const open = expanded();
+          if (open) keyDown(open, 'Enter');
+          if (!await waitFor(closed, 1800)) {
+            const remaining = expanded();
+            if (remaining && typeof PointerEvent === 'function') {
+              remaining.dispatchEvent(new PointerEvent('pointerdown',
+                {button:0, pointerType:'mouse', bubbles:true, cancelable:true}));
+              remaining.dispatchEvent(new PointerEvent('pointerup',
+                {button:0, pointerType:'mouse', bubbles:true, cancelable:true}));
+            } else remaining?.click();
+            await waitFor(closed, 1800);
+          }
+        }
+      } else if (currentTrigger()?.getAttribute('aria-expanded') === 'true') {
         keyDown(powerControl(currentTrigger())?.power || currentTrigger(), 'Escape');
         if (!await waitFor(() => currentTrigger()?.getAttribute('aria-expanded') !== 'true', 1800)) {
           // Some Work menus ignore synthetic Escape. Toggle the same picker
@@ -306,6 +353,23 @@
       (receipt.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_PRECEDING));
   }
 
+  // ChatGPT can unmount the latest turn while an earlier image is visible.
+  // Only scroll a bound, idle Ads chat. The next poll must still verify
+  // the exact user marker, assistant receipt and returned image.
+  function revealAdTurn(message, state) {
+    if (!ad || message.chatUrl !== location.href || busy || cancelled ||
+        state.complete || state.unavailable || state.generating || message.checkEditor ||
+        !/^SC_AD_STAGE: [a-f0-9]{64}$/.test(message.anchor || '') ||
+        !/^SC_AD_STAGE: [a-f0-9]{64}$/.test(message.marker || '') ||
+        message.complete !== 'SC_AD_GENERATED: ' + message.marker.slice('SC_AD_STAGE: '.length) ||
+        document.hasFocus?.()) return;
+    const editor=input(), form=formFor(editor);
+    if (!editor || !form || hasDraft(editor) || attachments(form).length ||
+        document.querySelector('[data-testid="stop-button"], button[aria-label="Stop"], [aria-modal="true"]:not([data-state="closed"])')) return;
+    const jump = document.querySelector('button[aria-label="Scroll to bottom"]');
+    if (jump?.getClientRects().length && !jump.disabled) jump.click();
+  }
+
   function roomState(marker,complete,anchor,chatUrl,detectRejection=true) {
     const pattern=ad ? /^SC_AD_STAGE: [a-f0-9]{64}$/ : /^SC_UPLOAD_STAGE: [a-f0-9]{64}$/;
     const handoff=ad && /^Sports Cave automatic ad job [a-f0-9-]{36}$/.test(marker||'');
@@ -396,13 +460,13 @@
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
       if (continuation ? hasDraft(node) : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
         reason:'The restored draft could not be saved safely. It was left untouched.'};
-      if (!continuation && !await setThinkingLevel()) {
-        // Staged Ads can use the current project setting when Power is unavailable.
-        // A visible menu, draft, changed destination or attachment still vetoes Send.
-        if (!ad || stage?.index!==0 || cancelled || !destination() ||
-            document.querySelector('[role="menu"][aria-label="Select ChatGPT model"], button[aria-label="Select ChatGPT model"][aria-expanded="true"]'))
-          return thinkingUnavailable();
+      const firstAd = ad && !continuation && stage?.index === 0;
+      if (!continuation && !await setThinkingLevel(firstAd)) {
+        // Preserve the staged Ads fallback for a project with no Power control.
+        if (!firstAd || cancelled || !destination()) return thinkingUnavailable();
       }
+      if (firstAd && adPickerOpen()) return {sent:false,
+        reason:'ChatGPT model menu stayed open. No attachment or prompt was sent.'};
       node = input();
       form = formFor(node);
       if (!node || !form || !destination() || controls(form).length || hasDraft(node)) return {sent:false};
@@ -430,6 +494,7 @@
       const waiting = reason => {waitingFor = reason; return null;};
       const ready = () => {
         if (cancelled || !destination()) return waiting('unchanged owned-chat destination');
+        if (firstAd && adPickerOpen()) return waiting('ChatGPT model menu to close');
         // Work can replace the composer while it uploads a pasted attachment.
         const editor = input();
         if (!editor || (!continuation && editor.matches(workEditor) !== isWork)) return waiting('project text editor');
@@ -637,6 +702,7 @@
     }
     if(message?.type==='project:room-state' && conversation.test(location.href)){
       const state=roomState(message.marker,message.complete,message.anchor,message.chatUrl,message.detectRejection);
+      if (ad) revealAdTurn(message,state);
       if (ad && state.owned && message.checkEditor) {
         const clear=()=>{
           const editor=input(), form=editor && formFor(editor);
