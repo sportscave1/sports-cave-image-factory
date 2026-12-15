@@ -57,9 +57,10 @@ def enqueue(user, result, selection, *, request_key=None, home_draft=None):
         if home_draft is not None:
             from home_manual_ads import accept
             receipt = accept(cur, home_draft, saved, key, inserted)
-    from product_upload_staff_queue import _HEADER_DISPLAYS
+    from product_upload_staff_queue import _HEADER_DISPLAYS, _AD_DISPLAYS
     from companion_display import invalidate
     _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+    _AD_DISPLAYS.invalidate_matching(lambda _: True)
     invalidate()
     response = dict(id=key, **companion.public(saved))
     if home_draft is not None:

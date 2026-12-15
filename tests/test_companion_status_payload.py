@@ -69,3 +69,42 @@ def test_display_route_checks_auth_scope_and_freshness_before_304(monkeypatch):
 
 def test_no_queues_are_added_to_staff_projection():
     assert 'queues' not in payload(dict(jobs=[], online=False, display_state='loading', checked_at=None))
+
+
+def test_ads_ready_while_other_header_reads_block(monkeypatch):
+    from threading import Event
+    import companion_header
+    import product_upload_staff_queue as queue
+    from display_snapshot import Snapshots
+    from workspace_display_cache import user_scope
+
+    user = dict(id='fixture', role='admin')
+    shared, ads = Snapshots(workers=1), Snapshots(workers=1)
+    release = Event()
+    calls = []
+    monkeypatch.setattr(queue, '_HEADER_DISPLAYS', shared)
+    monkeypatch.setattr(queue, '_AD_DISPLAYS', ads)
+    monkeypatch.setattr(queue, 'can_control_queues', lambda u: u['role'] == 'admin')
+    monkeypatch.setattr(queue, 'list_jobs', lambda *a, **kw: release.wait(5) and dict(jobs=[]))
+    monkeypatch.setattr(queue, 'header_queue_status', lambda *, include_ads: {} if not include_ads else None)
+    def read_ads():
+        calls.append(True)
+        return dict(enabled=True, jobs=[dict(state='complete', label='Paused for review')])
+    monkeypatch.setattr(companion_header, 'ads_status', read_ads)
+    try:
+        queue._header_display(user)
+        assert ads.wait(user_scope(user), 2)
+        result = payload(queue._header_display(user))
+        assert result['display_state'] == 'loading'
+        assert result['ads_display_state'] == 'ready'
+        assert result['queues']['ads']['jobs'][0]['state'] == 'complete'
+        release.set()
+        assert shared.wait((user_scope(user), True), 2)
+        assert payload(queue._header_display(user))['queues'] == result['queues']
+        staff = queue._header_display(dict(user, role='staff'))
+        assert 'queues' not in staff and 'ads_display_state' not in staff
+        assert len(calls) == 1
+    finally:
+        release.set()
+        shared.close()
+        ads.close()

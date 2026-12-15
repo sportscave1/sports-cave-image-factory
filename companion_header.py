@@ -1,10 +1,9 @@
 """Small header snapshots derived from the existing companion queue states."""
 
 
-def enrich_queues(queues):
+def enrich_queues(queues, *, include_ads=True):
     from morning_design_queue import list_jobs
     from upload_companion_page import estimated_progress
-    from design_publish_ad import dashboard
 
     queues['upload']['display'] = True
     designs = []
@@ -27,6 +26,13 @@ def enrich_queues(queues):
                + sorted((j for j in designs if j['state'] not in ('running', 'waiting')),
                         key=lambda j: j.get('updated_at', ''), reverse=True))
     queues['design']['jobs'] = designs[:10]
+    if include_ads:
+        queues['ads'] = ads_status()
+    return queues
+
+
+def ads_status():
+    from design_publish_ad import dashboard
     ads = dashboard()
     jobs = []
     for job in ads['jobs']:
@@ -36,6 +42,5 @@ def enrich_queues(queues):
         percent = {'waiting': 0, 'preparing': 10, 'opening': 20, 'generating': 40,
                    'posting': 80, 'complete': 100, 'failed': 0,'cancelled':0}[stage]
         jobs.append({**job, 'state': state, 'percent': percent, 'estimated': False})
-    queues['ads'] = dict(enabled=ads['enabled'], online=ads['online'], jobs=jobs[:10],
-                         waiting=sum(job['state'] == 'waiting' for job in jobs))
-    return queues
+    return dict(enabled=ads['enabled'], online=ads['online'], jobs=jobs[:10],
+                waiting=sum(job['state'] == 'waiting' for job in jobs))

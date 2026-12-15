@@ -1428,23 +1428,26 @@
     // Controller state is initialized below. Bind the scope on first render,
     // after install supplies the account configuration.
     let adActionScope;
-    const renderCompanions = status => {
+    const renderCompanions = (status, adsOnly = false) => {
       if(adActionScope!==state.config.uploadScope) {
         pendingAdActions.clear();deletedAdJobs.clear();adRows.clear();adControlReceipts.clear();adActionScope=state.config.uploadScope;
       }
-      lastCompanionStatus = status;
-      const editionFreshness=root.querySelector('#sc-os-editions-freshness');
-      if(!status.queues?.editions) delete editionFreshness.dataset.checkedAt;
-      if(status.queues?.editions && status.display_state!=='stale' && !status.queues.editions.unavailable){
-        const checked=Date.parse(status.checked_at||'');
-        editionFreshness.dataset.checkedAt=Number.isFinite(checked)?new Date(checked).toLocaleTimeString():new Date().toLocaleTimeString();
-      }
-      editionFreshness.textContent='Last successful status: '+(editionFreshness.dataset.checkedAt||'not available')+(status.display_state==='stale'||status.queues?.editions?.unavailable?' · delayed, showing last known state':'');
-      if(adQuickScope && adQuickScope!==state.config.uploadScope) {
-        adProducts=[];adQuickScope='';adRequest='';quick.open=false;adProduct.value='';adMessage.textContent='';
-        root.querySelector('#sc-ad-products').replaceChildren();
+      if (!adsOnly) {
+        lastCompanionStatus = status;
+        const editionFreshness=root.querySelector('#sc-os-editions-freshness');
+        if(!status.queues?.editions) delete editionFreshness.dataset.checkedAt;
+        if(status.queues?.editions && status.display_state!=='stale' && !status.queues.editions.unavailable){
+          const checked=Date.parse(status.checked_at||'');
+          editionFreshness.dataset.checkedAt=Number.isFinite(checked)?new Date(checked).toLocaleTimeString():new Date().toLocaleTimeString();
+        }
+        editionFreshness.textContent='Last successful status: '+(editionFreshness.dataset.checkedAt||'not available')+(status.display_state==='stale'||status.queues?.editions?.unavailable?' · delayed, showing last known state':'');
+        if(adQuickScope && adQuickScope!==state.config.uploadScope) {
+          adProducts=[];adQuickScope='';adRequest='';quick.open=false;adProduct.value='';adMessage.textContent='';
+          root.querySelector('#sc-ad-products').replaceChildren();
+        }
       }
       for (const [name, elements] of Object.entries(companionPanels)) {
+        if (adsOnly && name !== 'ads') continue;
         const rawControl = queues[name];
         const control = name==='ads' && Array.isArray(rawControl?.jobs)
           ? {...rawControl, jobs:rawControl.jobs.filter(item=>!deletedAdJobs.has(item.id)).map(item=>{
@@ -2119,20 +2122,45 @@
         if (listenerController.signal.aborted || scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
         // A cold or invalidated display cache starts a background read. Its
         // empty response says nothing about the outcome of the current ad.
-        if (status.display_state === 'loading' || status.display_state === 'busy') {
+        const adState = status.ads_display_state;
+        const adQueue = status.queues?.ads;
+        if (['loading','busy'].includes(status.display_state) || (adQueue && status.display_state === 'unavailable')) {
           staffValidator = null;
           lastStaffStatus = '';
           staffDelay = 1000;
           for (const button of Object.values(queueButtons)) button.disabled = true;
           for (const {panel} of Object.values(companionPanels)) panel.dataset.stale = 'true';
           staffProgress.dataset.stale = 'true';
-          showAdRefresh('Refreshing');
+          if (adState && adQueue && revision === queueRevision && !pendingQueues.size) {
+            queues = {...queues, ads:adQueue};
+            renderCompanions(status, true);
+            companionStatus.hidden = false;
+            renderQueueButtons();
+            for (const [name, button] of Object.entries(queueButtons)) {
+              if (name !== 'ads' || adState !== 'ready') button.disabled = true;
+            }
+            companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
+            rotateMobileQueues();
+          } else {
+            showAdRefresh('Refreshing');
+          }
           return;
         }
         if (status.display_state && !["ready", "stale"].includes(status.display_state)) throw new Error("Status refreshing");
         const tag = response.headers?.get('ETag');
         staffValidator = tag ? {key:validatorKey,tag} : null;
+        // A delayed Ads read must not erase a known job or block other queues.
+        if (adState && !adQueue && queues.ads) status.queues = {...status.queues, ads:queues.ads};
         renderStaffStatus(status, revision);
+        if (adState) {
+          companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
+          if (adState === 'stale') staffDelay = Math.min(staffDelay, 2000);
+          if (!adQueue) {
+            showAdRefresh(adState === 'unavailable' ? 'Retrying status' : 'Refreshing');
+            queueButtons.ads.disabled = true;
+            staffDelay = 1500;
+          }
+        }
       } catch (_error) {
         if (listenerController.signal.aborted || scope !== state.config.uploadScope) return;
         staffValidator = null;

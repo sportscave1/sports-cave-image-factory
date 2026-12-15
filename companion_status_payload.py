@@ -13,7 +13,7 @@ def pick(row, fields):
 
 
 def payload(result):
-    value = pick(result, {'online', 'display_state', 'checked_at'})
+    value = pick(result, {'online', 'display_state', 'ads_display_state', 'checked_at'})
     value['schema_version'] = 1
     value['jobs'] = []
     for row in result.get('jobs', []):
