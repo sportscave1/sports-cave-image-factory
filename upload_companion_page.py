@@ -27,10 +27,10 @@ def _markup(value):
 
 
 def _summary(jobs, *, designs, paused=False):
-    active = sum(1 <= j['stage'] <= (3 if designs else 5) for j in jobs)
+    active = sum(1 for j in jobs if 1 <= j['stage'] <= (3 if designs else 5) or designs and j.get('transferring'))
     waiting = sum(j['stage'] == 0 for j in jobs)
     saved = sum(bool(j.get('file_path')) if designs else j['stage'] == 6 for j in jobs)
-    attention = sum(j['stage'] == (5 if designs else 7) and not j.get('file_path') and not j.get('cancelled') for j in jobs)
+    attention = sum(j['stage'] == (5 if designs else 7) and not j.get('file_path') and not j.get('cancelled') and not j.get('transferring') for j in jobs)
     cards = [('Running', active, 'One active job', 'blue'),
              ('Waiting', waiting, 'Paused · press Play' if paused else 'Starts automatically', 'gold'),
              ('Completed' if designs else 'Published', saved, 'Verified output', 'green'),
@@ -61,9 +61,9 @@ def estimated_progress(job):
 def _jobs(jobs, *, designs, paused=False, user=None):
     import streamlit as st
     active_end = 3 if designs else 5
-    active = [j for j in jobs if 1 <= j['stage'] <= active_end]
+    active = [j for j in jobs if 1 <= j['stage'] <= active_end or designs and j.get('transferring')]
     waiting = [j for j in jobs if j['stage'] == 0]
-    finished = [j for j in jobs if j['stage'] > active_end]
+    finished = [j for j in jobs if j['stage'] > active_end and not (designs and j.get('transferring'))]
     if designs:
         for job in finished:
             if not job.get('can_recover'):
@@ -115,7 +115,10 @@ def _jobs(jobs, *, designs, paused=False, user=None):
         with st.container(border=True):
             _markup(f'<div class="cq-job"><h4>{_html(job["title"])}</h4><span class="cq-badge blue">{_html(job["label"])}</span></div>')
             percent, text = estimated_progress(job) if designs else (job['percent'], job['label'])
-            st.progress(percent / 100, text=f'{"Estimated " if designs else "Stage progress "}{percent}% · {text}')
+            if designs and job.get('transferring'):
+                st.progress(job['percent'] / 100, text=job['label'])
+            else:
+                st.progress(percent / 100, text=f'{"Estimated " if designs else "Stage progress "}{percent}% · {text}')
             if job.get('updated_at'):
                 st.caption('Latest checkpoint: ' + str(job['updated_at']))
             if job.get('detail'):

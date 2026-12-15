@@ -516,3 +516,77 @@ def test_fresh_export_no_accept_waits_for_both_review_revisions(setup, store, tm
     assert completed["label"] == "Done" and completed["file_path"] == root + "/Original.psd"
     assert "Check print detail" in completed["detail"] and not completed["can_recover"]
     assert len(saved) == 2
+
+
+def test_header_tracks_real_bytes_and_commits_pair_without_another_tick(setup, store, monkeypatch):
+    from companion_header import enrich_queues
+    import design_publish_ad
+    import design_review_metadata
+    import product_upload_staff_queue
+    cur, job, token, raw, descriptor, saved, _, review = setup
+    output = job["id"]
+    desktop = store[1]
+    chat = "https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/" + output
+    event = dict(id=output, state="submitted", chat_url=chat, generating=True)
+    queue.tick(desktop, [event])
+    monkeypatch.setattr(design_publish_ad, "dashboard", lambda: dict(jobs=[], online=True, enabled=True))
+
+    def header():
+        rows = enrich_queues(dict(upload={}, design={}))["design"]["jobs"]
+        return next(j for j in rows if j["id"] == output)
+
+    assert header()["estimated"]
+    delivery.transfer(token, "start", descriptor)
+    delivery.transfer(token, "chunk", chunk=raw[:40], offset=0)
+    assert header()["percent"] == 37
+    queue.tick(desktop, [dict(event, finished=True, generating=False, files_ready=output)])
+    job = header()
+    assert job["state"] == "running" and job["label"] == "Uploading PSD · 37%"
+    assert not job["estimated"] and not job["can_recover"]
+    delivery.transfer(token, "chunk", chunk=raw[40:], offset=40, final=True)
+    assert header()["label"] == "PSD uploaded · verifying JSON"
+    assert header()["state"] == "running" and header()["percent"] < 100
+    receipt = dict(morning_design_job_id=output, upload_intent="new_product", design_title="Original")
+    read = design_review_metadata._read_sidecar
+    monkeypatch.setattr(design_review_metadata, "_read_sidecar",
+                        lambda provider, meta: (read(provider, meta)[0], dict(meta, rev="changed")))
+    with pytest.raises(ValueError, match="revisions changed"):
+        delivery.transfer(token, "receipt", receipt)
+    assert header()["state"] == "running"
+    monkeypatch.setattr(design_review_metadata, "_read_sidecar", read)
+    invalidated = []
+    monkeypatch.setattr(product_upload_staff_queue._HEADER_DISPLAYS, "invalidate_matching",
+                        lambda predicate: invalidated.append(predicate(None)))
+    delivery.transfer(token, "receipt", receipt)
+    assert invalidated == [True]
+    done = header()
+    assert done["state"] == "complete" and done["label"] == "Done" and done["percent"] == 100
+    assert "Total " in done["detail"] and "Verification " in done["detail"]
+    before = delivery._load(cur, delivery.TIMING + output)
+    assert {"queued", "claimed", "submitted", "ready", "transfer", "psd", "done"} <= before.keys()
+    delivery.transfer(token, "receipt", receipt)
+    assert before == delivery._load(cur, delivery.TIMING + output)
+    assert len(saved) == 2
+
+
+def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup, monkeypatch):
+    import design_review_page
+    from test_morning_design_queue import VERIFY_OUTPUTS
+    cur, job, _, raw, descriptor, _, _, _ = setup
+    attempt = "33333333-3333-4333-8333-333333333333"
+    cur.execute("""UPDATE morning_design_jobs SET prompt=prompt || %s,stage=5,
+        message='Ready for Review. Companion is verifying both originals.' WHERE id=%s RETURNING *""",
+        ("\nQueue output receipt: " + attempt + "\n", job["id"]))
+    retry = cur.fetchone()
+    monkeypatch.setattr(design_review_page, "_folder_entries", lambda *a: pytest.fail("early scan"))
+    assert not VERIFY_OUTPUTS([retry])
+    delivery.checkpoint(cur, attempt, queued=100, claimed=103)
+    token = delivery.capability(retry, cur)
+    delivery.transfer(token, "start", descriptor)
+    delivery.transfer(token, "chunk", chunk=raw[:53], offset=0)
+    displayed = queue.list_jobs(display_only=True)[0]
+    assert displayed["percent"] == 50 and "Queue 3.0s" in displayed["detail"]
+    cur.execute("UPDATE app_settings SET updated_at=now()-interval '6 minutes' WHERE key=%s",
+                (delivery.PREFIX + attempt,))
+    stalled = queue.list_jobs(display_only=True)[0]
+    assert not stalled["transferring"] and "No transfer progress" in stalled["detail"]

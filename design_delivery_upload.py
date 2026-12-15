@@ -140,39 +140,85 @@ def pending_deliveries(cur, offer=None):
     return jobs
 
 
+TIMING = PREFIX + 'timing:'
+
+
+def checkpoint(cur, output, **times):
+    """Record first observations only. Retries and duplicate receipts cannot reset clocks."""
+    cur.execute("""INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)
+        ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value || app_settings.value,updated_at=now()""",
+        (TIMING + output, json.dumps(times)))
+
+
+def _elapsed(times):
+    pairs = [('queued', 'claimed', 'Queue'), ('claimed', 'submitted', 'Opening'),
+             ('submitted', 'transfer', 'Preparing'), ('transfer', 'psd', 'PSD'),
+             ('psd', 'done', 'Verification'), ('queued', 'done', 'Total')]
+    return ' · '.join(f"{label} {max(0, times[b]-times[a]):.1f}s"
+                      for a, b, label in pairs if a in times and b in times)
+
+
 def diagnostics(cur, jobs):
     from datetime import datetime, timezone
     from morning_design_queue import _output_key
-    ids = {str(j['id']): _output_key(j) for j in jobs if j['stage'] >= 2 and not j.get('file_path')}
+    ids = {}
+    for job in jobs:
+        if job['stage'] >= 1:
+            output = job.get('display_output') or ''
+            ids[str(job['id'])] = output if re.fullmatch('[a-f0-9-]{36}', output) else _output_key(job)
     if not ids:
         return {}
-    keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY)]
-    cur.execute('''SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
+    keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY, TIMING)]
+    cur.execute("""SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
         value->>'hold' AS hold, value->>'due' AS due, value->>'offset' AS bytes,
         value->>'size' AS size, value->'receipt'->>'rev' AS json_rev,
-        value->'metadata'->>'rev' AS psd_rev FROM app_settings WHERE key=ANY(%s::text[])''', (keys,))
+        value->'metadata'->>'rev' AS psd_rev, updated_at,
+        CASE WHEN left(key,%s)=%s THEN value END AS timing
+        FROM app_settings WHERE key=ANY(%s::text[])""", (len(TIMING), TIMING, keys))
     rows = {r['key']: r for r in cur.fetchall()}
     details = {}
-    for key, output in ids.items():
+    now = datetime.now(timezone.utc)
+    for job in jobs:
+        key = str(job['id'])
+        if key not in ids:
+            continue
+        output = ids[key]
         state = rows.get(RECOVERY + output)
         upload = rows.get(PREFIX + output)
+        times = (rows.get(TIMING + output) or {}).get('timing') or {}
         parts = []
+        label, percent = '', 0
+        active = not job.get('file_path') and not job['message'].startswith(
+            ('Cancelled by user.', 'Moved to pending by user.'))
+        ready = job['message'].startswith(('Ready for Review.', 'Artwork saved in chat.'))
+        recent = (now - (upload or job)['updated_at'].astimezone(timezone.utc)).total_seconds() < 300
+        failed = state and (not upload or state['updated_at'] >= upload['updated_at'])
         if upload and upload['json_rev'] and upload['psd_rev']:
             parts.append(f"Verified PSD revision {upload['psd_rev']} and JSON revision {upload['json_rev']}")
-        else:
-            if upload:
-                parts.append(f"PSD {upload['bytes'] or 0} / {upload['size']} bytes. JSON pending")
-            if state and state['code'] in REASONS:
-                parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
-                if state['hold'] == 'true':
-                    parts.append('Automatic retries paused for inspection')
-                else:
-                    due = datetime.fromtimestamp(int(state['due']), timezone.utc)
-                    parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
-            elif state:
-                parts.append('Original files queued for recovery')
-        if parts:
-            details[key] = ' · '.join(parts)
+            if active and recent:
+                label, percent = 'Confirming Review', 99
+        elif active and upload and recent and not failed:
+            size, offset = int(upload['size'] or 0), int(upload['bytes'] or 0)
+            if size and offset >= size:
+                label, percent = 'PSD uploaded · verifying JSON', 99
+            elif size:
+                percent = min(99, max(0, offset * 100 // size))
+                label = f'Uploading PSD · {percent}%'
+            parts.append(f'PSD {offset:,} / {size:,} bytes')
+        elif active and ready and recent and (not state or state['code'] == 'sync'):
+            label = 'Ready for Review' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
+        elif active and failed and state['code'] in REASONS:
+            parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
+            if state['hold'] == 'true':
+                parts.append('Automatic retries paused for inspection')
+            else:
+                due = datetime.fromtimestamp(int(state['due']), timezone.utc)
+                parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
+        elif active and upload and not recent:
+            parts.append('No transfer progress for five minutes')
+        if times:
+            parts.append(_elapsed(times))
+        details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)))
     return details
 
 
@@ -274,6 +320,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
         protected = binding(job)
         key = PREFIX + _output_key(job)
         state = _load(cur, key)
+        new_transfer = not state
+        had_psd = bool(state and state.get('metadata'))
+        started = time.time()
         if job['file_id'] and (not state or state.get('metadata', {}).get('id') != job['file_id']):
             raise ValueError('This job already has a delivered artwork. No second file may be created.')
         provider = Dropbox()
@@ -351,7 +400,7 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
             if not meta:
                 raise ValueError('The original PSD is not yet delivered.')
             value = dict(payload, dropbox_file_id=meta['id'], dropbox_revision=meta['rev'], dropbox_path=meta['path_display'])
-            _handoff_details(value, meta)
+            details = _handoff_details(value, meta)
             raw = json.dumps(value, ensure_ascii=False, indent=2).encode()
             if len(raw) > 32768:
                 raise ValueError('The artwork receipt exceeds 32 KiB.')
@@ -387,8 +436,44 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                 raise ValueError('The completed PSD cannot be verified.')
             invalidate_directory_cache(REVIEW, handoff_paths(state['path'])[0].rsplit('/', 1)[0])
             invalidate_thumbnail_cache(state['path'])
+        stamps = {}
+        if new_transfer:
+            stamps['transfer'] = started
+        if state.get('metadata') and not had_psd:
+            stamps['psd'] = time.time()
+        if action == 'receipt' and EXPORT_MARKER in job['prompt'] and not protected:
+            from design_review_validation import final_psd
+            # The sidecar was downloaded and compared above. Recheck the exact
+            # PSD after that read, before committing the pair and Done together.
+            final_meta = state['metadata']
+            if (not final_psd(final_meta) or final_meta['path_display'] != state['path']
+                    or any(final_meta[k] != meta[k] for k in ('id', 'rev', 'path_display'))
+                    or any(actual.get(k) != receipt[k] for k in ('id', 'rev', 'path_display'))):
+                raise ValueError('Review revisions changed during verification.')
+            if job['stage'] in (2, 3, 5) and not job['file_id'] and not job['file_path']:
+                message = 'Done'
+                if details['review_status'] == 'needs_attention':
+                    message = ('PSD delivered to Design Studio Review. Delivery is verified; '
+                               'check artwork and upload metadata before publishing. ' + details.get('review_notes', '')).strip()
+                cur.execute('''UPDATE morning_design_jobs SET stage=4, file_id=%s, file_rev=%s,
+                    file_path=%s, message=%s, updated_at=clock_timestamp() WHERE id=%s''',
+                    (meta['id'], meta['rev'], state['path'], message, job['id']))
+                stamps['done'] = time.time()
+        if stamps:
+            checkpoint(cur, _output_key(job), **stamps)
         _save(cur, key, state)
-        return {k: state[k] for k in ('state', 'offset', 'size', 'metadata', 'receipt') if k in state}
+        response = {k: state[k] for k in ('state', 'offset', 'size', 'metadata', 'receipt') if k in state}
+    if new_transfer or 'done' in stamps:
+        # Invalidate only after commit. A cache error cannot undo a real receipt.
+        try:
+            from product_upload_staff_queue import _HEADER_DISPLAYS
+            from companion_display import CACHE
+            _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
+            CACHE.invalidate_matching(lambda k: k[-1] == 'Design queue')
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning('Design display refresh failed', exc_info=True)
+    return response
 
 
 def recover_pair(user, key, expected, files):
