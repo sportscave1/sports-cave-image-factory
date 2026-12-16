@@ -1,4 +1,5 @@
 """Companion transports an immutable pair. Only Review can apply it to the selected revision."""
+import hashlib
 import json
 import logging
 from pathlib import PurePosixPath
@@ -48,6 +49,47 @@ def staging_path(provider, job):
     return str(path.with_name(f"{path.stem} - EDIT-{job['file_rev']} - STAGING - {job['id']}.psd"))
 
 
+DRAFT = 'Reviewer confirmed unpublished: '
+
+
+def draft_candidate(provider, source):
+    """Exclude linked or uploaded sources before asking for positive reviewer confirmation."""
+    from morning_design_queue import connect
+    from psd_directory import ROOT, REVIEW_FOLDER
+    from design_review_validation import final_psd
+    path = PurePosixPath(source['path_display'])
+    if (not final_psd(source) or str(path.parent) != REVIEW_FOLDER
+            or not source.get('content_hash') or not source.get('size')):
+        raise ValueError('Verify the source Review artwork before editing.')
+    live_path = ROOT + '/' + path.name
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT 1 FROM product_psd_mappings
+                       WHERE dropbox_file_id=%s OR lower(file_path) IN (lower(%s),lower(%s))
+                       UNION ALL SELECT 1 FROM product_upload_staff_jobs WHERE source_id=%s
+                       LIMIT 1""", (source['id'], str(path), live_path, source['id']))
+        if cur.fetchone():
+            return None
+    if provider.metadata_if_present(live_path) is not None:
+        return None
+    identity = [source[k] for k in ('id', 'rev', 'path_display', 'content_hash', 'size')]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def confirmed_draft(provider, source, job):
+    from design_delivery_upload import without_instructions
+    marker = without_instructions(job['prompt']).rpartition(SHARED)[2]
+    if not marker.startswith(DRAFT):
+        return None
+    candidate = draft_candidate(provider, source)
+    if not candidate or marker != DRAFT + candidate:
+        raise ValueError('The confirmed unpublished artwork changed. Original preserved.')
+    return dict(design_title=PurePosixPath(source['name']).stem, upload_intent='new_product',
+                intended_collections=[], review_status='needs_attention',
+                review_notes='Unpublished Review artwork. Check metadata before publishing.',
+                dropbox_file_id=source['id'], dropbox_revision=source['rev'],
+                dropbox_path=source['path_display'])
+
+
 def legacy_link(provider, source):
     """Recover a missing Review sidecar only from an exact mapped Live twin."""
     from morning_design_queue import connect
@@ -80,12 +122,17 @@ def legacy_link(provider, source):
 
 
 def restore_legacy_record(provider, source, job):
-    from design_review_metadata import handoff_paths, read_handoff_record, _handoff_details
+    from design_review_metadata import _handoff_details
     data = legacy_link(provider, source)
     details = _handoff_details(data, source)
     from design_delivery_upload import without_instructions
     if not without_instructions(job['prompt']).endswith(legacy_marker(details)):
         raise ValueError('The selected legacy product mapping changed. Keep the original.')
+    return _save_missing_record(provider, source, job, data)
+
+
+def _save_missing_record(provider, source, job, data):
+    from design_review_metadata import handoff_paths, read_handoff_record
     path = handoff_paths(source['path_display'])[0]
     raw = json.dumps(data, ensure_ascii=False).encode()
     session = provider.api.start_upload_session(provider.token)
@@ -116,7 +163,12 @@ def staged_value(provider, job, payload):
         raise ValueError('The exported edit does not match the selected job and revision.')
     source = source_for(provider, job)
     record = read_handoff_record(provider, source)
-    if not record:
+    draft = confirmed_draft(provider, source, job)
+    if draft:
+        if record and record[0] != draft:
+            raise ValueError('Review metadata changed after draft confirmation.')
+        record = record or _save_missing_record(provider, source, job, draft)
+    elif not record:
         record = restore_legacy_record(provider, source, job)
     from design_delivery_upload import without_instructions
     snapshot = without_instructions(job.get('prompt', ''))
@@ -157,6 +209,11 @@ def finish(job):
             original = provider.metadata_if_present(current['file_id'])
             if original and original['rev'] == current['file_rev']:
                 original = source_for(provider, current)
+                draft = confirmed_draft(provider, original, current)
+                if draft:
+                    before = read_handoff_record(provider, original)
+                    if not before or before[0] != draft:
+                        raise ValueError('Review metadata changed after draft confirmation.')
                 final, _, warnings = apply(provider, original, '', state['path'], companion=state)
             else:
                 # A restart after Dropbox committed must never repeat the write.

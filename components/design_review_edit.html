@@ -19,11 +19,21 @@
     try {
       const url = new URL(action.dataset.designReviewPrompt || '/api/design-review/create-queue', location.origin);
       url.pathname = creating ? '/api/design-review/create-queue' : '/api/design-review/edit-queue';
-      const response = await fetch(url.pathname + url.search, {
+      const payload = creating ? {brief:comments, request_id:requestId} : {comments, request_id:requestId};
+      const submit = () => fetch(url.pathname + url.search, {
         method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(creating ? {brief:comments, request_id:requestId} : {comments, request_id:requestId})
+        body:JSON.stringify(payload)
       });
-      const data = await response.json();
+      let response = await submit();
+      let data = await response.json();
+      if (!creating && response.status === 409 && data.unpublished_source) {
+        if (!window.confirm('Confirm that ' + data.name + ' is a new design that has never been uploaded or linked to a Shopify product. The edit will return to Review.')) {
+          throw new Error('Edit cancelled. No changes made.');
+        }
+        payload.unpublished_source = data.unpublished_source;
+        response = await submit();
+        data = await response.json();
+      }
       if (!response.ok || !data.queued) throw new Error(data.error || 'Could not queue the edit.');
       feedback.textContent = (creating ? 'Design' : 'Edit') + ' queued. Companion will open, paste and submit it automatically.';
       document.dispatchEvent(new CustomEvent('sc-design-edit-queued'));

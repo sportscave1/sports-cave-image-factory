@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const code = fs.readFileSync('components/design_review_edit.html', 'utf8').replace(/^<script>\s*|\s*<\/script>\s*$/g, '');
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function fixture({denied = false, failed = false, creating = false} = {}) {
+function fixture({denied = false, failed = false, creating = false, draft} = {}) {
   const events = {}, writes = [], requests = [], tabs = [];
   const elements = [];
   function element(tag) {
@@ -18,12 +18,25 @@ function fixture({denied = false, failed = false, creating = false} = {}) {
   const action = element('a');action.dataset=creating?{designCreate:'true'}:{designReviewPrompt:'/prompt/selected'};action.href='https://designs.example/project';action.closest=()=>card;
   const document = {head:element('head'),body:element('body'),createElement:element,addEventListener:(k,f)=>events[k]=f,execCommand:()=>false,dispatchEvent:()=>{}};
   const ctx = {document, Blob,URL,crypto:{randomUUID:()=> '11111111-2222-4333-8444-555555555555'},location:{origin:'https://os.test'},CustomEvent:class {}, ClipboardItem:class {constructor(data) {this.data=data;}},navigator:{clipboard:{write:async items=>{const text=await (await items[0].data['text/plain']).text();if(denied)throw Error('denied');writes.push(text);}}},
-    fetch:async (url,options)=>{requests.push({url,options});return {ok:!failed,json:async()=>failed?{error:'Fetch failed'}:{queued:true,id:'saved-job'}};},
+    confirm:message=>{assert.match(message,/Selected.psd/);return draft;},
+    fetch:async (url,options)=>{
+      requests.push({url,options});
+      if(draft !== undefined && requests.length===1)
+        return {ok:false,status:409,json:async()=>({name:'Selected.psd',unpublished_source:'proof'})};
+      return {ok:!failed,json:async()=>failed?{error:'Fetch failed'}:{queued:true,id:'saved-job'}};
+    },
     open:()=>{const tab={location:{replace(url){tab.url=url;}},close(){this.closed=true;}};tabs.push(tab);return tab;}};
   ctx.window=ctx;vm.runInNewContext(code,ctx);
   return {elements,writes,requests,tabs,action,click:()=>events.click({target:{closest:()=>action},preventDefault(){}}),latest:tag=>elements.filter(e=>e.tag===tag).at(-1)};
 }
 (async()=>{
+  for (const draft of [true,false]) {
+    const d=fixture({draft});d.click();d.latest('textarea').value='Fix spacing';
+    d.latest('form').events.submit({preventDefault(){}});await settle();
+    assert.equal(d.requests.length,draft ? 2 : 1);
+    if(draft) assert.deepEqual(JSON.parse(d.requests[1].options.body),
+      {...JSON.parse(d.requests[0].options.body),unpublished_source:'proof'});
+  }
   const f=fixture();f.click();assert(f.latest('dialog').open);assert.equal(f.requests.length,0);assert.equal(f.tabs.length,0);
   f.elements.find(e=>e.textContent==='Cancel').events.click();assert(f.latest('dialog').removed);assert.equal(f.requests.length,0);
   f.click();f.latest('textarea').value='  Improve the headline <b>without HTML</b>  ';
