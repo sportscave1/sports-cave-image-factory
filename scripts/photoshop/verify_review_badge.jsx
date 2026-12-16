@@ -4,7 +4,14 @@
     var count = app.documents.length, doc = null, dialogs = app.displayDialogs;
     try {
         app.displayDialogs = DialogModes.NO;
-        var opened = app.open(file);
+        var opened;
+        try {
+            opened = app.open(file);
+        } catch (openError) {
+            if (openError.number === 8000 && app.documents.length === count)
+                return "open failed 8000";
+            throw openError;
+        }
         if (app.documents.length !== count + 1) throw new Error("unexpected document");
         doc = opened;
         // Include nested layers and refuse ambiguous or hidden source copies.

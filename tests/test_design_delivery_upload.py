@@ -645,7 +645,7 @@ def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup
 def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
     cur, job, *_ = setup
     key = job['id']
-    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s,
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s, message='Ready for Review.',
         chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
         WHERE id=%s""", (delivery.EXPORT_MARKER, key))
     for revision, code in enumerate(['sync'] * 8 + ['photoshop'] * 6):
@@ -654,6 +654,7 @@ def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
         assert state['hold'] == (revision == 13)
         if revision == 8:
             assert 28 <= state['due'] - delivery.time.time() <= 31
+            assert queue.list_jobs(display_only=True)[0]['label'] == 'Photoshop verification · retry scheduled'
     assert not delivery.pending_deliveries(cur)
     shown = queue.list_jobs(display_only=True)[0]
     assert shown['can_recover'] and 'processor lock' in shown['detail']

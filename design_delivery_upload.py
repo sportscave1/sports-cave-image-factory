@@ -71,7 +71,7 @@ REASONS = {
     'library_json': 'Could not read the private Library JSON',
     'library_psd': 'Could not read the original Library PSD',
     'download': 'Waiting for the matching original PSD in Edge Downloads',
-    'photoshop': 'Photoshop verification incomplete. Check the desktop processor lock and the editable plaque layers',
+    'photoshop': 'Photoshop verification incomplete. Check that the PSD opens, the desktop processor lock is free and the plaque layers are editable',
     'viewer': 'The Library viewer did not finish loading',
     'network': 'Transfer interrupted. Saved bytes retained',
     'receipt': 'Waiting for verified Review receipts',
@@ -234,6 +234,8 @@ def diagnostics(cur, jobs):
                 parts.append('Automatic retries paused for inspection')
             else:
                 due = datetime.fromtimestamp(int(state['due']), timezone.utc)
+                if state['code'] == 'photoshop' and due > now and ready:
+                    label = 'Photoshop verification · retry scheduled'
                 parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
         elif active and upload and not recent:
             parts.append('No transfer progress for five minutes')

@@ -30,12 +30,18 @@ def inspect_native(path):
     return result
 
 
+class ReviewOpenError(ValueError):
+    """Photoshop rejected the private PSD before opening a document."""
+
+
 def inspect_review(path):
     """Inspect a private copy of an already assembled regular Review PSD."""
     from scripts.design_processor import run
     jsx = Path(__file__).parent / "scripts/photoshop/verify_review_badge.jsx"
     result = run("var SC_PSD_INSPECT_REQUEST = " + json.dumps({"path": str(path)}) +
                  ";\n" + jsx.read_text(encoding="utf-8"), review=True)
+    if result == "open failed 8000":
+        raise ReviewOpenError("Unverified Review plaque: Photoshop open failed 8000")
     if not result.startswith("verified|"):
         raise ValueError("Unverified Review plaque: " + result[:100])
     return result
@@ -105,14 +111,25 @@ def review_export(output, root, inspect=inspect_review):
         raw = archive.read(psd)
         if raw[:6] != b"8BPS\x00\x01" or sha256(raw).hexdigest() != review.get("psd_sha256"):
             raise ValueError("PSD does not match manifest")
-    digest = sha256()
-    for pos in range(0, len(raw), BLOCK):
-        digest.update(sha256(raw[pos:pos+BLOCK]).digest())
     with TemporaryDirectory(prefix="sc-export-") as directory:
         copy = Path(directory) / (output + ".psd")
         copy.write_bytes(raw)
         try:
-            inspection = inspect(copy)
+            try:
+                inspection = inspect(copy)
+            except ReviewOpenError:
+                # Only repair a verified ZIP's private copy. Keep its original
+                # digest in the archive and bind delivery to the inspected bytes.
+                from auto_editions_psd_repair import prune_history
+                repaired = copy.with_name("review-repaired.psd")
+                if copy.read_bytes() != raw or not prune_history(copy, repaired):
+                    raise
+                candidate = repaired.read_bytes()
+                inspection = inspect(repaired)
+                if repaired.read_bytes() != candidate or not inspection.startswith("verified|"):
+                    raise ValueError("Unverified repaired Review PSD")
+                raw = candidate
+                review["psd_sha256"] = sha256(raw).hexdigest()
         except Exception as error:
             # Preserve a bounded local diagnostic without leaking paths to Edge.
             reason = type(error).__name__
@@ -124,6 +141,9 @@ def review_export(output, root, inspect=inspect_review):
             except OSError:
                 pass
             return None, {"failure": "photoshop"}
+    digest = sha256()
+    for pos in range(0, len(raw), BLOCK):
+        digest.update(sha256(raw[pos:pos+BLOCK]).digest())
     return raw, dict(review=review, inspection=inspection,
                      descriptor=dict(name=psd.filename, size=len(raw), content_hash=digest.hexdigest()))
 
