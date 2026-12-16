@@ -216,6 +216,13 @@ def refresh(value, order, persist, *, poll_interval=60, invoices=None):
             and checkpoints.revision(checkpoints.asset_of(target)) and value.get('url_hash')):
         issue='external_artwork_changed'
     if issue:
+        from prodigi_numbered_hold import protect_changed
+        try:protect_changed(value,order)
+        except ValueError as exc:
+            value['supplier_sync']['artwork_issue']=dict(active=True,kind=issue,detected_at=prep.now())
+            value.update(status='Needs review',message=str(exc))
+            persist(value)
+            return
         value['supplier_sync']['artwork_issue']=dict(active=True,kind=issue,detected_at=prep.now(),
             previous_status=previous_issue.get('previous_status',value['status']))
         value.update(status='Needs review',message='Prodigi reports a production/artwork download issue on this submitted order. Submission and certificate are retained. Review the existing order; it will not be uploaded or submitted again automatically.')
@@ -336,6 +343,11 @@ def start_worker():
             wake=threading.Event()
             while True:
                 kick()
+                try:
+                    from prodigi_numbered_hold import kick as protect
+                    protect()
+                except Exception:
+                    __import__('logging').exception('Numbered order protection sweep deferred')
                 wake.wait(15)
         _thread=threading.Thread(target=loop,daemon=True,name='orders-status-clock')
         _thread.start()

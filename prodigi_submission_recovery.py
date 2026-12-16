@@ -16,7 +16,7 @@ def signature(value):
         'allocation_id','order_id','item_id','snapshot','fingerprint','browser','api_artwork','consolidation_binding','url_hash',
         'qa','checks','dashboard_qa','hidden','certificate_url')},
         intent={k:receipt.get(k) for k in ('intent_at','actor','leader_allocation','items',
-            'policy','claim_id','phase','attempted_at','confirmed','finalised','adopted_paused')}))
+            'policy','claim_id','phase','attempted_at','confirmed','finalised','adopted_paused','numbered_action','release_order','guard_since','print_manifest')}))
 
 
 def eligible(value, expected_intent, *, allow_legacy=False):
@@ -328,6 +328,9 @@ def mark_post(value, units, auth):
                     or datetime.fromisoformat(attempt['lease_until']) <= stamp
                     or not -30 <= age <= 300 or qa['checked_at'] < auth['changed_at']):
                 raise ValueError('The exact fresh unspent submission claim is unavailable.')
+        if receipt.get('numbered_action'):
+            from prodigi_release_guard import allocations
+            allocations(q,current,auth)
         key = 'prodigi_submit_order:'+value['order_id']
         q.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE',(key,))
         fence = (q.fetchone() or {}).get('value') or {}

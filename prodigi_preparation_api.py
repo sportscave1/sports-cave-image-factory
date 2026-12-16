@@ -135,7 +135,11 @@ async def _ready_handoff_inline(request, merge_supported):
     if request.headers.get('x-sports-cave-orders-lease')=='1':priority['lease_supported']=True
     if merge_supported:
         from prodigi_units import claim as unit_claim
-        browser=await run_in_threadpool(unit_claim)
+        from prodigi_numbered_hold import claim as hold_claim
+        try:browser=await run_in_threadpool(hold_claim)
+        except Exception as exc:
+            __import__('logging').warning('Numbered hold claim deferred kind=%s',type(exc).__name__)
+        if browser is None:browser=await run_in_threadpool(unit_claim)
         from prodigi_consolidation import claim as merge_claim
         if browser is None:browser=await run_in_threadpool(merge_claim)
     # Finish already-uploaded orders before starting another large transfer.
@@ -274,7 +278,11 @@ async def browser_action(request):
             return JSONResponse({'status':'Stopped'},headers=HEADERS)
         from prodigi_browser import permit,finish
         if body['key'].startswith(('merge:','mergehold:')):
-            from prodigi_consolidation import permit,finish
+            from prodigi_numbered_hold import wire
+            if wire(body['key']):
+                from prodigi_numbered_hold import permit,finish
+            else:
+                from prodigi_consolidation import permit,finish
         if body['key'].startswith('document:'):
             from prodigi_document_browser import permit,finish
         if body['key'].startswith('product:'):

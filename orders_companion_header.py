@@ -44,6 +44,12 @@ def snapshot(connect):
             ), stats AS (SELECT count(*) FILTER(WHERE value->>'upload_retry_pending'='true' OR value->>'status' IN
               ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Merge preparing')) AS waiting FROM units)
             SELECT value,updated_at,stats.waiting,
+              (SELECT h.value->>'label' FROM app_settings h WHERE h.key LIKE 'numbered_hold:%%'
+                AND h.value->>'phase' IN ('ready','claimed','started')
+                AND (h.value->>'discovered_at')::timestamptz < now()-interval '5 minutes'
+                AND (h.value->>'emergency'='true' OR NOT EXISTS(SELECT 1 FROM app_settings f
+                  WHERE f.key='prodigi_submit_order:'||(h.value->>'order_id')))
+                ORDER BY h.value->>'discovered_at' LIMIT 1) AS overdue_hold,
               EXISTS(SELECT 1 FROM app_settings WHERE key='orders_submit_after_qa' AND value->>'enabled'='true') AS automatic,
               (EXISTS(SELECT 1 FROM app_settings WHERE key='orders_companion_seen' AND updated_at>now()-interval '95 seconds')
                OR EXISTS(SELECT 1 FROM product_upload_desktop WHERE singleton AND seen_at>now()-interval '95 seconds')) AS online
@@ -54,6 +60,11 @@ def snapshot(connect):
                    WHEN value->>'status' IN ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true""")
             rows=q.fetchall()
         jobs=[]
+        if rows and rows[0].get('overdue_hold'):
+            jobs.append(dict(id='numbered-hold',title=rows[0]['overdue_hold'],state='failed',
+                can_restart=False,label='Prodigi pause unconfirmed',
+                detail='Check the supplier countdown now. Keep the Orders Companion signed in until the pause is confirmed.',
+                crossed_out=False,updated_at='',percent=0,estimated=False))
         for row in rows:
             v=row.get('value')
             if not v:continue

@@ -556,7 +556,7 @@ class OriginalMismatch(ValueError):
             ('reason','http_status','content_type','declared_bytes','actual_bytes','expected_bytes','actual_sha256','expected_sha256')}
 
 
-def verify_file(url,output):
+def verify_file(url,output,*,samples=None):
     import requests
     parsed=urlsplit(url)
     # Only supplier originals; never fetch a caller-supplied URL or redirect.
@@ -573,7 +573,8 @@ def verify_file(url,output):
             or parsed.username or parsed.password or parsed.port not in (None,443)):
             raise ValueError('Supplier original-file redirect is not approved.')
         response=requests.get(target,stream=True,timeout=(5,90),allow_redirects=False,headers=read_headers)
-    with response:
+    from contextlib import ExitStack
+    with response, ExitStack() as resources:
         if response.status_code==404:
             return False  # The asset API sometimes reports an unavailable raw-original URL.
         if response.status_code in (429,500,502,503,504):
@@ -591,26 +592,37 @@ def verify_file(url,output):
         if declared is not None and headers.get('Content-Encoding','identity').lower() in ('','identity') and declared!=output['bytes']:
             raise OriginalMismatch('Supplier artwork declared size differs from this numbered JPG.',reason='declared_size',actual_bytes=None,**diagnostics)
         total=0; digest=hashlib.sha256();header=bytearray();actual_dimensions=None
+        if samples is not None:
+            from tempfile import SpooledTemporaryFile
+            captured=resources.enter_context(SpooledTemporaryFile(max_size=1024*1024))
         for block in response.iter_content(1024*1024):
             total+=len(block)
             if total>output['bytes']:
                 raise OriginalMismatch('Supplier artwork bytes differ from this numbered JPG.',reason='oversized_body',actual_bytes=total,**diagnostics)
             digest.update(block)
+            if samples is not None:captured.write(block)
             if output.get('expected_dimensions') and actual_dimensions is None:
                 header.extend(block)
                 if len(header)>8*1024*1024:raise ValueError('The supplier JPEG header is too large to verify.')
                 from prodigi_jpeg_header import dimensions as jpeg_dimensions
                 actual_dimensions=jpeg_dimensions(header)
                 if actual_dimensions is not None:header.clear()
-    if total!=output['bytes'] or digest.hexdigest()!=output['sha256']:
-        raise OriginalMismatch('Supplier artwork does not match the exact archived numbered JPG.',
-            reason='short_body' if total<output['bytes'] else 'different_bytes',actual_bytes=total,actual_sha256=digest.hexdigest(),**diagnostics)
-    if output.get('expected_dimensions') and actual_dimensions!=output['expected_dimensions']:
-        raise ValueError('Supplier JPEG dimensions differ from the archived numbered JPG.')
+        if total!=output['bytes'] or digest.hexdigest()!=output['sha256']:
+            raise OriginalMismatch('Supplier artwork does not match the exact archived numbered JPG.',
+                reason='short_body' if total<output['bytes'] else 'different_bytes',actual_bytes=total,actual_sha256=digest.hexdigest(),**diagnostics)
+        if output.get('expected_dimensions') and actual_dimensions!=output['expected_dimensions']:
+            raise ValueError('Supplier JPEG dimensions differ from the archived numbered JPG.')
+        if samples is not None:
+            from PIL import Image
+            from prodigi_print_transport import sample
+            with captured:
+                captured.seek(0)
+                with Image.open(captured) as image:
+                    samples.append(sample(image))
     return True
 
 
-def verified_print_transform(provider,asset_id,source,*,dimensions=None):
+def verified_print_transform(provider,asset_id,source,*,dimensions=None,samples=None):
     """A dashboard transform is not the uploaded JPEG's original bytes.
 
     Bind the exact saved source through the official read-only transformation
@@ -640,11 +652,11 @@ def verified_print_transform(provider,asset_id,source,*,dimensions=None):
     # A "ready" transformation record can still serve HTTP 204 with no pixels.
     # Its owning original and its downloadable production image are separate proofs.
     from prodigi_print_transport import download
-    download(source,dimensions=dimensions)
+    download(source,dimensions=dimensions,**({'samples':samples} if samples is not None else {}))
     return True
 
 
-def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
+def verify_original(provider,source,filename,output,dimensions,*,asset_id=None,compare_pixels=False):
     # v5 list responses may omit URLs. GET returns a fresh original-file link,
     # which need not have the dashboard source's hostname/path. Never equate a
     # filename or metadata match with proof of that source's identity.
@@ -685,13 +697,19 @@ def verify_original(provider,source,filename,output,dimensions,*,asset_id=None):
     original_url=detail.get('url') or asset.get('url')
     if not original_url:
         raise ValueError('The supplier original artwork is not available for verification.')
-    transformed=byte_binding and verified_print_transform(provider,str(asset['id']),source,dimensions=dimensions)
+    samples=[] if compare_pixels else None
+    transformed=byte_binding and verified_print_transform(provider,str(asset['id']),source,dimensions=dimensions,
+        **({'samples':samples} if compare_pixels else {}))
     if byte_binding and not transformed and verify_file(source,output) is not True:
         import logging
         logging.getLogger(__name__).warning('ORDERS_ORIGINAL_BINDING source_unavailable embedded_asset_id=%s',
             str(asset['id']) in wanted.path.split('/'))
         raise ValueError('The print image could not be bound to one original uploaded asset.')
-    raw_verified=bool(verify_file(original_url,{**output,'expected_dimensions':dimensions} if stream_dimensions else output))
+    raw_verified=bool(verify_file(original_url,{**output,'expected_dimensions':dimensions} if stream_dimensions else output,
+        **({'samples':samples} if compare_pixels and transformed else {})))
+    if raw_verified and compare_pixels and transformed:
+        from prodigi_print_transport import compare_prints
+        compare_prints(samples[1],samples[0])
     if (byte_binding or stream_size) and not raw_verified:
         raise ValueError('The print image could not be bound to one original uploaded asset.')
     return str(asset['id']),raw_verified

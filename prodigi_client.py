@@ -1,6 +1,6 @@
 """Restricted Prodigi v5 adapter for existing orders and audited cancellations.
 
-No create or resume operation. Submission has a separate owner-activated gate;
+No create operation. Verified numbered releases use a one-shot server permit. Submission has a separate owner-activated gate;
 duplicate cancellation and numbered quantity/reference edits require durable
 server workflows and independent readback. Live artwork API edits stay blocked.
 """
@@ -116,6 +116,23 @@ class Client:
 
     def order(self, order_id):
         return self.request('GET', '/orders/' + identifier(order_id))
+
+    def release_numbered(self, order_id, receipt, auth):
+        from prodigi_submission import setting
+        from prodigi_submission_recovery import POLICY
+        if (self.mode!='live' or not auth.get('enabled') or not auth.get('numbered_guard_since')
+                or setting()!=auth or receipt.get('policy')!=POLICY or receipt.get('phase')!='posting'
+                or not receipt.get('attempted_at') or receipt.get('numbered_action')!='resume'
+                or not receipt.get('adopted_paused') or receipt.get('release_order')!=str(order_id)):
+            raise ProdigiError('Missing verified numbered order release authority.')
+        try:
+            response=self.transport.request('POST','https://api.prodigi.com/v5/orders/'+identifier(order_id)+':resume',
+                headers={'X-API-Key':self.key,'Content-Type':'application/json'},
+                json={},timeout=(5,20),allow_redirects=False)
+        except requests.RequestException:
+            raise ProdigiError('Release acknowledgement uncertain. Check this order without repeating release.') from None
+        if response.status_code!=200:
+            raise ProdigiError(f'Prodigi release returned HTTP {response.status_code}. Check this order without resubmitting.')
 
     def submit(self,order_id):
         from prodigi_submission import setting

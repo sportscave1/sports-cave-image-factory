@@ -54,6 +54,8 @@ def usable(q, plan):
         from orders_qa_delivery import usable as qa_usable
         return qa_usable(q, plan)
     if kind in ('merge-add', 'merge-hold'):
+        from prodigi_numbered_hold import wire, usable as hold_usable
+        if wire(plan['key']):return hold_usable(q,plan)
         raw = plan['key'].split(':', 1)[1]
         field = 'hold' if kind == 'merge-hold' else 'add'
         states = ('Holding duplicate',) if kind == 'merge-hold' else ('Adding', 'Separating numbered copies')

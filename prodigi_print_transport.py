@@ -22,7 +22,26 @@ def approved(url):
     return p
 
 
-def download(url,*,dimensions=None):
+def sample(image):
+    # Downsample before RGB conversion. The output never leaves the worker.
+    image.draft('RGB',(96,96))
+    return image.resize((64,64),resample=2,reducing_gap=2.0).convert('RGB')
+
+
+def compare_prints(original,transformed):
+    from PIL import ImageChops, ImageStat
+    delta=ImageStat.Stat(ImageChops.difference(original,transformed)).mean
+    def colour(image):
+        red,green,blue=image.split()
+        return max(ImageStat.Stat(ImageChops.difference(a,b)).mean[0]
+                   for a,b in ((red,green),(red,blue),(green,blue)))
+    # Gross image swaps and colour loss. The exact number is proved separately
+    # by source bytes and the supplier's immutable transform-to-asset binding.
+    if sum(delta)/3>32 or (colour(original)>14 and colour(transformed)<3):
+        raise ValueError('The supplier transformation differs visually from the numbered original.')
+
+
+def download(url,*,dimensions=None,samples=None):
     import requests
     from PIL import Image,UnidentifiedImageError
     origin=approved(url)
@@ -68,7 +87,8 @@ def download(url,*,dimensions=None):
                         if (format not in ('PNG','JPEG') or min(size)<100 or size[0]*size[1]>128_000_000
                             or dimensions is not None and size!=list(dimensions)):
                             raise ValueError('Supplier production image dimensions or encoding differ from the saved print.')
-                        image.verify()
+                        if samples is None:image.verify()
+                        else:samples.append(sample(image))
             except (UnidentifiedImageError,OSError,SyntaxError,Image.DecompressionBombError):
                 raise ReadUnavailable('Supplier production image is corrupt or empty; submission is blocked.') from None
     return dict(policy=POLICY,bytes=count,dimensions=size,format=format)

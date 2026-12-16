@@ -1,7 +1,7 @@
 """QA-gated submission of existing orders; durable intent forbids repeat submits.
 
 Disabled until an owner activates it in the OS. Supplier delay settings belong
-to Prodigi. No create, resume, payment-setting or artwork-update API is used.
+to Prodigi. Only owner-scoped verified numbered orders can resume. No creation or payment settings.
 """
 import json
 from copy import deepcopy
@@ -29,6 +29,9 @@ def setting():
 def configure(user,enabled):
     prep.require_user(user)
     value=dict(enabled=bool(enabled),actor=str(user['id']),changed_at=prep.now())
+    previous=setting()
+    if previous.get('numbered_guard_since') and previous.get('actor')==value['actor']:
+        value['numbered_guard_since']=previous['numbered_guard_since']
     with prep.connect() as c,c.cursor() as q:
         q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()',
                   (SETTING,json.dumps(value)))
@@ -140,7 +143,7 @@ def verify_original(candidate):
         raise ReadUnavailable('Original download interrupted. Rechecking the saved print before submission.') from None
 
 
-def checked(value,provider,resolver,authorisation,*,units=None,proofs=None,track_held=False):
+def checked(value,provider,resolver,authorisation,*,units=None,proofs=None,track_held=False,numbered=False):
     from prodigi_stage import resolver_once
     from prodigi_order_group import members,WaitingForItems
     from prodigi_download_guard import check_group
@@ -170,7 +173,7 @@ def checked(value,provider,resolver,authorisation,*,units=None,proofs=None,track
         # issue a draft proof or relax the independent pre-POST check.
         from prodigi_checkpoints import matches_original
         if (not track_held or order.get('status') not in ('paused','on_hold')
-                or order.get('issues') or not any((u.get('browser') or {}).get('hold_verified_at') for u in group)
+                or order.get('issues') or not (numbered or any((u.get('browser') or {}).get('hold_verified_at') for u in group))
                 or not all(matches_original(u,i) for u,_,_,i in candidates)):
             raise
     else:
@@ -271,9 +274,13 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         matched=checkpoints.matches_original(value,target)
         checkpoints.observe(value,order,target,matches=matched)
         from prodigi_order_group import manifest
+        from prodigi_numbered_hold import protect_changed
+        protect_changed(value,order)
         expected=receipt.get('items') or manifest(before)
         if not expected or manifest(order)!=expected:
             raise ValueError('Supplier items or artwork changed after QA. Check the order before release.')
+        if receipt.get('numbered_action')=='resume' and state in ('paused','on_hold') and receipt.get('request_issue'):
+            raise ValueError('Release not confirmed. Review the existing hold. '+receipt['request_issue'])
         # A real POST can start the edit window before Prodigi fetches the
         # original. Track that acknowledgement without certifying a download.
         from prodigi_client import ReadUnavailable
@@ -297,7 +304,8 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
         except ReadUnavailable:
             items=order.get('items') or []
             if (receipt.get('adopted_paused') and receipt.get('protected_save')
-                    and not receipt.get('attempted_at') and not receipt.get('request_issue')
+                    and (not receipt.get('attempted_at') or receipt.get('numbered_action')=='resume')
+                    and (not receipt.get('request_issue') or state in FINALISED)
                     and not order.get('issues') and matched and value['dashboard_qa'].get('verified') is True):
                 receipt.update(download_pending=True,lease_until=prep.now())
                 value.update(status='Submitted',message=(
@@ -435,11 +443,21 @@ def tick():
     # Release the candidate transaction before supplier/source reads. The final
     # transaction below rechecks every sibling and the owner setting atomically.
     value=row['value'];before=deepcopy(value);may_post=not bool(value.get('submission'))
-    units=[];problem=None
+    units=[];problem=None;numbered_action=None
     if may_post:
         from prodigi_order_group import WaitingForItems,refresh_qa
-        try:order=checked(value,prep.Client(),prep.resolve,authorisation,units=units,track_held=True)
+        try:
+            from prodigi_release_guard import scope,preflight
+            provider=prep.Client()
+            numbered=scope(value,authorisation)
+            order=checked(value,provider,prep.resolve,authorisation,units=units,track_held=True,numbered=numbered)
+            if numbered:
+                numbered_action=preflight(provider,order,units,authorisation)
         except (WaitingForItems,StaleQA,ValueError) as error:problem=error
+        except Exception as error:
+            # A temporary dependency outage must not monopolise the oldest slot.
+            __import__('logging').warning('Numbered preflight deferred kind=%s',type(error).__name__)
+            problem=__import__('prodigi_client').ReadUnavailable('Order verification unavailable. Retrying this order only.')
     expected={v['allocation_id']:deepcopy(v) for v in units} if problem is None and units else {value['allocation_id']:before}
     with prep.connect() as c,c.cursor() as q:
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
@@ -473,6 +491,11 @@ def tick():
                          policy=POLICY,claim_id=str(uuid.uuid4()),phase='preflight')
             if receipt['adopted_paused'] and any((u.get('browser') or {}).get('hold_verified_at') for u in units):
                 receipt['protected_save']=True
+            if numbered_action:
+                from prodigi_numbered_hold import print_manifest
+                receipt.update(numbered_action=numbered_action,release_order=str(order['id']),
+                               guard_since=authorisation['numbered_guard_since'],print_manifest=print_manifest(order))
+                if numbered_action=='resume':receipt['protected_save']=True
             if not reserve_fence(q,value,units,receipt):
                 value.update(status='Needs review',message='This supplier order already has a submission intent. Review the original handoff.');prep.save(q,value);return
             value['submission']=receipt
@@ -482,6 +505,14 @@ def tick():
         value['submission']['lease_until']=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()
         prep.save(q,value)
     from prodigi_submission_recovery import mark_post
+    # Only this invocation owns the fresh permit. Recovery/readback never
+    # enters this branch, even if the supplier lost its acknowledgement.
+    if numbered_action=='resume':
+        try:
+            mark_post(value,units,authorisation)
+            provider.release_numbered(value['order_id'],value['submission'],authorisation)
+        except Exception as exc:
+            value['submission']['request_issue']=str(exc) if isinstance(exc,ValueError) else 'Release acknowledgement uncertain.'
     run(value,prep.Client(),prep.resolve,lambda v:_save(v),may_post=may_post and not value['submission'].get('adopted_paused'),authorisation=authorisation,before_post=mark_post)
     from prodigi_order_group import publish
     publish(value)
