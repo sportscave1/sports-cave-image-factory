@@ -3248,8 +3248,16 @@ class MetaPostingService:
         if (str(promoted.get("product_set_id")) != clean["product_set_id"]
                 or promoted.get("smart_pse_enabled")):
             raise MetaAdsApiError("The ad set did not confirm the selected catalogue set without expansion.")
+        # The write journal can contain an acknowledged ID before the row has
+        # one. Reconstruct its original payload so the digest still matches.
+        existing = row["meta_creative_id"] or any(
+            entry.get("operation") == "create_carousel_creative" and entry.get("route") == 4
+            and entry.get("state") == "complete" for entry in self.store.journal.values()
+        )
+        legacy = bool(existing and not row.get("catalogue_standard_template")
+                      and not row.get("catalogue_nfl_profile"))
         payload = creative_payload(
-            name=f"{row['ad_name']} | {submission_id}", page_id=self.client.page_id,
+            legacy=legacy, name=f"{row['ad_name']} | {submission_id}", page_id=self.client.page_id,
             instagram_user_id=self.client.instagram_user_id, product_set_id=clean["product_set_id"],
             primary_text=clean["catalogue_primary_text"], url_tags=self.url_tags,
         )
@@ -3261,11 +3269,9 @@ class MetaPostingService:
 
         if row.get("catalogue_standard_template"):
             payload = standard_template(payload)
-        elif (not row["meta_creative_id"] and "(code 3)" in str(row.get("safe_error"))
-              and any(entry.get("operation") == "create_carousel_creative"
-                      and entry.get("route") == 4 and entry.get("state") == "rejected"
-                      for entry in self.store.journal.values())):
-            payload = select_standard()
+        elif not existing and not row.get("catalogue_nfl_profile"):
+            row["catalogue_nfl_profile"] = True
+            self.store.update_stage(submission_id, "AD_CREATED", ad_results=rows)
         if not row["meta_creative_id"]:
             try:
                 row["meta_creative_id"] = self.client.create_carousel_creative(payload)
@@ -3289,10 +3295,10 @@ class MetaPostingService:
                 break
         else:
             raise MetaAdsApiError("Meta did not confirm catalogue settings for " + ", ".join(missing) + ".")
-        row["unavailable_requested_enhancements"] = unconfirmed_enhancements(actual)
+        row["unavailable_requested_enhancements"] = unconfirmed_enhancements(actual, legacy=legacy)
         if row.get("catalogue_standard_template"):
             row["unavailable_requested_enhancements"].extend(
-                ["additional primary texts", "format automation", "Shop personalisation"]
+                ["additional primary texts", "Shop personalisation"]
             )
 
         row["meta_ad_reused"] = bool(row["meta_ad_id"])

@@ -16,14 +16,21 @@ before posting. Earlier saved briefs retain their single-text contract.
 
 Ad four uses the IA ad set and its selected product set. The name follows
 the product set, for example `Ice Hockey Wall Art` becomes `ICE HOCKEY CATALOGUE`.
-One Graph creative carries all three primary texts, a `{{product.name}}` headline,
-the base description **Limited Edition** and Shop Now. Meta can show Carousel
-or Collection without a custom first card, cover or canvas. The product links
-come from the catalogue with https://www.sportscaveshop.com/ as the website
-fallback. Shop and product browsing are enabled. The OS requests automatic music,
-image touch-ups, placement adaptation and dynamic descriptions. Meta may vary
-the displayed description by placement. Generated backgrounds and dynamic
-overlays stay off. The draft shows all three options under **Primary Catalogue text**.
+The draft keeps all three approved options. The carousel uses the first two,
+with the first as its default message. The active NFL reference returned two
+distinct bodies, no template headline override, **Limited Edition** and Shop Now.
+Carousel and Collection use automatic format selection. The product links come
+from the catalogue with https://www.sportscaveshop.com/ as the website fallback.
+Shop is on. Product browsing, music and image touch-ups are off. The five
+requested enhancements are placement adaptation, dynamic descriptions, CTA
+enhancement, inline comments and hidden prices.
+
+A definitive non-transient HTTP 400 Graph code 3 at creative creation allows
+the original one-text template with the product name headline. Meta may return
+its default Website and Shop destination on that version. An ambiguous write
+requires reconciliation. Previously acknowledged creatives retain their original
+verification rules. Graph readback confirms stored settings but does not establish
+which options the app can write.
 
 New IA copies and the catalogue ad request Sports Cave OS App events alongside
 the selected website pixel. Meta continues to manage automatic offline tracking.

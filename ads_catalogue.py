@@ -98,13 +98,17 @@ def ad_name(product_set_name):
     return name.upper() + ' CATALOGUE'
 
 
-def creative_payload(*, name, page_id, instagram_user_id, product_set_id, primary_text, url_tags):
+def creative_payload(*, name, page_id, instagram_user_id, product_set_id, primary_text, url_tags, legacy=False):
     texts = validate_options(primary_text)
     # The catalogue supplies card links. Set only personalisation here, leaving
     # destination_type, website overrides and web_only app-link treatment unset.
-    enabled = ('product_browsing', 'adapt_to_placement', 'image_touchups',
-               'description_automation', 'enhance_cta', 'inline_comment', 'hide_price')
+    enabled = ('adapt_to_placement', 'description_automation', 'enhance_cta', 'inline_comment', 'hide_price')
     disabled = ('image_background_gen', 'add_text_overlay')
+    # Only reconstruct the old enhanced request for an already-created creative.
+    if legacy:
+        enabled += ('product_browsing', 'image_touchups')
+    else:
+        texts = texts[:2]
     return {
         'name': name,
         'product_set_id': str(product_set_id),
@@ -114,7 +118,7 @@ def creative_payload(*, name, page_id, instagram_user_id, product_set_id, primar
             'template_data': {
                 'link': 'https://www.sportscaveshop.com/',
                 'message': texts[0],
-                'name': '{{product.name}}',
+                **({'name': '{{product.name}}'} if legacy else {}),
                 'call_to_action': {'type': 'SHOP_NOW'},
                 'multi_share_end_card': False,
                 'format_option': 'carousel_images_multi_items',
@@ -125,12 +129,12 @@ def creative_payload(*, name, page_id, instagram_user_id, product_set_id, primar
             'descriptions': [{'text': 'Limited Edition'}],
             'ad_formats': ['CAROUSEL', 'COLLECTION'],
             'optimization_type': 'FORMAT_AUTOMATION',
-            'audios': [{'type': 'random'}],
+            **({'audios': [{'type': 'random'}]} if legacy else {}),
         },
         'destination_spec': {
             'native_commerce_experience': {
                 'shop': {'enroll_status': 'OPT_IN'},
-                'product_browsing': {'enroll_status': 'OPT_IN'},
+                'product_browsing': {'enroll_status': 'OPT_IN' if legacy else 'OPT_OUT'},
             },
         },
         'degrees_of_freedom_spec': {
@@ -147,11 +151,15 @@ def _enrolment(settings, key):
     return (settings.get(key) or {}).get('enroll_status')
 
 
-def unconfirmed_enhancements(actual):
+def unconfirmed_enhancements(actual, *, legacy=False):
     """Meta may withhold individual enhancements on ineligible placements."""
     features = (actual.get('degrees_of_freedom_spec') or {}).get('creative_features_spec') or {}
     missing = [key for key in ('description_automation', 'enhance_cta', 'inline_comment', 'hide_price')
                if _enrolment(features, key) != 'OPT_IN']
+    if not legacy:
+        if _enrolment(features, 'adapt_to_placement') != 'OPT_IN':
+            missing.append('adapt_to_placement')
+        return missing
     # Catalogue creatives may report touch-ups as placement adaptation.
     touchups = _enrolment(features, 'image_touchups') or _enrolment(features, 'adapt_to_placement')
     if touchups != 'OPT_IN':
@@ -163,7 +171,10 @@ def unconfirmed_enhancements(actual):
 
 def standard_template(payload):
     """Original product carousel, with the first approved message and catalogue links."""
-    return {key: payload[key] for key in ('name', 'product_set_id', 'object_story_spec', 'url_tags')}
+    story = payload['object_story_spec']
+    standard = {key: payload[key] for key in ('name', 'product_set_id', 'url_tags')}
+    standard['object_story_spec'] = dict(story, template_data=dict(story['template_data'], name='{{product.name}}'))
+    return standard
 
 
 def creative_mismatches(actual, creative_id, expected):
@@ -178,6 +189,9 @@ def creative_mismatches(actual, creative_id, expected):
     destination = actual.get('destination_spec') or {}
     commerce = destination.get('native_commerce_experience') or {}
     features = (actual.get('degrees_of_freedom_spec') or {}).get('creative_features_spec') or {}
+    # Graph supplies WEBSITE_AND_SHOP by default on the original one-text template.
+    default_shop = (not wanted_feed and destination.get('destination_type') == 'WEBSITE_AND_SHOP'
+                    and _enrolment(commerce, 'shop') == 'OPT_IN')
     checks = {
         'creative ID': creative_id and str(actual.get('id')) == creative_id,
         'product set': str(actual.get('product_set_id')) == expected['product_set_id'],
@@ -187,10 +201,10 @@ def creative_mismatches(actual, creative_id, expected):
                                 or template.get('image_hash') or template.get('image_url')
                                 or template.get('multi_share_end_card')),
         'carousel format': template.get('format_option', data['format_option']) == data['format_option'],
-        'product headline': template.get('name') == data['name'],
+        'product headline': template.get('name') == data.get('name'),
         'primary text': template.get('message') == data['message'],
         'catalogue destination': (
-            not destination.get('destination_type') and not destination.get('website')
+            (not destination.get('destination_type') or default_shop) and not destination.get('website')
             and actual.get('applink_treatment') in (None, '', 'automatic')
             and str(template.get('link', '')).rstrip('/') == data['link'].rstrip('/')),
         'Shop Now': (template.get('call_to_action') or {}).get('type') == 'SHOP_NOW',
@@ -208,6 +222,11 @@ def creative_mismatches(actual, creative_id, expected):
             'Limited Edition description': (
                 [d.get('text') for d in feed.get('descriptions') or []] == ['Limited Edition']),
             'Shop': _enrolment(commerce, 'shop') == 'OPT_IN',
-            'product browsing': _enrolment(commerce, 'product_browsing') == 'OPT_IN',
+            'product browsing': _enrolment(commerce, 'product_browsing') == _enrolment(
+                expected['destination_spec']['native_commerce_experience'], 'product_browsing'),
         })
+        if 'audios' not in wanted_feed:
+            checks['music off'] = not feed.get('audios') and _enrolment(features, 'audio') != 'OPT_IN'
+            for feature in ('product_browsing', 'image_touchups'):
+                checks[feature] = _enrolment(features, feature) != 'OPT_IN'
     return [label for label, ok in checks.items() if not ok]

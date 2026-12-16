@@ -84,17 +84,17 @@ def test_same_ia_payloads_and_one_product_template():
         assert 'tracking_specs' not in created.template_source_ad
     assert all('destination_spec' not in ia for ia in client.creative_payloads)
     assert client.catalogue['asset_feed_spec'] == {
-        'bodies': [{'text': text} for text in OPTIONS],
+        'bodies': [{'text': text} for text in OPTIONS[:2]],
         'descriptions': [{'text': 'Limited Edition'}],
         'ad_formats': ['CAROUSEL', 'COLLECTION'],
         'optimization_type': 'FORMAT_AUTOMATION',
-        'audios': [{'type': 'random'}],
     }
     assert client.catalogue['destination_spec'] == {'native_commerce_experience': {
-        'shop': {'enroll_status': 'OPT_IN'}, 'product_browsing': {'enroll_status': 'OPT_IN'}}}
+        'shop': {'enroll_status': 'OPT_IN'}, 'product_browsing': {'enroll_status': 'OPT_OUT'}}}
     assert 'applink_treatment' not in client.catalogue
     features = client.catalogue['degrees_of_freedom_spec']['creative_features_spec']
-    for key in ('image_touchups', 'adapt_to_placement', 'description_automation', 'product_browsing'):
+    assert 'image_touchups' not in features and 'product_browsing' not in features
+    for key in ('adapt_to_placement', 'description_automation', 'enhance_cta', 'inline_comment', 'hide_price'):
         assert features[key]['enroll_status'] == 'OPT_IN'
     for key in ('image_background_gen', 'add_text_overlay'):
         assert features[key]['enroll_status'] == 'OPT_OUT'
@@ -106,7 +106,7 @@ def test_same_ia_payloads_and_one_product_template():
     story = client.catalogue['object_story_spec']
     assert story['page_id'] == client.page_id and story['instagram_user_id'] == client.instagram_user_id
     assert story['template_data'] == dict(link='https://www.sportscaveshop.com/', message=TEXT,
-        name='{{product.name}}', call_to_action=dict(type='SHOP_NOW'), multi_share_end_card=False,
+        call_to_action=dict(type='SHOP_NOW'), multi_share_end_card=False,
         format_option='carousel_images_multi_items')
     assert 'link_data' not in story and 'image_hash' not in client.catalogue
     assert client.copy_ads['ad-four']['name'] == 'ICE HOCKEY CATALOGUE'
@@ -134,7 +134,9 @@ def test_capability_rejection_uses_original_template_and_resumes(monkeypatch):
     client.fail_at = ''
     assert confirmed_ads(post(client, ledger)) == (4, 4)
     assert len(requests) == 2
-    assert requests[1] == {k: requests[0][k] for k in ('name', 'product_set_id', 'object_story_spec', 'url_tags')}
+    assert set(requests[1]) == {'name', 'product_set_id', 'object_story_spec', 'url_tags'}
+    assert requests[1]['object_story_spec']['template_data']['name'] == '{{product.name}}'
+    assert 'name' not in requests[0]['object_story_spec']['template_data']
     assert requests[1]['object_story_spec']['template_data']['message'] == TEXT
     assert client.calls.count('catalogue_ad') == 1
     assert client.calls.count('template_copy') == 3
@@ -163,7 +165,7 @@ def test_existing_rejection_and_permanent_denial(monkeypatch):
     assert not posting_can_resume(active)
     with pytest.raises(PostingError):
         post(client, ledger)
-    assert requests == [requests[0], requests[1], requests[1]]
+    assert requests == [requests[0], requests[1]] * 2
     assert client.calls.count('template_copy') == 3
 
 
@@ -403,13 +405,13 @@ def test_catalogue_readback_rejects_lost_settings(change, monkeypatch):
         if key == 'creative-four':
             native = creative['destination_spec']['native_commerce_experience']
             if change == 'browsing':
-                native['product_browsing']['enroll_status'] = 'OPT_OUT'
+                native['product_browsing']['enroll_status'] = 'OPT_IN'
             if change == 'shop':
                 native.pop('shop')
             if change == 'website':
                 creative['destination_spec']['destination_type'] = 'WEBSITE_AND_SHOP'
             if change == 'headline':
-                creative['object_story_spec']['template_data'].pop('name')
+                creative['object_story_spec']['template_data']['name'] = 'wrong'
             if change == 'description':
                 creative['asset_feed_spec']['descriptions'] = []
             if change == 'blank':
@@ -429,12 +431,31 @@ def test_catalogue_enhancement_reporting():
     expected = catalogue.creative_payload(name='Example', page_id='page', instagram_user_id='ig',
         product_set_id='selected', primary_text=OPTIONS, url_tags='')
     actual = deepcopy(expected)
-    actual['asset_feed_spec'].pop('audios')
+    assert 'audios' not in actual['asset_feed_spec']
     features = actual['degrees_of_freedom_spec']['creative_features_spec']
-    features.pop('image_touchups')
-    assert catalogue.unconfirmed_enhancements(actual) == ['music']
+    assert catalogue.unconfirmed_enhancements(actual) == []
     features.pop('adapt_to_placement')
-    assert catalogue.unconfirmed_enhancements(actual) == ['image_touchups', 'music']
+    assert catalogue.unconfirmed_enhancements(actual) == ['adapt_to_placement']
+
+
+def test_graph_catalogue_variants():
+    args = dict(name='Example', page_id='page', instagram_user_id='ig',
+                product_set_id='selected', primary_text=OPTIONS, url_tags='')
+    current = catalogue.creative_payload(**args)
+    original = catalogue.standard_template(current)
+    actual = dict(original, id='ref', destination_spec={'destination_type': 'WEBSITE_AND_SHOP',
+        'native_commerce_experience': {'shop': {'enroll_status': 'OPT_IN'}}},
+        asset_feed_spec={'optimization_type': 'FORMAT_AUTOMATION', 'ad_formats': ['CAROUSEL', 'COLLECTION']})
+    assert not catalogue.creative_mismatches(actual, 'ref', original)
+    actual['destination_spec']['website'] = {'url': 'https://example.com'}
+    assert 'catalogue destination' in catalogue.creative_mismatches(actual, 'ref', original)
+    legacy = catalogue.creative_payload(**args, legacy=True)
+    assert len(legacy['asset_feed_spec']['bodies']) == 3
+    assert not catalogue.creative_mismatches(dict(legacy, id='old'), 'old', legacy)
+    for key in ('image_touchups', 'audio', 'product_browsing'):
+        drift = deepcopy(current)
+        drift['degrees_of_freedom_spec']['creative_features_spec'][key] = {'enroll_status': 'OPT_IN'}
+        assert catalogue.creative_mismatches(dict(drift, id='ref'), 'ref', current)
 
 
 @pytest.mark.parametrize('which', ['ad-1', 'ad-four'])
