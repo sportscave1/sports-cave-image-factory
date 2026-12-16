@@ -642,6 +642,21 @@ def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup
     assert not stalled["transferring"] and "No transfer progress" in stalled["detail"]
 
 
+def test_export_first_network_interruption_after_photoshop_uses_short_delay(setup):
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s,
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (delivery.EXPORT_MARKER, key))
+    for revision, code in enumerate(['photoshop'] * 4 + ['network'] * 2):
+        delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code=code))
+        if code == 'network':
+            state = delivery._load(cur, delivery.RECOVERY + key)
+            assert state['attempts'] == revision + 1
+            expected = 30 if revision == 4 else 120
+            assert expected - 2 <= state['due'] - delivery.time.time() <= expected + 1
+
+
 def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
     cur, job, *_ = setup
     key = job['id']
@@ -751,6 +766,7 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     assert row['stage'] == 5 and source['rev'] == 'old'
     def apply(provider, original, trial, staged, companion):
         assert staged == result['metadata']['path_display'] and companion['edit_id'] == job['id']
+        assert companion['confirmed_draft'] is (kind == 'draft')
         final = dict(source, rev='new', content_hash=descriptor['content_hash'])
         saved[path]['meta'] = final
         saved[side]['raw'] = json.dumps(dict(value, dropbox_file_id=source['id'], dropbox_revision='new', dropbox_path=path))

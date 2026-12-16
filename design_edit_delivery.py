@@ -214,7 +214,8 @@ def finish(job):
                     before = read_handoff_record(provider, original)
                     if not before or before[0] != draft:
                         raise ValueError('Review metadata changed after draft confirmation.')
-                final, _, warnings = apply(provider, original, '', state['path'], companion=state)
+                final, _, warnings = apply(provider, original, '', state['path'],
+                                           companion=dict(state, confirmed_draft=bool(draft)))
             else:
                 # A restart after Dropbox committed must never repeat the write.
                 final, warnings = original, ['Check temporary files after interrupted replacement.']

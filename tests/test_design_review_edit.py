@@ -504,6 +504,64 @@ def test_legacy_layer_mapping_is_bound_to_the_selected_revision_before_writes(fi
     provider.api.upload_revision.assert_not_called()
 
 
+def test_draft_archive_requires_every_original_layer_and_embedded_object(monkeypatch):
+    from copy import deepcopy
+    from design_review_replace import _inspect
+    from psd_tools import PSDImage
+
+    class Group(list):
+        def descendants(self):
+            for layer in self:
+                yield layer
+                if isinstance(layer, Group):
+                    yield from layer.descendants()
+        def is_group(self):
+            return True
+        def is_visible(self):
+            return self.visible
+        kind = 'group'
+        width = height = 100
+
+    def layer(name, kind, identity):
+        return SimpleNamespace(name=name, kind=kind, layer_id=identity, is_visible=lambda: True,
+                               bbox=(0, 0, 100, 100), left=0, top=0, right=100, bottom=100,
+                               has_pixels=lambda: True, text='001 / 100',
+                               smart_object=SimpleNamespace(kind='data', data=b'embedded'),
+                               _record=SimpleNamespace(tobytes=lambda: b'record'),
+                               _channels=SimpleNamespace(tobytes=lambda: b'pixels'))
+
+    plaque = layer('SC_EDITION_PLAQUE', 'smartobject', 19)
+    number = layer('SC_EDITION_NUMBER', 'type', 20)
+    art = [layer('Subject', 'smartobject', 1), layer('Scene', 'pixel', 2)]
+    source = Group(art + [plaque, number])
+    plaque.parent = number.parent = source
+    archive = Group(deepcopy(art))
+    archive.name, archive.visible = 'ORIGINAL REVIEW SOURCE', False
+    final = Group([layer('Scene composite', 'pixel', -1)])
+    final.name, final.visible = 'FINAL POLISHED ARTWORK', True
+    staged = Group([archive, final, plaque, number])
+    monkeypatch.setattr('design_review_replace.validate_structure', lambda _: None)
+    monkeypatch.setattr('auto_editions_colour_source.inspect_psd',
+                        lambda _: dict(width=100, height=100, icc=b'synthetic', mode=3, depth=8))
+    monkeypatch.setattr(PSDImage, 'open', lambda path: source if path == 'original' else staged)
+    def inspect(draft=True):
+        _inspect('original', 'staged', 'staged', companion_edit=True, confirmed_draft=draft)
+    inspect()
+    with pytest.raises(ValueError, match='ORIGINAL EDITABLE'):
+        inspect(False)
+    for obj, field, change in [(archive[0].smart_object, 'data', b'other'),
+                               (archive[1]._channels, 'tobytes', lambda: b'other'),
+                               (archive[0]._record, 'tobytes', lambda: b'other'),
+                               (final[0], 'bbox', (0, 0, 50, 50)), (archive, 'visible', True)]:
+        with monkeypatch.context() as patch:
+            patch.setattr(obj, field, change)
+            with pytest.raises(ValueError):
+                inspect()
+    archive.pop()
+    with pytest.raises(ValueError):
+        inspect()
+
+
 def test_companion_retouch_requires_hidden_full_canvas_and_original_smart_objects():
     from design_review_replace import _retouch_reference, _source_objects, _original_objects
 

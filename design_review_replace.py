@@ -127,7 +127,40 @@ def _retouch_reference(document, original_objects):
             and reference.bbox == (0, 0, document.width, document.height))
 
 
-def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False):
+def _draft_layers(layers):
+    """Fingerprint a flat, editable draft without holding two PSDs in memory."""
+    from hashlib import sha256
+    layers = list(layers)
+    if (not _source_objects(layers) or len({layer.layer_id for layer in layers}) != len(layers)
+            or any(layer.layer_id < 0 or layer.kind not in ('pixel', 'smartobject') for layer in layers)):
+        return ()
+    result = []
+    for layer in layers:
+        embedded = None
+        if layer.kind == 'smartobject':
+            obj = layer.smart_object
+            if obj.kind != 'data':
+                return ()
+            embedded = sha256(obj.data).digest()
+        result.append((layer.layer_id, sha256(layer._record.tobytes()).digest(),
+                       sha256(layer._channels.tobytes()).digest(), embedded))
+    return tuple(result)
+
+
+def _complete_draft_archive(document, expected):
+    if not expected:
+        return False
+    sources = [layer for layer in document if layer.name == 'ORIGINAL REVIEW SOURCE']
+    finals = [layer for layer in document if layer.name == 'FINAL POLISHED ARTWORK']
+    if (len(sources) != 1 or not sources[0].is_group() or sources[0].is_visible()
+            or len(finals) != 1 or not finals[0].is_group() or not finals[0].is_visible()):
+        return False
+    return (_draft_layers(sources[0]) == expected
+            and any(layer.kind == 'pixel' and layer.is_visible() and layer.has_pixels()
+                    and layer.bbox == (0, 0, document.width, document.height) for layer in finals[0]))
+
+
+def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False, confirmed_draft=False):
     from auto_editions_colour_source import inspect_psd
     from psd_tools import PSDImage
 
@@ -172,9 +205,17 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
     def original_collector():
         doc, number, plaque = collector(original)
         objects = _original_objects(doc, plaque) if companion_edit else ()
-        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects
+        archive = ()
+        if companion_edit and confirmed_draft and number.parent is doc and plaque.parent is doc:
+            try:
+                archive = _draft_layers(layer for layer in doc if layer is not plaque and layer is not number)
+            except (AttributeError, ValueError, KeyError, TypeError):
+                # Unsupported embedded data cannot prove this optional archive.
+                # The ordinary named layers and retouch checks still apply.
+                archive = ()
+        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects, archive
 
-    original_text, original_number_id, original_plaque_kind, original_plaque_id, original_objects = original_collector()
+    original_text, original_number_id, original_plaque_kind, original_plaque_id, original_objects, archive = original_collector()
     # psd-tools layers reference their parent document; release cycles before
     # loading another master, especially for large layered Review files.
     import gc
@@ -191,7 +232,7 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
                           ('FINAL POLISHED ARTWORK', True)):
         matches = [layer for layer in document if layer.name == name]
         if (not matches and companion_edit and name == 'ORIGINAL EDITABLE ARTWORK'
-                and _retouch_reference(document, original_objects)):
+                and (_retouch_reference(document, original_objects) or _complete_draft_archive(document, archive))):
             continue
         if len(matches) != 1 or matches[0].is_visible() != visible:
             raise ValueError(f'The staged PSD must contain one {name} layer or group with the required visibility.')
@@ -284,7 +325,8 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
             if digest.hexdigest() != edit_receipt.get('psd_sha256'):
                 raise ValueError('Companion PSD digest does not match the staged JSON.')
         if companion and collector_layers is None:
-            _inspect(*files, companion_edit=True)
+            _inspect(*files, companion_edit=True, confirmed_draft=(
+                companion.get('confirmed_draft') is True and record[0].get('upload_intent') == 'new_product'))
         else:
             _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
         if not _same(provider.metadata_if_present(original['id']), original):

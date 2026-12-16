@@ -112,7 +112,12 @@ def record_attempt(cur, report):
         return
     code = report['code']
     count = previous.get('attempts', 0) + 1
-    delay = (30, 120, 300, 900, 1800, 3600)[min(count-1, 5)]
+    # A first interrupted ZIP transfer should not inherit Photoshop or sync delays.
+    network_attempts = previous.get('network_attempts', 0)
+    if code == 'network' and EXPORT_MARKER in job['prompt']:
+        network_attempts += 1
+    backoff = network_attempts if code == 'network' and network_attempts else count
+    delay = (30, 120, 300, 900, 1800, 3600)[min(backoff-1, 5)]
     if code == 'sync':
         delay = 15 if count < 8 else 60
     # A busy desktop must not inherit the delay or retry count of Dropbox sync.
@@ -125,7 +130,8 @@ def record_attempt(cur, report):
     hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous')
             or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
                 ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
-    _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, hold=hold, revision=report['revision']+1,
+    _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, network_attempts=network_attempts,
+                          hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
 
 
