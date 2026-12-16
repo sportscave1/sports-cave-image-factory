@@ -13,6 +13,7 @@ def broken(store):
     d,sql=store
     sql.execute("ALTER TABLE auto_edition_onboarding ADD COLUMN IF NOT EXISTS replacement jsonb; ALTER TABLE auto_edition_onboarding ADD COLUMN IF NOT EXISTS reset_cancellation jsonb")
     sql.execute(Path('supabase/migrations/20261017001547_auto_editions_technical_completion.sql').read_text())
+    sql.execute("CREATE TABLE IF NOT EXISTS app_settings(key text primary key,value jsonb)")
     register(store);tick(store,[asset()])
     sql.execute("CREATE TABLE edition_orders(id int,shopify_product_gid text,status text,allocation_valid boolean,identity_enforced boolean,invalidated_at timestamptz)")
     sql.execute("UPDATE auto_edition_onboarding SET status='Needs PSD Repair',reason='Exactly one visible, editable edition-number layer is required.' WHERE product_gid=%s",(PID,))
@@ -72,6 +73,23 @@ def test_completed_layout_conflict_rechecks_retained_package_once_without_native
         sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail-'next_check' WHERE event=%s",(repair.EVENT,))
         with patch('auto_editions_role_evidence.resolution',return_value=None):assert repair.run_one(d.connect)
         retry.assert_called_once();handoff.assert_called_once()
+
+def test_automatic_refresh_retries_once_with_matching_source_audit(broken):
+    from auto_editions_onboarding_store import Queue
+    d,sql=broken
+    row=repair.snapshot(d.connect,PID)
+    source=dict(product_gid=PID,file_id=row['file_id'],revision='rev',content_hash='b'*64)
+    sql.execute("UPDATE auto_edition_onboarding SET source=%s::jsonb",(json.dumps(source),))
+    repair.request(d.connect,PID,'auto-editions-repair',str(uuid.uuid4()))
+    Queue.audit(sql,PID,'admin','refresh_upload_queued',dict(source=source,operation='op'))
+    row.update(source=source,status='Blocked',technical_state='Failed',preparation_hash='a'*64,
+        technical_reason='Retained layout is restricted or its technical evidence changed; explicit review is required.')
+    with patch.object(repair,'snapshot',return_value=row),patch('auto_editions_technical.Technical.retry') as retry,patch.object(repair,'handoff'):
+        assert repair.run_one(d.connect)
+        sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail-'next_check' WHERE event=%s",(repair.EVENT,))
+        with patch('auto_editions_role_evidence.resolution',return_value=None):assert repair.run_one(d.connect)
+        retry.assert_called_once_with(PID,'auto-editions-repair')
+
 
 def test_structural_failure_handoff_is_claimed_once_and_fenced(broken):
     d,sql=broken;requested=repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
@@ -166,6 +184,25 @@ def test_backlog_admission_is_bounded_idempotent_and_respects_leases(broken):
     assert repair.admit(d.connect)==1
     assert repair.admit(d.connect)==0
     assert len([r for r in rows(sql,'auto_edition_onboarding_audit') if r['event']==repair.EVENT])==1
+
+
+@pytest.mark.parametrize('active',[[15],[14,15]])
+def test_product_refresh_prioritises_new_order_units_before_history(broken,active):
+    from types import SimpleNamespace
+    d,sql=broken
+    sql.execute("INSERT INTO edition_orders SELECT n,%s,'assigned',true,true,NULL FROM generate_series(1,15) n",(PID,))
+    repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
+    for aid in active:
+        sql.execute("INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)",('prodigi_prepare_failure:'+str(aid),json.dumps(dict(active=True,allocation_id=aid))))
+    sql.execute("UPDATE auto_edition_onboarding SET status='Cloud Ready'")
+    calls=[]
+    def resolver(i):
+        calls.append(i)
+        return dict(identity=dict(source=dict(product_gid=PID))),None
+    jobs=SimpleNamespace(enqueue=lambda *_:dict(status='Ready'))
+    with patch('auto_editions_runtime.job_for',side_effect=resolver),patch('auto_editions_runtime.stores',return_value=(None,jobs)),patch('auto_editions_runtime.start_worker'):
+        assert repair.run_one(d.connect)
+    assert calls[:len(active)]==active and len(calls)==10
 
 
 def test_repair_enqueues_all_valid_orders_and_isolates_blocked_unit(broken):

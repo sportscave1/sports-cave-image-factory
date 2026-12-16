@@ -34,6 +34,24 @@ test('after a slow permit, a replaced catalogue card and reset colour settle bef
  current.select.click();assert.equal(clicks,1);assert.equal(pins,5);
 });
 
+test('Select runs on the live card in the same check, after disabled and hidden cards settle',async()=>{
+ let step=0,clicks=0;
+ const select={isConnected:false,closest:()=>({querySelectorAll:()=>[]}),
+  getAttribute:k=>k==='data-test'?'select-product-with-data-button-GLOBAL-FAP-A1':k==='aria-busy'&&step===2?'true':null,
+  getClientRects:()=>step===1?[]:[{}],click(){assert(this.isConnected);clicks++;}};
+ const wait=async check=>{
+   for(;step<5;step++){
+     select.isConnected=step>0;
+     const result=check();
+     select.isConnected=false; // replacement before an awaiting caller resumes
+     if(result)return result;
+   }
+   throw Error('No live card');
+ };
+ await prodigiReadyProductCard(()=>({querySelectorAll:()=>[select]}),'GLOBAL-FAP-A1','',wait,()=>{},b=>b.click());
+ assert.equal(step,3);assert.equal(clicks,1);
+});
+
 test('catalogue readiness never retries a changed order identity',async()=>{
  let reads=0;await assert.rejects(prodigiReadyProductCard(()=>{reads++;},'GLOBAL-CFP-A1','Black',check=>check(),
    ()=>{throw Error('Order changed');}),/Order changed/);assert.equal(reads,0);

@@ -75,6 +75,7 @@ def claim(*,preferred_order='',lease_supported=False):
                 provider, resolver, _, sandbox = browser.context(key)
                 if sandbox: continue
                 snap, order, item = checked(value, provider, resolver)
+                require_confirmed_blank(value,snap,order,item)
                 if item.get('sku') not in (None, ''):
                     value.update(status='Queued', message='Product already selected; verifying artwork preparation.')
                     browser.save(cur, key, value)
@@ -143,6 +144,7 @@ def permit(key,token,sha256):
             raise ValueError('Product selection handoff expired.')
         provider,resolver,_,_=browser.context(raw)
         snap,order,item=checked(value,provider,resolver)
+        require_confirmed_blank(value,snap,order,item)
         if sha256!=prep.digest(snap) or item!=receipt['blank_item'] or business(order,item['id'])!=receipt['before']:
             raise ValueError('Order or mapping changed before product selection.')
         receipt.update(started=True,permitted_at=prep.now())
@@ -158,14 +160,71 @@ def finish(key,token,stage='product',*,error=''):
         return complete(cur,raw,value,stage,error=error)
 
 
-def complete(cur,key,value,stage,*,error=''):
+def blank_digest(snap,order,item):
+    return prep.digest(dict(source=snap,order=business(order,item['id']),item=item,status=order.get('status')))
+
+
+def require_confirmed_blank(value,snap,order,item):
+    if value.get('product_reselection'):
+        from inbox_companion import submission_guard
+        submission_guard(value)
+        if blank_digest(snap,order,item)!=value['product_reselection']['digest']:
+            raise ValueError('The confirmed empty draft changed before selection. Review the original item.')
+
+
+def confirmed_blank(cur,value,snap,order,item,previous):
+    """Retire one expired selection only after independent proof it did not persist."""
+    from orders_execution import read,POLICY
+    from inbox_companion import submission_guard
+    receipt=value['product_browser']
+    if (not receipt.get('lease_required') or receipt.get('started') is not True
+            or receipt.get('client_error') not in (
+                'The supplier browser response was interrupted. Verify the saved order before continuing.',
+                'The expected Prodigi control did not finish loading.')
+            or any(k in value for k in ('product_reselection','submission','browser','write_intent','api_artwork','reset_authorisation'))
+            or value.get('hidden') or not value.get('browser_requested') or order.get('status')!='draft'
+            or len(order['items'])<2 or item.get('sku') or item!=receipt['blank_item']
+            or business(order,item['id'])!=receipt['before']):
+        return False
+    lease=read(cur,value,'product')
+    if (lease.get('policy')!=POLICY or lease.get('kind')!='product'
+            or lease.get('claim')!=receipt['token_hash'] or lease.get('stage')!='product-readback'):
+        return False
+    now=datetime.now(timezone.utc)
+    try:
+        permitted=datetime.fromisoformat(receipt['permitted_at'])
+        seen=datetime.fromisoformat(lease['seen_at'])
+        expired=datetime.fromisoformat(lease['lease_until'])
+        if not (permitted<=seen<expired<=now and now-permitted>timedelta(minutes=15)):return False
+    except (KeyError,TypeError,ValueError):return False
+    submission_guard(value)
+    digest=blank_digest(snap,order,item)
+    if previous.get('digest')!=digest:
+        receipt['empty_read']=dict(digest=digest,at=now.isoformat())
+        return False
+    receipt['empty_read']=previous
+    if now-datetime.fromisoformat(previous['at'])<timedelta(seconds=30):return False
+    value['product_browser_history']=(value.get('product_browser_history',[])+[deepcopy(receipt)])[-5:]
+    value.pop('product_browser')
+    value.pop('last_failure',None)
+    value.update(product_reselection=dict(digest=digest,at=now.isoformat()),status=WAITING,
+        message='Two independent checks confirmed the unchanged blank item. Requesting one fresh product selection.')
+    return True
+
+
+def complete(cur,key,value,stage,*,error='',recover=False):
     receipt=value['product_browser']
     if receipt.get('verified'): return {'status':value['status']}
+    # A changed item, failed read or new finish invalidates earlier blank evidence.
+    previous=receipt.pop('empty_read',{})
     receipt['client_stage']=stage
     if error:receipt['client_error']=str(error)[:240]
     try:
-        provider,resolver,_,_=browser.context(key)
+        provider,resolver,_,sandbox=browser.context(key)
         snap,order,item=checked(value,provider,resolver)
+        if recover and not item.get('sku') and not sandbox and confirmed_blank(cur,value,snap,order,item,previous):
+            browser.save(cur,key,value)
+            return {'status':WAITING}
         prep.validate_order(order,snap,value['order_id'],value['item_id'],binding=value.get('consolidation_binding'))
         current_business=business(order,item['id'])
         observed=changed_fields(receipt['before'],current_business)
@@ -262,13 +321,14 @@ def recover_readbacks(user):
                 OR (value->'product_browser'->>'lease_required'='true'
                   AND (value->'product_browser'->>'claimed_at')::timestamptz<now()-interval '90 seconds')))
             OR (value->>'status'='Needs review' AND value->'product_browser'->>'lease_required'='true'
+                AND value->'product_browser'->>'started'='false'
                 AND (value->'product_browser'->>'claimed_at')::timestamptz<now()-interval '90 seconds')
             OR (value->>'status'='Needs review'
               AND (value->'product_browser'->>'started'='true'
                OR (value->'product_browser'->>'started'='false'
                    AND value->'product_browser'->>'client_stage'='product-select'
                    AND value->'product_browser'->>'client_error'='The blank item changed before selection.'))
-              AND value->'product_browser'->>'client_stage' IN ('product-select','product-readback')))
+              AND value->'product_browser'->>'client_stage' IN ('product','product-search','product-select','product-readback')))
           AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
           AND NOT value ? 'submission' AND NOT value ? 'browser'
           AND NOT value ? 'write_intent'
@@ -308,7 +368,7 @@ def _recover_readback(key):
             if not expired_unused:receipt['client_stage']='product-readback'
             value.update(status='Needs review',message='Expired product selection; checking the same saved draft without repeating Select.')
         if (value.get('status')!='Needs review' or receipt.get('verified')
-            or (not expired_unused and receipt.get('client_stage') not in ('product-select','product-readback')) or value.get('submission') or value.get('browser')
+            or (not expired_unused and receipt.get('client_stage') not in ('product','product-search','product-select','product-readback')) or value.get('submission') or value.get('browser')
             or not readback_due(value)):return False
         count=value.get('product_readback_recoveries',0) if value.get('product_readback_recovery_policy')==READBACK_POLICY else 0
         executed=value.get('product_execution_recoveries',0)
@@ -348,8 +408,13 @@ def _recover_readback(key):
             browser.save(q,key,value)
             return unchanged
         if receipt.get('started') is not True:return False
+        # Older workers reported only 'product' when the page timed out.
+        # A permit is not proof of a click. Only independent readback can advance it.
+        if receipt.get('client_stage') in ('product','product-search'):
+            receipt['interrupted_stage']=receipt['client_stage']
         # Keep the original receipt and consumed permit for independent proof.
-        complete(q,key,value,'product-readback')
+        complete(q,key,value,'product-readback',recover=True)
+        if 'product_browser' not in value:return value['status']==WAITING
         if receipt.get('verified'):value.pop('last_failure',None)
         browser.save(q,key,value)
         return receipt.get('verified') is True

@@ -207,6 +207,76 @@ def test_automatic_product_readback_never_repeats_select_and_requires_full_proof
     assert not blank.writes and product.claim() is None
 
 
+@pytest.mark.parametrize('stage',['product','product-search'])
+@pytest.mark.parametrize('late_save',[False,True])
+def test_interrupted_selection_reconciles_without_second_click(blank,monkeypatch,stage,late_save):
+    monkeypatch.setattr(prep,'require_user',lambda _:None)
+    plan=product.claim()
+    product.permit(plan['key'],plan['token'],plan['sha256'])
+    product.finish(plan['key'],plan['token'],stage,error='The supplier browser response was interrupted. Verify the saved order before continuing.')
+    if late_save:
+        blank.data['items'][0].update(sku=plan['sku'],attributes={'color':'natural'})
+    assert product.recover_readbacks({'id':'fixture'})==int(late_save)
+    assert saved()['product_browser']['interrupted_stage']==stage
+    if late_save:assert 'last_failure' not in saved()
+    assert saved()['status']==(browser.WAITING if late_save else 'Needs review')
+    assert product.claim() is None and not blank.writes
+
+
+@pytest.mark.parametrize('case',['unchanged','sibling','live','wrong_stage','wrong_token','late_save','changed_before_permit'])
+def test_confirmed_group_blank_requires_expired_post_click_and_two_matching_reads(blank,monkeypatch,case):
+    from datetime import datetime,timezone,timedelta
+    import orders_execution
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    sibling=dict(id='89',merchantReference='other',sku='GLOBAL-CFP-A2',quantity=1,
+        assets=[dict(url='https://fixture/saved',printArea='default')])
+    blank.data['items'].append(sibling)
+    plan=product.claim()
+    product.permit(plan['key'],plan['token'],plan['sha256'])
+    if case=='changed_before_permit':
+        product.finish(plan['key'],plan['token'],'product-readback',error='The expected Prodigi control did not finish loading.')
+    else:
+        product.finish(plan['key'],plan['token'],'product',error='The supplier browser response was interrupted. Verify the saved order before continuing.')
+    now=datetime.now(timezone.utc)
+    def ago(seconds):return (now-timedelta(seconds=seconds)).isoformat()
+    def persist(v):
+        with prep.connect() as c,c.cursor() as q:prep.save(q,v)
+    v=saved()
+    receipt=v['product_browser']
+    receipt.update(lease_required=True,permitted_at=ago(1300))
+    persist(v)
+    lease=dict(policy=orders_execution.POLICY,kind='product',claim=receipt['token_hash'],
+        stage='product-readback',seen_at=ago(300),lease_until=ago(210))
+    monkeypatch.setattr(orders_execution,'read',lambda *_:lease)
+    assert not product._recover_readback(KEY)
+    v=saved()
+    v['product_browser']['empty_read']['at']=ago(40)
+    v.pop('product_readback_retry_at')
+    persist(v)
+    if case=='sibling':sibling['quantity']=2
+    if case=='live':lease['lease_until']=ago(-60)
+    if case=='wrong_stage':lease['stage']='product-select'
+    if case=='wrong_token':lease['claim']='wrong'
+    if case=='late_save':blank.data['items'][0].update(sku=plan['sku'],attributes={'color':'natural'})
+    recovered=product._recover_readback(KEY)
+    if case=='late_save':
+        assert recovered and saved()['status']==browser.WAITING and product.claim() is None
+    elif case in ('unchanged','changed_before_permit'):
+        assert recovered and saved()['status']==product.WAITING
+        fresh=product.claim()
+        assert fresh['token']!=plan['token']
+        with pytest.raises(PermissionError):product.permit(plan['key'],plan['token'],plan['sha256'])
+        if case=='changed_before_permit':
+            sibling['quantity']=2
+            with pytest.raises(ValueError):product.permit(fresh['key'],fresh['token'],fresh['sha256'])
+        else:
+            assert product.permit(fresh['key'],fresh['token'],fresh['sha256'])['permitted']
+            assert product.claim() is None
+    else:
+        assert not recovered and saved()['status']=='Needs review' and product.claim() is None
+    assert not blank.writes
+
+
 def test_product_readback_diagnostics_store_paths_without_values(blank):
     p=product.claim();product.permit(p['key'],p['token'],p['sha256'])
     blank.data['items'][0].update(sku=p['sku'],attributes={'color':'natural'})

@@ -334,6 +334,9 @@ async function prodigiBrowserRun(plan) {
     if(typeof prodigiSigninNeeded==='function'&&await prodigiSigninNeeded(plan,error))
       return await prodigiPauseForSignin(plan);
     stage=error.prodigiStage||prodigiBrowserTransfer?.stage||stage;
+    // Lost responses cannot prove a pre-click failure, even if the last
+    // progress event preceded Select. Keep owner reset out of this path.
+    if(plan.kind==='product'&&stage==='product-select')stage='product-readback';
     // Read back this same item; never repeat an uncertain Save or upload.
     return await complete(stage,plan.kind==='qa'?('QA '+stage+': '+String(error.message||'Browser handoff interrupted')).slice(0,240):String(error.message||'Browser handoff interrupted'),null,
       plan.kind===undefined&&stage==='download'&&error.code==='EXECUTION_UNAVAILABLE'?'EXECUTION_UNAVAILABLE':'');
@@ -348,7 +351,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   const job=prodigiBrowserTransfer;
   if(!job || sender.frameId!==0 || sender.tab?.id!==job.tab || !prodigiOrderAddress(sender.url,job.plan.order_url)) return;
   if(message?.type==='prodigi:progress'&&typeof message.stage==='string'){
-    if(/^(page|row|editor|reset-image|picker|transfer|uploaded|orientation|permit|save|product|product-row|shipping|inserts|tax-declaration)$/.test(message.stage))job.stage=message.stage;
+    if(/^(page|row|editor|reset-image|picker|transfer|uploaded|orientation|permit|save|product|product-search|product-select|product-readback|product-row|shipping|inserts|tax-declaration)$/.test(message.stage))job.stage=message.stage;
     if(typeof ordersProgressStage==='function')ordersProgressStage(message.stage);
     reply({ok:true});return;
   }
@@ -366,6 +369,12 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(message.sha256!==job.plan.sha256) {reply({error:true});return;}
     if(job.plan.retain_original&&message.asset_id!==undefined&&
       !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(message.asset_id||'')){reply({error:true});return;}
-    prodigiReceipt(job.plan,'permit','readback','','',job.plan.retain_original?message.asset_id:'').then(reply,()=>reply({error:true}));return true;
+    // The catalogue can be ready in a throttled background tab. Make the
+    // owned order active before spending the permit, not after a lost click.
+    const ready=job.plan.kind==='product'?prodigiWakeOwnedTab({id:job.tab},job.plan.order_url):Promise.resolve();
+    ready.then(()=>{
+      if(job!==prodigiBrowserTransfer)throw Error('Expired supplier handoff.');
+      return prodigiReceipt(job.plan,'permit','readback','','',job.plan.retain_original?message.asset_id:'');
+    }).then(reply,()=>reply({error:true}));return true;
   }
 });

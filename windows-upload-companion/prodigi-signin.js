@@ -204,6 +204,11 @@ async function prodigiSigninHandoff(plan,tab,message){
         if(transfer?.plan.token===plan.token&&transfer.tab===tab.id&&transfer.stage&&transfer.stage!==stage){
           stage=transfer.stage;stageAt=Date.now();
         }
+        // Product selection can freeze after the single-use permit too.
+        // Wake the exact owned tab without resending the message or clicking.
+        if(message.type==='prodigi:product'&&!woke&&Date.now()-stageAt>=60000){
+          woke=true;await prodigiWakeOwnedTab(tab,plan.order_url);
+        }
         if(message.type==='prodigi:upload'&&stage==='uploaded'){
           // Content timers can freeze while the service worker remains alive.
           // Wake only our exact owned page, then retire a stalled pre-Save plan

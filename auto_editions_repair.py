@@ -166,10 +166,15 @@ def order_jpgs(connect,record,pid,preparation_hash=None):
     import auto_editions_runtime as runtime
     d=record['detail']
     with connect() as conn,conn.cursor() as cur:
-        cur.execute("""SELECT id FROM edition_orders e WHERE shopify_product_gid=%s
+        # A product refresh can predate the sale. Prioritise every affected
+        # unit ahead of historical allocations, including copies on one line.
+        cur.execute("""SELECT e.id FROM edition_orders e
+          LEFT JOIN app_settings f ON f.key='prodigi_prepare_failure:'||e.id::text
+            AND f.value->>'active'='true' AND f.value->>'allocation_id'=e.id::text
+          WHERE shopify_product_gid=%s
           AND status='assigned' AND allocation_valid=true AND identity_enforced=true
           AND invalidated_at IS NULL AND to_jsonb(e)->>'cancelled_at' IS NULL
-          AND COALESCE(to_jsonb(e)->>'duplicate_allocation_warning','') IN ('','false') ORDER BY id""",(pid,))
+          AND COALESCE(to_jsonb(e)->>'duplicate_allocation_warning','') IN ('','false') ORDER BY (f.key IS NOT NULL) DESC,e.id""",(pid,))
         ids=[r['id'] for r in cur.fetchall()]
     selected=d.get('allocation_ids') or ([d['allocation_id']] if d.get('allocation_id') else [])
     # Explicit Orders repairs must not wait behind historical allocations for
@@ -254,6 +259,26 @@ def run_one(connect):
         pending=row.get('replacement') or {}
         if row['status'] in ('Preparing','Awaiting preparation') or pending.get('stage') in ('Discovering','Queued','Preparing'):
             checkpoint(connect,record,'Waiting','Companion preparation and technical validation are running.');return True
+        # A refresh may have failed under the earlier colour verifier. Retry
+        # once per preparation under the revised verifier, including automatic
+        # intake. A matching refresh audit is necessary, never sufficient:
+        # technical commit checks the original mapping, receipts and TEST scope.
+        digest=row.get('preparation_hash')
+        if (code=='RETAINED_LAYOUT_CONFLICT' and row.get('technical_state')=='Failed'
+                and row['status']=='Blocked' and not pending and digest and row.get('source')
+                and row['source']==d.get('source') and d.get('refresh_colour_retry')!=digest
+                and d['state'] not in ('Codex queued','Codex repairing')):
+            with connect() as conn,conn.cursor() as cur:
+                cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s
+                    AND event='refresh_upload_queued' AND detail->'source'=%s::jsonb
+                    AND actor_id<>'' AND detail->>'operation'<>'' LIMIT 1""",(pid,encode(row['source'])))
+                audited=cur.fetchone()
+            if audited:
+                from auto_editions_technical import Technical
+                Technical(connect).retry(pid,record['actor_id'])
+                checkpoint(connect,record,'Waiting','Rechecking the audited PSD refresh and historical colour evidence.',
+                    refresh_colour_retry=digest,layout_retry_hash=digest)
+                return True
         if d['state']=='Codex queued':return False
         if d['state']=='Codex repairing':
             started=datetime.fromisoformat(d['handoff_started'])

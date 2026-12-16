@@ -76,7 +76,7 @@ function prodigiOriginalIdentity(tile) {
   }))throw Error('The uploaded JPG retained identity differs. No artwork was saved.');
   return identity;
 }
-async function prodigiReadyProductCard(scope,sku,colour,wait,pin) {
+async function prodigiReadyProductCard(scope,sku,colour,wait,pin,commit) {
   return wait(()=>{
     pin(); // Identity changes are fatal, never treated as a loading control.
     let current;
@@ -86,7 +86,14 @@ async function prodigiReadyProductCard(scope,sku,colour,wait,pin) {
       current.colour.dispatchEvent(new Event('change',{bubbles:true}));
       return null; // Let React commit, then re-resolve the live card.
     }
-    return current.select.disabled?null:current;
+    const button=current.select;
+    if(button.disabled||button.matches?.(':disabled')||button.isConnected===false||button.getAttribute('aria-disabled')==='true'||
+       button.getAttribute('aria-busy')==='true'||(button.getClientRects&&!button.getClientRects().length)||
+       current.colour?.disabled)return null;
+    // Commit in this same DOM check. Awaiting the returned element first lets
+    // a queued React render detach or change it before the click.
+    if(commit)commit(button);
+    return current;
   });
 }
 function prodigiLibraryImage(scope,plan,text,visible) {
@@ -327,9 +334,13 @@ if(typeof module!=='undefined') module.exports={prodigiArtworkPause,prodigiSecur
       if(adding&&(permission.order_id!==plan.order_id||permission.operation!=='add-item'))throw Error('The Add product permit belongs to another supplier order.');
       locationMatches(plan);
       // Resolve again after React commits the colour; never choose a prefix match/backloader.
-      const current=await prodigiReadyProductCard(()=>dialog('Select product'),plan.sku,plan.colour,wait,()=>locationMatches(plan));
-      current.select.click();
-      stage='product-readback';reportStage(stage,plan);
+      let clicked=false;
+      await prodigiReadyProductCard(()=>dialog('Select product'),plan.sku,plan.colour,wait,()=>locationMatches(plan),button=>{
+        if(clicked)throw Error('Product selection already dispatched.');
+        clicked=true;
+        button.click();
+        stage='product-readback';reportStage(stage,plan);
+      });
       if(adding){
         await wait(()=>!dialog('Select product'));
         const editor=dialog('Image Editor');

@@ -131,6 +131,39 @@ test('authentication loss breaks a hung supplier message without another supplie
  assert(!w.actions.some(a=>a[0]==='create'||a[0]==='update'));
 });
 
+for(const changed of [false,true])test('product permit requires the active owned tab, ownership changed '+changed,async()=>{
+ const w=worker(order);
+ vm.runInContext("prodigiBrowserTransfer={plan,tab:9,stage:'product-select'}",w.context);
+ if(changed)w.saved.ordersWorkerTabs[order]=10;
+ w.context.fetch=async()=>{w.actions.push(['permit']);return {ok:true,json:async()=>({permitted:true})};};
+ const result=await new Promise(resolve=>w.listeners[0]({type:'prodigi:permit',sha256:plan.sha256},
+   {frameId:0,tab:{id:9},url:order},resolve));
+ if(changed){assert.equal(result.error,true);assert.equal(w.actions.length,0);}
+ else{
+   assert.equal(result.permitted,true);
+   assert.deepEqual(w.actions.map(a=>a[0]),['update','permit']);
+   assert.equal(w.actions[0][2].active,true);
+ }
+});
+
+test('a stalled product permit wakes its own tab once and retains selection progress',async()=>{
+ const w=worker(order);let clock=0,inspect,sends=0;
+ w.context.Date={now:()=>clock};w.context.setInterval=fn=>{inspect=fn;return 1;};
+ w.context.clearInterval=()=>{};
+ w.chrome.tabs.sendMessage=async()=>{sends++;return new Promise(()=>{});};
+ vm.runInContext("prodigiBrowserTransfer={plan,tab:9,stage:'product'}",w.context);
+ w.context.tab={id:9};
+ const pending=vm.runInContext("prodigiSigninHandoff(plan,tab,{type:'prodigi:product'})",w.context);
+ const rejected=assert.rejects(pending,e=>e.prodigiStage==='product-readback'&&/interrupted/.test(e.message));
+ await new Promise(setImmediate);
+ const tick=async ms=>{clock=ms;inspect();await new Promise(setImmediate);};
+ const progress=stage=>w.listeners[0]({type:'prodigi:progress',stage},{frameId:0,tab:{id:9},url:order},()=>{});
+ progress('product-select');await tick(0);await tick(60000);await tick(90000);
+ assert.equal(w.actions.filter(a=>a[0]==='update').length,1);
+ progress('product-readback');await tick(900001);await rejected;
+ assert.equal(sends,1);
+});
+
 test('a frozen content timer wakes once and reports the real uploaded stage after the page upload deadline',async()=>{
  const w=worker(order);let clock=0,inspect,cleared=0;
  w.context.Date={now:()=>clock};w.context.setInterval=fn=>{inspect=fn;return 1;};
