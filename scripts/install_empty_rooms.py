@@ -85,6 +85,12 @@ if __name__=='__main__':
     changes={host/'empty_frame_geometry.py':read(src/'empty_frame_geometry.py'),
              host/'product_room_host.py':pane_detection(read(host/'product_room_host.py')),
              host/'automatic_product_room.py':read(src/'automatic_product_room.py')}
+    jsx=host/'photoshop/mockup_studio.jsx'
+    candidate=read(src/'photoshop/mockup_studio.jsx')
+    if read(jsx)!=candidate:
+        if hashlib.sha256(read(jsx).encode()).hexdigest()!='be8456c48540ab7f7b86dddb7cc09062baa2d5f01b591de00b96a3f0f91730e0':
+            raise RuntimeError('Unknown Photoshop placement script. Reconcile before updating.')
+        changes[jsx]=candidate
     installed=read(ext/'group-upload-stages.js')
     if 'async function runEmptyRoom(' in installed:
         marker='// A ticket is never a permit to submit twice.'
@@ -120,8 +126,8 @@ if __name__=='__main__':
         for path,body in changes.items():
             check=Path(tmp)/path.name
             check.write_text(body,encoding='utf8')
-            if path.suffix=='.js':
-                subprocess.run(['node','--check',str(check)],check=True)
+            if path.suffix in ('.js','.jsx'):
+                subprocess.run(['node','--check'],input=check.read_bytes(),check=True)
             else:
                 compile(body,str(check),'exec')
         if '--install' in sys.argv:
