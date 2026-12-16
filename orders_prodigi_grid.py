@@ -100,6 +100,7 @@ def batch_status(ids,*,summary=False,read_connection=None):
                      ELSE null END,
                    'submission',CASE WHEN coalesce(value->'submission','null') NOT IN ('null','{}','false')
                      THEN jsonb_build_object('_present',true,'supplier_status',value#>'{submission,supplier_status}',
+                       'protected_save',value#>'{submission,protected_save}',
                        'adopted_paused',value#>'{submission,adopted_paused}','checked_at',value#>'{submission,checked_at}') ELSE null END,
                    'write_intent',CASE WHEN coalesce(value->'write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
                    'document_write_intent',CASE WHEN coalesce(value->'document_write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
@@ -261,7 +262,7 @@ def review(saved,row,jpg,*,summary=False):
             can_restart=stopped and not submitted and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
             updated_at=latest_update(timestamps),order_url=supplier_link((saved or {}).get('order_id')),
             submission_enabled=(saved or {}).get('_submit_enabled'),
-            artwork_warning=issue_label(saved), adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
+            artwork_warning=issue_label(saved), protected_save=((saved or {}).get('submission') or {}).get('protected_save') is True, adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
             artwork={k:(str(v)[:512] if isinstance(v,str) else v) for k,v in artwork.items()
                 if k in ('active','repairable','product_gid','allocation_id','state','message','cause','updated_at','request_id')})
     from prodigi_checkpoints import display
@@ -277,7 +278,7 @@ def review(saved,row,jpg,*,summary=False):
         submission_enabled=(saved or {}).get('_submit_enabled'),
         insert_names=((saved or {}).get('qa') or {}).get('inserts',{}).get('names',[]),
         shipping_quote=shipping_summary(saved),
-        artwork_warning=issue_label(saved), adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
+        artwork_warning=issue_label(saved), protected_save=((saved or {}).get('submission') or {}).get('protected_save') is True, adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
         submission_recorded=bool((saved or {}).get('submission')),
         supplier_checked_at=((saved or {}).get('submission') or {}).get('checked_at'),
         supplier_delayed=((saved or {}).get('supplier_sync') or {}).get('delayed',False),

@@ -140,7 +140,7 @@ def verify_original(candidate):
         raise ReadUnavailable('Original download interrupted. Rechecking the saved print before submission.') from None
 
 
-def checked(value,provider,resolver,authorisation,*,units=None,proofs=None):
+def checked(value,provider,resolver,authorisation,*,units=None,proofs=None,track_held=False):
     from prodigi_stage import resolver_once
     from prodigi_order_group import members,WaitingForItems
     from prodigi_download_guard import check_group
@@ -161,8 +161,20 @@ def checked(value,provider,resolver,authorisation,*,units=None,proofs=None):
     else:
         originals={verify_original(candidates[0])}
     originals.discard(None)
-    require_artwork(order,originals=originals)
-    if len(group)>1:check_group(order,originals=originals)
+    from prodigi_client import ReadUnavailable
+    try:
+        require_artwork(order,originals=originals)
+    except ReadUnavailable:
+        # A protected Save can leave retrieval pending until manual release.
+        # Only the reservation path can adopt this existing order. Never
+        # issue a draft proof or relax the independent pre-POST check.
+        from prodigi_checkpoints import matches_original
+        if (not track_held or order.get('status') not in ('paused','on_hold')
+                or order.get('issues') or not any((u.get('browser') or {}).get('hold_verified_at') for u in group)
+                or not all(matches_original(u,i) for u,_,_,i in candidates)):
+            raise
+    else:
+        if len(group)>1:check_group(order,originals=originals)
     if units is not None:units.extend(group)
     if proofs is not None:proofs.update(originals)
     return order
@@ -284,6 +296,16 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             require_artwork(order,production_readback=True)
         except ReadUnavailable:
             items=order.get('items') or []
+            if (receipt.get('adopted_paused') and receipt.get('protected_save')
+                    and not receipt.get('attempted_at') and not receipt.get('request_issue')
+                    and not order.get('issues') and matched and value['dashboard_qa'].get('verified') is True):
+                receipt.update(download_pending=True,lease_until=prep.now())
+                value.update(status='Submitted',message=(
+                    'Paused indefinitely before artwork save. Review this existing order in Prodigi for manual release. Image download still pending.'
+                    if state in ('paused','on_hold') else
+                    'Prodigi reports the order has advanced. Waiting for image download confirmation before issuing the certificate.'))
+                persist(value)
+                return value
             if state in FINALISED and receipt.get('attempted_at') and not receipt.get('request_issue'):
                 receipt.update(download_pending=True,lease_until=prep.now())
                 value.update(status='Submitted',message='Prodigi reports production. Waiting for artwork download confirmation before issuing the certificate.')
@@ -308,7 +330,10 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
                     or (value.get('browser') or {}).get('api_artwork') is not True):
                 raise
             receipt.update(download_pending=True,lease_until=prep.now())
-            value.update(status='Submitted',message='Prodigi received the order. Artwork download and production are pending. Tracking only. Do not submit again.')
+            value.update(status='Submitted',message=(
+                'Prodigi received the order and reports a hold. Check its editing countdown or pause in Prodigi. Do not submit again.'
+                if state in ('paused','on_hold') else
+                'Prodigi received the order. Artwork download and production are pending. Tracking only. Do not submit again.'))
             persist(value)
             return value
         receipt.pop('download_pending',None)
@@ -317,7 +342,7 @@ def run(value,provider,resolver,persist,certificate=complete_certificate,*,may_p
             receipt['lease_until']=prep.now()
             value.update(status='Submitted',message=(
                 'Artwork QA passed. An indefinite pause was verified before Save. Check the current hold and release manually in Prodigi.'
-                if state in ('paused','on_hold') and (value.get('browser') or {}).get('hold_verified_at')
+                if state in ('paused','on_hold') and (receipt.get('protected_save') or (value.get('browser') or {}).get('hold_verified_at'))
                 else 'Submitted to Prodigi Â· supplier reports on hold. Open Prodigi to review its current hold/countdown; payment and production are not confirmed.'
                 if state=='on_hold' else 'Existing Prodigi order verified Â· pause preserved; payment and production are not confirmed.'
                 if state=='paused' and receipt.get('adopted_paused')
@@ -413,7 +438,7 @@ def tick():
     units=[];problem=None
     if may_post:
         from prodigi_order_group import WaitingForItems,refresh_qa
-        try:order=checked(value,prep.Client(),prep.resolve,authorisation,units=units)
+        try:order=checked(value,prep.Client(),prep.resolve,authorisation,units=units,track_held=True)
         except (WaitingForItems,StaleQA,ValueError) as error:problem=error
     expected={v['allocation_id']:deepcopy(v) for v in units} if problem is None and units else {value['allocation_id']:before}
     with prep.connect() as c,c.cursor() as q:
@@ -446,6 +471,8 @@ def tick():
             import uuid
             receipt=dict(intent_at=prep.now(),actor=authorisation['actor'],adopted_paused=order.get('status') in ('paused','on_hold'),
                          policy=POLICY,claim_id=str(uuid.uuid4()),phase='preflight')
+            if receipt['adopted_paused'] and any((u.get('browser') or {}).get('hold_verified_at') for u in units):
+                receipt['protected_save']=True
             if not reserve_fence(q,value,units,receipt):
                 value.update(status='Needs review',message='This supplier order already has a submission intent. Review the original handoff.');prep.save(q,value);return
             value['submission']=receipt

@@ -153,3 +153,35 @@ def test_pending_sibling_does_not_conceal_a_failed_print(store, monkeypatch):
     sync.refresh(value, p.data, lambda _: None)
     assert value['status'] == 'Submission uncertain'
     assert not value['submission'].get('confirmed') and p.submits == ['99']
+
+
+@pytest.mark.parametrize('count,state', [(1,'on_hold'), (2,'paused'), (2,'on_hold')])
+def test_protected_save_tracks_pending_until_manual_release(store, monkeypatch, count, state):
+    rows, p, auth, _, _ = drafts(count, monkeypatch)
+    p.data.update(status=state, allowedActions=['resume','update'])
+    p.resume = lambda *_: pytest.fail('Never release a protected order')
+    rows[0]['browser']['hold_verified_at'] = prep.now()
+    for item in p.data['items']:
+        item['sizing'] = 'fillPrintArea'
+    pinned = qa.pinned_order(p.data)
+    pinned['shippingMethod'] = p.data.get('shippingMethod')
+    for row in rows:
+        row['dashboard_qa'].update(before=deepcopy(p.data), validated_order_hash=prep.digest(pinned))
+    seed(rows, auth)
+    submit.tick()
+    submit.tick()
+    assert not p.submits
+    for row in rows:
+        v = prep.read(row['allocation_id'])
+        assert v['status'] == 'Submitted' and 'manual release' in v['message']
+        rec = v['submission']
+        assert rec['protected_save'] and rec['adopted_paused'] and rec['download_pending']
+        assert not rec.get('attempted_at') and not rec.get('confirmed')
+        current = deepcopy(p.data)
+        current['status'] = 'in_production'
+        sync.refresh(v, current, lambda _: None)
+        assert v['status'] == 'Submitted' and not rec.get('finalised')
+        for item in current['items']:
+            item['assets'][0]['status'] = 'Downloaded'
+        sync.refresh(v, current, lambda _: None)
+        assert v['status'] == 'Certificate pending' and rec['finalised']

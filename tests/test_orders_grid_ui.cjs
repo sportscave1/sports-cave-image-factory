@@ -113,6 +113,10 @@ test('items from the same supplier order stay together without grouping a custom
 
 test('a supplier pause adopted after QA is distinct from a companion submission',()=>{
  for(const supplier_status of ['paused','on_hold']){
+   const held={review:{status:'Submitted',adopted_paused:true,protected_save:true,supplier_status}};
+   assert.equal(core.fulfilmentLabel(held),'Paused · review release');
+   assert.equal(core.category(held),'attention');
+   assert.equal(core.category({review:{status:'Submitted',supplier_status}}),'ready');
    assert.equal(core.fulfilmentLabel({review:{status:'Submitted',adopted_paused:true,supplier_status}}),'QA passed · paused');
  }
 });

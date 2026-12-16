@@ -24,15 +24,20 @@
   }
   function supplierAction(row){
     if(row.review?.customer_hold)return {label:'View held order',title:'Review the customer request before releasing this held supplier order.'};
+    if(releaseReview(row.review))return {label:'Review pause in Prodigi',title:'Check the existing order and its artwork before manual release. Do not submit again.'};
     if(submissionRecorded(row))return {label:'View Prodigi order',title:'View this existing order’s latest production and shipping status.'};
     return {label:'Approve edition',title:'Open this Prodigi order to view its countdown or payment status'};
   }
-  function category(row){if(closedLabel(row))return 'complete';if(row.review?.customer_hold)return 'attention';if(row.review?.artwork?.active)return 'progress';if(row.review?.artwork?.repairable)return 'attention';if(row.review?.has_error||['cancelled','failed'].includes(row.review?.supplier_status))return 'attention';if(row.review?.status==='Submitted')return 'ready';if(row.review?.status==='Complete'||row.state?.tone==='complete')return 'complete';if(String(row.cells?.prodigi||'').toLowerCase()==='complete')return 'complete';if(row.state?.tone==='success')return 'ready';if(row.review&&!row.review.can_restart)return 'progress';return 'attention';}
+  function releaseReview(q){
+    return q?.status==='Submitted'&&q.protected_save&&q.adopted_paused&&!q.manual_production&&!q.customer_hold&&!q.has_error&&['paused','on_hold'].includes(q.supplier_status);
+  }
+  function category(row){if(closedLabel(row))return 'complete';if(row.review?.customer_hold)return 'attention';if(row.review?.artwork?.active)return 'progress';if(row.review?.artwork?.repairable)return 'attention';if(releaseReview(row.review)||row.review?.has_error||['cancelled','failed'].includes(row.review?.supplier_status))return 'attention';if(row.review?.status==='Submitted')return 'ready';if(row.review?.status==='Complete'||row.state?.tone==='complete')return 'complete';if(String(row.cells?.prodigi||'').toLowerCase()==='complete')return 'complete';if(row.state?.tone==='success')return 'ready';if(row.review&&!row.review.can_restart)return 'progress';return 'attention';}
   function fulfilmentLabel(row){
     if(closedLabel(row))return closedLabel(row);
     const q=row.review||{},s=row.state||{};
     if(q.status==='Customer hold')return 'Customer hold';
     if(q.manual_production&&q.status==='Submitted'&&q.supplier_status==='on_hold'&&!q.customer_hold)return 'In production · manually confirmed';
+    if(releaseReview(q))return 'Paused · review release'+(q.supplier_delayed?' · sync delayed':'');
     if(q.status==='Submitted'&&q.adopted_paused&&['paused','on_hold'].includes(q.supplier_status))return 'QA passed · paused'+(q.supplier_delayed?' · sync delayed':'');
     const supplier={paused:'Paused',submitted:'Submitted',in_production:'In production',partially_shipped:'Partially shipped',shipped:'Shipped',completed:'Completed',cancelled:'Cancelled',failed:'Failed',on_hold:'On hold'};
     const label=q.status==='Complete'||s.tone==='complete'?'✓ Complete':q.status==='Submitted'?'Submitted':(q.has_error??q.can_restart)?'× Needs attention':q.status==='Waiting for order'?'Waiting for other items':['Waiting','Queued','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Checking QA','Awaiting certificate browser'].includes(q.status)?'Queued':q.status==='Ready for manual payment'?(q.submission_enabled?'Submitting':'Ready · submit paused'):q.status||'Queued';
