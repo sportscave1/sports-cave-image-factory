@@ -237,6 +237,7 @@ def article_html(item, *, heading=None, allow_ads=False, legend=False, design_st
             'Completed · uploaded': ('✓', 'complete'),
             'Done': ('✓', 'complete'),
             'Ready for Review': ('◌', 'running'),
+            'Photoshop verification · retry scheduled': ('◌', 'running'),
             'Delivered to Dropbox': ('✓', 'complete'),
             'Ready for review': ('✓', 'complete'),
             'Uploaded · needs review': ('!', 'attention'),
