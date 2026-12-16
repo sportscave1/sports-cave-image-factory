@@ -152,7 +152,7 @@ def test_formula_one_always_uses_popular_even_with_saved_old_selection(category)
 @pytest.mark.parametrize('category,name', [
     ('NBA','NBA WALL ART POPULAR BLACK FRAMES'), ('NFL','NFL Wall Art'), ('Soccer','Football Wall Art'),
     ('AFL','AFL Wall Art'), ('NRL','Rugby League Wall Art'), ('NHL','Ice Hockey Wall Art'),
-    ('Cricket','Cricket Wall Art'), ('Tennis','Tennis Wall Art'), ('Golf','Golf Wall Art'),
+    ('Cricket','Cricket Wall Art'), ('Tennis','Tennis Wall Art'),
     ('Formula One','FORMULA 1 WALL ART POPULAR'),
 ])
 def test_sport_sets_work_without_featured_product_membership(category,name):
@@ -163,6 +163,25 @@ def test_sport_sets_work_without_featured_product_membership(category,name):
         pytest.fail('No per-product membership dependency for any sport')
     client.product_set_members=membership
     assert select(refs,result,client=client)['product_set_id']=='selected'
+
+
+@pytest.mark.parametrize('category', ['Golf', 'Golf Wall Art'])
+def test_golf_requires_approved_set_even_with_stale_selection(category):
+    from ads_companion_targeting import CatalogPending
+    result, refs, client = fixture()
+    result['category'] = category
+    refs['product_sets'] = [
+        dict(id='1', name='Golf Wall Art'),
+        dict(id='2', name='Golf Black Frame Popular'),
+        dict(id='2339325559962810', name='Golf Black Frame Popular'),
+    ]
+    client.product_set_members = lambda *a, **kw: pytest.fail('No featured membership check')
+    selected = select(refs, result, client=client, saved={'product_set_id': '1'})
+    assert selected['product_set_id'] == '2339325559962810'
+    assert selected['product_set_name'] == 'Golf Black Frame Popular'
+    refs['product_sets'].pop()
+    with pytest.raises(CatalogPending, match='Golf Black Frame Popular'):
+        select(refs, result, client=client)
 
 
 @pytest.mark.parametrize('category', ['NBA', 'Basketball', 'nba-wall-art'])

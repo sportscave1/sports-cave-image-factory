@@ -11,6 +11,7 @@ class CatalogPending(ValueError):
 
 FORMULA_ONE_PRODUCT_SET = 'FORMULA 1 WALL ART POPULAR'
 NBA_PRODUCT_SET = 'NBA WALL ART POPULAR BLACK FRAMES'
+GOLF_PRODUCT_SET_ID = '2339325559962810'
 
 
 def contains_product(products, result):
@@ -56,7 +57,11 @@ def select(refs, result, *, client, saved=None):
     ))
     required_name = f'{sport or result["category"]} Wall Art'
     preferred_name = {'Formula One': FORMULA_ONE_PRODUCT_SET, 'NBA': NBA_PRODUCT_SET}.get(sport)
-    if preferred_name:
+    if sport == 'Golf':
+        # Only use the approved set from the resolved catalogue, even after a rename.
+        required_name = f'Golf Black Frame Popular ({GOLF_PRODUCT_SET_ID})'
+        ranked = [row for row in product_sets if str(row.get('id')) == GOLF_PRODUCT_SET_ID]
+    elif preferred_name:
         required_name = preferred_name
         ranked = [row for row in product_sets
                   if ' '.join(str(row.get('name') or '').split()).casefold()
