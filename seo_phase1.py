@@ -201,12 +201,19 @@ def import_health(state, findings, actor=None):
 def import_saved_work(state, *, tasks=(), recommendations=(), actor=None):
     """Thin references preserve source IDs; source workflows remain the owners of execution."""
     added = 0
+    # Rebuilt for every reconciliation: edited/deleted links remain immediately
+    # visible without scanning the entire Plan again for each saved source.
+    references = {}
+    for row in state.get('plan_items', []):
+        ref = row.get('source_ref')
+        if isinstance(ref, str):
+            references[ref] = references.get(ref, 0) + 1
     sources = [('growth_task', r) for r in tasks] + [('recommendation',r) for r in recommendations]
     sources += [('draft', r) for r in state.get('blog_records',[]) if not r.get('archived_at')]
     sources += [('link_plan', r) for r in state.get('link_plans',[]) if not r.get('archived_at')]
     for source, item in sources:
         ref = source + ':' + str(item['id'])
-        if any(r.get('source_ref') == ref or (source=='draft' and r.get('draft_id')==item['id']) for r in state['plan_items']):
+        if references.get(ref) or (source=='draft' and any(r.get('draft_id')==item['id'] for r in state['plan_items'])):
             continue
         row, created = create_task(state, title=item.get('title') or item.get('article_title') or item.get('recommended_action') or item.get('source_blog') or 'Review saved work',
             target=item.get('target_page') or item.get('target_url') or item.get('recommended_page') or item.get('current_page') or '',
@@ -216,7 +223,11 @@ def import_saved_work(state, *, tasks=(), recommendations=(), actor=None):
         row['created_at']=item.get('created_at') or item.get('updated_at') or ''
         row['updated_at']=item.get('updated_at') or row['created_at']
         row['observed_at']=row['updated_at']
+        previous = row.get('source_ref')
+        if isinstance(previous, str):
+            references[previous] -= 1
         row['source_ref'] = ref
+        references[ref] = references.get(ref, 0) + 1
         row['admin_only'] = source=='growth_task' and item.get('status') not in {'approved','assigned','in_progress','completed','measuring','measured'}
         if source=='draft': row['draft_id'] = item['id']
         added += int(created)
