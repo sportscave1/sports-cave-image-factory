@@ -101,14 +101,28 @@ def _source_objects(layers):
     return objects
 
 
+def _original_objects(document, plaque):
+    # An earlier Companion edit already moved the source under this group.
+    # Match both those objects and any ungrouped originals, excluding the badge.
+    sources = [layer for layer in document if layer.name == 'ORIGINAL REVIEW SOURCE']
+    if not sources:
+        return _source_objects(layer for layer in document if layer is not plaque)
+    if len(sources) != 1 or not sources[0].is_group() or sources[0].is_visible():
+        return ()
+    return _source_objects(layer for layer in document.descendants() if layer is not plaque)
+
+
 def _retouch_reference(document, original_objects):
     sources = [layer for layer in document if layer.name == 'ORIGINAL REVIEW SOURCE']
-    references = [layer for layer in document if layer.name == 'GENERATION 1 | Retouch reference']
+    # The description after the separator comes from the current edit brief.
+    prefix = 'GENERATION 1 | '
+    references = [layer for layer in document if layer.name.startswith(prefix)
+                  and layer.name[len(prefix):].strip()]
     if not original_objects or len(sources) != 1 or len(references) != 1:
         return False
     source, reference = sources[0], references[0]
     return (source.is_group() and not source.is_visible()
-            and _source_objects(source) == original_objects
+            and _source_objects(source.descendants()) == original_objects
             and reference.kind == 'pixel' and not reference.is_visible() and reference.has_pixels()
             and reference.bbox == (0, 0, document.width, document.height))
 
@@ -157,7 +171,7 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
     # Retain scalar collector facts, not a second large PSD's layer tree.
     def original_collector():
         doc, number, plaque = collector(original)
-        objects = _source_objects(layer for layer in doc if layer is not plaque) if companion_edit else ()
+        objects = _original_objects(doc, plaque) if companion_edit else ()
         return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects
 
     original_text, original_number_id, original_plaque_kind, original_plaque_id, original_objects = original_collector()

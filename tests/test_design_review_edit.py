@@ -505,10 +505,16 @@ def test_legacy_layer_mapping_is_bound_to_the_selected_revision_before_writes(fi
 
 
 def test_companion_retouch_requires_hidden_full_canvas_and_original_smart_objects():
-    from design_review_replace import _retouch_reference, _source_objects
+    from design_review_replace import _retouch_reference, _source_objects, _original_objects
 
     class Group(list):
         name = 'ORIGINAL REVIEW SOURCE'
+        def descendants(self):
+            for layer in self:
+                yield layer
+                if isinstance(layer, Group):
+                    yield from layer.descendants()
+        kind = 'group'
         def is_group(self):
             return True
         def is_visible(self):
@@ -534,3 +540,20 @@ def test_companion_retouch_requires_hidden_full_canvas_and_original_smart_object
     reference.is_visible = lambda: False
     doc.append(reference)
     assert not _retouch_reference(doc, expected)
+
+    # The second pass archives the first reference and changes the description.
+    doc.pop()
+    plaque = SimpleNamespace(name='SC_EDITION_PLAQUE', kind='smartobject', layer_id=33, bbox=obj.bbox)
+    previous = Group([source, reference, plaque])
+    assert _original_objects(previous, plaque) == expected
+    archived = Group([obj, reference])
+    study = SimpleNamespace(**vars(reference))
+    study.name = 'GENERATION 1 | Archival likeness study'
+    doc[:] = [archived, study]
+    assert _retouch_reference(doc, _original_objects(previous, plaque))
+    archived.remove(obj)
+    assert not _retouch_reference(doc, expected)
+    archived.insert(0, obj)
+    for study.name in ('GENERATION 1 | ', 'Unrelated', 'GENERATION 2 | Study'):
+        assert not _retouch_reference(doc, expected)
+    assert not _original_objects(Group([source, source, plaque]), plaque)
