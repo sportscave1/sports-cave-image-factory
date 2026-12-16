@@ -180,6 +180,34 @@ def refresh_handoff(cur,q,layouts,manifest,digest):
     return matches[0] if len(matches)==1 else None
 
 
+@contextmanager
+def retirement_colour(refresh,approval,value):
+    """Recheck a retired TEST source under its recorded workflow, never the new PSD."""
+    config=_colour_snapshot.get()
+    colour=approval.get('colour') or {}
+    policy=colour.get('policy') or {}
+    scope=policy.get('scope') or {}
+    source=approval.get('source')
+    # Only an audited refresh with an identical ICC and the exact historical
+    # membership may use this selector. resolve_colour still checks the receipt
+    # digest, provenance, approved policy, source identity and conflicts.
+    if (not refresh or not config or approval.get('method')!=METHOD
+            or scope.get('kind')!='verified_workflow' or not policy.get('group')
+            or not colour.get('icc_sha256') or colour['icc_sha256']!=policy.get('icc_sha256')
+            or colour['icc_sha256']!=(value.get('colour') or {}).get('icc_sha256')
+            or source!=refresh['source'] or not any(
+                r.get('source')==source and r.get('workflow_id')==scope.get('workflow_id')
+                and r.get('policy_approval_hash')==policy.get('approval_hash')
+                for r in config['memberships'])):
+        yield
+        return
+    token=_colour_snapshot.set({**config,'default_group':policy['group']})
+    try:
+        yield
+    finally:
+        _colour_snapshot.reset(token)
+
+
 def supersede_replaced_test_layout(cur,q,record,layouts,value):
     """Only a completed, audited replacement may move an unrestricted TEST layout.
 
@@ -219,15 +247,16 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
         and set(approval)=={'actor_id','preparation_hash','test_only','pixel_exact','visual_approved'}
         and approval.get('test_only') is True and approval.get('pixel_exact') is True
         and approval.get('visual_approved') is True and bool(approval.get('actor_id')))
-    automatic=(set(approval)==set(value) and retained is not None
-        and current(approval,retained['manifest'])
-        and approval.get('evidence_hash')==ae.fingerprint(dict(proofs=retained['proofs'],receipts=retained['receipts'])))
-    if (not retained or retained['manifest']['source']!=previous.get('source')
-            or ae.fingerprint(retained['manifest'])!=old['preparation_hash']
-            or retained['manifest']['edition_total']!=m['edition_total']
-            or not (automatic or legacy)
-            or ae.status(retained['manifest'],approval)!='TEST READY'):
-        raise ValueError('Retained layout is restricted or its technical evidence changed; explicit review is required.')
+    with retirement_colour(refresh,approval,value):
+        automatic=(set(approval)==set(value) and retained is not None
+            and current(approval,retained['manifest'])
+            and approval.get('evidence_hash')==ae.fingerprint(dict(proofs=retained['proofs'],receipts=retained['receipts'])))
+        if (not retained or retained['manifest']['source']!=previous.get('source')
+                or ae.fingerprint(retained['manifest'])!=old['preparation_hash']
+                or retained['manifest']['edition_total']!=m['edition_total']
+                or not (automatic or legacy)
+                or ae.status(retained['manifest'],approval)!='TEST READY'):
+            raise ValueError('Retained layout is restricted or its technical evidence changed; explicit review is required.')
     if not remap and not refresh:
         cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s AND actor_id=%s
             AND event='reset_requested' AND detail->>'request_id'=%s AND detail->'previous'=%s::jsonb LIMIT 1""",

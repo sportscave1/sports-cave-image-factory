@@ -605,3 +605,34 @@ def test_refresh_handoff_requires_exact_audited_mapping_and_unrestricted_layout(
     else:
         technical.supersede_replaced_test_layout(sql,q,record,[old],value)
         assert rows(sql,'auto_edition_layouts')[0]['approval']==value
+
+
+@pytest.mark.parametrize('fault',[None,'not_refresh','different_icc','missing','tampered','other_source'])
+def test_retirement_revalidates_historical_workflow_without_changing_new_policy(fault):
+    from auto_editions_colour_review import registry
+    from auto_editions_colour_policy import resolve, fingerprint
+    policies=registry()
+    group='legacy-rgb8-verified-workflow-default'
+    legacy=next(p for p in policies if p['group']==group)
+    source=dict(product_gid=PID,file_id='id:historical',revision='a1',content_hash='a'*64)
+    receipt=dict(schema=1,workflow_id=legacy['scope']['workflow_id'],source=source,
+        policy_approval_hash=legacy['approval_hash'],status='verified',verified_by='fixture',
+        inspection=dict(state='untagged',mode=3,depth=8),provenance=[dict(name='fixture',purpose='test',sha256='b'*64)])
+    receipt['receipt_hash']=fingerprint(receipt)
+    policy=resolve(source,policies,memberships=[receipt],default_group=group)[1]
+    if fault=='tampered':receipt['verified_by']='altered'
+    if fault=='other_source':receipt['source']={**source,'revision':'a2'}
+    config=dict(policies=policies,memberships=[] if fault=='missing' else [receipt],default_group='owner-missing-profile-srgb-20261122')
+    old=dict(method=technical.METHOD,source=source,colour=dict(policy=policy,icc_sha256=policy['icc_sha256']))
+    new=dict(colour=dict(icc_sha256='c'*64 if fault=='different_icc' else policy['icc_sha256']))
+    token=technical._colour_snapshot.set(config)
+    try:
+        with technical.retirement_colour(None if fault=='not_refresh' else dict(source=source),old,new):
+            if fault=='tampered':
+                with pytest.raises(ValueError):technical.resolve_colour(source)
+            else:
+                assert (technical.resolve_colour(source)[1]==policy)==(fault is None)
+        assert technical._colour_snapshot.get() is config
+        assert technical.resolve_colour(source)[1]!=policy
+    finally:
+        technical._colour_snapshot.reset(token)
