@@ -3241,7 +3241,7 @@ class MetaPostingService:
 
     def _create_catalogue_ad(self, submission_id, adset_id, rows, clean, adset, tracking_specs):
         """Use the same write journal and lease as IA without creating another canvas."""
-        from ads_catalogue import creative_payload, creative_mismatches, unconfirmed_enhancements
+        from ads_catalogue import creative_payload, creative_mismatches, unconfirmed_enhancements, standard_template
 
         row = rows[3]
         promoted = (adset or {}).get("promoted_object") or {}
@@ -3253,8 +3253,30 @@ class MetaPostingService:
             instagram_user_id=self.client.instagram_user_id, product_set_id=clean["product_set_id"],
             primary_text=clean["catalogue_primary_text"], url_tags=self.url_tags,
         )
+        def select_standard():
+            # Checkpoint the variant before the write to preserve its journal identity.
+            row["catalogue_standard_template"] = True
+            self.store.update_stage(submission_id, "AD_CREATED", ad_results=rows)
+            return standard_template(payload)
+
+        if row.get("catalogue_standard_template"):
+            payload = standard_template(payload)
+        elif (not row["meta_creative_id"] and "(code 3)" in str(row.get("safe_error"))
+              and any(entry.get("operation") == "create_carousel_creative"
+                      and entry.get("route") == 4 and entry.get("state") == "rejected"
+                      for entry in self.store.journal.values())):
+            payload = select_standard()
         if not row["meta_creative_id"]:
-            row["meta_creative_id"] = self.client.create_carousel_creative(payload)
+            try:
+                row["meta_creative_id"] = self.client.create_carousel_creative(payload)
+            except MetaAdsAmbiguousResultError:
+                raise
+            except MetaAdsApiError as error:
+                if (str(error.error_code) != "3" or error.status_code != 400
+                        or error.is_transient or row.get("catalogue_standard_template")):
+                    raise
+                payload = select_standard()
+                row["meta_creative_id"] = self.client.create_carousel_creative(payload)
             row["status"] = "CREATIVE_CREATED"
             self.store.update_stage(submission_id, "CREATIVE_CREATED", ad_results=rows)
         creative_id = row["meta_creative_id"]
@@ -3268,6 +3290,10 @@ class MetaPostingService:
         else:
             raise MetaAdsApiError("Meta did not confirm catalogue settings for " + ", ".join(missing) + ".")
         row["unavailable_requested_enhancements"] = unconfirmed_enhancements(actual)
+        if row.get("catalogue_standard_template"):
+            row["unavailable_requested_enhancements"].extend(
+                ["additional primary texts", "format automation", "Shop personalisation"]
+            )
 
         row["meta_ad_reused"] = bool(row["meta_ad_id"])
         if not row["meta_ad_id"]:
@@ -4098,6 +4124,9 @@ class MetaPostingService:
             if active_ad_index is not None:
                 ad_results[active_ad_index]["status"] = "FAILED"
                 ad_results[active_ad_index]["safe_error"] = safe_error
+                if (active_ad_index == 3 and ad_results[3].get("catalogue")
+                        and str(error.error_code) == "3" and not error.is_transient):
+                    ad_results[3]["catalogue_capability_blocked"] = True
             result = self.store.update_stage(
                 submission_id, "FAILED", safe_error=safe_error, ad_results=ad_results
             )

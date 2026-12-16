@@ -117,6 +117,72 @@ def test_same_ia_payloads_and_one_product_template():
     assert client.calls.count('catalogue_ad') == 1
 
 
+def test_capability_rejection_uses_original_template_and_resumes(monkeypatch):
+    client, ledger = CatalogueClient(fail_at='read'), FakePostingStore()
+    create = client.create_carousel_creative
+    requests = []
+
+    def reject_enhanced(payload):
+        requests.append(deepcopy(payload))
+        if 'asset_feed_spec' in payload:
+            raise MetaAdsApiError('Denied (code 3)', status_code=400, error_code=3)
+        return create(payload)
+
+    monkeypatch.setattr(client, 'create_carousel_creative', reject_enhanced)
+    with pytest.raises(PostingError, match='Read interrupted'):
+        post(client, ledger)
+    client.fail_at = ''
+    assert confirmed_ads(post(client, ledger)) == (4, 4)
+    assert len(requests) == 2
+    assert requests[1] == {k: requests[0][k] for k in ('name', 'product_set_id', 'object_story_spec', 'url_tags')}
+    assert requests[1]['object_story_spec']['template_data']['message'] == TEXT
+    assert client.calls.count('catalogue_ad') == 1
+    assert client.calls.count('template_copy') == 3
+
+
+def test_existing_rejection_and_permanent_denial(monkeypatch):
+    from ads_auto_recovery import posting_can_resume
+    client, ledger = CatalogueClient(), FakePostingStore()
+    requests = []
+
+    def reject(payload):
+        requests.append(payload)
+        raise MetaAdsApiError('Denied (code 3)', status_code=400, error_code=3)
+
+    monkeypatch.setattr(client, 'create_carousel_creative', reject)
+    with pytest.raises(PostingError):
+        post(client, ledger)
+    assert len(requests) == 2
+    assert not posting_can_resume(ledger.record)
+    fourth = ledger.record['ad_results'][3]
+    fourth.pop('catalogue_capability_blocked')
+    fourth.pop('catalogue_standard_template')
+    assert posting_can_resume(ledger.record)
+    active = deepcopy(ledger.record)
+    active['ad_results'][0]['meta_ad_configured_status'] = 'ACTIVE'
+    assert not posting_can_resume(active)
+    with pytest.raises(PostingError):
+        post(client, ledger)
+    assert requests == [requests[0], requests[1], requests[1]]
+    assert client.calls.count('template_copy') == 3
+
+
+@pytest.mark.parametrize('exc', [MetaAdsAmbiguousResultError, MetaAdsApiError])
+def test_no_fallback_for_unknown_or_unrelated_errors(monkeypatch, exc):
+    client, ledger = CatalogueClient(), FakePostingStore()
+    requests = []
+
+    def fail(payload):
+        requests.append(payload)
+        raise exc('Denied', status_code=400, error_code=3 if exc is MetaAdsAmbiguousResultError else 100)
+
+    monkeypatch.setattr(client, 'create_carousel_creative', fail)
+    with pytest.raises((PostingAmbiguousError, PostingError)):
+        post(client, ledger)
+    assert len(requests) == 1
+    assert 'catalogue_ad' not in client.calls
+
+
 def test_read_failure_resumes_existing_fourth():
     client, ledger = CatalogueClient(fail_at='read'), FakePostingStore()
     with pytest.raises(PostingError):

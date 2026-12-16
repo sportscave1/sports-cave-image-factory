@@ -161,6 +161,11 @@ def unconfirmed_enhancements(actual):
     return missing
 
 
+def standard_template(payload):
+    """Original product carousel, with the first approved message and catalogue links."""
+    return {key: payload[key] for key in ('name', 'product_set_id', 'object_story_spec', 'url_tags')}
+
+
 def creative_mismatches(actual, creative_id, expected):
     """Keep failures actionable without logging creative content or the full Graph response."""
     actual = actual or {}
@@ -169,7 +174,7 @@ def creative_mismatches(actual, creative_id, expected):
     template = story.get('template_data') or {}
     data = want['template_data']
     feed = actual.get('asset_feed_spec') or {}
-    wanted_feed = expected['asset_feed_spec']
+    wanted_feed = expected.get('asset_feed_spec', {})
     destination = actual.get('destination_spec') or {}
     commerce = destination.get('native_commerce_experience') or {}
     features = (actual.get('degrees_of_freedom_spec') or {}).get('creative_features_spec') or {}
@@ -181,24 +186,28 @@ def creative_mismatches(actual, creative_id, expected):
         'catalogue cards': not (story.get('link_data') or template.get('child_attachments')
                                 or template.get('image_hash') or template.get('image_url')
                                 or template.get('multi_share_end_card')),
-        'carousel and collection': (
-            template.get('format_option', data['format_option']) == data['format_option']
-            and set(feed.get('ad_formats') or ()) == set(wanted_feed['ad_formats'])
-            and feed.get('optimization_type') == 'FORMAT_AUTOMATION'),
+        'carousel format': template.get('format_option', data['format_option']) == data['format_option'],
         'product headline': template.get('name') == data['name'],
-        'primary text options': (
-            template.get('message') == data['message']
-            and sorted(b.get('text') or '' for b in feed.get('bodies') or [])
-            == sorted(b['text'] for b in wanted_feed['bodies'])),
-        'Limited Edition description': [d.get('text') for d in feed.get('descriptions') or []] == ['Limited Edition'],
+        'primary text': template.get('message') == data['message'],
         'catalogue destination': (
             not destination.get('destination_type') and not destination.get('website')
             and actual.get('applink_treatment') in (None, '', 'automatic')
             and str(template.get('link', '')).rstrip('/') == data['link'].rstrip('/')),
         'Shop Now': (template.get('call_to_action') or {}).get('type') == 'SHOP_NOW',
-        'Shop': _enrolment(commerce, 'shop') == 'OPT_IN',
-        'product browsing': _enrolment(commerce, 'product_browsing') == 'OPT_IN',
         'generated backgrounds off': _enrolment(features, 'image_background_gen') != 'OPT_IN',
         'dynamic overlays off': _enrolment(features, 'add_text_overlay') != 'OPT_IN',
     }
+    if wanted_feed:
+        checks.update({
+            'carousel and collection': (
+                set(feed.get('ad_formats') or ()) == set(wanted_feed['ad_formats'])
+                and feed.get('optimization_type') == 'FORMAT_AUTOMATION'),
+            'primary text options': (
+                sorted(b.get('text') or '' for b in feed.get('bodies') or [])
+                == sorted(b['text'] for b in wanted_feed['bodies'])),
+            'Limited Edition description': (
+                [d.get('text') for d in feed.get('descriptions') or []] == ['Limited Edition']),
+            'Shop': _enrolment(commerce, 'shop') == 'OPT_IN',
+            'product browsing': _enrolment(commerce, 'product_browsing') == 'OPT_IN',
+        })
     return [label for label, ok in checks.items() if not ok]

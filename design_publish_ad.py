@@ -763,8 +763,11 @@ def _step(key, value, job, event, age):
         if _confirm_posting(value, row):
             write(key, value)
         elif row.get('status') in TERMINAL or (row.get('running_here') is False and row.get('lease_active') is False):
-            from ads_auto_recovery import posting_can_resume, schedule
+            from ads_auto_recovery import catalogue_stop_reason, posting_can_resume, schedule
             from meta_posting_recovery import requires_reconciliation
+            reason = catalogue_stop_reason(row)
+            if reason and not requires_reconciliation(row):
+                raise ValueError(reason)
             if posting_can_resume(row):
                 # Rebuild from the same verified file receipts and frozen targeting.
                 # The service owns reconciliation and reuses all completed IDs.

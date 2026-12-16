@@ -89,8 +89,19 @@ def activate(value):
     value['detail'] = 'Automatically resuming the saved '+retry['checkpoint']+' checkpoint'
 
 
+def catalogue_stop_reason(row):
+    ads = row.get('ad_results') or []
+    if row.get('status') != 'FAILED' or len(ads) != 4 or not ads[3].get('catalogue'):
+        return ''
+    if ads[3].get('catalogue_capability_blocked'):
+        return 'Meta denied catalogue access. Review the existing submission and app permissions before retrying.'
+    if any(ad.get('meta_ad_configured_status') == 'ACTIVE' for ad in ads[:3]):
+        return 'An existing IA ad is active. Review the original ads in Ads Manager before retrying this submission.'
+    return ''
+
+
 def posting_can_resume(row):
     from meta_posting_recovery import requires_reconciliation
-    if row.get('running_here') or row.get('lease_active') or requires_reconciliation(row):
+    if catalogue_stop_reason(row) or row.get('running_here') or row.get('lease_active') or requires_reconciliation(row):
         return False
     return row.get('status') not in ('COMPLETE', 'AMBIGUOUS', 'ABANDONED_EXTERNALLY')
