@@ -352,13 +352,19 @@ def test_worker_reuses_existing_service_thread_and_honours_rollout_gate():
     import sports_cave_worker as worker
     for enabled in (False,True):
         supervisor=worker.Supervisor();supervisor.stop.set()
-        with patch.object(discovery,'enabled',return_value=enabled),patch('product_quiz_worker.enabled',return_value=False),patch.object(worker.threading,'Thread') as thread:
+        with (patch.object(discovery,'enabled',return_value=enabled),
+              patch('product_quiz_worker.enabled',return_value=False),
+              patch('os_ai.worker.worker_enabled',return_value=False),
+              patch.object(worker.threading,'Thread') as thread):
             supervisor.run()
             names=[call.kwargs['name'] for call in thread.call_args_list]
             assert names.count('auto-editions-discovery')==int(enabled)
-            assert names.count('edition-product-onboarding')==1
-            assert thread.return_value.start.call_count==1+int(enabled)
-            assert thread.return_value.join.call_count==1+int(enabled)
+            assert worker.WORKERS['product-onboarding']==('shopify_product_onboarding.py',)
+            assert 'edition-product-onboarding' not in names
+            assert thread.return_value.start.call_count==int(enabled)
+            assert thread.return_value.join.call_count==int(enabled)
+            if enabled:
+                assert thread.call_args.kwargs['target'] is discovery.run
 
 
 @pytest.mark.skipif(not os.getenv('AUTO_EDITIONS_NATIVE_TEST_PORT'),reason='Independent connections require isolated native PostgreSQL')
