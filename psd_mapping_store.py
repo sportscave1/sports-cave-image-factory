@@ -203,8 +203,12 @@ class PostgresMappings:
                     source=NULL,preparation_hash=NULL,status='Awaiting preparation',reason='',attempts=0,priority=2,
                     lease_token=NULL,lease_until=NULL,{clear_reset}updated_at=now()
                     WHERE auto_edition_onboarding.file_id<>excluded.file_id""".format(clear_reset=clear_reset),(pid,fid))
-                cur.execute("""INSERT INTO public.auto_edition_onboarding_audit(product_gid,actor_id,event)
-                    VALUES(%s,%s,'mapping_confirmed')""",(pid,actor_id))
+                detail={}
+                if before and not takeover and not upload_operation and metadata.get('rev') and metadata.get('content_hash'):
+                    import auto_editions as ae
+                    detail['source']=ae.source_identity(pid,metadata)
+                from auto_editions_onboarding_store import Queue
+                Queue.audit(cur,pid,actor_id,'mapping_confirmed',detail)
                 if upload_verified:
                     import auto_editions as ae
                     import json

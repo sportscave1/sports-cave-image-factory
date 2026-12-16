@@ -39,6 +39,10 @@ SELECT summary.waiting,
    WHERE revoked_at IS NULL AND expires_at>now()
      AND last_seen_at>now()-interval '150 seconds') AS online,
  recent.*,
+ CASE WHEN recent.status='Preparing' AND recent.reason='Preparing' THEN
+   (SELECT floor(extract(epoch FROM now()-a.created_at)/60)::int
+    FROM auto_edition_onboarding_audit a WHERE a.product_gid=recent.product_gid AND a.event='claimed'
+    ORDER BY a.id DESC LIMIT 1) END AS elapsed_minutes,
  (SELECT t.state FROM auto_edition_technical_checks t WHERE t.product_gid=recent.product_gid
     AND t.preparation_hash=recent.preparation_hash AND t.checkpoint_at=recent.updated_at) AS technical_state,
  (SELECT product_title FROM edition_products p
@@ -72,6 +76,11 @@ def snapshot(connect):
                 state = 'running'
                 stage = row.get('reason')
                 label = {'Claimed':'Preparing Photoshop','Photoshop':'Photoshop','Preparing':'Preparing','Uploading':'Transferring package','Validating':'Validating package','Publishing':'Publishing prepared assets','Verifying':'Verifying preparation','Recovering':'Recovering retained package'}.get(stage,'Preparing')
+                if stage=='Preparing':
+                    minutes=row.get('elapsed_minutes')
+                    label='Preparing edition artwork'
+                    if minutes and minutes>0:
+                        label+=f' · {minutes} min elapsed'
                 if not row.get('lease_valid'):
                     label = 'Recovering · preparation lease expired'
             elif status=='Blocked' and row.get('reason')=='Technical verification pending.' and row.get('technical_state')!='Failed' and row.get('repair_state')!='Needs help':

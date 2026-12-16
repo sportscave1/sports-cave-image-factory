@@ -177,6 +177,38 @@ def refresh_handoff(cur,q,layouts,manifest,digest):
                ORDER BY r.id DESC LIMIT 1)=p.hash LIMIT 2""",
         (layouts[0]['preparation_hash'],q['product_gid'],json.dumps(source)))
     matches=cur.fetchall()
+    if matches:
+        return matches[0] if len(matches)==1 else None
+    # Manual replacement writes both audit rows in the same transaction.
+    # Older rows without a pinned revision need an explicit, current repair
+    # request for these exact bytes. Never infer approval from a title/path.
+    cur.execute("""SELECT m.actor_id AS actor,'manual-'||m.id AS id,p.manifest->'source' AS source
+        FROM product_psd_mapping_audit m
+        JOIN product_psd_mappings live ON live.shopify_product_gid=m.shopify_product_gid
+          AND live.updated_at=m.created_at AND live.actor_id=m.actor_id AND live.source='manual'
+          AND live.dropbox_file_id=m.after_state->>'dropbox_file_id'
+          AND live.file_path=m.after_state->>'file_path'
+        JOIN auto_edition_onboarding_audit a ON a.product_gid=m.shopify_product_gid
+          AND a.actor_id=m.actor_id AND a.created_at=m.created_at AND a.event='mapping_confirmed'
+        JOIN auto_edition_preparations p ON p.hash=%s
+          AND p.manifest->'source'->>'product_gid'=a.product_gid
+          AND p.manifest->'source'->>'file_id'=m.before_state->>'dropbox_file_id'
+        WHERE a.product_gid=%s AND live.dropbox_file_id=%s AND m.action='replace' AND m.actor_id<>''
+          AND m.after_state->>'verified'='true' AND m.after_state->>'state'='Linked'
+          AND m.after_state->>'source'='manual' AND m.after_state->>'shopify_product_gid'=a.product_gid
+          AND m.before_state->>'dropbox_file_id'<>live.dropbox_file_id
+          AND NOT (m.after_state ?| ARRAY['upload_operation','manual_takeover_operation'])
+          AND (SELECT r.detail->>'hash' FROM auto_edition_onboarding_audit r
+               WHERE r.product_gid=a.product_gid AND r.event='technical_cloud_ready' AND r.id<a.id
+               ORDER BY r.id DESC LIMIT 1)=p.hash
+          AND (a.detail->'source'=%s::jsonb OR (a.detail='{}'::jsonb AND
+               (SELECT r.actor_id<>'' AND r.detail->>'user_requested'='true'
+                 AND r.detail->>'file_id'=live.dropbox_file_id AND r.detail->'source'=%s::jsonb
+                 AND r.detail->>'state' IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing')
+                FROM auto_edition_onboarding_audit r WHERE r.product_gid=a.product_gid
+                 AND r.id>a.id AND r.event='edition_repair_request' ORDER BY r.id DESC LIMIT 1)))
+        LIMIT 2""",(layouts[0]['preparation_hash'],q['product_gid'],q['file_id'],json.dumps(source),json.dumps(source)))
+    matches=cur.fetchall()
     return matches[0] if len(matches)==1 else None
 
 

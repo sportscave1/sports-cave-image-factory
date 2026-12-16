@@ -126,3 +126,13 @@ def test_latest_repair_uses_id_and_null_does_not_revive_old_state(store):
     value = header.snapshot(queue.connect)
     assert value['waiting'] == 0
     assert value['jobs'][0]['label'] == 'Cloud Ready'
+
+
+def test_preparing_shows_time_since_claim_even_when_heartbeat_refreshes(store):
+    queue,sql=store
+    sql.execute("INSERT INTO auto_edition_onboarding(product_gid,file_id,status,reason,lease_until) VALUES(%s,'id:fixture','Preparing','Preparing',now()+interval '1 minute')",(PID,))
+    sql.execute("INSERT INTO auto_edition_onboarding_audit(product_gid,actor_id,event,created_at) VALUES(%s,'worker','claimed',now()-interval '5 minutes')",(PID,))
+    sql.execute("UPDATE auto_edition_onboarding SET updated_at=now()")
+    assert header.snapshot(queue.connect)['jobs'][0]['label']=='Preparing edition artwork · 5 min elapsed'
+    sql.execute("UPDATE auto_edition_onboarding SET lease_until=now()-interval '1 minute'")
+    assert 'expired' in header.snapshot(queue.connect)['jobs'][0]['label']

@@ -636,3 +636,42 @@ def test_retirement_revalidates_historical_workflow_without_changing_new_policy(
         assert technical.resolve_colour(source)[1]!=policy
     finally:
         technical._colour_snapshot.reset(token)
+
+
+@pytest.mark.parametrize('case',['pinned','prior_repair','unpinned','wrong_source','wrong_actor','stale','restricted','automatic'])
+def test_manual_replacement_retains_scope_and_requires_exact_evidence(flow,case):
+    from psd_mapping_store import PostgresMappings
+    from auto_editions_onboarding_store import Queue
+    d,sql,original,assets,root=flow
+    assert technical.Technical(d.connect).run_one(assets,local_root=root)=='Cloud Ready'
+    old=deepcopy(rows(sql,'auto_edition_layouts')[0])
+    meta=asset(id='id:manual',rev='b2',content_hash='b'*64)
+    with patch('os_accounts.can_attach_missing_psd',return_value=True),patch('os_accounts.is_admin',return_value=True):
+        PostgresMappings(d.connect).attach(PID,meta,{'id':'owner'},expected_file_id='id:original',confirm_replace=True)
+    q=rows(sql,'auto_edition_onboarding')[0]
+    source=ae.source_identity(PID,meta)
+    record=deepcopy(original)
+    record['manifest']['source']=source
+    digest=ae.fingerprint(record['manifest'])
+    record['hash']=digest
+    for proof in record['proofs']:proof['preparation_hash']=digest
+    record['receipts']['preparation_hash']=digest
+    Preparations(d.connect).save(record['manifest'],record['proofs'],record['receipts'],'host')
+    q.update(source=source,preparation_hash=digest)
+    if case in ('prior_repair','unpinned','automatic'):
+        sql.execute("UPDATE auto_edition_onboarding_audit SET detail='{}' WHERE event='mapping_confirmed'")
+    if case in ('prior_repair','automatic','wrong_source'):
+        Queue.audit(sql,PID,'fixture','edition_repair_request',dict(user_requested=case!='automatic',state='Waiting',source=source,file_id=source['file_id']))
+    if case=='wrong_source':
+        sql.execute("UPDATE auto_edition_onboarding_audit SET detail=jsonb_set(detail,'{source,revision}',to_jsonb('b3'::text)) WHERE event='mapping_confirmed'")
+    if case=='wrong_actor':sql.execute("UPDATE product_psd_mapping_audit SET actor_id='another' WHERE action='replace'")
+    if case=='stale':sql.execute("UPDATE product_psd_mappings SET updated_at=updated_at+interval '1 second'")
+    if case=='restricted':old['approval']['allocation_ids']=[1]
+    value=technical.certificate(record)
+    if case in ('pinned','prior_repair'):
+        technical.supersede_replaced_test_layout(sql,q,record,[old],value)
+        assert rows(sql,'auto_edition_layouts')[0]['approval']==value
+    else:
+        with pytest.raises(ValueError,match='retained layout|Retained layout'):
+            technical.supersede_replaced_test_layout(sql,q,record,[old],value)
+        assert rows(sql,'auto_edition_layouts')[0]['preparation_hash']==old['preparation_hash']
