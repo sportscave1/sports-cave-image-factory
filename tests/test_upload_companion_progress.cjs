@@ -38,6 +38,13 @@ test('does not apply upload fallback to Design',()=>{
   assert.equal(progress('moderation_blocked; pending publication',false,'6a1e449948e881919c1e345006d63654').blocked,false);
 });
 const designProject='6a1e449948e881919c1e345006d63654';
+test('design image blocks must be terminal and never displace completed work',()=>{
+  assert.equal(progress('Image generation blocked by provider.',false,designProject).blocked,true);
+  assert.equal(progress('Image tool returned moderation_blocked.',false,designProject).blocked,true);
+  assert.equal(progress('Image generation blocked.',true,designProject).blocked,false);
+  assert.equal(progress('Image generation blocked earlier. PSD delivered.',false,designProject).blocked,false);
+  assert.equal(progress('Image generation blocked.\nSC_DESIGN_FILES: 11111111-1111-4111-8111-111111111111',false,designProject).blocked,false);
+});
 const hamilton='Silver & Soul remains at its original Review revision. The image service rejected the generation. The editing workspace disconnected before I could inspect the layers or save a provisional finish. The grungier treatment, replacement PSD and updated JSON are still pending.';
 test('Hamilton completed rejection releases immediately without a status marker',()=>{
   assert.equal(progress(hamilton,false,designProject).blocked,true);

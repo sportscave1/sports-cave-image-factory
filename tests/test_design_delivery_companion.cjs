@@ -209,6 +209,19 @@ test('paired Edge download verifies the named PSD before transfer and rejects am
   await assert.rejects(f.run('reviewDownloadItem')(name,psdUrl,started),/Ambiguous/);
 });
 
+test('only a matching released job forwards the Photoshop request and missing approval never uploads',async()=>{
+  const f=worker(),{chrome}=f.ctx, fallback={output:uuid,title:'Test',edit:false};
+  let receive;
+  const sent=[];
+  chrome.runtime.connectNative=()=>({onMessage:{addListener:cb=>receive=cb},onDisconnect:{addListener(){}},
+    disconnect(){},postMessage(m){sent.push(m);receive(m.fallback?{failure:'photo_required'}:{waiting:true});}});
+  for(const stage of [2,5])await f.run('designDeliveryTick')([{...job,stage,export_pair:true,fallback}]);
+  assert.equal(sent[0].fallback,undefined);
+  assert.equal(sent[1].fallback.output,uuid);
+  assert.equal(f.store.get('designRecoveryReport').code,'photo_required');
+  assert.equal(f.requests.length,0);
+});
+
 test('export inbox runs without a chat or Accept and requires a verified pair',async()=>{
   const f=worker(),{chrome}=f.ctx;
   f.tabs.clear();

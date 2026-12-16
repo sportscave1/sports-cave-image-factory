@@ -96,14 +96,15 @@ async function designDeliveryTick(jobs) {
       checkpoint='host';
       const port=chrome.runtime.connectNative(designSourceHost),call=protectedPort(port);
       try {
-        const result=await call({action:'review_export',output:job.output});
+        const result=await call({action:'review_export',output:job.output,
+          ...(job.stage===5 && job.fallback?.output===job.output ? {fallback:job.fallback} : {})});
         if(result.waiting) {
           if(job.stage===2)return; // Creative work is still in progress.
           checkpoint='sync';
           throw Error('Waiting for Dropbox sync');
         }
         if(result.failure) {
-          if(['sync','identity','photoshop'].includes(result.failure))checkpoint=result.failure;
+          if(['sync','identity','photoshop','photo_required','source_required'].includes(result.failure))checkpoint=result.failure;
           throw Error('Export verification pending');
         }
         checkpoint='identity';

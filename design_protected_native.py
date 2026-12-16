@@ -183,6 +183,13 @@ class Host:
             import zipfile
             try:
                 self.psd, result = review_export(request["output"], EXPORT_ROOT)
+                if result.get("waiting") and request.get("fallback"):
+                    from design_blocked_photo import prepare
+                    self.psd, result = prepare(request["output"], request["fallback"],
+                                               self.home, self.template, EXPORT_ROOT)
+                    if self.psd and (EXPORT_ROOT / (request["output"] + ".zip")).exists():
+                        self.psd = None
+                        self.psd, result = review_export(request["output"], EXPORT_ROOT)
                 return result
             except ValueError:
                 return {"failure": "identity"}

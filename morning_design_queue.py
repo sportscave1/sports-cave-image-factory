@@ -397,7 +397,7 @@ def list_jobs(day=None, *, display_only=False):
             ORDER BY (stage BETWEEN 0 AND 3) DESC,
                      CASE WHEN stage>3 THEN updated_at END DESC,edition_date,created_at,id LIMIT 100''', (day, day))
         jobs = cur.fetchall()
-        from design_delivery_upload import diagnostics, eligible
+        from design_delivery_upload import diagnostics, eligible, PHOTO_REQUIRED, SOURCE_REQUIRED
         progress = diagnostics(cur, jobs)
         published = _published_designs(cur, jobs)
         posted = _posted_designs(cur, jobs, published)
@@ -416,6 +416,7 @@ def list_jobs(day=None, *, display_only=False):
                             and (r['message'].startswith('PSD delivered to Design Studio Review. Delivery is verified;')
                                  or r['message'] == 'Done')
                             else status['label'] if status.get('label')
+                            else r['message'] if r['stage'] == 5 and r['message'] in (PHOTO_REQUIRED, SOURCE_REQUIRED)
                             else 'Delivery incomplete · needs attention' if r['stage'] == 5 and not r['file_path']
                             else DELIVERED if r['stage'] == 4 and r['message'] == DELIVERED
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
@@ -642,6 +643,13 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 continue
             chat = event.get('chat_url', '')
             chat = chat if isinstance(chat, str) and CHAT.fullmatch(chat) else ''
+            from design_delivery_upload import image_block, request_photoshop
+            fallback = bool(chat and image_block(event))
+            if fallback:
+                cur.execute('SELECT stage,chat_url FROM morning_design_jobs WHERE id=%s FOR UPDATE', (key,))
+                bound = cur.fetchone()
+                if not bound or bound['stage'] not in (1, 2, 3) or bound['chat_url'] not in ('', chat):
+                    continue
             if chat:
                 cur.execute('UPDATE morning_design_jobs SET chat_url=%s WHERE id=%s AND stage BETWEEN 1 AND 5', (chat, key))
             cur.execute('''UPDATE morning_design_jobs SET stage=%s,message=%s,
@@ -649,6 +657,9 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 WHERE id=%s AND (stage=1 OR (stage BETWEEN 2 AND 3 AND %s=5)) RETURNING id,prompt''',
                 (stage, str(event.get('reason') or '')[:1600], chat, chat, key, stage))
             changed = cur.fetchone()
+            if changed and fallback:
+                cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
+                request_photoshop(cur, cur.fetchone())
             if changed and stage == 2:
                 checkpoint(cur, _output_key(changed), submitted=time.time())
         from design_queue_watchdog import release_stalled
