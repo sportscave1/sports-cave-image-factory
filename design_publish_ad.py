@@ -136,6 +136,48 @@ def settings(enabled=None):
         return {'enabled': _enabled(cur)}
 
 
+def _confirm_posting(value, receipt):
+    from meta_posting_jobs import confirmed_ads
+
+    expected = len(value['partial_routes']) if value.get('partial_posting') else 3
+    if (value.get('result') or {}).get('include_catalogue'):
+        expected = 4
+    if receipt.get('status') != 'COMPLETE' or confirmed_ads(receipt) != (expected, expected):
+        return False
+    value.update(stage='complete', detail='')
+    value.pop('resume_stage', None)
+    if value.get('auto_recovery'):
+        value['auto_recovery'].update(state='complete', completed_at=time.time())
+    return True
+
+
+def _check_receipts(cur, values):
+    """Resolve stale checkpoints in memory. Only the leased worker persists them."""
+    pending = {}
+    for value in values:
+        if value['stage'] == 'posting' or (value['stage'] == 'waiting' and
+                (value.get('auto_recovery') or value.get('posting_id'))):
+            # A lost submit acknowledgement can leave posting_id unsaved.
+            identity = _posting_id(value['upload'])
+            if not value.get('posting_id') or value['posting_id'] == identity:
+                pending[identity] = value
+    if not pending:
+        return
+    # The Posting service initializes its schema lazily.
+    cur.execute("SELECT to_regclass('meta_posting_submissions') AS ledger")
+    if not cur.fetchone()['ledger']:
+        return
+    placeholders = ','.join(['%s::uuid'] * len(pending))
+    cur.execute(f"""SELECT submission_id, status, ad_type, ad_results
+                    FROM meta_posting_submissions
+                    WHERE status='COMPLETE' AND submission_id IN ({placeholders})""", tuple(pending))
+    for receipt in cur.fetchall():
+        identity = str(receipt['submission_id'])
+        value = pending[identity]
+        if _confirm_posting(value, receipt):
+            value['posting_id'] = identity
+
+
 def dashboard(job_id=None):
     from companion_read_connection import read_connection
     with read_connection(connect) as conn, conn.cursor() as cur:
@@ -143,7 +185,8 @@ def dashboard(job_id=None):
         cur.execute("""SELECT updated_at > now()-interval '95 seconds' AS online
                        FROM app_settings WHERE key=%s""", (HEARTBEAT_KEY,))
         status = cur.fetchone()
-        cur.execute("""SELECT a.value - 'prompt' - 'result' AS value, a.updated_at,
+        cur.execute("""SELECT a.value - 'prompt' - 'result' AS value,
+            a.value->'result'->'include_catalogue' AS include_catalogue, a.updated_at,
             (SELECT value->>'action' FROM app_settings WHERE key='ads_job_control:' || (a.value->>'upload')) AS control,
             COALESCE(j.title, a.value->'result'->>'product_name') AS title,
             CASE WHEN a.value->>'source' IN ('new_ads','creative_refresh') THEN 6 ELSE j.stage END AS upload_stage
@@ -156,8 +199,13 @@ def dashboard(job_id=None):
                 WHEN 'waiting' THEN 1 ELSE 2 END,
                 CASE WHEN a.value->>'stage'='waiting' THEN a.updated_at END,
                 a.updated_at DESC, a.key LIMIT 100""", (PREFIX, PREFIX + '%', job_id, PREFIX + job_id if job_id else None))
+        rows = cur.fetchall()
+        for row in rows:
+            if row['include_catalogue']:
+                row['value']['result'] = {'include_catalogue': True}
+        _check_receipts(cur, (row['value'] for row in rows if row['control'] not in ('cancel', 'delete')))
         jobs = []
-        for row in cur.fetchall():
+        for row in rows:
             value = row['value']
             if row['control']=='delete': continue
             if row['control']=='cancel':
@@ -175,6 +223,8 @@ def dashboard(job_id=None):
             elif value['stage'] == 'waiting' and row['upload_stage'] == 7:
                 entry['label'] = 'Product upload needs attention'
             jobs.append(entry)
+        # A reconciled receipt must yield the header to genuinely pending work.
+        jobs.sort(key=lambda item: {'waiting': 1, 'complete': 2, 'failed': 2, 'cancelled': 2}.get(item['stage'], 0))
         return {'online': bool(status and status['online']), 'enabled': enabled, 'jobs': jobs}
 
 
@@ -440,7 +490,7 @@ def _post_request(value):
 
 def _step(key, value, job, event, age):
     from ads_companion_controls import stopped
-    from meta_posting_jobs import JOBS, TERMINAL, confirmed_ads
+    from meta_posting_jobs import JOBS, TERMINAL
     from meta_posting_service import PostingBusyError
 
     from ads_creative_contract import replace_unposted
@@ -710,13 +760,7 @@ def _step(key, value, job, event, age):
             raise RetryAd('The three covers and ad copy did not arrive; retrying the saved chat.', code='generation', mode=None if value.get('collect_only') else 'complete_missing')
     if stage == 'posting':
         row = JOBS.snapshot(value['posting_id'])
-        expected_ads = len(value['partial_routes']) if value.get('partial_posting') else 3
-        if (value.get('result') or {}).get('include_catalogue'):
-            expected_ads = 4
-        if row.get('status') == 'COMPLETE' and confirmed_ads(row) == (expected_ads, expected_ads):
-            value.update(stage='complete', detail='')
-            if value.get('auto_recovery'):
-                value['auto_recovery'].update(state='complete', completed_at=time.time())
+        if _confirm_posting(value, row):
             write(key, value)
         elif row.get('status') in TERMINAL or (row.get('running_here') is False and row.get('lease_active') is False):
             from ads_auto_recovery import posting_can_resume, schedule
@@ -820,6 +864,11 @@ def tick(token, event, *, studio_event=None):
             AND value->>'stage'='waiting' AND value ? 'resume_stage' ''', (PREFIX+reported,))
         deferred_report = reported != value['upload'] and cur.fetchone() is not None
         recovering = False
+        if value['stage'] == 'waiting':
+            _check_receipts(cur, [value])
+            if value['stage'] == 'complete':
+                cur.execute('UPDATE app_settings SET value=%s::jsonb, updated_at=now() WHERE key=%s',
+                            (json.dumps(value), key))
         if value['stage'] == 'failed':
             from ads_auto_recovery import legacy
             legacy(value)

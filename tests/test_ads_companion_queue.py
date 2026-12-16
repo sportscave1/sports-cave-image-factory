@@ -209,3 +209,53 @@ def test_dependency_outage_schedules_retry_and_releases_queue(queued_store, monk
     assert rows[first['id']]['label'] == 'Automatic recovery scheduled'
     monkeypatch.setattr(queue, 'prepare', lambda _: dict(stage='opening', prompt='brief'))
     assert companion.tick(token, {})['job']['id'] == second['id']
+
+
+@pytest.mark.parametrize('lost_ack, count', [(False, 3), (True, 3), (False, 4)])
+def test_completed_receipt_clears_scheduled_recovery_without_reposting(queued_store, monkeypatch, lost_ack, count):
+    import json
+    import meta_posting_jobs
+    from ads_auto_recovery import schedule
+
+    token = uploads.pair({'id': 'desktop'})
+    job = queue.enqueue(USER, brief(), {'row': ROW})
+    key = companion.PREFIX + job['id']
+    identity = companion._posting_id(job['id'])
+    with queued_store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT value FROM app_settings WHERE key=%s', (key,))
+        value = cur.fetchone()['value']
+        value['result']['include_catalogue'] = count == 4
+        value['stage'] = 'generating' if lost_ack else 'posting'
+        if not lost_ack:
+            value['posting_id'] = identity
+        schedule(value, 'Timeout', delay=900)
+        cur.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s', (json.dumps(value), key))
+        cur.execute("""CREATE TABLE meta_posting_submissions(
+            submission_id uuid PRIMARY KEY, status text, ad_type text, ad_results jsonb)""")
+        results = [dict(index=i, meta_ad_id=str(i), meta_ad_configured_status='PAUSED',
+                        expected_ad_count=count) for i in range(1, count + 1)]
+        cur.execute("""INSERT INTO meta_posting_submissions VALUES
+            (%s,'COMPLETE','Instant Experience',%s::jsonb)""", (identity, json.dumps(results[:-1])))
+    assert companion.dashboard()['jobs'][0]['label'] == 'Automatic recovery scheduled'
+    with queued_store() as conn, conn.cursor() as cur:
+        cur.execute('UPDATE meta_posting_submissions SET ad_results=%s::jsonb', (json.dumps(results),))
+    from companion_header import ads_status
+    header = ads_status()
+    assert header['waiting'] == 0
+    entry = header['jobs'][0]
+    assert entry['percent'] == 100 and entry['label'] == companion.LABELS['complete']
+    assert entry['stage'] == 'complete' and not entry['active']
+    assert entry['posting_id'] == identity and entry['detail'] == ''
+    with queued_store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT value FROM app_settings WHERE key=%s', (key,))
+        assert cur.fetchone()['value'] == value  # Header reads stay read-only.
+    value['auto_recovery']['next_at'] = 0
+    companion.write(key, value)
+    monkeypatch.setattr(meta_posting_jobs, 'JOBS', None)
+    monkeypatch.setattr(companion, '_step', lambda *_: pytest.fail('resumed a completed ad'))
+    assert companion.tick(token, {}) == {}
+    with queued_store() as conn, conn.cursor() as cur:
+        cur.execute('SELECT value FROM app_settings WHERE key=%s', (key,))
+        saved = cur.fetchone()['value']
+    assert saved['stage'] == saved['auto_recovery']['state'] == 'complete'
+    assert saved['posting_id'] == identity and 'resume_stage' not in saved
