@@ -4,15 +4,17 @@ The fallback is for a completed image-generation rejection on a paired Design St
 
 ## Approval
 
-Use the existing [source approval process](DESIGN_PROTECTED_HANDOFF_STATUS.md) on the paired PC. Match the exact queue output UUID and job title. The local source must be an independently approved 2835 × 2004 opaque RGB PNG with identity and usage rights verified. A reference in a prompt or an arbitrary photo in Dropbox cannot establish approval.
+For a photographic composition, use the existing [source approval process](DESIGN_PROTECTED_HANDOFF_STATUS.md) on the paired PC. Match the exact queue output UUID and job title. The local source must be an independently approved 2835 × 2004 opaque RGB PNG with identity and usage rights verified. A reference in a prompt or an arbitrary photo in Dropbox cannot establish approval.
 
-When approval is missing, the job displays **Approved photo needed · review** and the queue continues. After verifying and staging the exact source, use **Recover** on the held job. This repeats delivery without asking for another athlete image. **Source PSD needs review** means the approved source, master, layout or saved layers could not be verified. Preserve the originals and check them before recovering.
+Without a matching verified photo, a new design automatically uses an editable typography-only composition on a copy of the pinned collector master. The receipt records that no photo was used. No additional approval is needed for delivery. A missing or mismatched photo never authorizes a substitute or another generation attempt.
+
+For edits the host uses only the selected, revision-matched local Review copy. It can recolor a solid, opaque Background | charcoal layer without a separately staged photo. It checks the visible foreground, embedded artwork, plaque and editable number after saving. A missing or changed source, unsafe layout or failed verification stops that delivery, leaving the queue free. A failed edit is never replaced with a new typography design.
 
 ## Photoshop and Review
 
-The native host checks the approved PNG hash and opens a private copy of the pinned layered collector master. It places the complete photograph as a locked embedded Smart Object. The surrounding mount, background and type are separate layers. For edits, the host requires the exact locally synced Review PSD, matching Dropbox hash, approved embedded photo and compatible editable background. Unsupported layouts are held for review.
+The native host checks the approved PNG hash and opens a private copy of the pinned layered collector master. When a photo is approved, it places the complete photograph as a locked embedded Smart Object. The surrounding mount, background and type are separate layers.
 
-A verified local proof is retained alongside the approved source for byte-identical delivery retries. The original approval and source must remain available. The normal Companion transfer binds the JSON and PSD to the same output. Review confirms both revisions before completion. A fallback proof still needs creative review. No publication step is included.
+A verified local proof is retained under the local design source directory for byte-identical delivery retries. Photographic retries require the original approval and source. The normal Companion transfer binds the JSON and PSD to the same output. Review confirms both revisions before completion. Delivery needs no manual sign-off and grants no publication approval. No publication step is included.
 
 ## Desktop rollout
 

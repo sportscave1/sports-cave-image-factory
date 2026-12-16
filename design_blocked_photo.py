@@ -65,10 +65,32 @@ def _review_source(source, folder):
     return raw
 
 
-def _render(master, original, destination, source, edit):
+def _art(document):
+    """Preserve visible non-background content, including embedded source bytes."""
+    background = _one(document, "Background | charcoal", "pixel")
+    if background.bbox != (0, 0, *document.size) or background.has_mask():
+        raise ValueError("Unsupported background")
+    pixels = background.topil(apply_icc=False).convert("RGBA")
+    if pixels.getpixel((0, 0))[3] != 255 or any(lo != hi for lo, hi in pixels.getextrema()):
+        raise ValueError("Background contains artwork")
+    layers = []
+    for layer in document.descendants():
+        if (not layer.is_visible() or layer is background or layer.is_group()
+                or layer.name in (SEAL, NUMBER)):
+            continue
+        pixels = layer.topil(apply_icc=False)
+        layers.append((layer.kind, layer.name, layer.bbox, layer.opacity,
+                       sha256(pixels.tobytes()).digest() if pixels else None,
+                       sha256(layer.smart_object.data).digest() if layer.kind == "smartobject" else None))
+    if not layers:
+        raise ValueError("No visible artwork")
+    return layers, sha256(background.topil(apply_icc=False).tobytes()).digest()
+
+
+def _render(master, original, destination, title, subject, edit, alternate):
     from scripts.design_processor import run
-    request = dict(master=str(master), photo=str(original), destination=str(destination),
-                   title=source.title, subject=source.subject, edit=edit)
+    request = dict(master=str(master), photo=str(original) if original else "", destination=str(destination),
+                   title=title, subject=subject, edit=edit, alternate=alternate)
     script = Path(__file__).parent / "scripts/photoshop/blocked_design.jsx"
     result = run("var SC_BLOCKED_DESIGN = " + json.dumps(request) + ";\n" +
                  script.read_text(encoding="utf8"), review=True)
@@ -82,20 +104,33 @@ def prepare(output, request, home, template, exports):
     if (not isinstance(request, dict) or request.get("output") != output
             or str(UUID(output)) != output or type(request.get("edit")) is not bool):
         return None, {"failure": "identity"}
-    folder = home / output
-    try:
-        approval, source = read_approval(home)
-        if source.output != output or source.title != request.get("title") or folder.resolve().parent != home.resolve():
-            raise ValueError("Wrong job")
-        original = (folder / "original.png").read_bytes()
-        if sha256(original).hexdigest() != source.original_hash:
-            raise ValueError("Source changed")
-        png(original, "RGB")
-    except (OSError, KeyError, TypeError, ValueError):
-        return None, {"failure": "photo_required"}
-
+    title = request.get("title")
+    if not isinstance(title, str) or not title.strip() or len(title) > 300 or not title.isprintable():
+        return None, {"failure": "identity"}
     edit = request["edit"]
+    original = source = approval = None
     try:
+        candidate, approved = read_approval(home)
+    except (OSError, KeyError, TypeError, ValueError):
+        approved = None
+    if approved and approved.output == output and approved.title == title:
+        try:
+            local = home / output
+            if local.resolve().parent != home.resolve():
+                raise ValueError("Wrong folder")
+            original = (local / "original.png").read_bytes()
+            if sha256(original).hexdigest() != approved.original_hash:
+                raise ValueError("Source changed")
+            png(original, "RGB")
+            approval, source = candidate, approved
+        except (OSError, ValueError):
+            original = None  # Never place an unverified photo.
+    try:
+        # Keep a photo-free proof separate from the approval directory.
+        folder = home / (output if source else "lettering-" + output)
+        if folder.resolve().parent != home.resolve():
+            raise ValueError("Unexpected cache root")
+        folder.mkdir(exist_ok=True)
         if edit:
             master = _review_source(request["source"], exports.parent)
         else:
@@ -111,12 +146,16 @@ def prepare(output, request, home, template, exports):
             copy, photo, result = tmp / "source.psd", tmp / "approved.png", tmp / "proof.psd"
             copy.write_bytes(master)
             del master
-            photo.write_bytes(original)
+            if original:
+                photo.write_bytes(original)
             before = PSDImage.open(copy)
             collector = _collector(before)
             if edit:
-                bounds = _photo(before, source.original_hash)
-                _one(before, "Background | charcoal", "pixel")
+                art, old_background = _art(before)
+                if source:
+                    bounds = _photo(before, source.original_hash)
+                alternate = _one(before, "Background | charcoal", "pixel").topil(
+                    apply_icc=False).convert("RGB").getpixel((0, 0)) == (16, 32, 51)
             del before
             if cache.exists():
                 if cache.is_symlink() or cache.resolve().parent != folder.resolve():
@@ -126,11 +165,28 @@ def prepare(output, request, home, template, exports):
                     raise ValueError("Cached proof changed")
                 result.write_bytes(raw)
             else:
-                _render(copy, photo, result, source, edit)
+                _render(copy, photo if original else None, result, title,
+                        source.subject if source else "", edit, edit and alternate)
                 raw = result.read_bytes()
+            if len(raw) > 512 * 1024 * 1024:
+                raise ValueError("Proof exceeds transfer limit")
             after = PSDImage.open(result)
-            placed = _photo(after, source.original_hash)
-            if _collector(after) != collector or (edit and placed != bounds):
+            if source:
+                placed = _photo(after, source.original_hash)
+                if edit and placed != bounds:
+                    raise ValueError("Photo moved")
+            elif not edit:
+                lines = [l.text for l in after.descendants() if l.is_visible()
+                         and l.kind == "type" and l.name != NUMBER]
+                if " ".join(lines).split() != title.split() or any(
+                        l.is_visible() and l.kind == "smartobject" and l.name != SEAL
+                        for l in after.descendants()):
+                    raise ValueError("Unexpected typography proof")
+            if edit:
+                preserved, background = _art(after)
+                if preserved != art or background == old_background:
+                    raise ValueError("Incorrect background edit")
+            if _collector(after) != collector:
                 raise ValueError("Original layers changed")
             del after
             inspection = inspect_review(result)
@@ -143,16 +199,19 @@ def prepare(output, request, home, template, exports):
                 result.rename(saved / result.name)
                 (saved / "sha256").write_text(digest)
                 saved.rename(cache)
-        title = source.title if edit else product_title(source)
         review = dict(morning_design_job_id=output, upload_intent="new_product",
-                      design_title=title, athletes=[source.subject], source_photographs=[source.source_ref],
-                      source_sha256=source.original_hash, psd_sha256=digest,
-                      review_status="needs_attention", intended_collections=[],
-                      review_notes="Photoshop fallback after blocked image generation. Check composition and metadata before publishing.")
-        if edit:
-            review.pop("design_title")  # Keep the exact title in the selected handoff.
+                      psd_sha256=digest, intended_collections=[])
+        if not edit:
+            if source:
+                title = product_title(source)
+            review.update(design_title=title, athletes=[source.subject] if source else [],
+                          source_photographs=[source.source_ref] if source else [],
+                          review_notes=("Photoshop composition with approved photo." if source else
+                                        "Typography-only Photoshop composition. No athlete photo used."))
+            if source:
+                review["source_sha256"] = source.original_hash
         return raw, dict(review=review, inspection=inspection,
-                         descriptor=dict(name=filename(title), size=len(raw), content_hash=_hash(raw)))
+                         descriptor=dict(name=filename(title[:190]), size=len(raw), content_hash=_hash(raw)))
     except ProcessorBusy:
         return None, {"failure": "photoshop"}
     except (ValueError, KeyError, TypeError, OSError, AttributeError):

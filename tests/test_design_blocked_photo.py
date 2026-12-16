@@ -29,7 +29,7 @@ def test_no_fallback_for_non_image_or_incomplete_events(change):
     assert not delivery.image_block(blocked(str(uuid4())) | change)
 
 
-def test_block_releases_queue_and_missing_photo_stops_only_this_job(setup, store):
+def test_legacy_host_missing_photo_releases_queue(setup, store):
     cur, job, *_ = setup
     key = job['id']
     assert delivery.image_block(dict(blocked(key), reason='moderation_blocked'))
@@ -56,13 +56,15 @@ def test_block_uses_existing_verified_pair_gate(setup, store):
     delivery.transfer(token, 'chunk', chunk=raw, offset=0, final=True)
     cur.execute('SELECT stage FROM morning_design_jobs WHERE id=%s', (key,))
     assert cur.fetchone()['stage'] != 4 and len(saved) == 1
-    value = dict(morning_design_job_id=key, upload_intent='new_product', review_status='needs_attention',
-                 review_notes='Photoshop fallback', psd_sha256=hashlib.sha256(raw).hexdigest())
+    value = dict(morning_design_job_id=key, upload_intent='new_product', design_title='Original',
+                 review_notes='Typography-only Photoshop composition.', psd_sha256=hashlib.sha256(raw).hexdigest())
     with pytest.raises(ValueError):
         delivery.transfer(token, 'receipt', dict(value, morning_design_job_id='wrong'))
     delivery.transfer(token, 'receipt', value)
     row = next(j for j in queue.list_jobs(display_only=True) if j['id'] == key)
     assert row['stage'] == 4 and row['label'] == 'Done'
+    cur.execute('SELECT message FROM morning_design_jobs WHERE id=%s', (key,))
+    assert cur.fetchone()['message'] == 'Done'
     assert set(saved) == {review+'/Original.psd',review+'/JSON/Original.upload.json'}
     assert not delivery.pending_deliveries(cur)
 
@@ -82,11 +84,11 @@ def test_existing_transfer_and_mismatched_chat_do_not_activate(setup, store):
 def test_native_source_required_and_normal_zip_wins(tmp_path, monkeypatch):
     key = str(uuid4())
     monkeypatch.setattr(native, 'EXPORT_ROOT', tmp_path)
-    host = native.Host(tmp_path, None, None)
+    host = native.Host(tmp_path, tmp_path/"absent.psd", None)
     req = dict(action='review_export',output=key)
     assert host.handle(req) == {'waiting':True}
     req['fallback'] = dict(output=key,title='Test',edit=False)
-    assert host.handle(req) == {'failure':'photo_required'} and host.psd is None
+    assert host.handle(req) == {'failure':'source_required'} and host.psd is None
     import design_blocked_photo
     def forbidden(*args):
         pytest.fail('Never assemble when a ZIP exists')
@@ -120,20 +122,46 @@ def test_edit_fallback_bound_to_queued_revision(setup, store):
     assert offer['fallback']['edit'] and offer['fallback']['source'] == source
 
 
-def test_changed_or_wrong_approval_never_calls_photoshop(tmp_path, monkeypatch):
+@pytest.mark.parametrize("approval", ["absent", "wrong", "tampered"])
+def test_only_typography_without_matching_approval(tmp_path, monkeypatch, approval):
     from types import SimpleNamespace
     import design_blocked_photo as fallback
     key = str(uuid4())
     folder = tmp_path / key
     folder.mkdir()
-    (folder / 'original.png').write_bytes(b'changed')
-    source = SimpleNamespace(output=key, title='Test', original_hash='a'*64)
-    monkeypatch.setattr(native, 'read_approval', lambda _: ({}, source))
-    monkeypatch.setattr(fallback, '_render', lambda *args: pytest.fail('unverified photo'))
-    for title in ['Test', 'Another design']:
-        raw, result = fallback.prepare(key, dict(output=key, title=title, edit=False),
-                                       tmp_path, None, None)
-        assert raw is None and result == {'failure': 'photo_required'}
+    (folder / "original.png").write_bytes(b"changed")
+    source = SimpleNamespace(output=key if approval != "wrong" else str(uuid4()),
+                             title="Test", original_hash="a"*64)
+    if approval != "absent":
+        monkeypatch.setattr(native, "read_approval", lambda _: ({}, source))
+    master = tmp_path / "master.psd"
+    master.write_bytes(b"synthetic")
+    monkeypatch.setattr(fallback, "MASTER", hashlib.sha256(master.read_bytes()).hexdigest())
+    monkeypatch.setattr(fallback, "_collector", lambda _: "protected")
+    line = SimpleNamespace(is_visible=lambda: True, kind="type", text="Test", name="Heading")
+    monkeypatch.setattr(fallback.PSDImage, "open", lambda _: SimpleNamespace(descendants=lambda: [line]))
+    monkeypatch.setattr(native, "inspect_review", lambda _: "verified|28|001 / 100")
+    def render(copy, image, result, title, subject, edit, alternate):
+        assert image is None and not subject and not edit and title == "Test"
+        assert copy != master
+        result.write_bytes(b"typography")
+    monkeypatch.setattr(fallback, "_render", render)
+    request = dict(output=key, title="Test", edit=False)
+    raw, result = fallback.prepare(key, request, tmp_path, master, None)
+    assert raw == b"typography" and master.read_bytes() == b"synthetic"
+    assert not result["review"]["source_photographs"] and not result["review"]["athletes"]
+    assert result["review"]["psd_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert result["review"]["morning_design_job_id"] == key
+    assert "review_status" not in result["review"]
+    line.text = "Wrong"
+    assert fallback.prepare(key, request, tmp_path, master, None)[0] is None
+
+
+def test_missing_review_copy_never_substitutes_typography(tmp_path):
+    import design_blocked_photo as fallback
+    key = str(uuid4())
+    assert fallback.prepare(key, dict(output=key, title="Test", edit=True),
+                            tmp_path, None, tmp_path / "exports") == (None, {"failure": "source_required"})
 
 
 def test_review_source_requires_exact_hash_and_direct_review_path(tmp_path):
