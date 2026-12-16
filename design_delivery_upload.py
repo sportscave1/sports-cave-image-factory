@@ -60,6 +60,8 @@ RECOVERY = PREFIX + 'recovery:'
 # Legacy chats get two link checks, one request and one final recheck.
 LEGACY_CHAT_LIMIT = 4
 REASONS = {
+    'photo_required': 'Review required. No matching independently approved athlete photo. Approve the exact source for this job before Recover',
+    'source_required': 'Review required. The selected PSD or its approved photo, editable background or collector layers could not be verified',
     'sync': 'Waiting for the job ZIP in Dropbox Companion Exports. Check desktop sync',
     'host': 'Companion export reader unavailable. Check the paired native host',
     'links': 'Waiting for the original PSD and JSON Library links',
@@ -92,6 +94,47 @@ def eligible(job):
             and not job['message'].startswith(('Cancelled by user.', 'Moved to pending by user.')))
 
 
+FALLBACK = PREFIX + 'photoshop:'
+PHOTO_REQUIRED = 'Approved photo needed · review'
+SOURCE_REQUIRED = 'Source PSD needs review'
+
+
+def image_block(event):
+    """Only a completed generation rejection, never a generic delivery failure."""
+    reason = re.sub(r'\bnot delivered\b', 'pending', str(event.get('reason') or '')[:1600], flags=re.I)
+    return (event.get('state') == 'blocked' and event.get('finished') is True
+            and event.get('generating') is False and not event.get('files_ready')
+            and not re.search(r'\b(?:delivered|resolved|recovered|unblocked|publication|cancelled by user)\b', reason, re.I)
+            and bool(re.search(r'\b(?:moderation_blocked|image_generation_blocked|image_gen_blocked)\b|\b(?:image[ _-]?(?:gen(?:eration)?|service|tool|provider)|generation)'
+                               r'[^.!?\n]{0,100}\b(?:blocked|rejected|refused|denied)\b|'
+                               r'\b(?:blocked|rejected|refused)\b[^.!?\n]{0,60}\bimage generation\b', reason, re.I)))
+
+
+def request_photoshop(cur, job):
+    from morning_design_queue import _output_key
+    from design_protected_contract import binding
+    output = _output_key(job)
+    if (not eligible(job) or binding(job) or EXPORT_MARKER not in job['prompt']
+            or _load(cur, PREFIX + output) or _load(cur, FALLBACK + output)):
+        return
+    request = dict(output=output, title=job['title'], edit=job['section'] == 'edit')
+    if request['edit']:
+        # Only the server-created trailing source snapshot can identify a Review copy.
+        from design_edit_delivery import SHARED
+        before = job['prompt'].rpartition(SHARED)[0]
+        encoded = before.rpartition('as the master: ')[2].split('\n', 1)[0]
+        try:
+            source = json.loads(encoded)
+        except ValueError:
+            source = None
+        if (isinstance(source, dict) and source.get('id') == job['file_id']
+                and source.get('rev') == job['file_rev']):
+            request['source'] = source
+    _save(cur, FALLBACK + output, request)
+    cur.execute("UPDATE morning_design_jobs SET message=%s WHERE id=%s AND stage=5",
+                ('Image generation blocked. Companion is checking the approved photo for Photoshop.', job['id']))
+
+
 def record_attempt(cur, report):
     """Only a paired poll can report a failure. Ignore stale retries and free text."""
     from morning_design_queue import _output_key
@@ -111,6 +154,11 @@ def record_attempt(cur, report):
     if type(report.get('revision')) is not int or report['revision'] != previous.get('revision', 0):
         return
     code = report['code']
+    if code in ('photo_required', 'source_required'):
+        if not _load(cur, FALLBACK + report['output']) or _load(cur, PREFIX + report['output']):
+            return
+        cur.execute("UPDATE morning_design_jobs SET message=%s,updated_at=now() WHERE id=%s AND stage=5",
+                    (PHOTO_REQUIRED if code == 'photo_required' else SOURCE_REQUIRED, key))
     count = previous.get('attempts', 0) + 1
     # A first interrupted ZIP transfer should not inherit Photoshop or sync delays.
     network_attempts = previous.get('network_attempts', 0)
@@ -127,7 +175,7 @@ def record_attempt(cur, report):
         delay = (30, 60, 120, 300, 600, 900)[min(checks-1, 5)]
     from design_protected_contract import binding
     legacy_chat = job['stage'] == 5 and EXPORT_MARKER not in job['prompt'] and not binding(job)
-    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous')
+    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous', 'photo_required', 'source_required')
             or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
                 ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
     _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, network_attempts=network_attempts,
@@ -140,7 +188,10 @@ def pending_deliveries(cur, offer=None):
     from morning_design_queue import _output_key
     # A recovery row must not keep an old chat eligible forever. Manual Recover
     # refreshes updated_at. ZIP and signed transfers retain their own lifecycle.
-    cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_rev,j.file_path,j.message,r.value AS recovery FROM morning_design_jobs j
+    cur.execute("""SELECT j.id,j.chat_url,j.section,j.prompt,j.stage,j.file_id,j.file_rev,j.file_path,j.message,r.value AS recovery,
+        f.value AS fallback FROM morning_design_jobs j
+        LEFT JOIN app_settings f ON f.key='design_delivery_upload:photoshop:' ||
+            COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         LEFT JOIN app_settings r ON r.key='design_delivery_upload:recovery:' ||
             COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
         LEFT JOIN app_settings saved ON saved.key='design_delivery_upload:' ||
@@ -159,6 +210,7 @@ def pending_deliveries(cur, offer=None):
         if eligible(job) and matches(job, offer):
             jobs.append(dict(id=str(job['id']), stage=job['stage'], output=_output_key(job), chat=job['chat_url'],
                              **({"export_pair": True} if EXPORT_MARKER in job['prompt'] else {}),
+                             **({"fallback": job['fallback']} if job['stage'] == 5 and job.get('fallback') else {}),
                              **({"protected": binding(job)} if binding(job) else {}),
                              revision=(job['recovery'] or {}).get('revision', 0),
                              request_links=(job['recovery'] or {}).get('code') == 'links'

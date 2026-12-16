@@ -577,7 +577,9 @@
     const designIncomplete = /\b(?:replacement PSD|updated JSON|delivery|deliverables?|treatment|revision|handoff)\b[^.!?\n]{0,180}\b(?:still |remain(?:s)? )?(?:pending|unfinished|not (?:saved|delivered|completed))\b/i.test(clean) ||
       /\bbefore I could\b[^.!?\n]{0,160}\b(?:save|deliver|finish)\b/i.test(clean);
     const designFailure = /\b(?:image (?:service|tool)|generation)\b[^.!?\n]{0,100}\b(?:rejected|blocked|failed|cancelled|canceled)\b|\b(?:workspace|session)\b[^.!?\n]{0,80}\bdisconnected\b|\b(?:cannot|could not|unable to)\s+(?:complete|finish|deliver)\b/i.test(clean);
-    const designBlocked = design && !generating && designIncomplete && designFailure;
+    const imageRejection = /\b(?:image_generation_blocked|image_gen_blocked)\b|\bimage (?:generation|service|tool)\b[^.!?\n]{0,60}\b(?:moderation_blocked|blocked|rejected|refused|denied)\b/i.test(clean);
+    const designBlocked = design && !generating && ((designIncomplete && designFailure) ||
+      (imageRejection && !/\b(?:delivered|saved|resolved|recovered|SC_DESIGN_FILES|publication)\b/i.test(clean)));
     const reason = marker ? (ad && /\bmoderation_blocked\b/i.test(clean)
       ? 'Image provider moderation_blocked. ' + marker[1]
       : design || ad ? marker[1] : 'ChatGPT reported an upload failure: ' + marker[1]) :
