@@ -91,6 +91,28 @@ def keep_original(provider, original, paths):
     return _cleanup(provider, original, temporary)
 
 
+def _source_objects(layers):
+    """Pin the editable source behind a flattened Companion retouch reference."""
+    objects = tuple((layer.layer_id, layer.name, layer.bbox) for layer in layers
+                    if layer.kind == 'smartobject')
+    ids = {identity for identity, _, _ in objects}
+    if not ids or len(ids) != len(objects) or min(ids) < 0:
+        return ()
+    return objects
+
+
+def _retouch_reference(document, original_objects):
+    sources = [layer for layer in document if layer.name == 'ORIGINAL REVIEW SOURCE']
+    references = [layer for layer in document if layer.name == 'GENERATION 1 | Retouch reference']
+    if not original_objects or len(sources) != 1 or len(references) != 1:
+        return False
+    source, reference = sources[0], references[0]
+    return (source.is_group() and not source.is_visible()
+            and _source_objects(source) == original_objects
+            and reference.kind == 'pixel' and not reference.is_visible() and reference.has_pixels()
+            and reference.bbox == (0, 0, document.width, document.height))
+
+
 def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False):
     from auto_editions_colour_source import inspect_psd
     from psd_tools import PSDImage
@@ -134,10 +156,11 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
 
     # Retain scalar collector facts, not a second large PSD's layer tree.
     def original_collector():
-        _, number, plaque = collector(original)
-        return number.text, number.layer_id, plaque.kind, plaque.layer_id
+        doc, number, plaque = collector(original)
+        objects = _source_objects(layer for layer in doc if layer is not plaque) if companion_edit else ()
+        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects
 
-    original_text, original_number_id, original_plaque_kind, original_plaque_id = original_collector()
+    original_text, original_number_id, original_plaque_kind, original_plaque_id, original_objects = original_collector()
     # psd-tools layers reference their parent document; release cycles before
     # loading another master, especially for large layered Review files.
     import gc
@@ -153,6 +176,9 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
                           ('ORIGINAL EDITABLE ARTWORK', False),
                           ('FINAL POLISHED ARTWORK', True)):
         matches = [layer for layer in document if layer.name == name]
+        if (not matches and companion_edit and name == 'ORIGINAL EDITABLE ARTWORK'
+                and _retouch_reference(document, original_objects)):
+            continue
         if len(matches) != 1 or matches[0].is_visible() != visible:
             raise ValueError(f'The staged PSD must contain one {name} layer or group with the required visibility.')
 

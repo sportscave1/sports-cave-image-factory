@@ -502,3 +502,35 @@ def test_legacy_layer_mapping_is_bound_to_the_selected_revision_before_writes(fi
         apply(provider, original, '', staged['path_display'])
     provider.api.copy_path.assert_not_called()
     provider.api.upload_revision.assert_not_called()
+
+
+def test_companion_retouch_requires_hidden_full_canvas_and_original_smart_objects():
+    from design_review_replace import _retouch_reference, _source_objects
+
+    class Group(list):
+        name = 'ORIGINAL REVIEW SOURCE'
+        def is_group(self):
+            return True
+        def is_visible(self):
+            return False
+
+    obj = SimpleNamespace(kind='smartobject', layer_id=13, name='Original', bbox=(0, 0, 80, 70))
+    expected = _source_objects([obj])
+    source = Group([obj])
+    reference = SimpleNamespace(name='GENERATION 1 | Retouch reference', kind='pixel',
+                                is_visible=lambda: False, has_pixels=lambda: True, bbox=(0, 0, 100, 90))
+    doc = Group([source, reference])
+    doc.width, doc.height = 100, 90
+    assert _retouch_reference(doc, expected)
+    assert not _retouch_reference(doc, ())
+    obj.layer_id = 12
+    assert not _retouch_reference(doc, expected)
+    obj.layer_id = 13
+    reference.bbox = (0, 1, 100, 90)
+    assert not _retouch_reference(doc, expected)
+    reference.bbox = (0, 0, 100, 90)
+    reference.is_visible = lambda: True
+    assert not _retouch_reference(doc, expected)
+    reference.is_visible = lambda: False
+    doc.append(reference)
+    assert not _retouch_reference(doc, expected)
