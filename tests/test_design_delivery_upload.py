@@ -658,7 +658,15 @@ def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
     shown = queue.list_jobs(display_only=True)[0]
     assert shown['can_recover'] and 'processor lock' in shown['detail']
 
-def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
+@pytest.mark.parametrize('kind', ['linked', 'draft', 'legacy', 'ambiguous'])
+def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeypatch, kind):
+    from unittest.mock import AsyncMock
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    import product_upload_api as api
+    from product_upload_services import Dropbox
+    from psd_directory import ROOT
     import design_edit_delivery as edits
     import design_review_replace
     from test_morning_design_queue import VERIFY_OUTPUTS
@@ -670,12 +678,47 @@ def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
     old = dict(design_title='Selected', morning_design_job_id='inherited', upload_intent='existing_product_refresh',
                existing_shopify_product_id='123', dropbox_file_id=source['id'], dropbox_revision='old', dropbox_path=path)
     side = review + '/JSON/Selected.upload.json'
-    saved[side] = dict(meta=dict(id='id:side', rev='old-json', path_display=side), raw=json.dumps(old))
+    if kind == 'linked':
+        saved[side] = dict(meta=dict(id='id:side', rev='old-json', path_display=side), raw=json.dumps(old))
+    if kind in ('legacy', 'ambiguous'):
+        live_path = ROOT + '/Selected.psd'
+        for number in ([123] if kind == 'legacy' else [123, 456]):
+            gid = 'gid://shopify/Product/' + str(number)
+            cur.execute("INSERT INTO shopify_products(shopify_product_id,status) VALUES(%s,'ACTIVE')",(gid,))
+            cur.execute('INSERT INTO product_psd_mappings(shopify_product_gid,dropbox_file_id,file_path) VALUES(%s,%s,%s)',
+                        (gid, 'id:live'+str(number), live_path))
+        if kind == 'legacy':
+            saved[live_path] = dict(meta=dict(source,id='id:live123',path_display=live_path))
+    monkeypatch.setattr(api, '_gallery_review_user', AsyncMock(return_value={'id':'reviewer'}))
+    monkeypatch.setattr(api, 'Dropbox', Dropbox)
+    route = '/api/design-review/edit-queue'
+    with TestClient(Starlette(routes=[Route(route,api.review_edit_enqueue,methods=['POST'])])) as client:
+        def post(rev='old', **extra):
+            return client.post(route, params=dict(id=source['id'],rev=rev),
+                               json=dict(comments='Only move the title',**extra),headers={'Origin':'http://testserver'})
+        assert post('stale').status_code == 409
+        response = post()
+        if kind == 'ambiguous':
+            assert response.status_code == 409 and 'No unique active' in response.json()['error']
+            assert 'unpublished_source' not in response.json()
+            assert post(unpublished_source='forged').status_code == 409
+            cur.execute("SELECT id FROM morning_design_jobs WHERE section='edit'")
+            assert not cur.fetchone() and len(saved) == 1
+            return
+        if kind == 'draft':
+            assert response.status_code == 409 and not response.json()['queued']
+            confirmation = response.json()['unpublished_source']
+            source['rev'] = 'changed'
+            assert post('changed',unpublished_source=confirmation).status_code == 409
+            source['rev'] = 'old'
+            response = post(unpublished_source=confirmation)
+            assert len(saved) == 1
+        assert response.status_code == 200, response.text
+    cur.execute('UPDATE morning_design_jobs SET stage=4 WHERE id=%s',(job['id'],))
+    job, = queue.tick(store[1], [])['jobs']
+    assert job['id'] == response.json()['id'] and edits.DRAFT not in job['prompt']
     chat = 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' + job['id']
-    prompt = edits.brief('Only move the title', source) + edits.SHARED
-    prompt += delivery.instructions(dict(id=job['id'], section='edit', file_id=source['id'], file_rev='old', prompt=prompt))
-    cur.execute("""UPDATE morning_design_jobs SET section='edit', prompt=%s, file_id=%s, file_rev='old',
-                   stage=2, chat_url=%s WHERE id=%s""", (prompt, source['id'], chat, job['id']))
+    cur.execute("UPDATE morning_design_jobs SET stage=2, chat_url=%s WHERE id=%s", (chat, job['id']))
     offer, = delivery.pending_deliveries(cur)
     assert offer['export_pair'] and offer['output'] == job['id']
     token = offer['capability']
@@ -683,12 +726,24 @@ def test_companion_edit_transfer_preserves_selected_target(setup, monkeypatch):
     delivery.transfer(token, 'chunk', chunk=raw, offset=0, final=True)
     payload = dict(morning_design_job_id=job['id'], upload_intent='new_product', design_story='Updated',
                    psd_sha256=hashlib.sha256(raw).hexdigest())
+    if kind == 'draft':
+        source['content_hash'] = 'changed'
+        with pytest.raises(ValueError, match='confirmed unpublished'):
+            delivery.transfer(token, 'receipt', payload)
+        assert side not in saved
+        source['content_hash'] = 'original'
     with pytest.raises(ValueError, match='selected job'):
         delivery.transfer(token, 'receipt', dict(payload, review_edit_source_revision='wrong'))
     result = delivery.transfer(token, 'receipt', payload)
     assert ' - EDIT-old - STAGING' in result['metadata']['name']
     value = json.loads(saved[result['receipt']['path_display']]['raw'])
-    assert value['existing_shopify_product_id'] == '123' and value['morning_design_job_id'] == 'inherited'
+    if kind == 'draft':
+        assert value['upload_intent'] == 'new_product' and not value.get('existing_shopify_product_id')
+    elif kind == 'legacy':
+        assert value['existing_shopify_product_id'] == 'gid://shopify/Product/123'
+        assert saved[live_path]['meta']['rev'] == 'old'
+    else:
+        assert value['existing_shopify_product_id'] == '123' and value['morning_design_job_id'] == 'inherited'
     assert value['review_edit_job_id'] == job['id'] and value['design_story'] == 'Updated'
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     row = cur.fetchone()

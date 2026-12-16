@@ -529,12 +529,25 @@ async def review_edit_enqueue(request):
             provider = Dropbox()
             source = _review_metadata(request, provider)
             details = read_handoff(provider, source)
-            legacy = ''
+            reference = ''
+            confirmation = body.get('unpublished_source')
+            if details and confirmation:
+                raise ValueError('Review metadata changed. Reopen Edit.')
             if not details:
-                from design_edit_delivery import legacy_link, legacy_marker
+                from design_edit_delivery import draft_candidate, DRAFT, legacy_link, legacy_marker
                 from design_review_metadata import _handoff_details
-                details = _handoff_details(legacy_link(provider, source), source)
-                legacy = legacy_marker(details)
+                candidate = draft_candidate(provider, source)
+                if candidate and not confirmation:
+                    return dict(queued=False, unpublished_source=candidate, name=source['name'],
+                                error='Confirm this is unpublished artwork before editing.')
+                if confirmation:
+                    if confirmation != candidate:
+                        raise ValueError('The selected draft changed. Reopen Edit.')
+                    reference = DRAFT + candidate
+                    details = {}
+                else:
+                    details = _handoff_details(legacy_link(provider, source), source)
+                    reference = legacy_marker(details)
             title = details.get('design_name') or PurePosixPath(source['name']).stem
             if 'Queue output receipt:' in comments or 'Queue retry receipt:' in comments:
                 raise ValueError('Enter just your changes without internal queue receipts.')
@@ -545,7 +558,7 @@ async def review_edit_enqueue(request):
             key = str(uuid5(NAMESPACE_URL, f"sports-cave-review-edit-v2:{user['id']}:{source['id']}:{source['rev']}:{attempt}"))
             request_text = brief(comments, source)
             label = ' '.join(request_text.splitlines()[0].split())[:160]
-            prompt = _job_prompt(key, label, '**USER-REQUESTED NEW DESIGN**\n' + request_text) + SHARED + legacy
+            prompt = _job_prompt(key, label, '**USER-REQUESTED NEW DESIGN**\n' + request_text) + SHARED + reference
             from sports_sales_calendar import sydney_date
             with connect() as conn, conn.cursor() as cur:
                 cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
@@ -561,7 +574,8 @@ async def review_edit_enqueue(request):
                     VALUES(%s,%s,'edit',%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING''',
                     (key,sydney_date(),title,prompt,source['id'],source['rev']))
             return dict(queued=True,id=key)
-        return JSONResponse(await run_in_threadpool(enqueue_edit), headers=HEADERS)
+        result = await run_in_threadpool(enqueue_edit)
+        return JSONResponse(result, status_code=200 if result['queued'] else 409, headers=HEADERS)
     except Exception as error:
         return failure(error)
 
