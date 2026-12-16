@@ -147,6 +147,39 @@ def remap_request(cur, q, layouts, manifest, digest):
     return request if cur.fetchone() else None
 
 
+def refresh_handoff(cur,q,layouts,manifest,digest):
+    """Bind an approved product refresh to its exact prior automatic TEST layout."""
+    source=manifest['source']
+    if (q.get('replacement') or manifest.get('reset_request_id') or len(layouts)!=1
+            or layouts[0]['variant_id']!='*' or layouts[0]['approval'].get('method')!=METHOD
+            or q.get('preparation_hash')!=digest or ae.fingerprint(manifest)!=digest
+            or q['source']!=source or q['file_id']!=source['file_id'] or q['product_gid']!=source['product_gid']):
+        return None
+    cur.execute("""SELECT a.actor_id AS actor,a.detail->>'operation' AS id,p.manifest->'source' AS source
+        FROM auto_edition_onboarding_audit a
+        JOIN product_psd_mapping_audit m ON m.shopify_product_gid=a.product_gid
+          AND m.action='replace' AND m.actor_id=a.actor_id
+          AND m.after_state->>'upload_operation'=a.detail->>'operation'
+        JOIN product_psd_mappings live ON live.shopify_product_gid=a.product_gid
+          AND live.updated_at=(m.after_state->>'updated_at')::timestamptz
+          AND live.dropbox_file_id=m.after_state->>'dropbox_file_id'
+        JOIN auto_edition_preparations p ON p.hash=%s
+          AND p.manifest->'source'->>'product_gid'=a.product_gid
+          AND p.manifest->'source'->>'file_id'=m.before_state->>'dropbox_file_id'
+        WHERE a.product_gid=%s AND a.event='refresh_upload_queued' AND a.actor_id<>''
+          AND a.detail->>'operation'<>'' AND a.detail->'source'=%s::jsonb
+          AND live.dropbox_file_id=a.detail->'source'->>'file_id'
+          AND m.after_state->'source'->>'id'=live.dropbox_file_id
+          AND m.after_state->'source'->>'rev'=a.detail->'source'->>'revision'
+          AND m.after_state->'source'->>'content_hash'=a.detail->'source'->>'content_hash'
+          AND (SELECT r.detail->>'hash' FROM auto_edition_onboarding_audit r
+               WHERE r.product_gid=a.product_gid AND r.event='technical_cloud_ready' AND r.id<a.id
+               ORDER BY r.id DESC LIMIT 1)=p.hash LIMIT 2""",
+        (layouts[0]['preparation_hash'],q['product_gid'],json.dumps(source)))
+    matches=cur.fetchall()
+    return matches[0] if len(matches)==1 else None
+
+
 def supersede_replaced_test_layout(cur,q,record,layouts,value):
     """Only a completed, audited replacement may move an unrestricted TEST layout.
 
@@ -168,9 +201,13 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
         and previous.get('edition_total') in (None,m['edition_total'])
         and previous.get('preparation_hash')==layouts[0]['preparation_hash'])
     remap=remap_request(cur,q,layouts,m,digest) if not allowed else None
+    refresh=None if allowed or remap or digest in REVIEWED_REMAPS else refresh_handoff(cur,q,layouts,m,digest)
     if remap:
         previous={'source':REVIEWED_REMAPS[digest][2]}
         pending={'actor':remap['actor_id'],'id':remap['detail']['request_id']}
+    elif refresh:
+        pending=refresh
+        previous={'source':refresh['source']}
     elif not allowed:raise ValueError('Conflicting retained layout. Use explicit reset/repair; no layout was replaced.')
     old=layouts[0];approval=old['approval']
     cur.execute('SELECT * FROM auto_edition_preparations WHERE hash=%s',(old['preparation_hash'],))
@@ -191,7 +228,7 @@ def supersede_replaced_test_layout(cur,q,record,layouts,value):
             or not (automatic or legacy)
             or ae.status(retained['manifest'],approval)!='TEST READY'):
         raise ValueError('Retained layout is restricted or its technical evidence changed; explicit review is required.')
-    if not remap:
+    if not remap and not refresh:
         cur.execute("""SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s AND actor_id=%s
             AND event='reset_requested' AND detail->>'request_id'=%s AND detail->'previous'=%s::jsonb LIMIT 1""",
             (q['product_gid'],pending['actor'],pending['id'],json.dumps(previous)))

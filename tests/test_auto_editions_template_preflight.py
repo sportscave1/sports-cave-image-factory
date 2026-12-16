@@ -298,3 +298,13 @@ def test_stage_error_history_preserves_cause_and_redacts_capabilities(tmp_path):
     assert 'capability-123' not in json.dumps(detail)
     assert row['diagnostic']['code']=='ARTWORK_ALPHA' and row['diagnostic']['stage']=='Preparing'
     assert len((tmp_path/'failure-history.jsonl').read_text().splitlines())==1
+
+
+def test_group_background_requires_isolated_opacity_and_unchanged_composite(tmp_path):
+    report=native(tmp_path)
+    report['inspection']['layers'][-1]['kind']='group'
+    assert check(tmp_path,report)==report['resize_background']
+    Image.new('RGBA',(2835,2004),(31,72,111,240)).save(tmp_path/'preflight-artwork.png')
+    assert check(tmp_path,report) is None
+    Image.new('RGB',(2835,2004),(32,72,111)).save(tmp_path/'resize-original.png')
+    with pytest.raises(ValueError,match='changed native artwork'):verify_resize(tmp_path)

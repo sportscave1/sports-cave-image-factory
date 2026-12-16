@@ -160,7 +160,8 @@ var SCAutoEditionsPreparation = (function () {
                 // An integrated footer/plaque can also be the bottom artwork.
                 // Python verifies this isolated canvas is fully opaque and
                 // requires unchanged native composite pixels after promotion.
-                if(scale!==1 && bottom && bottom!==layer && bottom.typename==="ArtLayer" && !bottom.isBackgroundLayer) {
+                if(scale!==1 && bottom && bottom!==layer && ((bottom.typename==="ArtLayer" && !bottom.isBackgroundLayer) ||
+                    (bottom.typename==="LayerSet" && bottom!==plaque))) {
                     candidate={layer_id:bottom.id,name:bottom.name};
                     try {
                         for(var hide=0;hide<doc.layers.length;hide++)if(doc.layers[hide]!==bottom)doc.layers[hide].visible=false;
@@ -185,6 +186,10 @@ var SCAutoEditionsPreparation = (function () {
                 // only the verified visible candidate before this operation.
                 doc.activeLayer=bg[0];
                 if(bg[0].kind===LayerKind.SMARTOBJECT)bg[0].rasterize(RasterizeType.ENTIRELAYER);
+                if(bg[0].typename==="LayerSet") {
+                    if(bg[0]===plaque || bg[0].parent!==doc)throw Error("unsafe_resize_group");
+                    bg[0]=bg[0].merge();
+                }
                 bg[0].isBackgroundLayer=true;
                 savePNG(doc,"resize-original.png");
             }

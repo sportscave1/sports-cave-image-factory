@@ -1,8 +1,16 @@
 """Real disposable SQL verifies heartbeat freshness and bounded read-only output."""
 from unittest.mock import Mock
 
+import pytest
 import auto_editions_header as header
-from tests.test_auto_editions_discovery import database, store, pglite_database, PID
+from tests.test_auto_editions_discovery import database, store as discovery_store, pglite_database, PID
+
+
+@pytest.fixture
+def store(discovery_store):
+    _,sql=discovery_store
+    sql.execute("CREATE TABLE auto_edition_technical_checks(product_gid text,preparation_hash text,checkpoint_at timestamptz,state text)")
+    return discovery_store
 
 
 def test_empty_queue_fresh_stale_expired_and_revoked_hosts(store):
@@ -95,6 +103,11 @@ def test_import_stages_and_order_handoff_do_not_claim_jpg_completion(store):
     sql.execute("UPDATE auto_edition_onboarding SET status='Blocked',reason='Technical verification pending.'")
     assert header.snapshot(queue.connect)['jobs'][0]['label']=='Verifying preparation'
     sql.execute("INSERT INTO auto_edition_preparations(hash,manifest,proofs,receipts,created_by) VALUES(%s,'{}','[]','{}','fixture')",('a'*64,))
+    sql.execute("UPDATE auto_edition_onboarding SET preparation_hash=%s",('a'*64,))
+    sql.execute("INSERT INTO auto_edition_technical_checks SELECT product_gid,preparation_hash,updated_at,'Failed' FROM auto_edition_onboarding")
+    sql.execute("UPDATE auto_edition_onboarding_audit SET detail=jsonb_build_object('state','Needs help') WHERE event='edition_repair_request'")
+    assert header.snapshot(queue.connect)['jobs'][0]['label']=='Repair needs attention'
+    sql.execute("UPDATE auto_edition_onboarding_audit SET detail=jsonb_build_object('state','Waiting') WHERE event='edition_repair_request'")
     sql.execute("UPDATE auto_edition_onboarding SET status='Cloud Ready',preparation_hash=%s",('a'*64,))
     job=header.snapshot(queue.connect)['jobs'][0]
     assert job['label']=='Preparation ready · order JPGs queued' and job['state']!='complete'

@@ -56,13 +56,14 @@ def test_request_refuses_wrong_mapping_and_anonymous_actor(broken):
     with pytest.raises(ValueError,match='mapping'):repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
 
 
-def test_completed_layout_conflict_rechecks_retained_package_once_without_native_export(broken):
+@pytest.mark.parametrize('replacement',[None,{'stage':'Complete'}])
+def test_completed_layout_conflict_rechecks_retained_package_once_without_native_export(broken,replacement):
     d,sql=broken
     repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
     row=repair.snapshot(d.connect,PID)
     row.update(status='Blocked',technical_state='Failed',preparation_hash='a'*64,
         technical_reason='Conflicting retained layout. Use explicit reset/repair; no layout was replaced.',
-        replacement={'stage':'Complete'})
+        replacement=replacement)
     with patch.object(repair,'snapshot',return_value=row),patch('auto_editions_technical.Technical.retry',return_value=True) as retry,patch.object(repair,'handoff') as handoff:
         assert repair.run_one(d.connect)
         retry.assert_called_once_with(PID,'admin');handoff.assert_not_called()
@@ -223,3 +224,21 @@ def test_ready_preparation_reaches_order_jpgs_before_older_passive_repairs(broke
     assert generate.call_count==1
     assert generate.call_args.args[1]['detail']['request_id']==requested['request_id']
     assert generate.call_args.args[2]==PID
+
+
+def test_compatible_worker_claims_held_repair_once_and_leaves_native_retry_to_scanner(broken):
+    d,sql=broken
+    sql.execute("UPDATE auto_edition_onboarding SET status='Blocked',reason='original.png: resized artwork contains unverified transparency.'")
+    repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
+    sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail||jsonb_build_object('next_check','infinity','requires_fix','future') WHERE event=%s",(repair.EVENT,))
+    assert not repair.run_one(d.connect)
+    sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail||jsonb_build_object('requires_fix','refresh-layout-opaque-group-v1') WHERE event=%s",(repair.EVENT,))
+    assert repair.run_one(d.connect)
+    assert not repair.run_one(d.connect)
+    with d.connect() as c,c.cursor() as cur:
+        request=repair.latest(cur,PID)['detail']
+        assert request['state']=='Waiting' and request['awaiting_resize']
+    sql.execute("UPDATE auto_edition_onboarding SET updated_at=updated_at+interval '1 minute'")
+    sql.execute("UPDATE auto_edition_onboarding_audit SET detail=detail-'next_check' WHERE event=%s",(repair.EVENT,))
+    assert repair.run_one(d.connect)
+    with d.connect() as c,c.cursor() as cur:assert repair.latest(cur,PID)['detail']['state']=='Needs help'

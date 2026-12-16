@@ -39,6 +39,8 @@ SELECT summary.waiting,
    WHERE revoked_at IS NULL AND expires_at>now()
      AND last_seen_at>now()-interval '150 seconds') AS online,
  recent.*,
+ (SELECT t.state FROM auto_edition_technical_checks t WHERE t.product_gid=recent.product_gid
+    AND t.preparation_hash=recent.preparation_hash AND t.checkpoint_at=recent.updated_at) AS technical_state,
  (SELECT product_title FROM edition_products p
    WHERE p.shopify_product_gid=recent.product_gid LIMIT 1) AS title,
  recent.lease_until>now() AS lease_valid
@@ -72,7 +74,7 @@ def snapshot(connect):
                 label = {'Claimed':'Preparing Photoshop','Photoshop':'Photoshop','Preparing':'Preparing','Uploading':'Transferring package','Validating':'Validating package','Publishing':'Publishing prepared assets','Verifying':'Verifying preparation','Recovering':'Recovering retained package'}.get(stage,'Preparing')
                 if not row.get('lease_valid'):
                     label = 'Recovering · preparation lease expired'
-            elif status=='Blocked' and row.get('reason')=='Technical verification pending.':
+            elif status=='Blocked' and row.get('reason')=='Technical verification pending.' and row.get('technical_state')!='Failed' and row.get('repair_state')!='Needs help':
                 state,label='running','Verifying preparation'
             elif status=='Cloud Ready' and repair_state in ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'):
                 state='waiting'

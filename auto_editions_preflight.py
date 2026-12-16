@@ -54,7 +54,7 @@ def validate(root, report, source, total, number_layer, plaque_layer, scale):
     if (set(candidate)!={'layer_id','name'} or type(candidate['layer_id']) is not int
             or bottom.get('layer_id')!=candidate['layer_id']
             or (bottom.get('path') or [{}])[0].get('name')!=candidate['name']
-            or bottom.get('kind') not in ('raster','smart_object') or bottom.get('smart_object_chain')):
+            or bottom.get('kind') not in ('raster','smart_object','group') or bottom.get('smart_object_chain')):
         raise ValueError('Resize background is not the exact visible bottom artwork layer.')
     try:
         candidate_size = opaque(root/'preflight-artwork.png')

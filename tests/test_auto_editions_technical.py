@@ -570,3 +570,38 @@ def test_reviewed_file_change_requires_live_order_and_exact_technical_pair(flow,
     replace()
     assert rows(sql,'auto_edition_layouts')[0]['approval']==value
     assert rows(sql,'auto_edition_onboarding_audit')[-1]['detail']['previous']['approval']==old['approval']
+
+
+@pytest.mark.parametrize('fault',[None,'wrong_file','wrong_actor','restricted','stale'])
+def test_refresh_handoff_requires_exact_audited_mapping_and_unrestricted_layout(flow,fault):
+    d,sql,original,assets,root=flow
+    assert technical.Technical(d.connect).run_one(assets,local_root=root)=='Cloud Ready'
+    old=deepcopy(rows(sql,'auto_edition_layouts')[0])
+    q=rows(sql,'auto_edition_onboarding')[0]
+    before=q['file_id']
+    source={**q['source'],'file_id':'id:refresh','revision':'b2','content_hash':'b'*64}
+    record=deepcopy(original)
+    record['manifest']['source']=source
+    digest=ae.fingerprint(record['manifest'])
+    record['hash']=digest
+    for proof in record['proofs']:proof['preparation_hash']=digest
+    record['receipts']['preparation_hash']=digest
+    Preparations(d.connect).save(record['manifest'],record['proofs'],record['receipts'],'host')
+    q.update(source=source,file_id=source['file_id'],preparation_hash=digest,replacement=None)
+    sql.execute("UPDATE product_psd_mappings SET dropbox_file_id='id:refresh',updated_at=now() RETURNING updated_at")
+    stamp=str(sql.fetchone()['updated_at'])
+    after=dict(updated_at=stamp if fault!='stale' else '2000-01-01',upload_operation='op',
+        dropbox_file_id=source['file_id'],source=dict(id=source['file_id'],rev='b2',content_hash='b'*64))
+    from psd_mapping_store import PostgresMappings
+    PostgresMappings._audit(sql,PID,'replace','owner',dict(dropbox_file_id='wrong' if fault=='wrong_file' else before),after)
+    from auto_editions_onboarding_store import Queue
+    Queue.audit(sql,PID,'other' if fault=='wrong_actor' else 'owner','refresh_upload_queued',dict(operation='op',source=source))
+    if fault=='restricted':old['approval']['allocation_ids']=[1]
+    value=technical.certificate(record)
+    if fault:
+        with pytest.raises(ValueError,match='retained layout|Retained layout'):
+            technical.supersede_replaced_test_layout(sql,q,record,[old],value)
+        assert rows(sql,'auto_edition_layouts')[0]['preparation_hash']==old['preparation_hash']
+    else:
+        technical.supersede_replaced_test_layout(sql,q,record,[old],value)
+        assert rows(sql,'auto_edition_layouts')[0]['approval']==value

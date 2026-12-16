@@ -204,10 +204,15 @@ def run_one(connect):
     with connect() as conn,conn.cursor() as cur:
         # Completed preparation must reach order JPG generation before passive
         # repair monitoring consumes another full round of the catalogue backlog.
+        # A repair awaiting a compatible release uses PostgreSQL infinity so
+        # older workers cannot consume it. Claiming here replaces that sentinel
+        # with the standard 30-second lease under the same row lock.
         cur.execute("""SELECT a.id,a.actor_id,a.detail FROM auto_edition_onboarding_audit a
           LEFT JOIN auto_edition_onboarding q ON q.product_gid=a.product_gid
           WHERE a.event=%s AND a.detail->>'state' IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing')
-          AND COALESCE((a.detail->>'next_check')::timestamptz,a.created_at)<=now()
+          AND (COALESCE((a.detail->>'next_check')::timestamptz,a.created_at)<=now()
+            OR (a.detail->>'next_check'='infinity' AND a.detail->>'state'='Queued'
+                AND a.detail->>'requires_fix'='refresh-layout-opaque-group-v1'))
           ORDER BY CASE WHEN q.status='Cloud Ready' THEN 0 WHEN a.detail->>'user_requested'='true' THEN 1 ELSE 2 END,
             COALESCE((a.detail->>'next_check')::timestamptz,a.created_at),a.id
           FOR UPDATE OF a SKIP LOCKED LIMIT 1""",(EVENT,))
@@ -222,6 +227,16 @@ def run_one(connect):
             checkpoint(connect,record,'Needs help','Mapped PSD changed; repair stopped for review.');return True
         if row['status']=='Cloud Ready':
             order_jpgs(connect,record,pid,row.get('preparation_hash'));return True
+        if d.get('requires_fix')=='refresh-layout-opaque-group-v1' and row['status']=='Blocked':
+            if row.get('source')!=d.get('source'):
+                checkpoint(connect,record,'Needs help','Source revision changed while waiting for repair.');return True
+            if not row.get('preparation_hash') and 'original.png: resized artwork contains unverified transparency.' in (row.get('reason') or ''):
+                # Only the native recovery scanner can authorize the one retry.
+                # It checks the installed Companion hash, source and retry budget.
+                if not d.get('awaiting_resize') or d['awaiting_resize']==str(row['updated_at']):
+                    checkpoint(connect,record,'Waiting','Waiting for verified artwork group recovery on the updated Companion.',
+                        awaiting_resize=str(row['updated_at']));return True
+                checkpoint(connect,record,'Needs help','Updated resize failed transparency checks. Review the artwork.');return True
         from worker_diagnostics import explain
         code=explain(row.get('technical_reason') or row.get('reason'))['code']
         if code in ('PROFILE_MISSING','COLOUR_POLICY_PENDING'):
@@ -253,7 +268,8 @@ def run_one(connect):
             checkpoint(connect,record,'Waiting','Uploaded package is queued for technical validation.',technical_seed_hash=row['preparation_hash']);return True
         from auto_editions_technical import reviewed_remap
         if (code=='RETAINED_LAYOUT_CONFLICT' and row.get('technical_state')=='Failed'
-                and (pending.get('stage')=='Complete' or reviewed_remap(row,d)) and row.get('preparation_hash')
+                and (pending.get('stage')=='Complete' or reviewed_remap(row,d) or (not pending and d.get('user_requested') is True
+                    and d.get('source')==row.get('source'))) and row.get('preparation_hash')
                 and d.get('layout_retry_hash')!=row['preparation_hash']):
             # Recheck the uploaded package once, not another Photoshop export.
             # Technical commit still validates every byte/source/scope fence.
