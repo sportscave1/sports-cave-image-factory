@@ -651,3 +651,36 @@ test('Ads room never follows another window, tab, or conversation, including a m
   assert.equal(requests,0);
   assert.equal(opened.length,1);
 });
+
+test('verified reference failure retries once on the same completed room before Send only',async()=>{
+  const f=await workerFixture({version:2});
+  const local=f.records.staffQueueJob, key='uploadStages:'+receipt;
+  f.setComplete(true);
+  await f.context.observeUploadStage(local);
+  const journal=f.records[key];
+  Object.assign(journal,{index:1,state:'attention'});
+  const id=journal.protocol.stages[1].id;
+  const failure={state:'failed',reason:'ChatGPT could not attach the verified black-frame WebP. The prompt was not sent without its original.'};
+  const run=()=>f.context.continueUploadStages(local,{version:2,index:1});
+  f.records['upload:'+id]=failure;
+  await run();
+  assert.equal(f.sent.length,1);
+  f.advanceTime(31000);
+  for(const state of ['sending','uncertain','submitted']){
+    f.records['upload:'+id]={...failure,state};
+    await run();
+  }
+  f.records['upload:'+id]=failure;
+  f.foreign(true);await run();f.foreign(false);
+  journal.roomOrigin.window=9;await run();journal.roomOrigin.window=7;
+  f.setComplete(false);await run();f.setComplete(true);
+  assert.equal(f.sent.length,1);
+  await run();
+  assert.equal(f.sent.length,2);
+  assert.deepEqual(f.sent[1].reference,reference);
+  assert.equal(f.sent[1].chatUrl,chat);
+  assert.equal(f.records[key].retriedBeforeSend,true);
+  f.records[key].state='attention';f.records['upload:'+id]=failure;
+  f.advanceTime(31000);await run();
+  assert.equal(f.sent.length,2);
+});

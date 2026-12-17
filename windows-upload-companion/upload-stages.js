@@ -156,15 +156,24 @@ async function continueUploadStages(local, status) {
   const draftChecked=local.adJob ? record.suggestionChecked : record.retriedBeforeSend;
   const retry = record.state==='attention' && status.index===record.index && (!draftChecked || Boolean(local.adJob));
   if (!advancing && !retry) return;
+  let retryReference=false;
   if (retry) {
     // A missing acknowledgement or a reserved Send must never be replayed.
     const failed = await staffRead(keyFor(record.protocol.stages[status.index].id));
-    if (failed?.state!=='failed' || failed.reason!==adDraftReason) return;
+    if (failed?.state!=='failed') return;
+    // A verified attachment timeout happens before the prompt or Send permit.
+    // Re-enter the normal composer once, with its empty-editor and SHA checks.
+    retryReference=!local.adJob && status.version===2 && status.index<3 &&
+      Boolean(record.reference) && !record.roomReceipt && !status.recovered?.length &&
+      failed.reason==='ChatGPT could not attach the verified black-frame WebP. The prompt was not sent without its original.';
+    if (!retryReference && failed.reason!==adDraftReason) return;
+    if (retryReference && Date.now()-record.time<30000) return;
   }
   const fresh=await staffRead(local.adJob ? adStorage : staffJobKey);
   if (fresh?.id!==local.id || fresh.stopRequested || (local.adJob ? fresh.tab : fresh.chatTab)!==local.chatTab) return;
   const tab=await chrome.tabs.get(local.chatTab).catch(()=>null);
   if (tab?.url!==record.chatUrl || !stageChat(local).test(tab.url)) return;
+  if(retryReference && (!sameRoomOrigin(record,local.chatTab,tab) || fresh.receipt!==local.receipt))return;
   if(!local.adJob && (record.roomReceipt || status.recovered?.length) &&
      (!record.roomReceipt || !sameRoomOrigin(record,local.chatTab,tab)))return;
   // Recheck that the user has not added a turn or started another response since
@@ -172,6 +181,7 @@ async function continueUploadStages(local, status) {
   const prior=record.protocol.stages[status.index-1];
   const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
     detectRejection:!record.refresh,checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+  if(retryReference && (observed?.chat_url!==record.chatUrl || !observed.image || !observed.complete))return;
   if (local.adJob && retry && (observed?.editorClear!==true || observed.chat_url!==record.chatUrl)) return;
   const previousUnavailable=Boolean(local.adJob && (retry ? record.previousUnavailable : record.unavailable));
   const recoveredFailure=!local.adJob && status.recovered?.includes(prior.id) && observed?.roomFailure;
