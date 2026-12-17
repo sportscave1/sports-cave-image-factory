@@ -206,3 +206,25 @@ def test_exact_source_owner_approval_recovers_failed_preparation_without_compani
     with Image.open(folder/'artwork.png') as image:assert image.size==(640,480) and image.info['icc_profile']
     assert ready['data']['state']=='Ready' and not ready['data'].get('mockup_render')
     assert original.read_bytes()==before
+
+
+def test_large_master_composite_keeps_original_and_generic_limits(tmp_path,monkeypatch):
+    import image_factory as factory
+    psd=real_psd(tmp_path/'master.psd',width=7016,height=4961,rle=True)
+    original=psd.read_bytes()
+    result=tmp_path/'working.png'
+    with pytest.raises(ValueError,match='25 million'):
+        factory.validate_processing_memory(7016,4961)
+    with pytest.raises(ValueError,match='36 million'):
+        factory.validate_psd_composite_memory(6000,6001)
+    monkeypatch.setattr(factory,'lifestyle_available_memory_bytes',lambda: 512*1024**2)
+    with pytest.raises(factory.MemoryLimitExceededError):
+        artwork.decode(psd,result,{},None)
+    assert not result.exists()
+    monkeypatch.setattr(factory,'lifestyle_available_memory_bytes',lambda: 1024**3)
+    artwork.decode(psd,result,{},None)
+    with Image.open(result) as image:
+        assert image.size==(2000,1414)
+        assert image.getpixel((1000,700))==(220,35,60)
+        assert image.info['icc_profile']
+    assert psd.read_bytes()==original

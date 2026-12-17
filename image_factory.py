@@ -150,8 +150,22 @@ def validate_image_dimensions(width, height):
 
 
 def validate_processing_memory(width, height, message=PREPARE_ARTWORK_MEMORY_LIMIT_MESSAGE):
-    pixels = width * height
     validate_image_dimensions(width, height)
+    return _check_processing_headroom(width, height, message)
+
+
+def validate_psd_composite_memory(width, height):
+    # Only the serial RGB8 Product Uploads decoder uses this larger limit.
+    # Its saved composite is reduced to MAX_WORKING_EDGE before ICC conversion.
+    if width <= 0 or height <= 0 or width * height > 36_000_000:
+        raise ValueError("PSD composite exceeds the supported limit of 36 million pixels.")
+    if width * height <= MAX_SOURCE_PIXELS:
+        return validate_processing_memory(width, height)
+    return _check_processing_headroom(width, height, PREPARE_ARTWORK_MEMORY_LIMIT_MESSAGE)
+
+
+def _check_processing_headroom(width, height, message):
+    pixels = width * height
     # Up to four 4-byte pixel buffers for decode/orientation/RGB/resampling,
     # two bounded export buffers, plus codec workspace and a separate reserve.
     export_edge = min(MAX_EXPORT_EDGE, width, height)

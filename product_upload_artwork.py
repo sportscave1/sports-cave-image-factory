@@ -216,8 +216,7 @@ def decode(psd, destination, row, connect):
         config=configuration(connect)
         icc,policy=resolve_web(source(row),config)
     srgb=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB'))
-    factory.validate_image_dimensions(inspection['width'],inspection['height'])
-    factory.validate_processing_memory(inspection['width'],inspection['height'])
+    factory.validate_psd_composite_memory(inspection['width'],inspection['height'])
     with Image.open(psd) as image:
         if image.format!='PSD' or image.size!=(inspection['width'],inspection['height']):
             raise ValueError('PSD composite dimensions do not match its document.')
