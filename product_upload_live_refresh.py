@@ -3,7 +3,7 @@ import json
 from uuid import UUID, uuid4
 
 from product_upload_dropbox import selected_data
-from product_upload_intake import MAX_BYTES
+from auto_editions_source_limits import MAX_SOURCE_BYTES
 
 
 def queue_revision(data):
@@ -70,8 +70,12 @@ def queue_update(user, file_id, revision, request_id):
         raise ValueError('Choose a current Designs Live PSD.')
     source = Dropbox().metadata_if_present(file_id)
     if (not source or not approved_file(source) or source['id'] != file_id or source.get('rev') != revision
-            or is_working_file(source['name']) or not 40 <= (source.get('size') or 0) <= MAX_BYTES):
+            or is_working_file(source['name'])):
         raise ValueError('Select the final current PSD directly in Designs Live.')
+    # This path streams a pinned Dropbox master through the preparation worker.
+    # Browser uploads and ordinary PSD selection keep their separate intake cap.
+    if type(source.get('size')) is not int or not 40 <= source['size'] <= MAX_SOURCE_BYTES:
+        raise ValueError('Select a Designs Live PSD up to 2 GiB for an image update.')
     with connect() as conn, conn.cursor() as cur:
         pid = mapped_id(cur, source)
     details = checked_product(source, pid, fetch_product_by_shopify_id(pid))
