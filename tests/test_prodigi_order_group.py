@@ -354,3 +354,30 @@ def test_known_item_inserts_wait_recovers_saved_artwork_without_upload(pair,monk
     assert qa.recover_waiting_item_qa({'id':'fixture'})==(0 if changed else 1)
     assert prep.read(1)['status']==('Needs review' if changed else qa.WAITING)
     assert prep.read(1)['browser']['verified'] is True and not p.submits
+
+@pytest.mark.parametrize('leased', [False, True])
+def test_one_production_read_queues_each_unleased_certificate_despite_poll_skew(pair,monkeypatch,leased):
+    import prodigi_status_sync as sync
+    a,b,p,_=pair
+    p.data['status']='in_production'
+    calls=[]
+    monkeypatch.setattr(p,'order',lambda oid:calls.append(oid) or p.data)
+    monkeypatch.setattr(submit,'kick',lambda:None)
+    with prep.connect() as c,c.cursor() as q:
+        for unit in (a,b):
+            unit.update(status='Submitted',submission=dict(leader_allocation=1,claim_id='shared',
+                items=group.manifest(p.data),supplier_status='on_hold'))
+            if unit is b:
+                unit['supplier_sync']={'next_at':sync.after(120)}
+                if leased:unit['submission']['lease_until']=sync.after(300)
+            prep.save(q,unit)
+    sync.tick()
+    assert calls==['99'] and not p.submits
+    assert prep.read(1)['status']=='Certificate pending'
+    sibling=prep.read(2)
+    if leased:
+        assert sibling==b
+    else:
+        assert sibling['status']=='Certificate pending'
+        assert sibling['submission']['artwork_checkpoint']['matched']
+        assert not sibling.get('certificate_url')

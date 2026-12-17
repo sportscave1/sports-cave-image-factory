@@ -292,6 +292,27 @@ def tick(limit=20):
             v=row['value'];oid=v.get('order_id')
             if not oid or (oid not in groups and len(groups)>=limit):continue
             groups.setdefault(oid,[]).append(v)
+        # A single submission can have staggered per-item polling times.
+        # Include its other waiting editions in this GET, but retain each
+        # allocation's own lease, artwork checks and certificate job.
+        claims={(oid,v['submission']['claim_id']) for oid,units in groups.items() for v in units
+                if v['status']=='Submitted' and v['submission'].get('leader_allocation')
+                and v['submission'].get('claim_id')}
+        remaining=200-sum(map(len,groups.values()))
+        if claims and remaining:
+            q.execute("""SELECT value FROM app_settings
+              WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'='Submitted'
+              AND value->>'order_id'=ANY(%s)
+              AND NOT COALESCE((value->>'hidden')::boolean,false) AND NOT value ? 'merge_pending'
+              AND COALESCE(value->'supplier_sync'->>'status','') NOT IN ('completed','cancelled','failed')
+              AND (value->'supplier_sync'->>'next_at')::timestamptz>=now()
+              AND COALESCE((value->'submission'->>'lease_until')::timestamptz,'epoch')<now()
+              LIMIT %s FOR UPDATE SKIP LOCKED""",([str(oid) for oid,_ in claims],remaining))
+            for row in q.fetchall():
+                v=row['value'];oid=v.get('order_id')
+                if (oid,(v.get('submission') or {}).get('claim_id')) in claims:
+                    groups[oid].append(v)
+        for v in (unit for units in groups.values() for unit in units):
             v.setdefault('supplier_sync',{})['next_at']=after(120)
             # Submission reconciliation cannot race this production readback.
             v['submission']['lease_until']=after(300)
