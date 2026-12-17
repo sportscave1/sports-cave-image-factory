@@ -64,6 +64,7 @@ def build_ads(history, campaign_id=None, market='All'):
     creatives = {str(r['creative_id']): r for r in history['creatives']}
     adsets = {str(r['adset_id']): r for r in history['adsets']}
     ads = []
+    country_delivery = None
     for row in history['ads']:
         if campaign_id is not None and str(row.get('campaign_id')) != str(campaign_id):
             continue
@@ -84,7 +85,13 @@ def build_ads(history, campaign_id=None, market='All'):
             # Live range reports also supply the unchanged winner framework with
             # canonical Graph values; historical helper callers retain their contract.
             metrics={**metrics,**benchmark_metrics}
-        country=benchmarks.market([r for r in history.get('country_delivery',[]) if str(r.get('ad_id'))==str(row['ad_id'])])
+        if country_delivery is None:
+            # Build once, only when an ad survives the filters. Retain every
+            # delivery row and its order; no cross-call/account cache.
+            country_delivery = defaultdict(list)
+            for delivery in history.get('country_delivery', []):
+                country_delivery[str(delivery.get('ad_id'))].append(delivery)
+        country=benchmarks.market(country_delivery.get(str(row['ad_id']), []))
         midpoint = len(valid)//2
         previous = analysis.aggregate([analysis.normalize_metrics(r) for r in valid[:midpoint]]) if midpoint >= 3 else None
         recent = analysis.aggregate([analysis.normalize_metrics(r) for r in valid[midpoint:]]) if previous else metrics
