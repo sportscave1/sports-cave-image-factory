@@ -503,15 +503,16 @@ test('product Reset replaces its invalidated receiver and selects once on the sa
  await vm.runInContext('prodigiBrowserRun(plan)',context);
  assert.deepEqual(events,['fresh-page','select-product']);assert.equal(calls.length,1);assert(calls[0].url.endsWith('/browser/finish'));
 });
-for(const withCatalogueTab of [true,false])test('blank-product page flow with catalogue tab '+withCatalogueTab+' selects only after permit',async()=>{
- const listeners=[],events=[];let dialogOpen=false,selected=false,inputValue='';
+for(const mode of ['catalogue','no-tab','overlap','sibling-only'])test('blank-product page selects only after permit: '+mode,async()=>{
+ const listeners=[],events=[];let dialogOpen=false,selected=false,inputValue='',clock=0,clickedAt;
+ const withCatalogueTab=mode!=='no-tab';
  const node=(value='')=>({innerText:value,textContent:value,isConnected:true,getClientRects:()=>[{}],querySelectorAll:()=>[],getAttribute:()=>null});
  const control=(label,click)=>({...node(label),disabled:false,click});
  const code=node('GLOBAL-CFP-A2'),frame=node('Natural');
  const choose=control('Choose product',()=>{events.push('choose');dialogOpen=true;});choose.getAttribute=k=>k==='data-test'?'choose-product-button-88':null;choose.closest=()=>row;
- const row={...node(),querySelector:()=>selected?{}:null,querySelectorAll:s=>s==='button'?(selected?[]:[choose]):s==='strong'?(selected?[frame]:[]):selected?[code,frame]:[]};
+ const row={...node(),querySelector:s=>selected&&s==='[data-test="line-item-preview-'+(mode==='sibling-only'?'89':'88')+'"]'?{}:null,querySelectorAll:s=>s==='button'?(selected?[]:[choose]):s==='strong'?(selected?[frame]:[]):selected?[code,frame]:[]};
  const colour={options:[{textContent:'Black',value:'black'},{textContent:'Natural',value:'natural'}],value:'black',dispatchEvent:()=>events.push('colour')};
- const select=control('Select',()=>{events.push('select');assert.equal(colour.value,'natural');selected=true;dialogOpen=false;});
+ const select=control('Select',()=>{events.push('select');assert.equal(colour.value,'natural');selected=true;clickedAt=clock;dialogOpen=mode==='overlap';});
  const card={querySelectorAll:()=>[colour]};select.closest=()=>card;select.getAttribute=k=>k==='data-test'?'select-product-with-data-button-GLOBAL-CFP-A2':null;
  const catalogue=control('Catalogue',()=>{});catalogue.getAttribute=k=>k==='aria-selected'?'true':null;
  class Input {dispatchEvent(){events.push('search:'+inputValue);}}
@@ -520,10 +521,18 @@ for(const withCatalogueTab of [true,false])test('blank-product page flow with ca
  const picker={...node(),querySelector:s=>s==='input[type="search"]'?input:null,querySelectorAll:s=>s==='h1,h2'?[node('Select product')]:s==='button'?(withCatalogueTab?[catalogue,select]:[select]):s==='button[data-test]'?[select]:[]};
  const document={readyState:'complete',querySelector:s=>s==='main'?node('fixture'):null,querySelectorAll:s=>s==='button[data-test]'?[choose]:s==='h1'?[node('99')]:s==='strong'?[]:s==='[role="dialog"]'?(dialogOpen?[picker]:[]):s==='table tbody tr'?[row]:[]};
  const chrome={runtime:{id:'same',onMessage:{addListener:f=>listeners.push(f)},sendMessage:async m=>{events.push('permit');assert(selected===false);assert.equal(m.type,'prodigi:permit');return{permitted:true};}}};
- const ctx=vm.createContext({document,chrome,location:{href:'https://dashboard.prodigi.com/orders/99/detail'},URL,Date,setTimeout,HTMLInputElement:Input,Event:class{constructor(type){this.type=type;}}});
+ const ctx=vm.createContext({document,chrome,location:{href:'https://dashboard.prodigi.com/orders/99/detail'},URL,
+  Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},HTMLInputElement:Input,Event:class{constructor(type){this.type=type;}}});
  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../windows-upload-companion/prodigi-page.js'),'utf8'),ctx);
  const result=await new Promise(resolve=>listeners[0]({type:'prodigi:product',plan:{environment:'live',order_url:'https://dashboard.prodigi.com/orders/99/detail',order_id:'99',item_id:'88',reference:'fixture',sku:'GLOBAL-CFP-A2',colour:'Natural',sha256:'a'.repeat(64)}},{id:'same'},resolve));
  assert.equal(result.stage,'product-readback');assert.deepEqual(events,['choose','search:GLOBAL-CFP-A2','colour','permit','select']);
+ if(mode==='sibling-only'){
+  assert.match(result.error,/expected upload state/);
+  assert.equal(clock-clickedAt,12000);
+ }else{
+  assert.equal(result.error,undefined);
+  assert.equal(clock-clickedAt,0);
+ }
 });
 const {prodigiPinnedRow}=require('../windows-upload-companion/prodigi-page.js');
 for(const permitted of [true,false])test('paused order Add another item selects its exact variant only after permit '+permitted,async()=>{

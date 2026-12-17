@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 import hmac
 import secrets
+import time
 
 import prodigi_browser as browser
 import prodigi_preparation as prep
@@ -222,6 +223,18 @@ def complete(cur,key,value,stage,*,error='',recover=False):
     try:
         provider,resolver,_,sandbox=browser.context(key)
         snap,order,item=checked(value,provider,resolver)
+        # The Companion hands off sooner when the catalogue obscures the
+        # selected row. A supplier GET can still see the old blank briefly.
+        # Only reread an unchanged, permitted item. Never repeat the click.
+        if (not recover and not sandbox and stage=='product-readback'
+                and receipt.get('lease_required') and receipt.get('started') is True
+                and not receipt.get('readback_rechecks') and value['status']==ACTIVE):
+            for attempt,delay in enumerate((2,5),1):
+                if (item.get('sku') or item!=receipt['blank_item']
+                        or business(order,item['id'])!=receipt['before']):break
+                receipt['readback_rechecks']=attempt
+                time.sleep(delay)
+                snap,order,item=checked(value,provider,resolver)
         if recover and not item.get('sku') and not sandbox and confirmed_blank(cur,value,snap,order,item,previous):
             browser.save(cur,key,value)
             return {'status':WAITING}

@@ -148,6 +148,25 @@ def test_product_finish_keeps_the_native_preselect_error(monkeypatch):
     assert response.status_code==200 and calls==[('product-select',{'error':'Catalogue changed'})]
 
 
+@pytest.mark.parametrize('status,wake',[
+    ('Awaiting browser upload',True),('Needs review',False),('Handoff unavailable',False),('Selecting product',False)])
+def test_product_finish_wakes_only_verified_line_and_keeps_receipt_if_busy(monkeypatch,status,wake):
+    calls=[]
+    monkeypatch.setattr(api,'desktop',lambda _,**kw:None)
+    def finish(*args,**kwargs):
+        calls.append('checked')
+        return {'status':status}
+    def kick(*,draft_key):
+        calls.append(draft_key)
+        raise RuntimeError('Scheduler unavailable')
+    monkeypatch.setattr('prodigi_product_browser.finish',finish)
+    monkeypatch.setattr('orders_api_artwork.kick',kick)
+    client=TestClient(Starlette(routes=[Route('/browser/finish',api.browser_action,methods=['POST'])]))
+    response=client.post('/browser/finish',json=dict(key='product:prodigi_prepare:2',token='a'*43,stage='product-readback'),headers={'Authorization':'Bearer '+'x'*43})
+    assert response.status_code==200 and response.json()=={'status':status}
+    assert calls==(['checked','prodigi_prepare:2'] if wake else ['checked'])
+
+
 @pytest.mark.parametrize('qa_plan',[None,dict(kind='qa',key='fixture')])
 def test_ready_qa_precedes_another_artwork_transfer(monkeypatch,qa_plan):
     calls=[]

@@ -1,4 +1,5 @@
 from copy import deepcopy
+from types import SimpleNamespace
 import json
 import pytest
 import requests
@@ -22,6 +23,38 @@ def blank(store,monkeypatch):
     return provider
 
 def saved():return prep.read(1)
+
+@pytest.mark.parametrize('case',['late','never','wrong_frame','changed_peer','stale','already_saved'])
+def test_leased_post_click_readback_waits_only_for_the_same_blank(blank,monkeypatch,case):
+    # Both products have the same SKU and colour. Only the intended ID counts.
+    blank.data['items'].append(dict(id='89',merchantReference='457',sku='GLOBAL-CFP-A2',
+        quantity=1,attributes={'color':'natural'},assets=[]))
+    plan=product.claim()
+    product.permit(plan['key'],plan['token'],plan['sha256'])
+    v=saved()
+    v['product_browser']['lease_required']=True
+    with prep.connect() as c,c.cursor() as q:prep.save(q,v)
+    waits=[]
+    def selected():
+        blank.data['items'][0].update(sku=plan['sku'],attributes={'color':'black' if case=='wrong_frame' else 'natural'})
+    if case=='already_saved':selected()
+    def settle(seconds):
+        waits.append(seconds)
+        if case=='never' or case=='late' and len(waits)==1:return
+        if case=='changed_peer':blank.data['items'][1]['quantity']=2
+        if case=='stale':
+            changed=saved();changed['status']='Needs review';changed['message']='Changed by owner'
+            with prep.connect() as c,c.cursor() as q:prep.save(q,changed)
+        selected()
+    monkeypatch.setattr(product,'time',SimpleNamespace(sleep=settle))
+    product.finish(plan['key'],plan['token'],'product-readback',error='The expected Prodigi control did not finish loading.')
+    current=saved()
+    assert waits==([] if case=='already_saved' else [2,5] if case in ('late','never') else [2])
+    assert bool(current['product_browser'].get('verified'))==(case in ('late','already_saved'))
+    if case=='stale':assert current['message']=='Changed by owner'
+    assert current['product_browser']['started'] and not blank.writes
+    assert not current.get('submission') and not current.get('browser') and product.claim() is None
+
 
 def test_blank_product_is_queued_before_artwork(blank):
     v=value();v['browser_requested']=True

@@ -113,7 +113,10 @@ def tick(*,draft_key=None):
         q.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
         config=setting(q)
         if not (config.get('enabled') or config.get('canary_allocation')):return False
+        # Apply an exact wake-up before the general queue limit. A busy
+        # backlog must not hide the item whose selection just committed.
         q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+            AND (%s::text IS NULL OR key=%s)
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
             AND (value->>'status'='Awaiting browser upload'
               OR (value->>'status'='Needs review'
@@ -148,7 +151,7 @@ def tick(*,draft_key=None):
                      AND value->>'message'='Supplier artwork update rejected (HTTP 409).'
                      AND value->'api_artwork'->>'phase'='patch_intent'))
             AND COALESCE((value->'api_artwork'->>'retry_at')::timestamptz,'epoch')<=now()
-            ORDER BY updated_at LIMIT 20""",(str(config.get('canary_allocation','')),))
+            ORDER BY updated_at LIMIT 20""",(draft_key,draft_key,str(config.get('canary_allocation',''))))
         candidates=q.fetchall();chosen=None
         for row in candidates:
             if draft_key is not None and row['key']!=draft_key:continue

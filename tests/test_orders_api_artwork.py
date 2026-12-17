@@ -29,6 +29,55 @@ def ready(waiting,monkeypatch):
     return db,supplier
 
 
+def test_exact_wake_finds_item_behind_twenty_older_jobs(ready):
+    db,supplier=ready
+    with db() as conn,conn.cursor() as q:
+        q.execute("""INSERT INTO app_settings(key,value,updated_at)
+            SELECT 'prodigi_prepare:'||i,jsonb_build_object('status','Awaiting browser upload',
+                'order_id',i::text,'allocation_id',i),now()-interval '1 day'
+            FROM generate_series(2,21) i""")
+    assert not worker.tick(draft_key='prodigi_prepare:22')
+    assert supplier.writes==[]
+    assert worker.tick(draft_key=KEY)
+    assert supplier.writes==['ingest','patch'] and prep.read(1)['browser']['verified']
+    assert prep.read(2)['status']=='Awaiting browser upload'
+
+
+@pytest.mark.parametrize('changed',['none','owner_reset','lost_lease','persistent'])
+def test_zero_length_retry_keeps_lease_and_write_fence(ready,monkeypatch,changed):
+    from types import SimpleNamespace
+    from prodigi_browser import OriginalMismatch
+    db,supplier=ready
+    reads=[];waits=[]
+    def verify(*_):
+        reads.append(1)
+        if len(reads)==1 or changed=='persistent':
+            raise OriginalMismatch('Not ready',reason='declared_size',http_status=200,
+                content_type='image/jpeg',declared_bytes=0,expected_bytes=100,actual_bytes=None)
+        return True
+    def wait(delay):
+        waits.append(delay)
+        assert prep.read(1)['api_artwork']['readback_history'][-1]['outcome']=='empty'
+        if changed=='owner_reset':
+            row=prep.read(1);row['hidden']=True;write(db,row)
+        if changed=='lost_lease':
+            with db() as conn,conn.cursor() as q:
+                q.execute("DELETE FROM app_settings WHERE key='orders_api_artwork_lease:99'")
+    monkeypatch.setattr(api,'time',SimpleNamespace(sleep=wait))
+    monkeypatch.setattr('prodigi_browser.verify_file',verify)
+    assert worker.tick(draft_key=KEY) is (changed=='none')
+    row=prep.read(1)
+    assert waits==([2,5] if changed=='persistent' else [2])
+    assert supplier.writes==(['ingest','patch'] if changed=='none' else ['ingest'])
+    assert not row.get('submission')
+    if changed=='none':
+        assert row['browser']['verified'] and not row.get('last_failure')
+    if changed=='persistent':
+        assert row['status']=='API artwork waiting' and row['api_artwork']['recoveries']==1
+        assert not worker.tick() and len(reads)==3
+    if changed=='owner_reset':assert row['hidden']
+
+
 @pytest.mark.parametrize('lost',[None,'ingest','patch'])
 def test_durable_worker_recovers_lost_response_without_duplicate_item_updates(ready,lost):
     db,supplier=ready;supplier.lost=lost

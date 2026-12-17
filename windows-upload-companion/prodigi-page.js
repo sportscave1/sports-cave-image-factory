@@ -12,8 +12,9 @@ function prodigiExactRow(row,sku,colour) {
     (!colour||Array.from(row.querySelectorAll('strong')).some(e=>clean(e).toLowerCase()===colour.toLowerCase()));
 }
 function prodigiPinnedRow(rows,plan) {
-  const candidates=Array.from(rows).filter(r=>prodigiExactRow(r,plan.sku,plan.colour)&&
-    (!plan.exact_item||r.querySelector('[data-test="line-item-preview-'+plan.item_id+'"]')));
+  const candidates=Array.from(rows).filter(r=>
+    (!plan.exact_item||r.querySelector('[data-test="line-item-preview-'+plan.item_id+'"]'))&&
+    prodigiExactRow(r,plan.sku,plan.colour));
   if(candidates.length>1)throw Error('The exact supplier item is ambiguous.');
   return candidates[0]||null;
 }
@@ -347,8 +348,12 @@ if(typeof module!=='undefined') module.exports={prodigiArtworkPause,prodigiSecur
         if(editor){const close=editor.querySelectorAll('button.col-start-10');if(close.length!==1)throw Error('Close the unsaved new-item editor before upload.');close[0].click();await wait(()=>!dialog('Image Editor'));}
         return {stage}; // The server binds precisely the new empty item by ID.
       }
-      await wait(()=>!dialog('Select product')&&Array.from(document.querySelectorAll('table tbody tr')).some(r=>
-        r.querySelector('[data-test="line-item-preview-'+plan.item_id+'"]')&&prodigiExactRow(r,plan.sku,plan.colour)));
+      // The picker can stay mounted behind the auto-opened image editor.
+      // This is only a wake-up hint for server readback, never a Save permit.
+      // Do not close either dialog or click again if the row never renders.
+      await wait(()=>prodigiPinnedRow(document.querySelectorAll('table tbody tr'),
+        {...plan,exact_item:true}),12000);
+      locationMatches(plan);
       return {stage}; // Server independently verifies persistence before any artwork handoff.
     }catch(error){return {stage,error:String(error.message||'Product selection stopped').slice(0,240)};}finally{running=false;}
   }

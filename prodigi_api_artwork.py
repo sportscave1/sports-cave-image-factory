@@ -6,6 +6,7 @@ response is reconciled against the same item and immutable original first.
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 import re
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -235,19 +236,35 @@ def confirmed_absent(receipt,kind,fingerprint,persist,value):
 def stable_read(value,kind,read,persist):
     """Bound eventual-consistency reads without granting another supplier write."""
     receipt=value['api_artwork'];key=kind+'_read_mismatch'
-    try:result=read()
-    except __import__('prodigi_browser').OriginalMismatch as error:
+    # An ingested JPEG may be marked ready before its original file endpoint
+    # has any bytes. Only the first observation of this pinned pre-PATCH asset
+    # gets a short retry window. Restarts resume the normal durable backoff.
+    fresh=(kind=='original' and receipt.get('phase')=='ingest_intent'
+           and receipt.get('asset_id') and receipt.get('attempts')==0 and key not in receipt)
+    delays=iter((2,5) if fresh else ())
+    while True:
+        try:
+            result=read()
+            break
+        except __import__('prodigi_browser').OriginalMismatch as error:
+            details=error.read_diagnostics
+        empty=(details.get('reason')=='declared_size' and details.get('http_status')==200
+               and details.get('content_type')=='image/jpeg' and details.get('declared_bytes')==0
+               and details.get('actual_bytes') is None and (details.get('expected_bytes') or 0)>0)
         observation=receipt.setdefault(key,dict(first_at=prep.now(),observations=0))
         observation['observations']+=1
-        details=getattr(error,'read_diagnostics',{})
         observation['last_read']=details
         receipt['readback_history']=(receipt.get('readback_history',[])+[
-            dict(kind=kind,outcome='mismatch',at=prep.now(),**details)])[-12:]
+            dict(kind=kind,outcome='empty' if empty else 'mismatch',at=prep.now(),**details)])[-12:]
         elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(observation['first_at'])).total_seconds()
+        # Commit the observation and recheck lease ownership before waiting.
         persist(value)
         if elapsed>=120 and observation['observations']>=3:
             raise ValueError('Supplier '+kind+' repeatedly differs from the archived JPG; automatic writes stopped.') from None
-        raise ReadUnavailable('Supplier '+kind+' bytes are settling; rechecking the same retained asset before approval.') from None
+        delay=next(delays,None)
+        if not empty or delay is None or elapsed>=20:
+            raise ReadUnavailable('Supplier '+kind+' bytes are settling; rechecking the same retained asset before approval.')
+        time.sleep(delay)
     observation=receipt.pop(key,None)
     if observation:
         receipt['readback_history']=(receipt.get('readback_history',[])+[
@@ -309,7 +326,8 @@ def run(value,provider,resolver,link,persist):
             receipt.update(phase='ingest_intent',ingest_at=prep.now());persist(value)
             row=provider.ingest(url,receipt['name'])
             receipt['asset_id']=row['id'];persist(value)
-    stable_read(value,'original',lambda:verify_asset(provider,receipt['asset_id'],snap),persist)
+    asset_id=receipt['asset_id']
+    stable_read(value,'original',lambda:verify_asset(provider,asset_id,snap),persist)
     snap,order,item=guard(value,provider,resolver)
     reconcile(value,snap,order,item,resolver,persist)
     if receipt['phase']=='patch_intent' and stable_read(value,'saved',lambda:verify_saved(provider,item,receipt,snap),persist):

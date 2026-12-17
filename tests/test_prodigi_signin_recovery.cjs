@@ -146,6 +146,26 @@ for(const changed of [false,true])test('product permit requires the active owned
  }
 });
 
+test('a frozen tab after Select hands off once to independent readback',async()=>{
+ const w=worker(order);let clock=0,inspect,sends=0,cleared=0;
+ w.context.Date={now:()=>clock};w.context.setInterval=fn=>{inspect=fn;return 1;};
+ w.context.clearInterval=()=>cleared++;
+ w.chrome.tabs.sendMessage=async()=>{sends++;return new Promise(()=>{});};
+ vm.runInContext("prodigiBrowserTransfer={plan,tab:9,stage:'product-select'}",w.context);
+ w.context.tab={id:9};
+ const pending=vm.runInContext("prodigiSigninHandoff(plan,tab,{type:'prodigi:product'})",w.context);
+ const rejected=assert.rejects(pending,e=>e.prodigiStage==='product-readback'&&/interrupted/.test(e.message));
+ await new Promise(setImmediate);
+ const tick=async ms=>{clock=ms;inspect();await new Promise(setImmediate);};
+ await tick(0);await tick(30000);
+ assert.equal(cleared,0);
+ w.listeners[0]({type:'prodigi:progress',stage:'product-readback'},{frameId:0,tab:{id:9},url:order},()=>{});
+ await tick(31000);await tick(50999);assert.equal(cleared,0);
+ await tick(51000);await rejected;
+ assert.equal(cleared,1);assert.equal(sends,1);
+ assert.equal(w.actions.filter(a=>a[0]==='update').length,0);
+});
+
 test('a stalled product permit wakes its own tab once and retains selection progress',async()=>{
  const w=worker(order);let clock=0,inspect,sends=0;
  w.context.Date={now:()=>clock};w.context.setInterval=fn=>{inspect=fn;return 1;};

@@ -204,7 +204,13 @@ async function prodigiSigninHandoff(plan,tab,message){
         if(transfer?.plan.token===plan.token&&transfer.tab===tab.id&&transfer.stage&&transfer.stage!==stage){
           stage=transfer.stage;stageAt=Date.now();
         }
-        // Product selection can freeze after the single-use permit too.
+        // A frozen page may never run its own 12s timer. Only after the
+        // post-click signal can we retire the DOM wait for server readback.
+        if(message.type==='prodigi:product'&&stage==='product-readback'&&Date.now()-stageAt>=20000){
+          reject(interrupted('The supplier browser response was interrupted. Verify the saved order before continuing.'));
+          return;
+        }
+        // Product selection can freeze before the post-click signal too.
         // Wake the exact owned tab without resending the message or clicking.
         if(message.type==='prodigi:product'&&!woke&&Date.now()-stageAt>=60000){
           woke=true;await prodigiWakeOwnedTab(tab,plan.order_url);

@@ -294,6 +294,16 @@ async def browser_action(request):
         extra={'error':body.get('error','')} if not body['key'].startswith('document:') else {}
         if 'error_code' in body:extra['error_code']=body['error_code']
         result=await run_in_threadpool(permit,body['key'],body['token'],body['sha256'],**hold,**({'asset_id':body['asset_id']} if 'asset_id' in body else {})) if is_permit else await run_in_threadpool(finish,body['key'],body['token'],body.get('stage','readback'),**extra)
+        if not is_permit and kind=='product' and result.get('status')=='Awaiting browser upload':
+            # finish() has committed the verified selection. Wake the existing
+            # leased scheduler for this item rather than waiting for a poll.
+            # Its normal routing, sibling locks and admission checks still apply.
+            try:
+                import orders_api_artwork
+                orders_api_artwork.kick(draft_key=body['key'].removeprefix('product:'))
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning('Artwork wake deferred kind=%s',type(exc).__name__)
         return JSONResponse(result,headers=HEADERS)
     except Exception as error:
         __import__('logging').getLogger(__name__).warning('Orders browser request stopped stage=%s kind=%s sqlstate=%s',stage,type(error).__name__,getattr(error,'sqlstate',''))

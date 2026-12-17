@@ -164,6 +164,73 @@ def test_ingestion_stays_reconcilable_when_library_visibility_is_delayed(prepare
     assert supplier.writes==['ingest']
 
 
+@pytest.mark.parametrize('case',['one_empty','two_empty','persistent','wrong_digest','wrong_size',
+                                 'rate_limit','changed_asset','charged','changed_peer','saved_empty'])
+def test_empty_ready_jpeg_only_rechecks_the_pinned_original(monkeypatch,case):
+    import hashlib
+    monkeypatch.setattr('inbox_companion.submission_guard',lambda _:None)
+    data=b'synthetic numbered artwork'
+    saved=value();supplier=Supplier();waits=[];gets=[];observations=[];asset_reads=[]
+    output=saved['snapshot']['output']
+    output.update(bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
+    saved['fingerprint']=api.prep.digest(saved['snapshot'])
+    sibling=deepcopy(supplier.data['items'][0]);sibling.update(id='89',merchantReference='457')
+    supplier.data['items'].append(sibling)
+    def lookup(asset):
+        asset_reads.append(asset)
+        row=deepcopy(supplier.original)
+        if case=='changed_asset' and len(asset_reads)>1:row['id']='different'
+        return row
+    supplier.asset=lookup
+    class Response:
+        def __init__(self,body,code=200):
+            self.status_code=code;self.body=body
+            self.headers={'Content-Type':'image/jpeg','Content-Length':str(len(body))}
+        def __enter__(self):return self
+        def __exit__(self,*_):pass
+        def iter_content(self,_):
+            assert self.body, 'Empty declared files should stop at the headers'
+            return [self.body]
+    def get(url,**kwargs):
+        assert url==URL and not kwargs['allow_redirects'] and kwargs['stream']
+        gets.append(url)
+        if case=='saved_empty':return Response(data if len(gets)==1 else b'')
+        if case=='wrong_size':return Response(data[:-1])
+        if len(gets)==1 or case=='persistent' or case=='two_empty' and len(gets)==2:return Response(b'')
+        if case=='rate_limit':return Response(b'',429)
+        if case=='wrong_digest':return Response(b'x'*len(data))
+        return Response(data)
+    def wait(delay):
+        assert supplier.writes==['ingest']
+        assert observations[-1]['api_artwork']['asset_id']==ASSET
+        assert not observations[-1].get('browser')
+        waits.append(delay)
+        if case=='charged':supplier.data['charges']=[{'amount':1}]
+        if case=='changed_peer':sibling['quantity']=2
+    monkeypatch.setattr(requests,'get',get)
+    monkeypatch.setattr(api,'time',SimpleNamespace(sleep=wait))
+    def run():
+        return api.run(saved,supplier,lambda _:deepcopy(saved['snapshot']),lambda _:'https://archive.example/one',
+                       lambda state:observations.append(deepcopy(state)))
+    if case in ('one_empty','two_empty'):
+        run()
+        assert saved['browser']['verified'] and saved['browser']['original_sha256']==output['sha256']
+        history=saved['api_artwork']['readback_history']
+        assert [r['outcome'] for r in history]==['empty']*len(waits)+['matched']
+        assert 'sig=' not in str(history) and len(gets)==len(waits)+2
+    else:
+        with pytest.raises(ValueError if case in ('changed_asset','charged','changed_peer') else api.ReadUnavailable):
+            run()
+        assert not saved.get('browser') and not saved.get('submission')
+        if case=='persistent':
+            assert len(gets)==3
+            with pytest.raises(api.ReadUnavailable):run()
+            assert len(gets)==4  # no second fast window on a later scheduler pass
+    assert waits==([] if case in ('wrong_size','saved_empty') else [2,5] if case in ('two_empty','persistent') else [2])
+    assert set(asset_reads)=={ASSET}
+    assert supplier.writes==(['ingest','patch'] if case in ('one_empty','two_empty','saved_empty') else ['ingest'])
+
+
 @pytest.mark.parametrize('stage',['original','saved'])
 def test_ready_original_early_mismatch_recovers_without_another_ingestion_or_patch(prepared,monkeypatch,stage):
     from prodigi_browser import OriginalMismatch
