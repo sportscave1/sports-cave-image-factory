@@ -149,3 +149,43 @@ def test_fresh_complete_folder_listing_reuses_receipts_without_individual_reads(
     records[next(iter(records))]['content_hash']='0'*64
     with pytest.raises(ValueError,match='not overwritten'):storage.publish_preparation(m,tmp_path)
     assert len(writes)==3
+
+
+def test_shared_png_body_requires_negotiation_and_roundtrips(tmp_path,monkeypatch):
+    import auto_editions_package as package
+    import auto_editions_transport as wire
+    from auto_editions_package_limits import PackageBudgetError
+    # Metadata and tail differ while PNG body shares a multi-block run.
+    monkeypatch.setattr(package,'MAX_PACKAGE_BYTES',4*wire.BLOCK)
+    common=b'A'*wire.HEADER+b'Z'*(3*wire.BLOCK)
+    original=tmp_path/'original.png'
+    reference=tmp_path/'reference-100.png'
+    original.write_bytes(common+b'old')
+    reference.write_bytes(b'B'+common[1:]+b'new')
+    names=[original.name,reference.name]
+    dest=tmp_path/'packet.zip'
+    with pytest.raises(PackageBudgetError):
+        build_package(tmp_path,names,dest,compact=True)
+    result=build_package(tmp_path,names,dest,compact=2)
+    assert result['transport_version']==2
+    out=tmp_path/'out'
+    out.mkdir()
+    with zipfile.ZipFile(dest) as z:
+        deltas=wire.descriptor(z,set(names))
+        for n in z.namelist():
+            (out/n).write_bytes(z.read(n))
+    wire.reconstruct(out,deltas)
+    assert reference.read_bytes()==(out/reference.name).read_bytes()
+    (out/reference.name).unlink()
+    payload=out/deltas[reference.name]['delta']
+    payload.write_bytes(b'changed')
+    with pytest.raises(ValueError,match='delta bytes'):
+        wire.reconstruct(out,deltas)
+    for invalid in [True,-1,0,wire.BLOCK+1,5*wire.BLOCK]:
+        deltas[reference.name]['shared']=invalid
+        with zipfile.ZipFile(tmp_path/'broken.zip','w') as z:
+            z.writestr(original.name,original.read_bytes())
+            z.writestr(payload.name,b'A'*(wire.HEADER+3))
+            z.writestr(wire.DESCRIPTOR,json.dumps(dict(version=2,deltas=deltas)))
+        with zipfile.ZipFile(tmp_path/'broken.zip') as z,pytest.raises(ValueError):
+            wire.descriptor(z,set(names))

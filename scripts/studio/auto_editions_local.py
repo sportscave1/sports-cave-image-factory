@@ -303,7 +303,7 @@ def recover_retained(config):
             atomic_json(file,data);continue # Never replay a durably accepted package.
         if data.get('upload_recovery_pending'):
             try:
-                start(result['grant'],resume_folder=file.parent,package_transport=result.get('package_transport',0),
+                start(result['grant'],resume_folder=file.parent,package_transport=result.get('package_transport_max',result.get('package_transport',0)),
                     upload_protocol=max(data.get('upload_protocol',0),result.get('upload_protocol',0)),
                     upload_max_bytes=result.get('upload_max_bytes'),upload_recovery=data)
             except (OSError,ValueError) as error:
@@ -314,7 +314,7 @@ def recover_retained(config):
         if data.get('checkpoint_pending'):
             row=dict(data,grant=result['grant'],folder=file.parent)
             report_failure(row);reconcile_retained_checkpoint(row);return True
-        start(result['grant'],resume_folder=file.parent,package_transport=result.get('package_transport',0),upload_protocol=max(data.get('upload_protocol',0),result.get('upload_protocol',0)),upload_max_bytes=result.get('upload_max_bytes'))
+        start(result['grant'],resume_folder=file.parent,package_transport=result.get('package_transport_max',result.get('package_transport',0)),upload_protocol=max(data.get('upload_protocol',0),result.get('upload_protocol',0)),upload_max_bytes=result.get('upload_max_bytes'))
         return True
     return False
 
@@ -364,7 +364,7 @@ def host_loop():
                     data=host_request(config,'/api/auto-editions/onboarding/claim',dict(pipeline={
                         k:peer['context'][k] for k in ('product_gid','lease_token')}))
                     if data.get('grant'):
-                        start(data['grant'],initial_context=data.get('context'),package_transport=data.get('package_transport',0),
+                        start(data['grant'],initial_context=data.get('context'),package_transport=data.get('package_transport_max',data.get('package_transport',0)),
                               upload_protocol=data.get('upload_protocol',0),upload_max_bytes=data.get('upload_max_bytes'),pipeline=True)
                         state='Preparing + uploading'
                 delay=5
@@ -389,7 +389,7 @@ def host_loop():
                 claim_started=time.monotonic()
                 data=host_request(config,'/api/auto-editions/onboarding/claim',{})
                 if data.get('grant'):
-                    started=start(data['grant'],initial_context=data.get('context'),package_transport=data.get('package_transport',0),upload_protocol=data.get('upload_protocol',0),upload_max_bytes=data.get('upload_max_bytes'))
+                    started=start(data['grant'],initial_context=data.get('context'),package_transport=data.get('package_transport_max',data.get('package_transport',0)),upload_protocol=data.get('upload_protocol',0),upload_max_bytes=data.get('upload_max_bytes'))
                     timings=JOBS[started['job_id']].setdefault('timings',{})
                     timings['claim_seconds']=round(time.monotonic()-claim_started,6)
                     if HOST_LAST_COMPLETED_AT is not None:timings['completed_to_claim_request_seconds']=round(claim_started-HOST_LAST_COMPLETED_AT,6)
@@ -449,7 +449,7 @@ def start(grant,resume_folder=None,initial_context=None,package_transport=0,uplo
                 or __import__('auto_editions').file_hash(archive)!=upload_recovery['upload_archive_sha256']):
             raise ValueError('Retained package is missing or changed; automatic regeneration refused.')
         retained_package=find_reusable_package(verified,
-            generation=__import__('companion_package_identity').generation() if upload_protocol==1 or package_transport==1 else None,
+            generation=__import__('companion_package_identity').generation() if upload_protocol==1 or package_transport in (1,2) else None,
             max_bytes=package_budget(dict(upload_protocol=upload_protocol,upload_max_bytes=upload_max_bytes)),only_archive=archive)
         if retained_package is None:raise ValueError('Retained package no longer matches its source or generation; automatic regeneration refused.')
     with LOCK:
@@ -477,7 +477,7 @@ def start(grant,resume_folder=None,initial_context=None,package_transport=0,uplo
                 raise ValueError('Retained preparation identity changed.')
         else:folder.mkdir(parents=True,exist_ok=False)
         JOBS[key]=dict(grant=grant,context=verified,folder=folder,created=time.monotonic(),status='Working',
-                       package_transport=1 if type(package_transport) is int and package_transport==1 else 0,
+                       package_transport=package_transport if type(package_transport) is int and package_transport in (1,2) else 0,
                        upload_protocol=1 if type(upload_protocol) is int and upload_protocol==1 else 0,
                        upload_max_bytes=upload_max_bytes)
         if pipeline:JOBS[key]['pipeline']=True
@@ -488,7 +488,7 @@ def start(grant,resume_folder=None,initial_context=None,package_transport=0,uplo
             JOBS[key].update({k:upload_recovery[k] for k in ('upload_archive_job','upload_archive_sha256')})
             JOBS[key]['upload_recovery_pending']=True
         journal(JOBS[key])
-        package=retained_package or find_reusable_package(verified,generation=__import__('companion_package_identity').generation() if JOBS[key]['upload_protocol']==1 or JOBS[key]['package_transport']==1 else None,max_bytes=package_budget(JOBS[key]))
+        package=retained_package or find_reusable_package(verified,generation=__import__('companion_package_identity').generation() if JOBS[key]['upload_protocol']==1 or JOBS[key]['package_transport'] in (1,2) else None,max_bytes=package_budget(JOBS[key]))
         if (folder/'upload-session.json').exists():
             package=folder/'prepared.zip'
             if not package.is_file() or package.is_symlink():raise ValueError('Retained resumable package missing; automatic regeneration refused.')
@@ -557,7 +557,7 @@ def package_finished(row,ctx):
             archive=row['folder']/'prepared.zip'
             if archive.exists():return None
             from auto_editions_transport import build_package
-            build_package(folder,names,archive,compact=row.get('package_transport')==1,max_bytes=package_budget(row))
+            build_package(folder,names,archive,compact=row.get('package_transport',0),max_bytes=package_budget(row))
             from companion_atomic import atomic_json
             atomic_json(archive.parent/'package-identity.json',dict(generation=row.get('generation'),
                 preparation_hash=ae.fingerprint(manifest),sha256=ae.file_hash(archive)))
@@ -693,7 +693,7 @@ def upload_prepared(key,archive):
         if row.get('reused_package') and row.get('upload_protocol')==1:
             from companion_package_repack import verify_provenance
             verify_provenance(archive,__import__('companion_package_identity').generation())
-        if row.get('reused_package') and row.get('package_transport')==1 and archive.parent!=row['folder']:
+        if row.get('reused_package') and row.get('package_transport') in (1,2) and archive.parent!=row['folder']:
             from companion_package_repack import compact_retained
             archive,metrics=compact_retained(archive,row['folder']/'prepared.zip',row['context'],
                 row.get('generation'),package_budget(row))
@@ -1087,7 +1087,7 @@ def prepare_worker(key,roles,scale=1):
         from auto_editions_transport import build_package,digest
         from auto_editions_performance import stage as measured
         with measured(row['timings'],'package_build',path=output):
-            packet=build_package(output,names,archive,compact=row.get('package_transport')==1,max_bytes=package_budget(row))
+            packet=build_package(output,names,archive,compact=row.get('package_transport',0),max_bytes=package_budget(row))
         row['timings'].update(packet)
         with measured(row['timings'],'package_checksum'):
             packet_hash=digest(archive)
