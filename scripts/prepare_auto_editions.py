@@ -117,10 +117,15 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
     from auto_editions_role_evidence import resolution
     reviewed=resolution(identity)
     if print_overlay:
-        from auto_editions_print_overlay import stage_template, NUMBER, PLAQUE, DIGEST
-        if reviewed or policy or total!=100 or (number_layer,plaque_layer)!=(NUMBER,PLAQUE):
+        from auto_editions_print_overlay import stage_template, NUMBER, PLAQUE, DIGEST, EMBEDDED, embedded_allowed
+        if reviewed or total!=100 or (number_layer,plaque_layer)!=(NUMBER,PLAQUE):
             raise ValueError('Ineligible collector overlay.')
-        request['overlay']=stage_template(stage,print_overlay)
+        if print_overlay==EMBEDDED and embedded_allowed(identity,total,policy):
+            request['overlay']=dict(side=EMBEDDED)
+        elif policy:
+            raise ValueError('Unapproved print overlay for an untagged source.')
+        else:
+            request['overlay']=stage_template(stage,print_overlay)
     if reviewed and reviewed.get('exact_role_ids'):
         request['reviewed_roles']={role:reviewed[role] for role in ('number','plaque')}
     if reviewed and reviewed.get('hidden_number'):request['approved_hidden_number']=reviewed['hidden_number']
@@ -142,7 +147,7 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
             inspection=json.loads((output/'preflight.json').read_text(encoding='utf-8-sig'))
             if print_overlay:
                 from auto_editions_print_overlay import corner
-                if corner(inspection['before_overlay'],total,identity)!=print_overlay:
+                if corner(inspection['before_overlay'],total,identity,policy)!=print_overlay:
                     raise ValueError('Collector placement changed during native inspection.')
                 from auto_editions_print_overlay import prepare_base, verify_base
                 diff=prepare_base(output,stage,print_overlay,icc)
@@ -162,7 +167,8 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
     if print_overlay:
         from auto_editions_onboarding import detect
         verify_base(output,detect(inspection['inspection'],total)['number_bounds'])
-        report['print_overlay']=dict(template_sha256=DIGEST,side=print_overlay,changed_bounds=diff)
+        report['print_overlay']=dict(side=print_overlay,changed_bounds=diff)
+        if print_overlay!=EMBEDDED:report['print_overlay']['template_sha256']=DIGEST
     if background:report['resize_evidence']=verify_resize(output)
     if report.get('source_dimensions')!=[colour['width'],colour['height']]:
         raise ColourReview('Inspector failure: Photoshop source geometry differs from the pinned PSD.')

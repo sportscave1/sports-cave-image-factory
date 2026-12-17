@@ -79,3 +79,24 @@ def test_alpha_only_matching_faint_top_bottom_bleed():
             check_bleed(b,b.copy())
     with pytest.raises(NeedsRepair):
         check_bleed(a,Image.new('L',(40,20),255))
+
+
+def test_gold_number_requires_exact_reviewed_revision_and_colour_policy():
+    from auto_editions_print_overlay import CRICHTON, EMBEDDED
+    data=legacy()
+    data['layers'][0].update(text='CRICHTON',bounds_px=[918,4195,6104,4933])
+    data['document'].update(profile=None,profile_state='untagged')
+    policy=dict(icc_sha256='2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e',
+                pixels_converted=False)
+    assert automatic_roles(data,100,CRICHTON,policy)[1]==EMBEDDED
+    for key in CRICHTON:
+        with pytest.raises(NeedsRepair):
+            automatic_roles(data,100,{**CRICHTON,key:'other'},policy)
+    for change in [dict(icc_sha256='0'*64),dict(pixels_converted=True)]:
+        with pytest.raises(NeedsRepair):
+            automatic_roles(data,100,CRICHTON,{**policy,**change})
+    with pytest.raises(NeedsRepair):
+        automatic_roles(data,50,CRICHTON,policy)
+    data['layers'][0]['text']='Changed'
+    with pytest.raises(NeedsRepair):
+        automatic_roles(data,100,CRICHTON,policy)
