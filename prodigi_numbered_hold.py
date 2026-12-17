@@ -134,7 +134,10 @@ def claim():
     with prep.connect() as c,c.cursor() as q:
         q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'numbered_hold:%%'
             AND value->>'phase' IN ('ready','claimed','started')
-            AND (value->>'due')::timestamptz<=now() AND value->>'since'=%s
+            -- An initial ready hold has no backoff or outstanding lease.
+            -- Avoid comparing an application timestamp with the DB clock for it.
+            AND ((value->>'phase'='ready' AND NOT value ? 'attempts')
+                 OR (value->>'due')::timestamptz<=now()) AND value->>'since'=%s
             AND (value->>'emergency'='true' OR NOT EXISTS(SELECT 1 FROM app_settings f
                  WHERE f.key='prodigi_submit_order:'||(app_settings.value->>'order_id')))
             ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""",(auth['numbered_guard_since'],))

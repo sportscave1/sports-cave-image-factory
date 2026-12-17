@@ -110,6 +110,12 @@ def checked_unit(value,provider,resolver,authorisation,order=None):
     if (not authorisation.get('enabled') or qa.get('policy')!=POLICY or not receipt.get('verified')
         or set(qa.get('checks') or {})!=set(CHECKS) or not all(v is True for v in qa['checks'].values())):
         raise ValueError('Submission requires activated owner authorisation and every automatic QA check.')
+    if receipt.get('source')=='prodigi-v5-draft':
+        from prodigi_draft_worker import configuration
+        config=configuration()
+        if (not config or config['numbered_guard_since']!=receipt.get('since')
+                or not authorisation.get('numbered_guard_since')):
+            raise StaleQA('Cloud draft scope changed. Refreshing supplier QA.')
     stamp=datetime.fromisoformat(receipt['checked_at'])
     age=(datetime.now(timezone.utc)-stamp).total_seconds()
     if not -30<=age<=300 or receipt['checked_at']<authorisation['changed_at']:

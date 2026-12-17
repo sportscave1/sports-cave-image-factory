@@ -242,3 +242,21 @@ def test_same_shopify_line_with_two_distinct_numbered_units(store,monkeypatch):
         q.execute("UPDATE edition_orders SET shopify_line_item_id='456' WHERE id=2")
         guard.allocations(q,rows,auth)
         with pytest.raises(ValueError,match='complete numbered'):guard.allocations(q,rows[:1],auth)
+
+
+def test_new_hold_ready_even_if_worker_clock_ahead_but_retry_still_waits(store,monkeypatch):
+    rows,p,auth,_=setup_guard(1,monkeypatch)
+    seed([],auth)
+    hold.scan(auth,p)
+    key=hold.PREFIX+prep.digest('99')[:24]
+    with store() as c,c.cursor() as q:
+        saved=hold.read(q,key)
+        saved['due']=hold.stamp(5)
+        hold.save(q,key,saved)
+    plan=hold.claim()
+    assert plan and not hold.claim()
+    with store() as c,c.cursor() as q:
+        saved=hold.read(q,key)
+        saved.update(phase='ready',due=hold.stamp(60))
+        hold.save(q,key,saved)
+    assert not hold.claim()

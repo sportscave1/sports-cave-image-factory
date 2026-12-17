@@ -206,9 +206,9 @@ def stop(q,key,job,message):
 
 
 @stages.stale_result(None)
-def admit():
+def admit(*,cloud=None):
     from prodigi_consolidation import supported
-    if not supported() or not prep.enabled():return
+    if not prep.enabled() or (not cloud and not supported()):return
     resolver=stages.resolver_once(prep.resolve)
     with edit() as q:
         q.execute("""SELECT candidate.value FROM app_settings AS candidate
@@ -241,6 +241,20 @@ def admit():
                 item=next(i for i in order['items'] if str(i['id'])==iid)
                 if str(order.get('id'))!=oid:raise ValueError('Supplier readback returned a different order during numbered separation.')
                 guard(units,order,item,resolver)
+                if cloud:
+                    from prodigi_release_guard import scope, allocations
+                    from prodigi_draft_worker import draft, configuration
+                    if len(units)!=2 or configuration()!=cloud or not scope(first,cloud) or not item.get('sku'):continue
+                    draft(order)
+                    from prodigi_initial_artwork import current_permission
+                    from prodigi_draft_worker import unique_import
+                    if (order['recipient']['address']['countryCode'].upper()=='US'
+                            or len(order['items'])!=1 or not all(current_permission(u,u['snapshot']) for u in units)
+                            or any(u.get('api_artwork') or u.get('reset_generation') for u in units)):continue
+                    with prep.connect() as conn,conn.cursor() as cur:
+                        allocations(cur,units,cloud)
+                    unique_import(prep.Client(),first['snapshot'],oid)
+                    job['cloud_since']=cloud['numbered_guard_since']
                 q.execute("""SELECT 1 FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
                     AND value->>'kind'='unit-split' AND value->>'order_id'=%s
                     AND value->>'phase'<>'Complete' LIMIT 1""",(oid,))
@@ -291,7 +305,7 @@ def claim():
     if not supported() or not prep.enabled():return None
     with edit() as q:
         q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
-            AND value->>'kind'='unit-split' AND value->>'phase'=%s
+            AND value->>'kind'='unit-split' AND value->>'phase'=%s AND NOT value ? 'cloud_since'
             AND COALESCE((value->>'next_check_at')::timestamptz,'epoch')<=now()
             ORDER BY updated_at LIMIT 1""",(PHASE,))
         row=q.fetchone()
@@ -394,7 +408,7 @@ def advance():
     with edit() as q:
         resolver=stages.resolver_once(prep.resolve)
         q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
-            AND value->>'kind'='unit-split' AND value->>'phase'=%s
+            AND value->>'kind'='unit-split' AND value->>'phase'=%s AND NOT value ? 'cloud_since'
             AND COALESCE((value->>'next_check_at')::timestamptz,'epoch')<=now()
             ORDER BY updated_at LIMIT 1""",(PHASE,))
         row=q.fetchone()
@@ -451,7 +465,9 @@ def adopt(q,key,job,units,order):
     for value,copy in zip(units,assignments):
         if value['allocation_id']!=copy['allocation_id']:raise ValueError('Numbered ordinals changed before binding.')
         item=next(i for i in order['items'] if str(i['id'])==copy['item_id'])
-        if item['quantity']!=1 or browser.has_existing_artwork(item):raise ValueError('Every numbered copy must remain individually blank.')
+        attached=job.get('cloud_since') and copy.get('api_receipt')
+        if item['quantity']!=1 or (not attached and browser.has_existing_artwork(item)):
+            raise ValueError('Unexpected artwork or quantity on a separated numbered copy.')
         binding=dict(policy=POLICY,key=key,allocation_id=value['allocation_id'],ordinal=value['snapshot']['identity']['ordinal'],
             order_id=job['order_id'],reference=order['merchantReference'],item_id=copy['item_id'],
             item_reference=item.get('merchantReference'),snapshot_hash=prep.digest(value['snapshot']))
@@ -459,6 +475,9 @@ def adopt(q,key,job,units,order):
         after.append(deepcopy(item))
         value.update(order_id=job['order_id'],item_id=copy['item_id'],consolidation_binding=binding,status='Queued',
             browser_requested=True,message='Numbered copies separated and total quantity verified. Queued for artwork and fresh whole-order QA.')
+        if attached:
+            from prodigi_draft_split import bind
+            bind(value,copy,order,item)
         value.pop('last_failure',None);prep.save(q,value)
     job.update(phase='Complete',verified_at=prep.now(),after_items=after,current=current);save(q,key,job)
 

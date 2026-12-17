@@ -103,7 +103,7 @@ def recheck(user,allocation_id):
     kick();return value
 
 
-def tick():
+def tick(*,draft_key=None):
     if not prep.enabled():return False
     activate_after_proof()
     with prep.connect() as conn,conn.cursor() as q:
@@ -151,6 +151,7 @@ def tick():
             ORDER BY updated_at LIMIT 20""",(str(config.get('canary_allocation','')),))
         candidates=q.fetchall();chosen=None
         for row in candidates:
+            if draft_key is not None and row['key']!=draft_key:continue
             value=row['value']
             from prodigi_units import pending_root,awaiting_units
             if pending_root(q,value) or awaiting_units(q,value):continue
@@ -231,11 +232,11 @@ def tick():
             q.execute("DELETE FROM app_settings WHERE key=%s AND value->>'owner'=%s",(lease_key,owner))
 
 
-def kick():
+def kick(*,draft_key=None):
     """Independent of long legacy recovery scans; SQL still owns each lease."""
     if not prep.enabled() or not _gate.acquire(blocking=False):return False
     def run():
-        try:tick()
+        try:tick() if draft_key is None else tick(draft_key=draft_key)
         except Exception as error:
             __import__('logging').getLogger(__name__).warning('API artwork scheduler deferred kind=%s',type(error).__name__)
         finally:_gate.release()

@@ -346,6 +346,8 @@ def start_worker():
                 try:
                     from prodigi_numbered_hold import kick as protect
                     protect()
+                    from prodigi_draft_worker import kick as drafts
+                    drafts()
                 except Exception:
                     __import__('logging').exception('Numbered order protection sweep deferred')
                 wake.wait(15)
