@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import tempfile
 import threading
@@ -184,6 +185,42 @@ def cached(row, processing):
     except (OSError,ValueError,KeyError):return None
 
 
+def _compact_staged_psd(staging):
+    """Drop layer data only from the private, hash-verified download.
+
+    Pillow uses the final merged planes. Keeping the unused layers in the
+    filesystem cache during decoding can exhaust the container memory budget.
+    Preserve the header, resources (including ICC) and saved composite bytes.
+    """
+    psd = staging / 'selected.psd'
+    if psd.stat().st_size < 256 * 1024**2:
+        return
+    with psd.open('rb') as src:
+        if src.read(6) != b'8BPS\x00\x01':
+            return  # Let the normal inspector report unsupported formats.
+        src.seek(26)
+        for _ in range(2):
+            src.seek(int.from_bytes(src.read(4), 'big'), 1)
+        offset = src.tell()
+        length = int.from_bytes(src.read(4), 'big')
+        if length < 128 * 1024**2 or offset + 4 + length + 2 > psd.stat().st_size:
+            return
+        compact = staging / 'composite.psd'
+        with compact.open('xb') as dst:
+            src.seek(0)
+            remaining = offset
+            while remaining:
+                chunk = src.read(min(remaining, 1024**2))
+                if not chunk:
+                    raise ValueError('PSD section framing is truncated.')
+                dst.write(chunk)
+                remaining -= len(chunk)
+            dst.write(bytes(4))
+            src.seek(offset + 4 + length)
+            shutil.copyfileobj(src, dst, length=1024**2)
+    os.replace(compact, psd)
+
+
 def decode(psd, destination, row, connect):
     import image_factory as factory
     from PIL import Image, ImageCms
@@ -310,6 +347,7 @@ def prepare(connect, provider, key, actor, *, provider_factory=None, progress=No
                 _log.info('product_artwork_download_verified workflow=%s attempt=%s bytes=%s',key,attempt[:12],psd.stat().st_size)
                 stage='decode original PSD'
                 report('Preparing artwork')
+                _compact_staged_psd(staging)
                 colour=decode(psd,staging/'artwork.png',row,connect)
                 stage='create preview'
                 factory.create_preview_file(staging/'artwork.png',staging,'preview.webp')

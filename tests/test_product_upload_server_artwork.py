@@ -228,3 +228,21 @@ def test_large_master_composite_keeps_original_and_generic_limits(tmp_path,monke
         assert image.getpixel((1000,700))==(220,35,60)
         assert image.info['icc_profile']
     assert psd.read_bytes()==original
+
+
+def test_compact_only_verified_scratch_copy_retains_composite_and_icc(tmp_path):
+    original=real_psd(tmp_path/'master.psd',rle=True)
+    expected=original.read_bytes()
+    offset=34+int.from_bytes(expected[30:34],'big')
+    staged=tmp_path/'selected.psd'
+    with staged.open('wb') as out:
+        out.write(expected[:offset])
+        out.write(struct.pack('>I',256*1024**2))
+        out.seek(256*1024**2,1)
+        out.write(expected[offset+4:])
+    artwork._compact_staged_psd(tmp_path)
+    assert staged.read_bytes()==expected==original.read_bytes()
+    assert not (tmp_path/'composite.psd').exists()
+    artwork.decode(staged,tmp_path/'output.png',{},None)
+    with Image.open(tmp_path/'output.png') as image:
+        assert image.getpixel((200,100))==(220,35,60) and image.info['icc_profile']
