@@ -959,12 +959,14 @@ def inspect(key):
         if lease:lease.unlink(missing_ok=True)
     if automatic:
         try:
-            from auto_editions_onboarding import detect,preparation_scale
+            from auto_editions_onboarding import preparation_scale
             from auto_editions_colour_policy import resolve
             policy=None
             if row['inspection']['document'].get('profile_state')=='untagged':
                 _,policy=resolve(row['context']['source'])
-            roles=detect(row['inspection'],row['context']['total'],colour_policy=policy,source=row['context']['source'])
+            from auto_editions_print_overlay import automatic_roles
+            roles,side=automatic_roles(row['inspection'],row['context']['total'],row['context']['source'],policy)
+            row['print_overlay']=side
             prepare_worker(key,dict(number=roles['number_layer'],plaque=roles['plaque_layer']),
                            preparation_scale(roles['source_dimensions']))
         except Exception as error:
@@ -1067,7 +1069,7 @@ def prepare_worker(key,roles,scale=1):
         build_started=time.monotonic()
         build(row['folder']/'input.psd',output,ctx['source'],number_layer=roles['number'],
               plaque_layer=roles['plaque'],total=ctx['total'],reference_number=ctx['number'],scale=scale,
-              preparation_context=ctx)
+              preparation_context=ctx,print_overlay=row.get('print_overlay'))
         row.setdefault('timings',{})['prepare_validate_seconds']=round(time.monotonic()-build_started,3)
         boundary(row)
         if (output/'timings.json').exists():row['timings'].update(json.loads((output/'timings.json').read_text()))

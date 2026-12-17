@@ -50,7 +50,7 @@ def select_export_strategy():
 
 
 def prepare(source, output, identity, *, number_layer, plaque_layer, total, reference_number, scale=1,
-            export_strategy=None,native_benchmark=False,preparation_plan=None,preparation_context=None):
+            export_strategy=None,native_benchmark=False,preparation_plan=None,preparation_context=None,print_overlay=None):
     if preparation_plan is None and (type(scale) is not int or scale not in (1,2,3,4)):
         raise ValueError('Choose native, 2x, 3x or 4x TEST preparation.')
     if export_strategy is None:export_strategy=select_export_strategy()
@@ -116,6 +116,11 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
         request.update(target_dimensions=preparation_plan['output_dimensions'],preparation_plan=preparation_plan)
     from auto_editions_role_evidence import resolution
     reviewed=resolution(identity)
+    if print_overlay:
+        from auto_editions_print_overlay import stage_template, NUMBER, PLAQUE, DIGEST
+        if reviewed or policy or total!=100 or (number_layer,plaque_layer)!=(NUMBER,PLAQUE):
+            raise ValueError('Ineligible collector overlay.')
+        request['overlay']=stage_template(stage,print_overlay)
     if reviewed and reviewed.get('exact_role_ids'):
         request['reviewed_roles']={role:reviewed[role] for role in ('number','plaque')}
     if reviewed and reviewed.get('hidden_number'):request['approved_hidden_number']=reviewed['hidden_number']
@@ -135,8 +140,16 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
             if native_dispatch(run,script_for(preflight),output) != 'AUTO_EDITIONS_PREFLIGHT':
                 raise ValueError('Photoshop did not confirm template preflight.')
             inspection=json.loads((output/'preflight.json').read_text(encoding='utf-8-sig'))
+            if print_overlay:
+                from auto_editions_print_overlay import corner
+                if corner(inspection['before_overlay'],total,identity)!=print_overlay:
+                    raise ValueError('Collector placement changed during native inspection.')
+                from auto_editions_print_overlay import prepare_base, verify_base
+                diff=prepare_base(output,stage,print_overlay,icc)
+                request['overlay']['base']=str(stage/'print-base.png')
             background=validate(output,inspection,identity,total,number_layer,plaque_layer,scale)
-            if background:request['opaque_resize_layer']=background
+            if background and not print_overlay:request['opaque_resize_layer']=background
+            if print_overlay:background=None  # Print base is already an opaque RGB background.
         with measured(timings,'photoshop_prepare',path=output):
             result = native_dispatch(run,script_for(request),output)
     finally:
@@ -146,6 +159,10 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
     if not result.startswith('AUTO_EDITIONS_PREPARED:'):
         raise ValueError('Photoshop did not confirm preparation.')
     report=json.loads((output/'preparation.json').read_text(encoding='utf-8-sig'))
+    if print_overlay:
+        from auto_editions_onboarding import detect
+        verify_base(output,detect(inspection['inspection'],total)['number_bounds'])
+        report['print_overlay']=dict(template_sha256=DIGEST,side=print_overlay,changed_bounds=diff)
     if background:report['resize_evidence']=verify_resize(output)
     if report.get('source_dimensions')!=[colour['width'],colour['height']]:
         raise ColourReview('Inspector failure: Photoshop source geometry differs from the pinned PSD.')

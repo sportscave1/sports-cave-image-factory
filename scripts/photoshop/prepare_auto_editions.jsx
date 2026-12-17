@@ -122,11 +122,43 @@ var SCAutoEditionsPreparation = (function () {
         try {
             var tick = new Date().getTime();
             app.bringToFront(); // A minimized Photoshop can reject native PSD opens.
-            doc = app.open(new File(r.input));
+            var base=r.overlay && r.overlay.base;
+            if (base && (!inside(r.stage_root,base) || !/print-base[.]png$/i.test(base))) throw Error("unsafe_print_base");
+            doc = app.open(new File(base || r.input));
+            if (existing[String(doc.id)]) { doc=null; throw Error("staged_document_already_open"); }
+            if (base) doc.resizeImage(null,null,300,ResampleMethod.NONE);
             timings.photoshop_open_ms = new Date().getTime()-tick; tick = new Date().getTime();
-            if (existing[String(doc.id)]) { doc = null; throw Error("staged_document_already_open"); }
+
             if (doc.mode !== DocumentMode.RGB || doc.bitsPerChannel !== BitsPerChannelType.EIGHT)
                 throw Error("colour_conversion_requires_approval");
+            var beforeOverlay = null;
+            if (r.overlay) {
+                if (!inside(r.stage_root,r.overlay.path) || canvasPixels(doc.width)!==7016 ||
+                    canvasPixels(doc.height)!==4961 || doc.resolution!==300) throw Error("invalid_print_overlay");
+                if (r.preflight_only) {
+                    beforeOverlay=SCPSDInspector.inspect(doc,{smart_object_depth:0,smart_object_limit:0});
+                    savePNG(doc,"before-overlay.png");
+                }
+                var template=app.open(new File(r.overlay.path));
+                if (existing[String(template.id)]) throw Error("collector_template_already_open");
+                try {
+                    template.resizeImage(UnitValue(5896,"px"),null,null,ResampleMethod.BICUBICSHARPER);
+                    var badge=visibleRole(template,r.plaque_layer_name);
+                    var serial=visibleRole(template,r.number_layer_name);
+                    if (serial.textItem.contents!=="001 / 100") throw Error("unexpected_collector_number");
+                    var pb=box(badge), nb=box(serial);
+                    var placed=badge.duplicate(doc,ElementPlacement.PLACEATBEGINNING);
+                    app.activeDocument=template;
+                    var digits=serial.duplicate(doc,ElementPlacement.PLACEATBEGINNING);
+                    app.activeDocument=doc;
+                    var x=r.overlay.side==="right"?5516:300, y=4200;
+                    placed.translate(UnitValue(x-box(placed)[0],"px"),UnitValue(y-box(placed)[1],"px"));
+                    digits.translate(UnitValue(x+nb[0]-pb[0]-box(digits)[0],"px"),UnitValue(y+nb[1]-pb[1]-box(digits)[1],"px"));
+                } finally {
+                    template.close(SaveOptions.DONOTSAVECHANGES);
+                    app.activeDocument=doc;
+                }
+            }
             layer = visibleRole(doc, r.number_layer_name, r.reviewed_roles && r.reviewed_roles.number);
             plaque = visibleRole(doc, r.plaque_layer_name, r.reviewed_roles && r.reviewed_roles.plaque);
             if (layer.kind !== LayerKind.TEXT || !layer.visible || layer.allLocked || !plaque.visible)
@@ -160,7 +192,7 @@ var SCAutoEditionsPreparation = (function () {
                 // An integrated footer/plaque can also be the bottom artwork.
                 // Python verifies this isolated canvas is fully opaque and
                 // requires unchanged native composite pixels after promotion.
-                if(scale!==1 && bottom && bottom!==layer && ((bottom.typename==="ArtLayer" && !bottom.isBackgroundLayer) ||
+                if(!r.overlay && scale!==1 && bottom && bottom!==layer && ((bottom.typename==="ArtLayer" && !bottom.isBackgroundLayer) ||
                     (bottom.typename==="LayerSet" && bottom!==plaque))) {
                     candidate={layer_id:bottom.id,name:bottom.name};
                     try {
@@ -170,10 +202,11 @@ var SCAutoEditionsPreparation = (function () {
                         for(var restore=0;restore<doc.layers.length;restore++)doc.layers[restore].visible=visibility[restore];
                     }
                 }
-                write({inspection:inspection,resize_background:candidate});
+                write({inspection:inspection,resize_background:candidate,before_overlay:beforeOverlay});
                 completed=true;
                 return "AUTO_EDITIONS_PREFLIGHT";
             }
+            if (base) savePNG(doc,"print-proof.png");
             if(r.opaque_resize_layer) {
                 var bg=[], approved=r.opaque_resize_layer;
                 named(doc,approved.name,bg);

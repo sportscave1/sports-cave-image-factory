@@ -11,7 +11,7 @@ BLOCK=4*1024*1024
 
 def generation():
     root=Path(__file__).parent
-    names=('data/auto_editions_template.json','scripts/photoshop/prepare_auto_editions.jsx',
+    names=('auto_editions_print_overlay.py','data/auto_editions_template.json','scripts/photoshop/prepare_auto_editions.jsx',
            'scripts/photoshop/inspect_psd_editions.jsx','auto_editions_onboarding.py',
            'scripts/prepare_auto_editions.py','auto_editions.py','auto_editions_colour.py',
            'auto_editions_preparation_geometry.py','data/auto_editions_preparation_quality.json')
