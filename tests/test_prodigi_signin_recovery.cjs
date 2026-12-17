@@ -34,6 +34,33 @@ function worker(url=login){
  vm.runInContext(read('prodigi-browser.js'),context);vm.runInContext(read('prodigi-signin.js'),context);
  context.plan={...plan};return {context,saved,calls,actions,tabs,state,listeners,chrome};
 }
+for(const mode of ['product','signin','unrelated','wrong-order','incognito','extra-tab','blocked','wrong-window']){
+ test('missing current Edge window: '+mode,async()=>{
+  const w=worker();w.tabs.clear();
+  let creates=0;
+  w.chrome.tabs.create=async()=>{throw Error(mode==='unrelated'?'Denied':'No current window');};
+  w.chrome.windows={create:async options=>{
+    creates++;
+    assert.deepEqual({...options},{url:order,type:'normal',focused:false,incognito:false});
+    if(mode==='blocked')throw Error('Window unavailable');
+    const tab={id:20,windowId:mode==='wrong-window'?43:42,pendingUrl:mode==='wrong-order'?order.replace('/99/','/88/'):order};
+    w.tabs.set(tab.id,{...tab,url:order});
+    return {id:42,incognito:mode==='incognito',tabs:mode==='extra-tab'?[tab,{id:21}]:[tab]};
+  }};
+  w.context.wait=wait;
+  const open=()=>vm.runInContext(mode==='signin'?'prodigiSigninOwnedTab(wait)':'prodigiWorkerTab(plan)',w.context);
+  if(['product','signin'].includes(mode)){
+    assert.equal((await open()).id,20);
+    assert.equal((await open()).id,20);
+    assert.equal(w.saved.ordersWorkerTabs[order],20);
+  }else{
+    await assert.rejects(open(),mode==='unrelated'?/Denied/:mode==='blocked'?/worker window unavailable/:/verify the new/);
+    assert.equal(w.saved.ordersWorkerTabs[order],9);
+  }
+  assert.equal(creates,mode==='unrelated'?0:1);
+  assert.deepEqual(w.actions,[]);assert.deepEqual(w.calls,[]);
+ });
+}
 test('expired authentication becomes a durable wait without finishing or clicking the supplier',async()=>{
  const w=worker();const result=await vm.runInContext('prodigiBrowserRun(plan)',w.context);
  assert.equal(result.status,'Waiting for Prodigi sign-in');assert(!w.saved.ordersBrowserPending);

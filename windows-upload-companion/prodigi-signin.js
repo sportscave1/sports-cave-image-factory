@@ -55,7 +55,7 @@ async function prodigiSigninOwnedTab(wait,replace=false) {
     }catch{}
   }
   // Preserve closed/navigated user tabs. Only create a new worker-owned tab.
-  const tab=await chrome.tabs.create({url:wait.order_url,active:false});
+  const tab=await prodigiOpenTab(wait.order_url,false);
   await chrome.storage.local.set({ordersWorkerTabs:{...saved,[wait.order_url]:tab.id}});
   return tab;
 }
