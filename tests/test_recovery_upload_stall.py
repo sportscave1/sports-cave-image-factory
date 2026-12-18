@@ -139,6 +139,16 @@ def test_superseding_deploy_requires_unchanged_edge_and_main(tmp_path):
     git('commit','-am','matching controller')
     git('push','origin','main')
     assert controller.published_placement(git,patch,git('rev-parse','HEAD'))
+    reload_script=runtime.with_name('recovery_edge.ps1')
+    reload_script.write_text('# other reload helper')
+    git('add','.')
+    git('commit','-m','changed reload helper')
+    git('push','origin','main')
+    assert not controller.published_placement(git,patch,git('rev-parse','HEAD'))
+    reload_script.write_bytes((controller.HERE/'recovery_edge.ps1').read_bytes())
+    git('commit','-am','matching reload helper')
+    git('push','origin','main')
+    assert controller.published_placement(git,patch,git('rev-parse','HEAD'))
     (repo/'windows-upload-companion/empty-room-page.js').write_text('other')
     git('commit','-am','changed')
     git('push','origin','main')
@@ -170,6 +180,30 @@ def test_restart_only_continues_the_post_push_wait(tmp_path,monkeypatch):
     controller.resume_placement(here)
     result=json.loads((here/'result.json').read_text())
     assert result['ok'] and result['commit']=='later' and not result['retry']
+
+    (here/'result.json').unlink()
+    (here/'recheck').mkdir()
+    (here/'release.json').write_text(json.dumps(dict(status='live',commit='patch')))
+    (here/'acknowledged.json').write_text(json.dumps(dict(incident=cid,ok=False,
+        message='Stopped during placement verification: CalledProcessError')))
+    (here/'composer.js').write_bytes(b'old')
+    target=tmp_path/'composer.js'
+    calls=[]
+    def preflight(root,cmd,*args,**kw):
+        if cmd=='git':
+            return run(root,cmd,*args)
+        assert cmd=='powershell.exe' and args[-1]=='-CheckOnly'
+        calls.append('check')
+    monkeypatch.setattr(controller,'run',preflight)
+    monkeypatch.setattr(controller,'poll',lambda **kw:calls.append(kw) or dict(allowed=True))
+    target.write_bytes(b'unrelated')
+    controller.resume_placement(here)
+    assert not calls and not (here/'result.json').exists()
+    target.write_bytes(b'old')
+    controller.resume_placement(here)
+    assert calls==['check',dict(check=cid,resume_edge=True)]
+    assert (here/'recheck'/'rollback.json').exists()
+    assert json.loads((here/'result.json').read_text())['ok']
 
 
 def test_real_split_installer_contract_and_receipt(tmp_path,monkeypatch):

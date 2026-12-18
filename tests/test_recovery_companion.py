@@ -46,8 +46,14 @@ def test_only_signed_same_room_preinstall_verification_can_continue(store,monkey
     assert not tick(4,check=incident,resume_placement=True)['allowed']
     room['step']=3
     assert tick(5,check=incident,resume_placement=True)['allowed']
-    tick(6,result=stopped)
+    tick(6,result=dict(stopped,message='Stopped during placement verification: CalledProcessError'))
     assert not tick(7,check=incident,resume_placement=True)['allowed']
+    room['step']=2
+    assert not tick(8,check=incident,resume_edge=True)['allowed']
+    room['step']=3
+    assert tick(9,check=incident,resume_edge=True)['allowed']
+    tick(10,result=dict(stopped,message='Stopped during placement verification: CalledProcessError'))
+    assert not tick(11,check=incident,resume_edge=True)['allowed']
 
 
 @pytest.mark.parametrize('lane', signals.LANES)

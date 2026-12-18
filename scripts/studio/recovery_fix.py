@@ -362,10 +362,14 @@ def published_placement(git, commit, live):
     if git('diff', '--name-only', commit, live, '--', 'recovery_companion.py'):
         if git('show',live+':scripts/studio/recovery_fix.py') != Path(__file__).read_text(encoding='utf8').strip():
             return False
+    script = 'scripts/studio/recovery_edge.ps1'
+    if git('diff', '--name-only', commit, live, '--', script):
+        if git('show',live+':'+script) != (HERE/'recovery_edge.ps1').read_text(encoding='utf8').strip():
+            return False
     return scope('upload', files, True) and not git('diff', '--name-only', commit, live, '--',
         *files, 'windows-upload-companion', 'product_upload_staff_queue.py', 'product_upload_room_stages.py',
         'product_upload_room_recovery.py', 'recovery_signals.py',
-        'scripts/install_empty_rooms.py', 'scripts/studio/recovery_edge.ps1')
+        'scripts/install_empty_rooms.py')
 
 
 def publish_checked(git, base, commit, incident, folder, *, placement=False):
@@ -534,6 +538,10 @@ def reload_edge(root, base, files, folder, incident, expected=None):
     require(run(root, 'git', 'rev-parse', 'HEAD') == expected
             and not run(root, 'git', 'status', '--porcelain'), 'Edge release changed')
     version, plan = prepare_edge(root, base, files, folder)
+    command = ('powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'), version)
+    # Confirm the exact card before replacing any files. Recheck the signed
+    # job and idle state after opening the manager, then resolve the card anew.
+    run(root, *command, '-CheckOnly', timeout=55)
     gate = poll(check=incident)
     require(gate['allowed'] and safe(gate) and gate['revision'] == live, 'Edge gate changed')
     installed = []
@@ -546,8 +554,7 @@ def reload_edge(root, base, files, folder, incident, expected=None):
                 staging.write(patched)
             os.replace(tmp, target)
             installed.append((target, raw, patched))
-        run(root, 'powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'),
-            version, timeout=55)
+        run(root, *command, timeout=55)
         atomic(folder/'edge.json', dict(version=version, files=[t.name for t, _, _ in installed],
                                         revision=live, repair=expected, invoked_at=time.time()))
         return live
@@ -568,7 +575,8 @@ def resume_placement(folder):
         receipt, watch, task, answer = map(read, ('release','report','task','answer'))
         root, commit = Path(task['worktree_path']), receipt['commit']
         git = lambda *args:run(root, 'git', *args)
-        require(receipt['status']=='pushed' and watch['incident']==incident and watch['lane']=='upload'
+        restored = receipt['status']=='live'
+        require((restored or receipt['status']=='pushed') and watch['incident']==incident and watch['lane']=='upload'
                 and watch['sent'].get('placement_stalled') and task['owner']=='recovery-'+incident
                 and answer['outcome']=='patch' and answer['reload'] and not answer['retry']
                 and git('branch','--show-current')==task['branch'] and git('rev-parse','HEAD')==commit
@@ -579,10 +587,22 @@ def resume_placement(folder):
         files = git('diff','--name-only',base,commit).splitlines()
         require(scope('upload',files,True), 'Placement changed')
         edge = [f for f in files if f.endswith('.js')]
-        _, plan = prepare_edge(root, base, edge, folder/'recheck')
-        for target, _, patched in plan:
+        version, plan = prepare_edge(root, base, edge, folder/'recheck')
+        for target, original, patched in plan:
             require(patched == (folder/('tested-'+target.name)).read_bytes(), 'Edge candidate changed')
-        if (folder/'acknowledged.json').exists():
+            if restored:
+                require(original == (folder/target.name).read_bytes() == target.read_bytes(), 'Rollback mismatch')
+        if restored:
+            prior = read('acknowledged')
+            archive = folder/'recheck'/'rollback.json'
+            require(plan and prior.get('incident') == incident and prior.get('ok') is False
+                    and prior.get('message') == 'Stopped during placement verification: CalledProcessError'
+                    and not archive.exists(), 'Not a restored installation')
+            run(root, 'powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'),
+                version, '-CheckOnly', timeout=55)
+            require(poll(check=incident, resume_edge=True)['allowed'], 'Placement no longer eligible')
+            (folder/'acknowledged.json').rename(archive)
+        elif (folder/'acknowledged.json').exists():
             prior = read('acknowledged')
             require(prior.get('incident') == incident and prior.get('ok') is False
                     and prior.get('message','').startswith('Stopped during placement verification:')
@@ -678,9 +698,11 @@ def monitor():
     if request.is_file():
         try:
             folder = HOME/str(uuid.UUID(request.read_text(encoding='utf8').strip()))
-            if folder.is_dir() and not any((folder/n).exists() for n in ('edge.json','result.json','recheck/prior.json')):
+            if folder.is_dir() and not any((folder/n).exists() for n in ('edge.json','result.json','recheck/rollback.json')):
                 (folder/'recheck').mkdir(exist_ok=True)
                 target = 'retry-request' if (folder/'acknowledged.json').exists() else 'request'
+                if (folder/'recheck'/'prior.json').exists():
+                    target = 'edge-request'
                 request.rename(folder/'recheck'/target)
                 pending = worker.submit(resume_placement, folder)
         except (ValueError, OSError):

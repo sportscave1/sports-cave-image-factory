@@ -227,6 +227,10 @@ def test_reload_updates_only_active_worker_and_preserves_adaptations(tmp_path, m
         if cmd == 'git':
             return 'live' if args[0] == 'rev-parse' else ''
         if cmd == 'powershell.exe':
+            if args[-1] == '-CheckOnly':
+                assert target.read_bytes() == original
+                calls.append('preflight')
+                return
             calls.append(cmd)
             assert target.read_bytes() == original.replace(b'1;', b'2;')
             if fail:
@@ -243,5 +247,5 @@ def test_reload_updates_only_active_worker_and_preserves_adaptations(tmp_path, m
         reload()
     assert target.read_bytes() == (original if fail else original.replace(b'1;', b'2;'))
     assert (extension/'design-queue.js').read_text() == 'unused'
-    assert calls == ['powershell.exe']
+    assert calls == ['preflight', 'powershell.exe']
     assert (folder/'edge.json').exists() != fail

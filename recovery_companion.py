@@ -154,11 +154,16 @@ def tick(connect, body, stamp, now):
     placement = None
     busy = False
     for w in state['watches'].values():
-        resume_check = (body.get('resume_placement') is True and body.get('check')
+        # A restored, already-live patch may need a single Edge-only continuation.
+        # Keep this distinct from the pre-deploy check, with the same job guards.
+        restored = (body.get('resume_edge') is True and not w.get('edge_rechecked')
+                    and w.get('message') == 'Stopped during placement verification: CalledProcessError')
+        resume_check = ((restored or (body.get('resume_placement') is True and not w.get('placement_rechecked')))
+                        and body.get('check')
                         and w.get('status') == 'Needs attention' and body['check'] == w.get('incident')
                         and w['lane'] == 'upload' and w.get('sent', {}).get('placement_stalled')
                         and w.get('message', '').startswith('Stopped during placement verification:')
-                        and not w.get('commit') and not w.get('retry') and not w.get('placement_rechecked')
+                        and not w.get('commit') and not w.get('retry')
                         and now - w['sent_at'] < 7200 and not result
                         and not any(x.get('status') == 'Diagnosing' for x in state['watches'].values()))
         if w.get('status') != 'Diagnosing' and not resume_check:
@@ -180,6 +185,8 @@ def tick(connect, body, stamp, now):
             if not same:
                 continue
             w.update(placement_rechecked=True, status='Diagnosing')
+            if restored:
+                w['edge_rechecked'] = True
         if body.get('check') == w['incident']:
             allowed = same
             if same and w['lane'] == 'upload' and w['sent'].get('placement_stalled'):
