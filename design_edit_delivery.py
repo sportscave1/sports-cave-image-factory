@@ -236,6 +236,8 @@ def finish(job):
             return
         state.update(metadata=final, receipt=record[1], path=final['path_display'])
         _save(cur, key, state)
+        if state.get('scene_background_sha256'):
+            warnings.insert(0, 'Background placed. Original subject and uniform retained. Check outstanding edits in Review.')
         cur.execute("""UPDATE morning_design_jobs SET stage=4,file_rev=%s,file_path=%s,message=%s,
                        updated_at=now() WHERE id=%s""",
                     (final['rev'], final['path_display'], ' '.join(warnings) or 'Done', current['id']))

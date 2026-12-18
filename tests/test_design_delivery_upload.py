@@ -674,8 +674,11 @@ def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
     shown = queue.list_jobs(display_only=True)[0]
     assert shown['can_recover'] and 'processor lock' in shown['detail']
 
-@pytest.mark.parametrize('kind', ['linked', 'draft', 'legacy', 'ambiguous'])
+@pytest.mark.parametrize('kind', ['linked', 'draft', 'legacy', 'ambiguous', 'scene'])
 def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeypatch, kind):
+    scene = kind == 'scene'
+    if scene:
+        kind = 'draft'
     from unittest.mock import AsyncMock
     from starlette.applications import Starlette
     from starlette.routing import Route
@@ -735,6 +738,10 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     assert job['id'] == response.json()['id'] and edits.DRAFT not in job['prompt']
     chat = 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' + job['id']
     cur.execute("UPDATE morning_design_jobs SET stage=2, chat_url=%s WHERE id=%s", (chat, job['id']))
+    if scene:
+        assert job['id'] + '.background.png' in job['prompt']
+        queue.tick(store[1], [dict(id=job['id'], state='blocked', finished=True, generating=False,
+                                   chat_url=chat, reason='Image generation blocked. Background SHA256 ' + 'a'*64)])
     offer, = delivery.pending_deliveries(cur)
     assert offer['export_pair'] and offer['output'] == job['id']
     token = offer['capability']
@@ -742,6 +749,10 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     delivery.transfer(token, 'chunk', chunk=raw, offset=0, final=True)
     payload = dict(morning_design_job_id=job['id'], upload_intent='new_product', design_story='Updated',
                    psd_sha256=hashlib.sha256(raw).hexdigest())
+    if scene:
+        payload.update(scene_background_sha256='a'*64, review_status='needs_attention')
+        with pytest.raises(ValueError, match='scene receipt'):
+            delivery.transfer(token, 'receipt', dict(payload, scene_background_sha256='0'*64))
     if kind == 'draft':
         source['content_hash'] = 'changed'
         with pytest.raises(ValueError, match='confirmed unpublished'):
@@ -767,6 +778,8 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     def apply(provider, original, trial, staged, companion):
         assert staged == result['metadata']['path_display'] and companion['edit_id'] == job['id']
         assert companion['confirmed_draft'] is (kind == 'draft')
+        if scene:
+            assert companion['scene_background_sha256'] == 'a'*64
         final = dict(source, rev='new', content_hash=descriptor['content_hash'])
         saved[path]['meta'] = final
         saved[side]['raw'] = json.dumps(dict(value, dropbox_file_id=source['id'], dropbox_revision='new', dropbox_path=path))
@@ -777,6 +790,8 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     done = cur.fetchone()
     assert done['stage'] == 4 and done['file_rev'] == 'new' and done['file_path'] == path
+    if scene:
+        assert 'Original subject and uniform retained' in done['message']
     assert not delivery.pending_deliveries(cur)
 
 

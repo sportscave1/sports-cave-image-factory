@@ -137,9 +137,36 @@ def prepare(output, request, home, template, exports):
             master = template.read_bytes()
             if sha256(master).hexdigest() != MASTER:
                 raise ValueError("Master changed")
+        scene = plate = digest_plate = None
+        keep = []
+        if edit and not source:
+            from design_scene import plate_bytes, render_scene, scene_source, verify_scene
+            digest_plate = request.get("plate_sha256")
+            if digest_plate:
+                try:
+                    plate = plate_bytes(exports, output, digest_plate)
+                except FileNotFoundError:
+                    return None, {"failure": "sync"}
+            else:
+                # A pre-upgrade held job can have an operator-staged local plate.
+                # It is bound to the original bytes and output, never to a title.
+                local = home / ("scene-" + output)
+                key = request["source"]["content_hash"]
+                if local.resolve().parent == home.resolve() and (local / (key + ".background.png")).is_file():
+                    digest_plate = (local / (key + ".sha256")).read_text().strip()
+                    plate = plate_bytes(local, key, digest_plate)
+                    outline = local / (key + ".keep.json")
+                    if outline.is_file():
+                        if outline.is_symlink() or outline.stat().st_size > 4096:
+                            raise ValueError("Invalid mask correction")
+                        keep = json.loads(outline.read_text(encoding="utf8"))
+                elif request.get("unpublished") is True:
+                    from design_scene import studio_plate
+                    plate, digest_plate = studio_plate()
         # A network retry reuses the same verified bytes. Photoshop saves include
         # timestamps, so a fresh save would conflict with an interrupted transfer.
-        key = fingerprint([approval, request, "photoshop-v1"])
+        key = fingerprint([approval, request, "scene-v1", digest_plate, keep] if plate else
+                          [approval, request, "photoshop-v1"])
         cache = folder / ("fallback-" + key)
         with TemporaryDirectory(prefix="sc-blocked-", dir=folder) as temp:
             tmp = Path(temp)
@@ -149,14 +176,27 @@ def prepare(output, request, home, template, exports):
             if original:
                 photo.write_bytes(original)
             before = PSDImage.open(copy)
-            collector = _collector(before)
-            if edit:
+            try:
+                collector = _collector(before)
+            except ValueError:
+                if not plate:
+                    raise
+                scene = scene_source(before)
+                if keep and (not isinstance(keep, list) or not 3 <= len(keep) <= 100 or any(
+                        not isinstance(point, list) or len(point) != 2 or
+                        any(type(v) is not int or not 0 <= v < limit for v, limit in zip(point, before.size))
+                        for point in keep)):
+                    raise ValueError("Invalid source mask bounds")
+            if edit and not scene:
                 art, old_background = _art(before)
                 if source:
                     bounds = _photo(before, source.original_hash)
                 alternate = _one(before, "Background | charcoal", "pixel").topil(
                     apply_icc=False).convert("RGB").getpixel((0, 0)) == (16, 32, 51)
             del before
+            if scene:
+                import gc
+                gc.collect()
             if cache.exists():
                 if cache.is_symlink() or cache.resolve().parent != folder.resolve():
                     raise ValueError("Unexpected cache")
@@ -165,8 +205,11 @@ def prepare(output, request, home, template, exports):
                     raise ValueError("Cached proof changed")
                 result.write_bytes(raw)
             else:
-                _render(copy, photo if original else None, result, title,
-                        source.subject if source else "", edit, edit and alternate)
+                if scene:
+                    render_scene(tmp, template, scene[0][0], plate, keep)
+                else:
+                    _render(copy, photo if original else None, result, title,
+                            source.subject if source else "", edit, edit and alternate)
                 raw = result.read_bytes()
             if len(raw) > 512 * 1024 * 1024:
                 raise ValueError("Proof exceeds transfer limit")
@@ -182,11 +225,13 @@ def prepare(output, request, home, template, exports):
                         l.is_visible() and l.kind == "smartobject" and l.name != SEAL
                         for l in after.descendants()):
                     raise ValueError("Unexpected typography proof")
-            if edit:
+            if scene:
+                verify_scene(after, scene, digest_plate)
+            elif edit:
                 preserved, background = _art(after)
                 if preserved != art or background == old_background:
                     raise ValueError("Incorrect background edit")
-            if _collector(after) != collector:
+            if not scene and _collector(after) != collector:
                 raise ValueError("Original layers changed")
             del after
             inspection = inspect_review(result)
@@ -201,6 +246,10 @@ def prepare(output, request, home, template, exports):
                 saved.rename(cache)
         review = dict(morning_design_job_id=output, upload_intent="new_product",
                       psd_sha256=digest, intended_collections=[])
+        if scene:
+            review.update(scene_background_sha256=digest_plate, review_status="needs_attention",
+                          review_notes="Companion placed the original subject over a generated background. "
+                                       "Subject and uniform are unchanged. Check the mask and outstanding edit before publication.")
         if not edit:
             if source:
                 title = product_title(source)
@@ -214,5 +263,10 @@ def prepare(output, request, home, template, exports):
                          descriptor=dict(name=filename(title[:190]), size=len(raw), content_hash=_hash(raw)))
     except ProcessorBusy:
         return None, {"failure": "photoshop"}
-    except (ValueError, KeyError, TypeError, OSError, AttributeError):
+    except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+        try:
+            reason = str(exc)[:120] if type(exc) is ValueError else type(exc).__name__
+            (home / ("fallback-" + output + ".log")).write_text(reason, encoding="utf8")
+        except OSError:
+            pass
         return None, {"failure": "source_required"}

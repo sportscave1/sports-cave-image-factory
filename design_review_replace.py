@@ -160,7 +160,8 @@ def _complete_draft_archive(document, expected):
                     and layer.bbox == (0, 0, document.width, document.height) for layer in finals[0]))
 
 
-def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False, confirmed_draft=False):
+def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False, confirmed_draft=False,
+             scene_background=None):
     from auto_editions_colour_source import inspect_psd
     from psd_tools import PSDImage
 
@@ -170,6 +171,16 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
     for field in ('width', 'height', 'icc', 'mode', 'depth'):
         if first[field] != final[field]:
             raise ValueError('Staging dimensions, colour profile or pixel format differ from the original.')
+
+    if scene_background is not None:
+        if not companion_edit or not confirmed_draft or collector_layers:
+            raise ValueError('Only an unnumbered, confirmed draft can receive a new collector pair.')
+        from design_scene import scene_source, verify_scene
+        import gc
+        expected = scene_source(PSDImage.open(original))
+        gc.collect()
+        verify_scene(PSDImage.open(staged), expected, scene_background)
+        return
 
     def collector(path):
         document = PSDImage.open(path)
@@ -324,7 +335,13 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                     digest.update(block)
             if digest.hexdigest() != edit_receipt.get('psd_sha256'):
                 raise ValueError('Companion PSD digest does not match the staged JSON.')
-        if companion and collector_layers is None:
+        if companion and companion.get('scene_background_sha256'):
+            if collector_layers or edit_receipt.get('review_status') != 'needs_attention':
+                raise ValueError('Scene proofs require review.')
+            _inspect(*files, companion_edit=True, scene_background=companion['scene_background_sha256'],
+                     confirmed_draft=companion.get('confirmed_draft') is True and
+                     record[0].get('upload_intent') == 'new_product')
+        elif companion and collector_layers is None:
             _inspect(*files, companion_edit=True, confirmed_draft=(
                 companion.get('confirmed_draft') is True and record[0].get('upload_intent') == 'new_product'))
         else:

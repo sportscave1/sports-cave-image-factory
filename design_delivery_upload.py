@@ -120,7 +120,13 @@ def request_photoshop(cur, job):
     request = dict(output=output, title=job['title'], edit=job['section'] == 'edit')
     if request['edit']:
         # Only the server-created trailing source snapshot can identify a Review copy.
-        from design_edit_delivery import SHARED
+        from design_edit_delivery import SHARED, DRAFT
+        if without_instructions(job['prompt']).rpartition(SHARED)[2].startswith(DRAFT):
+            request['unpublished'] = True
+            background = re.fullmatch(r'Image generation blocked[.] Background SHA256 ([0-9a-f]{64})',
+                                      job.get('message', '').strip(), re.I)
+            if background:
+                request['plate_sha256'] = background[1].lower()
         before = job['prompt'].rpartition(SHARED)[0]
         encoded = before.rpartition('as the master: ')[2].split('\n', 1)[0]
         try:
@@ -132,7 +138,7 @@ def request_photoshop(cur, job):
             request['source'] = source
     _save(cur, FALLBACK + output, request)
     cur.execute("UPDATE morning_design_jobs SET message=%s WHERE id=%s AND stage=5",
-                ('Image generation blocked. Companion is checking the approved photo for Photoshop.', job['id']))
+                ('Image generation blocked. Companion is preparing the Photoshop proof.', job['id']))
 
 
 def record_attempt(cur, report):
@@ -349,12 +355,19 @@ def instructions(job):
                "Design Studio restores the original upload intent, product link and job ID. "
                f'Include review_edit_job_id="{job["id"]}", review_edit_source_id="{job["file_id"]}", '
                f'review_edit_source_revision="{job["file_rev"]}". This' if edit else 'new design this')
+    scene = ""
+    if "Edit this selected artwork according to the comments above." in job['prompt']:
+        scene = f"""If image generation rejects a selected PSD edit, keep the subject unchanged. Do not retry the rejected edit. For an unnumbered single-scene landscape draft, generate just the empty setting once, matching the original lighting, perspective and subject position. No people, products, text, logos or badge. Save as opaque RGB PNG 1536 x 1086, under 24 MiB. Upload only {_output_key(job)}.background.png create-only to the Companion Exports inbox below. Verify its size, then finish with this single line replacing <digest> with the lowercase SHA-256 of the PNG and no extra punctuation.
+SC_DESIGN_BLOCKED: Image generation blocked. Background SHA256 <digest>
+If that separate background fails, report SC_DESIGN_BLOCKED: Image generation blocked. Background unavailable. Never label a provisional proof as complete.
+For normal successful artwork only, follow steps 1 to 5.
+"""
     return f"""
 
 **COMPANION REVIEW HANDOFF**
 {EXPORT_MARKER}
 For this queued {purpose} replaces every previous save, delivery and response instruction. No Library save or persistent links. Never publish. Companion alone writes the Review PSD and JSON.
-1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
+{scene}1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
 2. Use the actual saved PSD stem for both files. Write [Title].psd and [Title].upload.json with morning_design_job_id="{_output_key(job)}", upload_intent="new_product", null Dropbox identity fields and psd_sha256 computed with hashlib.sha256 on the final PSD bytes (lowercase hex). Preserve the requested product metadata. Verify the JSON matches this job.
 3. ZIP exactly these two unchanged files at archive root using Python zipfile ZIP_DEFLATED. Name the archive {_output_key(job)}.zip. Verify both members by reading them back.
 4. Using the connected Dropbox upload tool, create only the ZIP in this existing export inbox
@@ -499,6 +512,17 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                 raise ValueError('The original PSD is not yet delivered.')
             if edit:
                 from design_edit_delivery import staged_value
+                plate = payload.get('scene_background_sha256')
+                if plate is not None:
+                    from design_edit_delivery import SHARED, DRAFT
+                    fallback = _load(cur, FALLBACK + _output_key(job))
+                    if (not fallback or not fallback.get('edit') or not isinstance(plate, str)
+                            or not without_instructions(job['prompt']).rpartition(SHARED)[2].startswith(DRAFT)
+                            or not re.fullmatch('[a-f0-9]{64}', plate)
+                            or fallback.get('plate_sha256', plate) != plate
+                            or payload.get('review_status') != 'needs_attention'):
+                        raise ValueError('Invalid blocked scene receipt.')
+                    state['scene_background_sha256'] = plate
                 payload = staged_value(provider, job, payload)
             value = dict(payload, dropbox_file_id=meta['id'], dropbox_revision=meta['rev'], dropbox_path=meta['path_display'])
             details = _handoff_details(value, meta)

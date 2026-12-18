@@ -175,3 +175,56 @@ def test_review_source_requires_exact_hash_and_direct_review_path(tmp_path):
     for change in [dict(content_hash='0'*64), dict(path_display='/Live/Proof.psd'), dict(rev='')]:
         with pytest.raises(ValueError):
             _review_source(source | change, tmp_path)
+
+def test_background_receipt_is_scoped_to_draft_and_survives_recovery(setup, store):
+    from design_edit_delivery import brief, SHARED, DRAFT, desktop_job
+    from product_upload_dropbox import REVIEW
+    cur, job, *_ = setup
+    key = job["id"]
+    source = dict(id="id:proof", rev="original", path_display=REVIEW + "/Draft.psd",
+                  size=123, content_hash="1"*64)
+    prompt = queue._job_prompt(key, "Draft", "**USER-REQUESTED NEW DESIGN**\n" +
+                               brief("Adjust lighting", source)) + SHARED + DRAFT + "b"*64
+    prompt += delivery.instructions(desktop_job(dict(job, section="edit", prompt=prompt)))
+    assert key + ".background.png" in prompt
+    cur.execute("UPDATE morning_design_jobs SET section='edit',file_id=%s,file_rev=%s,prompt=%s WHERE id=%s",
+                (source["id"], source["rev"], prompt, key))
+    event = dict(blocked(key), reason="Image generation blocked. Background SHA256 " + "a"*64)
+    offer, = queue.tick(store[1], [event])["delivery_jobs"]
+    assert offer["fallback"] == dict(output=key, title="Design 0", edit=True, source=source,
+                                     unpublished=True, plate_sha256="a"*64)
+    assert delivery.pending_deliveries(cur)[0]["fallback"] == offer["fallback"]
+
+
+def test_plate_requires_job_path_exact_digest_and_rgb(tmp_path):
+    from design_scene import studio_plate, plate_bytes
+    output = str(uuid4())
+    data, digest = studio_plate()
+    (tmp_path / (output + ".background.png")).write_bytes(data)
+    assert plate_bytes(tmp_path, output, digest) == data
+    with pytest.raises(FileNotFoundError):
+        plate_bytes(tmp_path, str(uuid4()), digest)
+    with pytest.raises(ValueError):
+        plate_bytes(tmp_path, output, "c"*64)
+    bad = b"invalid" * 200
+    (tmp_path / (output + ".background.png")).write_bytes(bad)
+    with pytest.raises(OSError):
+        plate_bytes(tmp_path, output, hashlib.sha256(bad).hexdigest())
+
+
+def test_unnumbered_scene_rejects_hidden_collector_or_duplicate_subject():
+    from types import SimpleNamespace
+    from design_scene import scene_source
+    class Doc(list):
+        width, height, size = 1400, 1000, (1400, 1000)
+    scene = SimpleNamespace(kind="smartobject", layer_id=1, name="Photograph", visible=True,
+                            opacity=255, fill_opacity=255, clipping=False, has_mask=lambda: False,
+                            width=1400, bbox=(0, 0, 1400, 1000),
+                            smart_object=SimpleNamespace(kind="data", data=b"source"))
+    assert scene_source(Doc([scene]))[0][0] == "Photograph"
+    with pytest.raises(ValueError):
+        scene_source(Doc([scene, scene]))
+    for name in ["SC_EDITION_NUMBER", "#001 / 100", "limited-edition-plaque"]:
+        with pytest.raises(ValueError):
+            scene_source(Doc([scene, SimpleNamespace(kind="type", layer_id=2, name=name,
+                                                     visible=False, text=name)]))
