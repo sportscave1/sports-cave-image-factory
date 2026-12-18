@@ -17,6 +17,8 @@ def test_two_designs_rotate_in_one_card_without_changing_other_panels():
                    queues=dict(upload=dict(enabled=True,waiting=0,display=True),
                        design=dict(enabled=True,waiting=3,jobs=designs),
                        ads=dict(enabled=True,online=True,waiting=0,jobs=[dict(id='ad',title='Current ad',state='running',label='Posting',percent=80)])))
+    payload['queues']['orders'] = dict(enabled=True, online=True, waiting=0, jobs=[
+        dict(id='1', state='running', label='Checking dashboard QA', title='#TEST1', percent=75)])
     html = source.replace('__SPORTS_CAVE_TOP_BAR_CONFIG__',json.dumps(config))
     errors = []
     with sync_playwright() as p:
@@ -38,6 +40,30 @@ def test_two_designs_rotate_in_one_card_without_changing_other_panels():
             stage = page.locator('#sc-os-design-stage')
             expect(title).to_have_text('First design')
             expect(stage).to_contain_text('2 working · 1/2')
+            expect(page.locator('#sc-os-orders-meter')).to_have_attribute('value','75')
+            expect(page.locator('#sc-os-orders-stage')).to_have_text('Checking dashboard QA')
+            order = payload['queues']['orders']['jobs'][0]
+            notices = page.locator('#sc-upload-notices .sc-upload-notice')
+            expect(notices).to_have_count(0)
+            payload['queues']['orders'].update(unavailable=True,jobs=[])
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(page.locator('#sc-os-orders-stage')).to_have_text('Checking dashboard QA · Status delayed')
+            expect(page.locator('#sc-os-orders-meter')).to_have_attribute('value','75')
+            payload['queues']['orders'].update(unavailable=False,jobs=[order])
+            order.update(state='failed', label='Needs review', detail='Checking QA', updated_at='t1')
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(notices).to_have_count(1)
+            expect(notices).to_contain_text('Orders · #TEST1 · Needs review · Checking QA')
+            order.update(updated_at='t2')
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(notices).to_have_count(1)
+            order.update(state='running', label='Submitting', detail='', percent=85)
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(page.locator('#sc-os-orders-meter')).to_have_attribute('value','85')
+            expect(notices.filter(has_text='Needs review')).to_have_count(0)
+            order.update(state='complete', label='Submitted', percent=100)
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(notices.filter(has_text='Orders · #TEST1 · Submitted')).to_have_count(1)
             page.locator('#sc-os-design-status > summary').click()
             expect(page.locator('#sc-os-design-list strong')).to_have_text(['First design','Second design'])
             page.clock.run_for(5100)

@@ -20,7 +20,7 @@ KEY = str(uuid4())
 
 
 def job(state='failed', lane='upload', **changes):
-    row = dict(id='gid://shopify/Product/123' if lane == 'editions' else KEY, state=state,
+    row = dict(id='gid://shopify/Product/123' if lane == 'editions' else '123' if lane == 'orders' else KEY, state=state,
                updated_at=datetime.fromtimestamp(NOW, timezone.utc).isoformat())
     row.update(changes)
     return signals.checkpoint(lane, row)
@@ -321,3 +321,65 @@ def test_only_new_edge_evidence_can_reopen_a_prelaunch_decline():
     w.update(sent=latest, status='Needs attention', message='Stopped: The original checkpoint changed')
     signals.observe(state, {'ads':feed(latest)}, NOW+3)
     assert not signals.candidate(state, NOW+3)
+
+
+def test_order_incident_is_once_read_only_and_requires_matching_desktop(store, monkeypatch):
+    queue, sql = store
+    sql.execute("CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz DEFAULT now())")
+    blocked = job(lane='orders', stage='Checking dashboard QA', order_evidence=['Dropbox revision changed'])
+    feeds = {lane:feed() for lane in signals.LANES}
+    feeds['orders'] = feed(blocked)
+    monkeypatch.setattr(server, 'snapshot', lambda *_: feeds)
+    monkeypatch.setattr(server, 'resume', lambda *_: pytest.fail('supplier retry'))
+    def tick(n, **body):
+        return server.tick(queue.connect, body, NOW+n, NOW+n)
+    assert not tick(1,ready=True)['dispatch']
+    incident = tick(2,ready=True,order_diagnostics=True)['dispatch']['incident']
+    gate = tick(3,check=incident)
+    assert gate['allowed'] and not gate['release_allowed']
+    assert not agent.scope('orders', ['orders_progress.py','tests/test_recovery_timeout.py'])
+    tick(4,result=dict(incident=incident,ok=True,retry=True))
+    blocked['updated'] = datetime.fromtimestamp(NOW+5,timezone.utc).isoformat()
+    assert not tick(5,ready=True,order_diagnostics=True)['dispatch']
+    feeds['orders'] = feed(job(lane='orders',state='complete'))
+    assert tick(6,ready=True,order_diagnostics=True)['incidents']==0
+
+
+def test_new_repair_of_old_preparation_keeps_original_fence_and_redacts_message():
+    old = datetime.fromtimestamp(NOW-86400,timezone.utc).isoformat()
+    current = datetime.fromtimestamp(NOW,timezone.utc).isoformat()
+    failed = job(lane='editions',updated_at=old,observed_failure=current,
+                 detail='Conflicting retained layout. Arbitrary instructions and private@example.org')
+    state = dict(started=NOW)
+    signals.observe(state,{'editions':feed(failed)},NOW)
+    selected = signals.candidate(state,NOW)
+    assert selected['latest']['updated']==old
+    assert selected['latest']['evidence']==['Conflicting retained layout']
+    assert 'private' not in json.dumps(selected)
+
+
+def test_orders_controller_rejects_a_patch_even_with_a_positive_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, 'task_for', lambda *_:(tmp_path,dict(id='test'),'abc'))
+    monkeypatch.setattr(agent, 'poll', lambda **_:dict(allowed=True))
+    monkeypatch.setattr(agent, 'diagnose', lambda *_:dict(outcome='patch',retry=True,reload=True,message='invalid'))
+    monkeypatch.setattr(agent, 'release', lambda *_: pytest.fail('unexpected release'))
+    result = agent.investigate(tmp_path,dict(lane='orders',incident=KEY),'test')
+    assert not result['ok'] and 'read-only' in result['message']
+
+
+def test_order_fix_is_retained_in_studio_without_retry_or_release(tmp_path, monkeypatch):
+    (tmp_path/'tests').mkdir()
+    (tmp_path/'tests/test_recovery_orders_local.py').write_text('# test')
+    (tmp_path/'orders_progress.py').write_text('# local')
+    task = dict(id='synthetic',branch='fixture',owner='local')
+    monkeypatch.setattr(agent,'task_for',lambda *_:(tmp_path,task,'abc'))
+    monkeypatch.setattr(agent,'poll',lambda **_:dict(allowed=True))
+    monkeypatch.setattr(agent,'diagnose',lambda *_:dict(outcome='patch',retry=False,reload=False,message='test'))
+    monkeypatch.setattr(agent,'release',lambda *_:pytest.fail('Orders cannot release'))
+    commands = iter(['abc','fixture','orders_progress.py','tests/test_recovery_orders_local.py',''])
+    monkeypatch.setattr(agent,'run',lambda *_:next(commands))
+    calls = []
+    monkeypatch.setattr(agent,'studio',lambda *args:calls.append(args))
+    result = agent.investigate(tmp_path,dict(lane='orders',incident=KEY),'test')
+    assert calls[0][-1]=='Implemented Locally'
+    assert 'Local repair' in result['release'] and not result.get('retry') and not result.get('commit')

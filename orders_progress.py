@@ -1,0 +1,84 @@
+"""Derive Orders checkpoints from saved work, without reading or starting workers."""
+
+# Stage milestones, never a byte percentage or elapsed-time simulation.
+MILESTONES = {
+    'Preparing JPG': 15, 'Generating': 20,
+    'Queued': 30, 'Awaiting production image': 30, 'Awaiting API original attachment': 55,
+    'Awaiting product selection': 35, 'Selecting product': 40,
+    'API artwork waiting': 50, 'Awaiting browser upload': 45,
+    'API artwork uploading': 50, 'Uploading': 50, 'Browser uploading': 50,
+    'Awaiting dashboard QA': 65, 'Checking QA': 70, 'Checking dashboard QA': 75,
+    'Ready for manual payment': 80, 'Submitting': 85, 'Certificate pending': 95,
+}
+
+
+def apply_progress(job, row, edition, held):
+    value = row['value']
+    snapshot = value.get('snapshot') or {}
+    ref = (snapshot.get('order_reference') or value.get('order_reference')
+           or row.get('artwork_ref') or row.get('order_name'))
+    title = snapshot.get('product') or value.get('title') or row.get('artwork_title')
+    job['title'] = ' · '.join(str(x) for x in (ref, title) if x) or f"Order unit {job['id']}"
+    receipt = value.get('submission') or {}
+    if not held and not value.get('closed_order') and value.get('status') == 'Submitted':
+        # The submit worker is done. A supplier hold isn't production, and
+        # should neither show 100% nor keep the fast polling cycle running.
+        if receipt.get('supplier_status') in ('on_hold','paused','submitted'):
+            job.update(percent=90, can_restart=False)
+        elif receipt.get('supplier_status') == 'failed':
+            job.update(state='failed', label='Supplier reported failure', can_restart=False, percent=90)
+        return
+    if held or job['state'] == 'complete' or value.get('closed_order'):
+        return
+
+    status = value.get('status')
+    failure = value.get('last_failure') or {}
+    if status == 'Certificate pending' and failure.get('stage') == 'certificate_after_submission':
+        job.update(label='Certificate retry pending', percent=95, can_restart=False,
+                   detail='Submission confirmed. Only the certificate needs a retry.')
+        return
+    blocked = (status == 'Needs review' and failure.get('stage') == 'request'
+               and failure.get('code') == 'request.PreparationBlocked')
+    if (blocked or status == 'Repairing') and not any(value.get(k) for k in (
+            'submission', 'write_intent', 'document_write_intent', 'browser',
+            'product_browser', 'document_browser', 'api_artwork', 'merge_pending')):
+        # A JPG intake journal can say "Repairing" indefinitely. Only the live
+        # preparation feed proves that the matching product is actually active.
+        job.update(can_restart=False, label='PSD needs review', state='failed',
+                   detail='Open the edition checklist for the artwork diagnosis.')
+        if edition and edition['state'] in ('running', 'waiting'):
+            label = edition['label']
+            checkpoint = 15 if 'JPG' in label else 10 if 'Verifying' in label else 5
+            job.update(label=label, state=edition['state'], percent=checkpoint,
+                       updated_at=edition['updated_at'], detail='')
+        elif edition and edition['state'] == 'complete':
+            job.update(label='PSD verified · waiting for JPG', state='waiting', percent=15, detail='')
+        return
+
+    if job['state'] == 'failed' and not value.get('submission'):
+        from orders_diagnostics import STAGES, evidence
+        labels = evidence(value.get('message')) or evidence(failure.get('code'))
+        stage = STAGES.get(failure.get('stage'), 'Order checks')
+        job['detail'] = ' · '.join([stage, *labels])
+        if (value.get('api_artwork') or {}).get('phase') == 'verified':
+            # Retain the last confirmed milestone when a later QA check fails.
+            job['percent'] = 65
+        if 'Dropbox revision changed' in labels:
+            job.update(label='PSD revision needs review', can_restart=False,
+                       detail=stage + ' · Recheck the mapped PSD before restarting QA.')
+        return
+    if job['state'] in ('running', 'waiting'):
+        job['percent'] = MILESTONES.get(status, 0)
+        if status == 'Queued' and not snapshot:
+            job.update(label='Numbered JPG queued', percent=15)
+        if status in ('API artwork waiting', 'API artwork uploading'):
+            receipt = value.get('api_artwork') or {}
+            if receipt.get('saved_read_mismatch'):
+                job.update(label='Checking saved artwork', percent=60)
+            elif receipt.get('phase') == 'patch_intent':
+                job.update(label='Attaching verified artwork', percent=60)
+            elif receipt.get('original_read_mismatch'):
+                job.update(label='Rechecking supplier original', percent=55,
+                           detail='The supplier file is still settling. The same JPG will be checked again.')
+            elif receipt.get('phase') == 'ingest_intent':
+                job.update(label='Checking supplier original', percent=50)

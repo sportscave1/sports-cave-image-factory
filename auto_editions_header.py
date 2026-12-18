@@ -4,7 +4,7 @@ from datetime import datetime
 
 LOG = logging.getLogger(__name__)
 SQL = """WITH latest_repairs AS MATERIALIZED (
- SELECT a.product_gid,a.detail
+ SELECT a.product_gid,a.detail,a.created_at
  FROM auto_edition_onboarding_audit a
  JOIN (SELECT max(id) AS id FROM auto_edition_onboarding_audit
        WHERE event='edition_repair_request' GROUP BY product_gid) latest
@@ -22,7 +22,7 @@ SQL = """WITH latest_repairs AS MATERIALIZED (
    to_jsonb(q)->'replacement'->>'manual_required'='true' AS replacement_manual,
    to_jsonb(q)->'reset_cancellation'->>'stage' AS cancellation_stage,
    r.detail->>'state' AS repair_state,
-   r.detail AS repair_detail,
+   r.detail AS repair_detail,r.created_at AS repair_created,
    r.detail->>'jpg_preparation_hash' AS jpg_preparation_hash
  FROM auto_edition_onboarding q LEFT JOIN latest_repairs r USING(product_gid)
  ORDER BY CASE WHEN status='Preparing' OR to_jsonb(q)->'replacement'->>'stage'='Preparing' THEN 0
@@ -34,7 +34,7 @@ SQL = """WITH latest_repairs AS MATERIALIZED (
      OR r.detail->>'state'
        IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 1 ELSE 2 END,
    CASE WHEN status='Awaiting preparation' THEN priority END DESC,
-   updated_at DESC,product_gid
+   GREATEST(q.updated_at,r.created_at) DESC,product_gid
  LIMIT 10
 )
 SELECT summary.waiting,
@@ -85,6 +85,8 @@ def snapshot(connect, *, recovery_ids=None):
             else:
                 # Keep unresolved incidents visible even after the top ten move on.
                 sql = SQL.replace("ORDER BY CASE WHEN status=", "ORDER BY (q.product_gid=ANY(%s::text[])) DESC, CASE WHEN status=")
+                sql = sql.replace('t.state AS technical_state,', '''t.state AS technical_state,
+                    CASE WHEN t.state='Failed' THEN left(to_jsonb(t)->>'reason',500) END AS technical_reason,''')
                 cur.execute(sql.replace("LIMIT 10", "LIMIT 80"), (recovery_ids,))
             rows = cur.fetchall()
         first = rows[0]
@@ -164,6 +166,16 @@ def snapshot(connect, *, recovery_ids=None):
                 reason = row.get('reason') or ''
                 if verifying and row.get('technical_state') == 'Failed':
                     reason = 'Technical verification failed.' if state == 'failed' else ''
+                if state == 'failed':
+                    detail = row.get('repair_detail') or {}
+                    reasons = [reason, row.get('technical_reason')]
+                    if repair_state == 'Needs help':
+                        reasons.append(detail.get('message'))
+                        if isinstance(detail.get('jpg_blocked'), dict):
+                            reasons.extend(list(detail['jpg_blocked'].values())[:2])
+                        if row.get('repair_created'):
+                            jobs[-1]['observed_failure'] = max(row['updated_at'], row['repair_created']).isoformat()
+                    reason = ' '.join(str(r)[:500] for r in reasons if r)
                 jobs[-1].update(detail=reason, repair=repair_state,
                                 manual=bool((row.get('repair_detail') or {}).get('jpg_blocked')))
         return dict(enabled=not first['paused'],online=bool(first['online']),waiting=first['waiting'],jobs=jobs)

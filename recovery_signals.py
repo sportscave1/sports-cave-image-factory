@@ -3,7 +3,7 @@ import logging
 import re
 from datetime import datetime
 
-LANES = dict(design='Designs', upload='Uploads', ads='Ads', editions='Auto Editions')
+LANES = dict(design='Designs', upload='Uploads', ads='Ads', editions='Auto Editions', orders='Orders')
 # Only fixed technical terms may cross the desktop boundary. Never forward titles,
 # prompts, credentials, paths, arbitrary provider text or instructions from a job.
 TERMS = (
@@ -36,6 +36,11 @@ def checkpoint(lane, job):
                'Failed to fetch', 'Missing source ICC', 'Recovered existing conversation',
                'review metadata', 'Queue paused', 'Waiting for Meta catalogue', 'waiting for live publication')
     evidence = [m for m in markers if m.lower() in text]
+    if lane == 'orders':
+        evidence = job.get('order_evidence', [])
+    elif lane == 'editions':
+        from orders_diagnostics import evidence as fixed_evidence
+        evidence.extend(fixed_evidence(text))
     # Transfer byte counts such as 403,525 are not HTTP responses.
     terms.extend(re.findall(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?)\s*[:=]?\s*([45]\d\d)\b', text)[:3])
     terms.extend(re.findall(r'\b[a-z]+error\b', text)[:3])
@@ -43,7 +48,8 @@ def checkpoint(lane, job):
     terms = [t for t in terms if t in TERMS or t.isdigit() or t in (
         'timeouterror', 'valueerror', 'connectionerror', 'typeerror', 'keyerror', 'oserror')]
     identity = str(job['id'])
-    if not re.fullmatch(r'gid://shopify/Product/\d+' if lane == 'editions' else r'[a-f0-9-]{36}', identity):
+    pattern = dict(editions=r'gid://shopify/Product/\d+', orders=r'[1-9][0-9]{0,18}').get(lane, r'[a-f0-9-]{36}')
+    if not re.fullmatch(pattern, identity):
         raise ValueError('Unexpected job identity')
     state = job['state']
     # The restored package is complete. The separate Shopify handoff has
@@ -69,7 +75,7 @@ def checkpoint(lane, job):
     if state == 'waiting' and job.get('dependency'):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
-    return dict(id=identity, state=state, stage=job.get('stage', state), cover_issue=issue,
+    return dict(id=identity, state=state, observed_failure=job.get('observed_failure'), stage=job.get('stage', state), cover_issue=issue,
                 room_ready=room_ready,
                 room_contact_lost=bool(contact_lost and state == 'failed'),
                 placement_stalled=bool(placement and state == 'running'),
@@ -138,7 +144,10 @@ def snapshot(connect, tracked):
     for lane in LANES:
         ids = tracked.get(lane, [])[:32]
         try:
-            if lane == 'editions':
+            if lane == 'orders':
+                from orders_diagnostics import feed
+                source = feed(connect, ids)
+            elif lane == 'editions':
                 source = auto_editions_header.snapshot(connect, recovery_ids=ids)
             elif lane == 'ads':
                 source = design_publish_ad.dashboard(recovery_ids=ids)
@@ -206,13 +215,13 @@ def observe(state, feeds, now):
                 watches.pop(key, None)
                 continue
             if current == 'review' and feed['enabled'] and (watch or
-                    datetime.fromisoformat(job['updated']).timestamp() >= state['started'] - 600):
+                    datetime.fromisoformat(job.get('observed_failure') or job['updated']).timestamp() >= state['started'] - 600):
                 summary = 'Needs human review'
             # Only time the front of a waiting queue when a slot should be free.
             held = (not feed['enabled'] or current in ('review', 'dependency') or
                     current == 'waiting' and (active or job['due'] > now or job != waiting[0]))
             if not watch and (held or current == 'failed' and
-                    datetime.fromisoformat(job['updated']).timestamp() < state['started'] - 600):
+                    datetime.fromisoformat(job.get('observed_failure') or job['updated']).timestamp() < state['started'] - 600):
                 continue
             if not watch:
                 watch = watches[key] = dict(lane=lane, since=now, trail=[])
@@ -230,7 +239,13 @@ def observe(state, feeds, now):
                     watch['status'] = 'Needs human review'
                 watch['since'] = now
                 continue
-            if watch.get('status') == 'Needs human review' and job['updated'] != watch.get('sent', watch['original'])['updated']:
+            if (lane == 'orders' and watch.get('status') == 'Needs human review'
+                    and all(job.get(k) == watch.get('sent', {}).get(k) for k in ('stage','evidence'))):
+                # Heartbeats or repeated writes of one failure must not relaunch Codex.
+                summary = 'Needs human review'
+                continue
+            if watch.get('status') == 'Needs human review' and (lane == 'orders' or
+                    job['updated'] != watch.get('sent', watch['original'])['updated']):
                 history.insert(0, dict(watch, status='Review released', closed=now))
                 watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job, seen=now,
                                             eligible=False, held=False, online=feed['online'], waiting=len(waiting))
@@ -243,6 +258,8 @@ def observe(state, feeds, now):
                 # Ads has already waited 180s and verified the stage and saved conversation.
                 reason = f"Message {job['cover_issue']['message']}/4 stalled"
             elif current == 'failed':
+                if lane in ('orders','editions'):
+                    summary = 'Needs attention'
                 if lane == 'upload' and (watch.get('incident') or job.get('room_contact_lost')):
                     summary = 'Needs attention'
                 if 'next check from' not in job['terms'] or elapsed >= 900:
@@ -254,7 +271,7 @@ def observe(state, feeds, now):
             elif job['error'] and elapsed >= 60:
                 reason = 'Blocked'
             elif elapsed >= (180 if current == 'waiting' else
-                             dict(upload=600, design=1200, ads=1200, editions=1800)[lane]):
+                             dict(upload=600, design=1200, ads=1200, editions=1800, orders=1800)[lane]):
                 reason = 'No progress'
             if reason:
                 # Only re-open an old controller's explicit pre-launch refusal.
@@ -308,9 +325,10 @@ def observe(state, feeds, now):
     del history[20:]
 
 
-def candidate(state, now):
+def candidate(state, now, *, orders=True):
     if not state.get('enabled', True):
         return None
     queue = [w for w in state['watches'].values() if w.get('status') == 'Queued'
+             and (orders or w['lane'] != 'orders')
              and w.get('eligible') and w['seen'] == now]
     return min(queue, key=lambda w: w['opened'], default=None)

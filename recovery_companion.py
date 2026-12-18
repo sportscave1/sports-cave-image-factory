@@ -40,6 +40,8 @@ def resume(connect, watch):
     from morning_design_queue import control
     from ads_companion_controls import action
     import os_accounts
+    if watch['lane'] == 'orders':
+        raise ValueError('Orders diagnostics cannot resume supplier actions.')
     job = watch['latest']
     key, stamp = job['id'], job['updated']
     if watch['lane'] == 'editions':
@@ -187,7 +189,8 @@ def tick(connect, body, stamp, now):
                 and (not w['sent'].get('placement_stalled') or
                      (w['latest'].get('placement_stalled') and w['latest']['updated'] == w['sent']['updated']))
                 and w['latest']['percent'] == w['sent']['percent']
-                and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
+                and (w['latest']['evidence'] == w['sent']['evidence'] if w['lane'] == 'orders' else
+                     w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
         same = current and w['eligible']
         if resume_check:
             if not same:
@@ -208,6 +211,8 @@ def tick(connect, body, stamp, now):
                                        and w['latest']['posting'] == w['sent']['posting']
                                        and w['latest']['attempts'] == w['sent']['attempts']
                                        and w['latest']['recoverable'] == w['sent']['recoverable'])
+            if w['lane'] == 'orders':
+                release_allowed = False
         if result.get('incident') == w['incident']:
             w.update(finished=now, message=str(result.get('message', ''))[:600],
                      commit=str(result.get('commit', ''))[:40], task=str(result.get('task', ''))[:32])
@@ -219,7 +224,9 @@ def tick(connect, body, stamp, now):
                     and issue.get('state') == 'attention' and not issue.get('draft')
                     and w['sent']['recoverable'] and w['sent']['step'] in (1, 2, 3)):
                 w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
-            if w['lane'] == 'exercise':
+            if w['lane'] == 'orders':
+                w.update(status='Needs human review', retry='Review the diagnosis and any local repair. No supplier actions.')
+            elif w['lane'] == 'exercise':
                 w['edge_invoked'] = result.get('edge_invoked') is True
             elif w['latest'].get('room_contact_lost'):
                 w.update(status='Needs attention', retry='Chat contact expired. No prompt replayed.')
@@ -236,7 +243,7 @@ def tick(connect, body, stamp, now):
             busy = True
     dispatch = None
     if not busy and not result and state['ready'] and not body.get('check'):
-        w = candidate(state, now)
+        w = candidate(state, now, orders=body.get('order_diagnostics') is True)
         if w:
             w.update(status='Diagnosing', sent_at=now, sent=w['latest'])
             if w['lane'] == 'exercise':
@@ -311,7 +318,7 @@ def render_page(user):
         st.error('Administrator access required.')
         return
     st.title('Recovery & Fix')
-    st.caption('This computer watches four queues. Manual pauses, approvals and cancellations stay in your hands.')
+    st.caption('This computer watches five queues. Orders sends diagnostics to Codex. Supplier actions and approvals remain under your control.')
 
     def local(value):
         return datetime.fromtimestamp(value, ZoneInfo('Australia/Sydney')).strftime('%d %b · %H:%M:%S')
@@ -334,7 +341,7 @@ def render_page(user):
                     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()""",
                             (CONTROL, json.dumps(not enabled)))
             st.rerun()
-        for column, (key, name) in zip(st.columns(4), LANES.items()):
+        for column, (key, name) in zip(st.columns(len(LANES)), LANES.items()):
             with column.container(border=True):
                 st.markdown('**' + name + '**')
                 st.write(state.get('lanes', {}).get(key, 'Awaiting first check'))

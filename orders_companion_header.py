@@ -1,5 +1,8 @@
 """One bounded local read, reused by the existing cached companion status feed."""
-def snapshot(connect):
+from orders_progress import apply_progress
+
+
+def snapshot(connect, *, editions=None):
     from companion_read_connection import read_connection
     import prodigi_preparation as prep
     from order_completion import completion_sql
@@ -18,6 +21,10 @@ def snapshot(connect):
               ORDER BY value->>'allocation_id',CASE WHEN key LIKE 'prodigi_prepare_failure:%%' THEN 0 WHEN key LIKE 'prodigi_prepare:%%' THEN 1 ELSE 2 END,updated_at DESC
             ), units AS (
               SELECT saved_units.updated_at,
+                CASE WHEN saved_units.value->>'status' IN ('Repairing','Needs review')
+                     THEN to_jsonb(e)->>'shopify_product_gid' END AS product_gid,
+                CASE WHEN saved_units.value->>'status' IN ('Repairing','Needs review','Repair')
+                     THEN to_jsonb(e)->>'shopify_order_name' END AS order_name,
                 CASE WHEN closed.label IS NOT NULL THEN saved_units.value ||
                   jsonb_build_object('status',closed.label,'closed_order',true,
                     'upload_retry_pending',false,'signin_wait',NULL)
@@ -43,7 +50,8 @@ def snapshot(connect):
               LEFT JOIN LATERAL (SELECT """+completion_sql('o')+""" AS label) closed ON true
             ), stats AS (SELECT count(*) FILTER(WHERE value->>'upload_retry_pending'='true' OR value->>'status' IN
               ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Merge preparing')) AS waiting FROM units)
-            SELECT value,updated_at,stats.waiting,
+            SELECT recent.value,recent.updated_at,recent.product_gid,recent.order_name,stats.waiting,
+              artwork.value->>'order_reference' AS artwork_ref,artwork.value->>'title' AS artwork_title,
               (SELECT h.value->>'label' FROM app_settings h WHERE h.key LIKE 'numbered_hold:%%'
                 AND h.value->>'phase' IN ('ready','claimed','started')
                 AND (h.value->>'discovered_at')::timestamptz < now()-interval '5 minutes'
@@ -56,10 +64,16 @@ def snapshot(connect):
             FROM stats LEFT JOIN LATERAL (SELECT * FROM units ORDER BY
               CASE WHEN value->'signin_wait'->>'state'='waiting' THEN -1
                    WHEN value->>'status' IN ('API artwork uploading','Uploading','Selecting product','Browser uploading','Generating','Checking QA','Checking dashboard QA','Submitting','Certificate pending') THEN 0
+                   WHEN value->>'status'='Repairing' OR value#>>'{last_failure,code}'='request.PreparationBlocked' THEN 1
                    WHEN value->>'status' IN ('Needs QA','Needs review','Repair','Submission uncertain') THEN 1
-                   WHEN value->>'status' IN ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true""")
+                   WHEN value->>'status' IN ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true
+            LEFT JOIN app_settings artwork ON artwork.key='orders_auto_jpg:'||(recent.value->>'allocation_id')
+              AND artwork.value->>'allocation_id'=recent.value->>'allocation_id'
+              AND COALESCE(artwork.value->>'hidden','false')<>'true'""")
             rows=q.fetchall()
+        editions_by_id = {item['id']: item for item in (editions or {}).get('jobs', [])}
         jobs=[]
+        repair_waiting = 0
         if rows and rows[0].get('overdue_hold'):
             jobs.append(dict(id='numbered-hold',title=rows[0]['overdue_hold'],state='failed',
                 can_restart=False,label='Prodigi pause unconfirmed',
@@ -99,5 +113,8 @@ def snapshot(connect):
                 state='waiting' if signin or recovering else state,can_restart=state=='failed' and not receipt and not signin and not recovering,label='Prodigi sign-in needed' if signin else 'Recovering artwork' if recovering else label,
                 detail='Sign into Prodigi in Edge. Waiting orders resume automatically after sign-in.' if signin else detail,
                 crossed_out=closed,updated_at=str(row['updated_at']),percent=100 if state=='complete' else 0,estimated=False))
-        return dict(enabled=prep.enabled(),automation_enabled=bool(rows and rows[0]['automatic']),online=bool(rows and rows[0]['online']),waiting=rows[0]['waiting'] if rows else 0,jobs=jobs)
+            apply_progress(jobs[-1], row, editions_by_id.get(row.get('product_gid')), signin or recovering)
+            if state == 'failed' and jobs[-1]['state'] == 'waiting' and not (signin or recovering):
+                repair_waiting += 1
+        return dict(enabled=prep.enabled(),automation_enabled=bool(rows and rows[0]['automatic']),online=bool(rows and rows[0]['online']),waiting=rows[0]['waiting'] + repair_waiting if rows else 0,jobs=jobs)
     except Exception:return dict(enabled=prep.enabled(),online=False,waiting=0,jobs=[],unavailable=True)

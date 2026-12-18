@@ -1,6 +1,6 @@
 # Recovery & Fix
 
-Companion → Recovery & Fix shows the last Sydney heartbeat, four independent feeds,
+Companion → Recovery & Fix shows the last Sydney heartbeat, five independent feeds,
 open incidents, and the last 20 outcomes. Administrators can pause new fixes
 without pausing the underlying queues. An already submitted push cannot be recalled.
 
@@ -27,6 +27,18 @@ the page shows the monitor as offline. A missing feed cannot verify completion.
   backoff are respected. A queue pause stops new fixes for that lane.
   One Codex investigation runs at a time. An ambiguous dispatch times out for
   inspection instead of launching a second copy.
+
+## Orders
+
+Orders reports the allocation number, processing stage and recognised technical
+errors. The existing signed Windows poll checks for failures independently of
+the browser header. A capable desktop opens an isolated Codex investigation. For a reproducible
+software defect it can prepare a local repair and synthetic regression for review.
+The controller never publishes an Orders repair or retries an order.
+Repeated writes of the same failure do not open duplicate investigations.
+Normal supplier readback delays use the existing retry schedule. A diagnostic
+cannot reset a draft, repeat an upload, approve artwork, submit, pay or release
+code. Check the order journal for the final supplier and certificate receipts.
 
 ## Staged Ads recovery
 

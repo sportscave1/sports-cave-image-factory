@@ -82,11 +82,14 @@ def test_initial_failure_recovery_remount_and_identity(tmp_path):
             page.evaluate(script)
             expect(page.locator('#sc-os-design-title')).to_have_text('Alice design')
             expect(page.locator('#sc-os-design-card')).to_be_visible()
-            expect(page.locator('#sc-os-design-stage')).to_have_text('Status delayed · retrying')
+            # An outage after a successful read preserves the last stage.
+            expect(page.locator('#sc-os-design-status')).to_have_attribute('data-stale', 'true')
+            expect(page.locator('#sc-os-design-stage')).to_have_text('Generating')
             expect(page.locator('#sc-os-ads-stage')).to_have_text('Retrying status · Last: Waiting for catalogue')
             count = status['requests']
             page.clock.fast_forward(4100)
-            expect(page.locator('#sc-os-design-stage')).to_have_text('Status delayed · retrying')
+            expect(page.locator('#sc-os-design-status')).to_have_attribute('data-stale', 'true')
+            expect(page.locator('#sc-os-design-stage')).to_have_text('Generating')
             assert status['requests'] == count + 1, 'old controller must not schedule polls'
             page.evaluate('(config)=>window.SportsCaveTopBar.install(config)',
                           {**config, 'uploadScope':'bob-v1', 'revision':'bob-v1', 'companionQueuesEnabled':False})

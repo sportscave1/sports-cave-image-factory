@@ -638,9 +638,10 @@ def header_queue_status(*, include_ads=True):
             (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CANCEL_KEY, CONTROL_KEY))
         row = cur.fetchone()
     from auto_editions_header import snapshot
+    editions = snapshot(connect)
     queues = {
-        'editions': snapshot(connect),
-        'orders': __import__('orders_companion_header').snapshot(connect),
+        'editions': editions,
+        'orders': __import__('orders_companion_header').snapshot(connect, editions=editions),
         'design': dict(waiting=row['design_waiting'], enabled=bool(row['design_enabled'])),
         'upload': dict(waiting=row['upload_waiting'], enabled=row['upload_enabled'] is not False),
     }

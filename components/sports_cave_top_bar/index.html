@@ -1287,6 +1287,7 @@
       const close = doc.createElement("button");
       close.type = "button"; close.textContent = "×";
       const subject = String(notice.id).startsWith('edition-') ? 'Auto Editions' :
+        String(notice.id).startsWith('order-') ? 'order' :
         String(notice.id).startsWith('design-') ? 'design' : 'upload';
       close.setAttribute("aria-label", 'Dismiss '+subject+' notification');
       const dismiss = () => {
@@ -1371,6 +1372,56 @@
       if (changed) {
         observedDesigns = new Map([...observedDesigns].slice(-40));
         try { parentWindow.sessionStorage.setItem(key, JSON.stringify([...observedDesigns])); } catch (_) {}
+      }
+    };
+    // Compare confirmed stages, not heartbeat times. Keep one notice per unit
+    // and retain the active checkpoint across a header remount in this tab.
+    let orderScope, lastOrders, observedOrders = new Map();
+    const pendingOrderRestarts = new Map();
+    const observeOrders = jobs => {
+      const key = 'sc-orders-observed:' + state.config.uploadScope;
+      if (key !== orderScope) {
+        orderScope = key;
+        observedOrders.clear();
+        pendingOrderRestarts.clear();
+        for (const [id, alert] of deliveryAlerts) {
+          if (id.startsWith('order:')) { alert.toast.remove(); deliveryAlerts.delete(id); }
+        }
+        try {
+          const rows = JSON.parse(parentWindow.sessionStorage.getItem(key) || '[]');
+          observedOrders = new Map(rows.filter(([,row]) => row.until > Date.now()));
+        } catch (_) {}
+      }
+      let changed = false;
+      for (const item of jobs) {
+        const prior = observedOrders.get(item.id);
+        const active = item.state === 'running' || item.state === 'waiting';
+        const signature = JSON.stringify([item.state, item.label, item.percent,
+          item.state === 'failed' ? item.detail : '']);
+        const delivery = 'order:' + item.id;
+        const open = deliveryAlerts.get(delivery);
+        if (open && (item.state !== 'failed' || signature !== prior?.signature)) {
+          open.toast.remove(); deliveryAlerts.delete(delivery);
+        }
+        if (signature === prior?.signature && prior.until > Date.now()) continue;
+        const age = Date.now() - Date.parse(item.updated_at);
+        const observed = prior?.until > Date.now();
+        const id = 'order-' + item.id + '-' + item.state + '-' + item.updated_at + '-' + item.percent;
+        if (item.state === 'failed' && (observed || (age >= -60000 && age < 600000))) {
+          showUploadNotice({id, delivery, kind:'error',
+            text:['Orders', item.title, item.label, item.detail].filter(Boolean).join(' · ')});
+        } else if (observed && (prior.active || active) && !item.crossed_out &&
+                   (item.state === 'complete' || (active && item.percent > prior.percent && item.percent >= 65))) {
+          showUploadNotice({id, kind:item.state === 'complete' && item.percent < 100 ? 'attention' : 'success',
+            text:'Orders · ' + item.title + ' · ' + item.label});
+        }
+        observedOrders.delete(item.id);
+        observedOrders.set(item.id, {signature, active, percent:item.percent, until:Date.now()+3600000});
+        changed = true;
+      }
+      if (changed) {
+        observedOrders = new Map([...observedOrders].slice(-40));
+        try { parentWindow.sessionStorage.setItem(key, JSON.stringify([...observedOrders])); } catch (_) {}
       }
     };
     const recentEditionError = item => {
@@ -1461,7 +1512,10 @@
       if (rotating) label = `${running.length} working · ${designRotation % running.length + 1}/${running.length} · ${label}`;
       if (job?.state === 'waiting' && !control.enabled) label = 'Queued · paused';
       if (job && (name === 'editions' || ['waiting','running'].includes(job.state)) && !online) label += ' · companion offline';
+      if (name==='orders' && control.automation_enabled && job?.label==='Ready for manual payment')
+        label='QA passed · awaiting automatic submission';
       if(name==='orders' && control.automation_enabled===false)label+=' · submit paused';
+      if (name === 'orders' && job && control.unavailable) label += ' · Status delayed';
       if (control.waiting) label += ` · ${control.waiting} waiting`;
       if (name === 'design' && jobs.some(item => item.id !== job?.id && recentDeliveryError(item)))
         label += ' · Another delivery failed';
@@ -1481,7 +1535,7 @@
       elements.panel.dataset.state = job?.state || 'idle';
       elements.panel.dataset.stale = String(Boolean(control.unavailable));
       const indeterminate = name === 'design' && job?.phase && !['upload','reupload'].includes(job.phase);
-      if (job?.state === 'running' && (indeterminate || ['editions','orders'].includes(name))) elements.meter.removeAttribute('value');
+      if (job?.state === 'running' && (indeterminate || name === 'editions' || (name === 'orders' && !job.percent))) elements.meter.removeAttribute('value');
       else elements.meter.value = job?.percent || 0;
       elements.meter.setAttribute('aria-valuetext', job?.estimated && !indeterminate ? `Estimated ${job.percent}% · ${label}` : label);
       if (rotating && changed && !parentWindow.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -1613,7 +1667,18 @@
       }
       for (const [name, elements] of Object.entries(companionPanels)) {
         if (adsOnly && name !== 'ads') continue;
-        const rawControl = queues[name];
+        let rawControl = queues[name];
+        if (name === 'orders') {
+          if (!rawControl || lastOrders?.scope !== state.config.uploadScope) lastOrders = null;
+          if (rawControl?.unavailable && lastOrders && Date.now() - lastOrders.at < 120000) {
+            // Preserve the last checkpoint for orientation only. A cached
+            // failure must never offer a new supplier operation.
+            rawControl = {...lastOrders.control, unavailable:true,
+              jobs:lastOrders.control.jobs.map(item=>({...item, can_restart:false}))};
+          } else if (rawControl && !rawControl.unavailable && status.display_state !== 'stale') {
+            lastOrders = {scope:state.config.uploadScope, control:rawControl, at:Date.now()};
+          }
+        }
         const control = name==='ads' && Array.isArray(rawControl?.jobs)
           ? {...rawControl, jobs:rawControl.jobs.filter(item=>!deletedAdJobs.has(item.id)).map(item=>{
               const receipt=adControlReceipts.get(item.id);
@@ -1637,6 +1702,8 @@
         }
         if (name === 'editions' && (!status.display_state || status.display_state === 'ready') &&
             !control.unavailable && !doc.hidden) observeEditions(jobs);
+        if (name === 'orders' && (!status.display_state || status.display_state === 'ready') &&
+            !control.unavailable && !doc.hidden) observeOrders(jobs);
         renderCompanionSummary(name, elements, control, status);
         if (name === 'design') {
           const signature = JSON.stringify([state.config.uploadScope, jobs.map(({last_signal,...row})=>row)]);
@@ -1651,7 +1718,11 @@
           elements.list.dataset.signature=signature;
         }
         if(name==='orders') {
-          const signature=JSON.stringify(jobs.map(({updated_at,...visible})=>visible));
+          for (const job of jobs) {
+            const pending = pendingOrderRestarts.get(job.id);
+            if (pending && (!job.can_restart || pending.until < Date.now())) pendingOrderRestarts.delete(job.id);
+          }
+          const signature=JSON.stringify([state.config.uploadScope, jobs.map(({updated_at,...visible})=>visible),[...pendingOrderRestarts]]);
           if(elements.list.dataset.signature===signature)continue;
           elements.list.dataset.signature=signature;
         }
@@ -1696,11 +1767,35 @@
           if(name==='orders' && item.can_restart) {
             const actions=doc.createElement('span');actions.className='sc-design-actions';
             const restart=doc.createElement('button');restart.type='button';restart.textContent='Restart QA';
-            restart.onclick=async()=>{restart.disabled=true;try{
+            restart.disabled=pendingOrderRestarts.has(item.id);
+            if(restart.disabled) detail.textContent=pendingOrderRestarts.get(item.id).label;
+            restart.onclick=async()=>{
+              if(pendingOrderRestarts.has(item.id))return;
+              const pending={label:'Requesting QA restart…',until:Date.now()+60000};
+              pendingOrderRestarts.set(item.id,pending);
+              detail.textContent=pending.label;
+              restart.disabled=true;
+              try{
               const response=await companionFetch('/api/orders-companion/restart',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({allocation_id:Number(item.id)})});
               const result=await response.json();if(!response.ok)throw Error(result.error||'Restart failed');
-              detail.textContent='Restart queued';lastStaffStatus='';await refreshStaffProgress(false);
-            }catch(error){detail.textContent=error.message;}finally{restart.disabled=false;}};
+              pending.label=result.status || 'Restart queued';
+              pending.until=Date.now()+15000;
+              later(() => {
+                if(pendingOrderRestarts.get(item.id)!==pending)return;
+                pendingOrderRestarts.delete(item.id);
+                lastStaffStatus='';
+                void refreshStaffProgress(false);
+              },15000);
+              detail.textContent=pending.label;
+              lastStaffStatus='';await refreshStaffProgress(false);
+            }catch(error){
+              pendingOrderRestarts.delete(item.id);
+              detail.textContent=error.message;
+              restart.disabled=false;
+              elements.list.dataset.signature='';
+              showUploadNotice({id:'order-restart-'+item.id+'-'+Date.now(),kind:'error',
+                text:'Orders · '+item.title+' · '+error.message});
+            }};
             actions.append(restart);designActions=actions;
           }
           if(name==='ads') {
@@ -2208,8 +2303,13 @@
           || Object.values(status.queues || {}).some(queue => queue.jobs?.some(item => item.state === 'running')
             || queue.enabled && (queue.waiting > 0 || queue.jobs?.some(item => item.state === 'waiting')));
         staffDelay = active ? 2000 : 15000;
+        // The existing conditional GET both starts and collects a cache refresh.
+        // Never wait an idle interval for an accepted order action.
+        if (pendingOrderRestarts.size || status.queues?.orders?.unavailable || (status.display_state === 'stale' &&
+            status.queues?.orders?.jobs?.some(item => ['running','waiting'].includes(item.state))))
+          staffDelay = status.queues?.orders?.unavailable ? 3000 : 1000;
         if (status.display_state === 'stale' && status.queues?.design?.jobs?.length)
-          staffDelay = active ? 1000 : 3000;
+          staffDelay = Math.min(staffDelay, active ? 1000 : 3000);
         const activeUpload = jobs.some(item=>item.stage>0 && item.stage<6);
         if (activeUpload || pendingUploadReveal) staffDelay = status.display_state==='stale' ? 650 : 1200;
         // Polling historical failures must not create popups or rebuild unchanged DOM.
@@ -2444,6 +2544,13 @@
         designDelayed = true;
         updateDesignClock();
         for (const {panel,stage} of Object.values(companionPanels)) {
+          if (panel === companionPanels.orders.panel && panel.dataset.state && _error.message !== 'Session needs refreshing') {
+            panel.dataset.stale='true';
+            if (!stage.textContent.includes('Status delayed')) stage.textContent += ' · Status delayed';
+            for (const button of companionPanels.orders.list.querySelectorAll('button')) button.disabled=true;
+            companionPanels.orders.list.dataset.signature='';
+            continue;
+          }
           if (panel === companionPanels.design.panel && panel.dataset.state && _error.message !== 'Session needs refreshing') {
             panel.dataset.stale='true';
             continue;
@@ -4597,8 +4704,17 @@
     );
     parentWindow.addEventListener("popstate", handleHistoryNavigation, listenerOptions);
     parentWindow.addEventListener("pageshow", reconcileDocumentRoute, listenerOptions);
+    let lastOrderWake = 0;
     parentWindow.addEventListener("message", (event) => {
       if (event.origin !== parentWindow.location.origin) return;
+      if (event.data?.type === 'sports-cave-order-repair-accepted') {
+        // Wake the existing shared timer once. Never trust progress from a frame.
+        if (!doc.hidden && state.config.staffUploadProgress && Date.now() - lastOrderWake > 3000) {
+          lastOrderWake = Date.now();
+          void refreshStaffProgress(false);
+        }
+        return;
+      }
       if (event.data?.type === "sports-cave-planner-timer-state") {
         receivePlannerTimerState(event.data);
         return;

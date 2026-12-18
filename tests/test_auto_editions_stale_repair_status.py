@@ -47,7 +47,9 @@ def test_later_cloud_ready_supersedes_old_diagnosis_in_header_and_detail_without
 ])
 def test_current_or_unproven_repair_failure_remains_visible(detail):
     assert repair.display(READY,detail)['status']=='Repair'
-    assert header_job(READY,detail)['label']=='Repair needs attention'
+    expected = 'PSD verified \u00b7 order JPG needs review' if detail.get('jpg_blocked') else 'Repair needs attention'
+    job = header_job(READY,detail)
+    assert job['state']=='failed' and job['label']==expected
 
 
 def test_old_master_jpg_failure_does_not_override_a_new_verified_master():

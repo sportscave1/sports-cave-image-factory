@@ -112,7 +112,7 @@ def test_orders_header_is_bounded_local_and_exposes_real_status(database,monkeyp
     monkeypatch.setattr(prep,'enabled',lambda:True)
     value=snapshot(jobs.connect)
     assert not value.get('unavailable') and value['online']
-    assert value['jobs'][0]['state']=='running' and value['jobs'][0]['percent']==0
+    assert value['jobs'][0]['state']=='running' and value['jobs'][0]['percent']==75
     assert value['jobs'][0]['title']=='#TEST1 · Artwork'
 
 
