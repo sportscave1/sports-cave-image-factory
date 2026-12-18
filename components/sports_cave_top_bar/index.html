@@ -39,7 +39,7 @@
   const STYLE_ID = "sports-cave-os-top-bar-styles";
   const ROOT_ID = "sports-cave-os-top-bar";
   const LOADER_ID = "sports-cave-navigation-loader";
-  const CONTROLLER_VERSION = "companion-header-v15-design-status";
+  const CONTROLLER_VERSION = "companion-header-v16-upload-status";
   const TEMPORARY_TOAST_MS = 3000;
   let incomingNavigationEpoch = Number(config.navigationEpoch || 0);
   const liveNavigationEpoch = Number(
@@ -221,6 +221,9 @@
     #sc-os-staff-upload-summary::-webkit-details-marker {display:none;}
     #sc-os-staff-upload-title,#sc-os-staff-upload-stage {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
     #sc-os-staff-upload-title {font-size:12px;font-weight:700;line-height:14px;}
+    #sc-os-upload-clock {float:right;margin-left:5px;font:600 11px/12px Arial,sans-serif;color:#eac675;font-variant-numeric:tabular-nums;}
+    #sc-os-upload-freshness {font:11px/1.4 Arial,sans-serif;color:#eac675;padding:0 22px 7px 0;}
+    #sc-os-staff-upload-list article[data-attention="true"] strong {color:#ffb5a9;}
     #sc-os-staff-upload-stage {font-size:11px;line-height:12px;}
     #sc-os-staff-upload-meter {display:block;width:100%;height:3px;margin-top:2px;accent-color:#d3a94e;}
     #sc-os-staff-uploads[data-stalled="true"] summary,
@@ -1151,11 +1154,12 @@
       <details id="sc-os-staff-uploads" hidden>
         <summary id="sc-os-staff-upload-summary">
           <span class="sc-companion-name">Uploads</span>
-          <span id="sc-os-staff-upload-title"></span><span id="sc-os-staff-upload-stage" role="status"></span>
+          <span id="sc-os-staff-upload-title"></span><span id="sc-os-upload-clock" aria-hidden="true"></span><span id="sc-os-staff-upload-stage" role="status"></span>
           <progress id="sc-os-staff-upload-meter" max="100" aria-label="Product upload progress"></progress>
         </summary>
         <div id="sc-os-staff-upload-popup">
           <button id="sc-os-staff-upload-close" type="button" aria-label="Close upload status" title="Close upload status">×</button>
+          <div id="sc-os-upload-freshness"></div>
           <div id="sc-os-staff-upload-list" aria-label="Your product uploads"></div>
           <button id="sc-os-queue-upload" class="sc-os-queue-control" type="button" hidden></button>
         </div>
@@ -2029,6 +2033,61 @@
       stage.textContent = last ? message + ' · Last: ' + last : message;
       panel.title = stage.textContent;
     };
+    // Save only attempt identifiers and states. Never replay a historical error on load.
+    const uploadClock = root.querySelector('#sc-os-upload-clock');
+    const uploadFreshness = root.querySelector('#sc-os-upload-freshness');
+    let uploadScopeKey, trackedUploads = new Map(), uploadStamp, uploadCheck, uploadReport, uploadDelayed = false;
+    const uploadProblem = job => ['review','approval','retry','error','stalled'].includes(job.phase) ||
+      job.stalled || (job.stage === 7 && !job.cancelled);
+    const trackUploads = jobs => {
+      const key = 'sc-watched-uploads:'+state.config.uploadScope;
+      if (key !== uploadScopeKey) {
+        uploadScopeKey = key;
+        trackedUploads.clear();
+        try {
+          const saved=JSON.parse(parentWindow.sessionStorage.getItem(key)||'[]');
+          trackedUploads=new Map(saved.filter(([,entry])=>entry.until>Date.now()));
+        } catch (_) {}
+      }
+      let changed = false;
+      for (const job of jobs) {
+        const id = job.dispatch_id || job.id;
+        const previous = trackedUploads.get(id);
+        const ongoing = job.stage < 6 && !job.cancelled;
+        const phase = job.phase || String(job.stage);
+        const step = phase+'-'+(job.checkpoint || '');
+        if (previous?.step === step || (!previous && !ongoing)) continue;
+        changed=true;
+        if (ongoing) trackedUploads.set(id, {step,until:Date.now()+86400000});
+        else trackedUploads.delete(id);
+        if (!previous || previous.until<Date.now() || job.cancelled) continue;
+        const attention=uploadProblem(job);
+        if (attention || job.stage===6 || phase==='placement' || phase==='mapping') {
+          const detail=phase==='error' && job.detail ? ' · '+job.detail.slice(0,140) : '';
+          showUploadNotice({id:'upload-'+id+'-'+step+'-'+job.updated_at,
+            kind:attention?'attention':'progress', text:job.title+' · '+job.label+detail});
+        }
+      }
+      if (changed) {
+        trackedUploads=new Map([...trackedUploads].slice(-40));
+        try {parentWindow.sessionStorage.setItem(key,JSON.stringify([...trackedUploads]));} catch (_) {}
+      }
+    };
+    const updateUploadClock = () => {
+      if (doc.hidden) return;
+      const now=Date.now()/1000;
+      const age=stamp=>{
+        const s=Math.max(0,Math.floor(now-stamp));
+        return s<60?s+'s':s<3600?Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s':Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m';
+      };
+      const delayed=uploadDelayed || (uploadCheck && now-uploadCheck>(uploadStamp?12:45));
+      uploadClock.textContent=delayed?'Delayed':uploadStamp?age(uploadStamp):'';
+      uploadFreshness.textContent=(delayed?'Reconnecting · ':'')+
+        (uploadCheck?'Checked '+age(uploadCheck)+' ago':'Checking upload status')+
+        (uploadReport?' · Companion poll '+age(uploadReport)+' ago':'')+
+        (uploadStamp?' · Last change '+age(uploadStamp)+' ago':'');
+    };
+    timers.add(parentWindow.setInterval(updateUploadClock,1000));
     let staffValidator = null;
     const renderStaffStatus = (status, revision = queueRevision) => {
         staffSnapshot = {scope:state.config.uploadScope, status};
@@ -2051,6 +2110,8 @@
         staffDelay = active ? 2000 : 15000;
         if (status.display_state === 'stale' && status.queues?.design?.jobs?.length)
           staffDelay = active ? 1000 : 3000;
+        const activeUpload = jobs.some(item=>item.stage>0 && item.stage<6);
+        if (activeUpload || pendingUploadReveal) staffDelay = status.display_state==='stale' ? 650 : 1200;
         // Polling historical failures must not create popups or rebuild unchanged DOM.
         const serialized = JSON.stringify(status);
         if (serialized === lastStaffStatus) return;
@@ -2072,7 +2133,13 @@
           staffProgress.open = true;
           pendingUploadReveal = false;
         }
+        uploadCheck = Number(status.checked_at) || 0;
+        uploadReport = Number(status.upload_report_at) || 0;
+        uploadDelayed = status.display_state==='stale' && !uploadCheck;
+        if ((!status.display_state || status.display_state==='ready') && !doc.hidden) trackUploads(jobs);
         if (!jobs.length) {
+          uploadStamp = null;
+          updateUploadClock();
           staffProgress.open = false;
           summaryReset.hidden = true;
           staffProgress.dataset.stage='0';
@@ -2080,26 +2147,36 @@
           root.querySelector('#sc-os-staff-upload-title').textContent='No current job';
           root.querySelector('#sc-os-staff-upload-stage').textContent=queues.upload?.enabled === false ? 'Queue paused' : status.online ? 'Ready' : 'Companion offline';
           root.querySelector('#sc-os-staff-upload-meter').value=0;
+          root.querySelector('#sc-os-staff-upload-meter').removeAttribute('aria-valuetext');
           root.querySelector('#sc-os-staff-upload-list').replaceChildren();
           return;
         }
         const label = job => pendingCancels.has(job.id) ? 'Cancelling…' : job.stage === 0 && queues.upload?.enabled === false
           ? 'Paused · waiting to start' : job.stage > 0 && job.stage < 6 && !status.online
-          ? job.label + " · desktop offline" : job.label;
+          ? 'Desktop offline · '+job.label : job.stage>0 && job.stage<6 && status.upload_polling===false
+          ? 'Upload contact delayed · '+job.label : job.label;
         const adLabel = job => "Ad · " + job.ad.label;
-        const newestCompleted = jobs.filter(item=>item.stage===6)
+        const latest = jobs.filter(item=>item.stage>=6 && !item.cancelled)
           .sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||'')))[0];
-        const job = jobs.find(item=>item.id===requestedUploadId && !item.cancelled) || jobs.find(item=>item.stage>0 && item.stage<6) || jobs.find(item=>item.stage===0) || jobs.find(item=>item.room_ready && !item.cancelled) || newestCompleted || jobs[0];
+        const requested = jobs.find(item=>item.id===requestedUploadId && !item.cancelled);
+        const job = (requested?.stage<6 && requested) || jobs.find(item=>item.stage>0 && item.stage<6)
+          || jobs.find(item=>item.stage===0) || (latest && uploadProblem(latest) && latest)
+          || jobs.find(item=>item.room_ready && !item.cancelled) || latest || jobs[0];
+        if (requestedUploadId && (!requested || requested.stage>=6)) requestedUploadId='';
+        uploadStamp = job.stage>0 && job.stage<6 ? Date.parse(job.updated_at)/1000 : null;
+        updateUploadClock();
         bindRestart(summaryReset, job);
         staffProgress.dataset.stage = job.stage;
-        staffProgress.dataset.stalled = String(Boolean(job.stalled));
+        staffProgress.dataset.stalled = String(Boolean(uploadProblem(job) || (activeUpload && status.upload_polling===false)));
         const currentLabel = label(job)
           + (queues.upload?.waiting ? ` · ${queues.upload.waiting} waiting` : '');
         uploadSummary.title = job.title + " · " + currentLabel;
         root.querySelector("#sc-os-staff-upload-title").textContent = job.title;
-        root.querySelector("#sc-os-staff-upload-stage").textContent = currentLabel;
+        const uploadStage = root.querySelector("#sc-os-staff-upload-stage");
+        if (uploadStage.textContent !== currentLabel) uploadStage.textContent = currentLabel;
         const meter = root.querySelector("#sc-os-staff-upload-meter");
-        if (job.stage === 0) meter.removeAttribute("value");
+        meter.setAttribute('aria-valuetext',currentLabel);
+        if (job.stage === 0 || (job.phase && job.stage>0 && job.stage<6)) meter.removeAttribute("value");
         else meter.value = job.percent;
         const list = root.querySelector("#sc-os-staff-upload-list");
         const entries = jobs.map(item => {
@@ -2107,6 +2184,7 @@
           const previous = uploadRows.get(item.id);
           if (previous?.signature === signature) return previous.entry;
           const entry = doc.createElement("article");
+          entry.dataset.attention = String(Boolean(uploadProblem(item)));
           uploadRows.set(item.id, {signature, entry});
           const title = doc.createElement("strong");
           title.textContent = item.title;
@@ -2137,7 +2215,7 @@
             chat.textContent = 'See chat';
             entry.append(chat);
           }
-          if (item.detail) {
+          if (item.detail && item.detail!==item.label && item.detail!=='Ready') {
             const detail = doc.createElement("p");
             detail.textContent = item.detail;
             entry.append(detail);
@@ -2217,6 +2295,8 @@
           lastStaffStatus = '';
           staffDelay = 1000;
           for (const button of Object.values(queueButtons)) button.disabled = true;
+          uploadDelayed = true;
+          updateUploadClock();
           designDelayed = true;
           updateDesignClock();
           for (const {panel} of Object.values(companionPanels)) panel.dataset.stale = 'true';
@@ -2272,7 +2352,10 @@
         }
         if (_error.message !== 'Session needs refreshing') showAdRefresh('Retrying status');
         staffProgress.dataset.stale='true';
-        root.querySelector('#sc-os-staff-upload-stage').textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
+        uploadDelayed = true;
+        updateUploadClock();
+        if (!staffSnapshot?.status?.jobs?.length || _error.message === 'Session needs refreshing')
+          root.querySelector('#sc-os-staff-upload-stage').textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
       } finally {
         parentWindow.clearTimeout(timeout);
         listenerController.signal.removeEventListener('abort', abort);
@@ -4465,6 +4548,8 @@
           delete companionPanels.design.list.dataset.signature;
           timedDesign = null;designChecked = 0;designDelayed = false;updateDesignClock();
           confirmedUploads.clear();uploadRows.clear();hintedUploadStops.clear();staffSnapshot=null;
+          requestedUploadId='';uploadInteraction='';pendingUploadReveal=false;
+          uploadStamp=null;uploadCheck=0;uploadReport=0;uploadDelayed=false;updateUploadClock();
           staffProgress.hidden=true;summaryReset.hidden=true;
           uploadSummary.title='';
           root.querySelector('#sc-os-staff-upload-meter').value=0;

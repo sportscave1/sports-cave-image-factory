@@ -180,7 +180,8 @@ def list_jobs(actor=None, *, display_only=False):
                 stopped = cur.fetchone()
                 if stopped:
                     row.update(stopped)
-        jobs = [public(row) for row in rows]
+        project = display_job if display_only else public
+        jobs = [project(row) for row in rows]
         _add_chat_links(cur, jobs)
         if jobs:
             cur.execute('SELECT value FROM app_settings WHERE key=ANY(%s)',
@@ -204,7 +205,8 @@ def list_jobs(actor=None, *, display_only=False):
             job['label'] = ('Queue paused' if not enabled else
                             'Queued · waiting for upload slot' if polling else
                             'Upload connection retrying automatically' if online else LABELS[0])
-    return dict(jobs=jobs, online=online, upload_polling=polling)
+    return dict(jobs=jobs, online=online, upload_polling=polling,
+                upload_report_at=upload_poll['updated_at'].timestamp() if upload_poll else None)
 
 
 def public(row):
@@ -258,6 +260,69 @@ def public(row):
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
                 shopify_resumable=bool(stage == 7 and row.get('intake_id') and 'SHOPIFY' in row['message'].upper()))
+
+
+def display_job(row):
+    """Describe the durable upload checkpoint without changing worker or recovery decisions."""
+    job = public(row)
+    stage, detail = job['stage'], job['detail']
+    phase = ('queued', 'prepare', 'generate', 'save', 'handoff', 'verify', 'complete', 'error')[stage]
+    label = job['label']
+    if job['cancelled']:
+        phase = 'cancelled'
+    elif detail == APPROVAL_WAIT and stage == 5:
+        phase = 'approval'
+    elif job['manual']:
+        phase = 'review'
+    elif job['stalled']:
+        phase = 'stalled'
+    elif stage in (1, 2, 3):
+        # Ready marks the end of one local operation, never the entire upload.
+        count = re.search(r' · (\d+) of (\d+)$', detail)
+        if detail == 'Ready' or detail.startswith('Ready · '):
+            label = {1: 'PSD ready · awaiting mockups', 2: 'Mockups ready · awaiting save',
+                     3: 'Dropbox save complete · preparing handoff'}[stage]
+        elif count:
+            label = f"{label} · {count[1]}/{count[2]}"
+        elif detail == 'Waiting to start':
+            label = {1: 'PSD preparation queued', 2: 'Mockups queued', 3: 'Dropbox save queued'}[stage]
+        elif detail.startswith(('Retrying PSD', 'Waiting for renderer', 'Waiting for source preparation')):
+            label = detail
+    elif stage == 4 and detail.startswith('ChatGPT handoff unconfirmed'):
+        phase, label = 'review', 'Handoff unconfirmed · check chat'
+    elif stage == 5:
+        if detail.startswith('Could not verify publication'):
+            phase, label = 'retry', 'Verification failed · retrying'
+        elif detail.startswith('The current room prompt needs attention'):
+            phase, label = 'review', 'Room handoff · check chat'
+        elif detail.startswith('Waiting for the returned room image'):
+            phase, label = 'room', 'Waiting for room image'
+        elif detail.startswith('Waiting for the current room'):
+            phase, label = 'save', 'Waiting for room save'
+        elif detail.startswith('Photoshop placement verified'):
+            phase, label = 'placement', 'Placement verified · next frame'
+        elif job['storefront'] or detail.startswith('Resuming verified publication'):
+            phase = 'mapping'
+            if not job['storefront']:
+                label = 'Mapping original PSD'
+        elif job['checkpoint'] in (1, 2, 3):
+            from product_upload_room_stages import LABELS as rooms
+            n = job['checkpoint']
+            placing = 'Companion preparing empty frame' in detail
+            phase = 'placement' if placing else 'room'
+            label = f"{n}/3 {rooms[n-1]} · " + ('Companion placement' if placing else 'ChatGPT')
+        elif job['checkpoint'] == 4:
+            phase, label = 'shopify', '3/3 rooms · Shopify handoff'
+        elif detail.startswith('ChatGPT resumed'):
+            label = 'Verifying Shopify upload'
+        elif label == LABELS[5]:
+            label = 'ChatGPT accepted · awaiting checkpoint'
+    elif stage == 7:
+        if detail.startswith('ChatGPT reported an upload failure:'):
+            label = 'ChatGPT stopped · ' + detail.split(':', 1)[1].strip()[:42]
+        elif 'Shopify' in detail:
+            label = 'Shopify · needs attention'
+    return dict(job, label=label, phase=phase)
 
 
 def cancel(key, user, expected, attempt=None, *, _deleting=False):
@@ -635,9 +700,13 @@ def advance(key, actor, stage, message='', *, intake=None, storefront='', allowe
             WHERE COALESCE(dispatch_id,id)=%s AND worker_actor=%s AND stage BETWEEN 1 AND 5 AND stage<=%s
             AND (stage<>%s OR message<>%s OR storefront<>%s OR (intake_id IS NULL AND %s::uuid IS NOT NULL))
             AND (%s::smallint[] IS NULL OR stage=ANY(%s::smallint[]))
-            AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
+            AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)
+            RETURNING id''',
             (stage, message[:1600], storefront, intake, key, actor, stage, stage, message[:1600], storefront, intake,
              allowed, allowed, CANCEL_KEY))
+        changed = cur.fetchone() is not None
+    if changed:
+        _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
 
 
 def verify(job):
@@ -754,7 +823,7 @@ def requested_status(user, key):
         cur.execute("SELECT seen_at > now()-interval '95 seconds' AS online FROM product_upload_desktop WHERE singleton")
         device = cur.fetchone()
         enabled = _enabled(cur)
-        job = public(row)
+        job = display_job(row)
         _add_chat_links(cur, [job])
     return dict(job=job, online=bool(device and device['online']), enabled=enabled)
 

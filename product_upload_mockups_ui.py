@@ -34,7 +34,7 @@ def render_page(app):
             st.info('This desktop upload has finished or is unavailable.')
             return
         if staff_job['stage'] >= 5:
-            st.info('ChatGPT accepted the upload. The desktop companion is verifying publication and mapping.')
+            st.info('Companion has the upload. Open Uploads in the status bar for the current step and any errors.')
             return
         if not staff_job['intake_id']:
             from design_review_page import _review
@@ -172,26 +172,35 @@ def render_page(app):
         st.rerun()
 
 
-@st.fragment(run_every=4)
+@st.fragment(run_every=1)
 def desktop_progress(job_id, intake, actor):
     from product_upload_jobs import JOBS
     from product_upload_staff_queue import advance
     from product_upload_sport import state_key
+    # Streamlit may rerun while the renderer is still on the same frame.
+    # Keep the database write tied to a change in this dispatch's actual task.
+    marker = '_staff_upload_last_progress'
+    def report(stage, message, token=None):
+        receipt = (job_id, intake, actor, token, stage, message)
+        if st.session_state.get(marker) != receipt:
+            advance(job_id, actor, stage, message, allowed=[1, 2, 3])
+            st.session_state[marker] = receipt
+
     error = st.session_state.get('product-upload-job-error-'+intake) or st.session_state.get(state_key(intake)+'-error')
     if error:
-        advance(job_id, actor, 7, str(error), allowed=[1, 2, 3])
+        report(7, str(error))
         return
     for stage, operation in ((3, 'save'), (2, 'generate'), (1, 'prepare')):
         task = JOBS.snapshot(intake, actor, operation)
         if not task:
             continue
         if task['state'] in ('Failed', 'Cancelled'):
-            advance(job_id, actor, 7, task.get('error') or 'Artwork processing was cancelled.', allowed=[1, 2, 3])
+            report(7, task.get('error') or 'Artwork processing was cancelled.', task.get('token'))
         else:
             message = task.get('stage') or ''
             if task.get('total'):
                 message += f" · {task.get('completed', 0)} of {task['total']}"
-            advance(job_id, actor, stage, message, allowed=[1, 2, 3])
+            report(stage, message, task.get('token'))
         return
 
 
