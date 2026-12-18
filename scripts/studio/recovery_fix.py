@@ -344,11 +344,27 @@ def release(root, task, lane, base, folder, incident, placement=False):
     if edge:
         prepare_edge(root, base, edge, folder)
     atomic(folder/'release.json', dict(commit=commit, status='tested', at=time.time()))
-    publish_checked(git, base, commit, incident, folder)
+    publish_checked(git, base, commit, incident, folder, placement=placement)
     return commit, edge
 
 
-def publish_checked(git, base, commit, incident, folder):
+def published_placement(git, commit, live):
+    """A different deployment may include the tested repair unchanged."""
+    if not all(re.fullmatch('[a-f0-9]{40}', s or '') for s in (commit, live)):
+        return False
+    if git('ls-remote', 'origin', 'refs/heads/main').split()[0] != live:
+        return False
+    git('fetch', 'origin', 'main')
+    if git('rev-parse','origin/main') != live or git('merge-base', commit, live) != commit:
+        return False
+    files = git('diff', '--name-only', commit+'^', commit).splitlines()
+    return scope('upload', files, True) and not git('diff', '--name-only', commit, live, '--',
+        *files, 'windows-upload-companion', 'product_upload_staff_queue.py', 'product_upload_room_stages.py',
+        'product_upload_room_recovery.py', 'recovery_companion.py', 'recovery_signals.py',
+        'scripts/install_empty_rooms.py', 'scripts/studio/recovery_edge.ps1')
+
+
+def publish_checked(git, base, commit, incident, folder, *, placement=False):
     """Reconcile an interrupted push before making any further attempt."""
     for delay in (0, 3, 12):
         if delay:
@@ -368,13 +384,20 @@ def publish_checked(git, base, commit, incident, folder):
                 require(git('ls-remote', 'origin', 'refs/heads/main').split()[0] == commit,
                         'Git push not confirmed. Retained tested task.')
     atomic(folder/'release.json', dict(commit=commit, status='pushed', at=time.time()))
+    wait_live(git, base, commit, incident, folder, placement)
+
+
+def wait_live(git, base, commit, incident, folder, placement):
     deadline = time.monotonic() + 900
     while time.monotonic() < deadline:
         time.sleep(15)
         try:
-            if poll(check=incident)['revision'] == commit:
-                atomic(folder/'release.json', dict(commit=commit, status='live', at=time.time()))
-                return
+            gate = poll(check=incident)
+            live = gate['revision']
+            if live == commit or (placement and live != base and gate.get('allowed')
+                                  and published_placement(git, commit, live)):
+                atomic(folder/'release.json', dict(commit=commit, revision=live, status='live', at=time.time()))
+                return live
         except requests.RequestException as exc:
             if getattr(exc.response, 'status_code', None) in (401, 403):
                 raise
@@ -499,11 +522,16 @@ def reload_edge(root, base, files, folder, incident, expected=None):
         time.sleep(15)
     require(safe(gate), 'Edge stayed busy. No reload attempted.')
     expected = expected or base
-    require(gate['revision'] == expected and run(root, 'git', 'rev-parse', 'HEAD') == expected
+    live = gate['revision']
+    if live != expected:
+        require(gate.get('placement_idle') and files and all('/empty-room-' in f for f in files)
+                and published_placement(lambda *a:run(root,'git',*a), expected, live),
+                'Edge deployment changed')
+    require(run(root, 'git', 'rev-parse', 'HEAD') == expected
             and not run(root, 'git', 'status', '--porcelain'), 'Edge release changed')
     version, plan = prepare_edge(root, base, files, folder)
     gate = poll(check=incident)
-    require(gate['allowed'] and safe(gate) and gate['revision'] == expected, 'Edge gate changed')
+    require(gate['allowed'] and safe(gate) and gate['revision'] == live, 'Edge gate changed')
     installed = []
     try:
         for target, raw, patched in plan:
@@ -517,12 +545,46 @@ def reload_edge(root, base, files, folder, incident, expected=None):
         run(root, 'powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'),
             version, timeout=55)
         atomic(folder/'edge.json', dict(version=version, files=[t.name for t, _, _ in installed],
-                                        revision=expected, invoked_at=time.time()))
+                                        revision=live, repair=expected, invoked_at=time.time()))
+        return live
     except Exception:
         for target, raw, patched in installed:
             if target.read_bytes() == patched:
                 shutil.copy2(folder/target.name, target)
         raise
+
+
+def resume_placement(folder):
+    """Continue only the post-push wait for the same signed incident, never resubmit."""
+    incident = folder.name
+    result = dict(incident=incident, ok=False, retry=False)
+    try:
+        def read(name):
+            return json.loads((folder/(name+'.json')).read_text(encoding='utf8'))
+        receipt, watch, task, answer = map(read, ('release','report','task','answer'))
+        root, commit = Path(task['worktree_path']), receipt['commit']
+        git = lambda *args:run(root, 'git', *args)
+        require(receipt['status']=='pushed' and watch['incident']==incident and watch['lane']=='upload'
+                and watch['sent'].get('placement_stalled') and task['owner']=='recovery-'+incident
+                and answer['outcome']=='patch' and answer['reload'] and not answer['retry']
+                and git('branch','--show-current')==task['branch'] and git('rev-parse','HEAD')==commit
+                and git('remote','get-url','origin')==REPO and not git('status','--porcelain')
+                and not any((folder/n).exists() for n in ('edge.json','result.json','acknowledged.json')),
+                'Placement receipt mismatch')
+        base = git('rev-parse','HEAD^')
+        files = git('diff','--name-only',base,commit).splitlines()
+        require(scope('upload',files,True) and poll(check=incident)['allowed'], 'Placement changed')
+        edge = [f for f in files if f.endswith('.js')]
+        for target, _, patched in prepare_edge(root, base, edge, folder/'recheck'):
+            require(patched == (folder/('tested-'+target.name)).read_bytes(), 'Edge candidate changed')
+        wait_live(git, base, commit, incident, folder, True)
+        live = reload_edge(root, base, edge, folder, incident, commit)
+        result.update(ok=True, commit=live, task=task['id'], message=answer['message'][:540],
+                      release=f'Repair {commit[:12]} live in {live[:12]}. Edge reload invoked.')
+    except Exception as exc:
+        reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+        result['message'] = 'Stopped during placement verification: '+reason[:180]
+    atomic(folder/'result.json', result)
 
 
 def investigate(folder, watch, binary):
@@ -568,7 +630,10 @@ def investigate(folder, watch, binary):
                 result['release'] += ' Isolated Edge reload verified.'
             elif edge or answer.get('reload') is True:
                 phase = 'Edge installation and reload'
-                reload_edge(root, base, edge, folder, incident, result.get('commit', base))
+                live = reload_edge(root, base, edge, folder, incident, result.get('commit', base))
+                if live and result.get('commit') and live != result['commit']:
+                    result['release'] = f"Repair {result['commit'][:12]} live in {live[:12]}."
+                    result['commit'] = live
                 result['edge_invoked'] = True
                 result['release'] = (result.get('release', '') + ' Edge reload invoked.').strip()
             result.update(ok=True, retry=answer.get('retry') is True)
@@ -592,6 +657,18 @@ def monitor():
     msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     worker = ThreadPoolExecutor(max_workers=1)
     pending = None
+    # A single-use restart request can only continue a tested, already pushed
+    # placement. No checkout, new prompt, push or business retry is possible.
+    request = HOME/'resume-placement.request'
+    if request.is_file():
+        try:
+            folder = HOME/str(uuid.UUID(request.read_text(encoding='utf8').strip()))
+            if folder.is_dir() and not any((folder/n).exists() for n in ('edge.json','result.json','acknowledged.json')):
+                (folder/'recheck').mkdir()
+                request.rename(folder/'recheck'/'request')
+                pending = worker.submit(resume_placement, folder)
+        except (ValueError, OSError):
+            pass
     binary = executable()
     verified_until = 0
     while True:

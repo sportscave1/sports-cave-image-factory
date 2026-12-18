@@ -100,3 +100,61 @@ def test_reload_gate_protects_other_active_work():
     assert not server.placement_idle(feeds, dict(target, step=1))
     feeds['upload']['enabled'] = False
     assert not server.placement_idle(feeds, target)
+
+
+def test_superseding_deploy_requires_unchanged_edge_and_main(tmp_path):
+    import subprocess
+    remote = tmp_path/'remote.git'
+    repo = tmp_path/'fixture'
+    subprocess.run(['git','init','--bare',str(remote)],check=True)
+    subprocess.run(['git','init','-b','main',str(repo)],check=True)
+    def git(*args):
+        return controller.run(repo,'git',*args)
+    git('config','user.email','test@example.invalid')
+    git('config','user.name','Offline')
+    git('config','commit.gpgsign','false')
+    git('remote','add','origin',str(remote))
+    git('commit','--allow-empty','-m','base')
+    base=git('rev-parse','HEAD')
+    for f in ('windows-upload-companion/empty-room-page.js','tests/test_recovery_demo.py'):
+        (repo/f).parent.mkdir()
+        (repo/f).write_text('first')
+    git('add','.')
+    git('commit','-m','tested')
+    patch=git('rev-parse','HEAD')
+    git('commit','--allow-empty','-m','later')
+    later=git('rev-parse','HEAD')
+    git('push','origin','main')
+    assert controller.published_placement(git,patch,later)
+    assert not controller.published_placement(git,patch,base)
+    (repo/'windows-upload-companion/empty-room-page.js').write_text('other')
+    git('commit','-am','changed')
+    git('push','origin','main')
+    assert not controller.published_placement(git,patch,later)
+    assert not controller.published_placement(git,patch,git('rev-parse','HEAD'))
+
+
+def test_restart_only_continues_the_post_push_wait(tmp_path,monkeypatch):
+    cid=str(uuid4())
+    here=tmp_path/cid
+    here.mkdir()
+    files=['windows-upload-companion/empty-room-page.js','tests/test_recovery_fixture.py']
+    for name,obj in dict(release=dict(status='pushed',commit='patch'),
+                         report=dict(lane='upload',incident=cid,sent=dict(placement_stalled=True)),
+                         task=dict(worktree_path=str(tmp_path),owner='recovery-'+cid,id='test',branch='feature'),
+                         answer=dict(outcome='patch',reload=True,retry=False,message='offline')).items():
+        (here/(name+'.json')).write_text(json.dumps(obj))
+    def run(root, cmd, *args):
+        assert cmd=='git'
+        return {('branch','--show-current'):'feature',('rev-parse','HEAD'):'patch',
+                ('rev-parse','HEAD^'):'base',('remote','get-url','origin'):controller.REPO,
+                ('status','--porcelain'):'', ('diff','--name-only','base','patch'):'\n'.join(files)}[args]
+    monkeypatch.setattr(controller,'run',run)
+    monkeypatch.setattr(controller,'poll',lambda **kw:dict(allowed=True))
+    monkeypatch.setattr(controller,'prepare_edge',lambda *a:[(tmp_path/'composer.js',b'old',b'tested')])
+    monkeypatch.setattr(controller,'wait_live',lambda *a:'later')
+    monkeypatch.setattr(controller,'reload_edge',lambda *a:'later')
+    (here/'tested-composer.js').write_bytes(b'tested')
+    controller.resume_placement(here)
+    result=json.loads((here/'result.json').read_text())
+    assert result['ok'] and result['commit']=='later' and not result['retry']
