@@ -101,6 +101,22 @@ name and version. If the checks time out or the installed code conflicts,
 the incident stays open for inspection. An Edge invocation receipt confirms
 the request. Queue completion still requires the original job receipt.
 
+## Isolated live exercise
+
+A fresh local request bound to a specific deployed commit can exercise the
+signed handoff once. The controller reproduces an invalid completion decision
+in memory. The synthetic incident goes through detection and Codex in a new
+Studio checkout. Only two new test files are eligible for the exercise push.
+The controller independently checks the corrected behaviour before publishing.
+The fixture paths must be absent at the start, so the completed exercise cannot
+be replayed over existing files. It never retries a customer job.
+
+The exercise starts a separate, unpaired Edge profile. It copies the installed
+extension source, binds the copy to its own directory ID, and adds a one-use
+startup check. After runtime.reload(), a second worker must confirm the nonce.
+No pairing data is copied. This verifies extension restart in isolation and
+does not operate the paired profile's Reload button.
+
 ## Operations
 
 The Windows account's %LOCALAPPDATA%/SportsCave/RecoveryFix directory contains

@@ -87,6 +87,43 @@ def browser_idle(feeds):
                for k in ('design', 'upload', 'ads'))
 
 
+def add_self_test(state, feeds, body, now, revision, enabled):
+    """An explicit, device-signed exercise. Never create a customer queue row."""
+    from uuid import UUID
+    request = body.get('self_test')
+    case = state.get('self_test')
+    if (enabled and not case and isinstance(request, dict) and body.get('ready') is True
+            and not body.get('check') and not body.get('result') and revision
+            and request.get('revision') == revision and request.get('failure') == 'premature_completion'
+            and type(request.get('at')) is int and abs(now-request['at']) < 300):
+        try:
+            key = str(UUID(str(request.get('id'))))
+        except ValueError:
+            return
+        if key == request['id'] and key != state.get('last_self_test'):
+            state['last_self_test'] = key
+            case = state['self_test'] = dict(id=key, started=now, revision=revision)
+    if not case:
+        return
+    key = case['id']
+    previous = state.get('watches', {}).get('exercise:' + key, {})
+    if previous.get('status') in ('Needs attention', 'Verifying') or now-case['started'] > 7200:
+        state.pop('self_test')
+        if previous:
+            state['watches'].pop('exercise:' + key)
+            ok = (previous.get('status') == 'Verifying' and previous.get('commit') == revision
+                  and previous.get('edge_invoked') is True)
+            state.setdefault('history', []).insert(0, dict(previous, closed=now,
+                status='Self-test verified in isolated Edge' if ok else 'Self-test incomplete'))
+        return
+    from recovery_signals import checkpoint
+    job = checkpoint('exercise', dict(id=key, state='failed', stage='isolated_fixture',
+        updated_at=datetime.fromtimestamp(case['started'], ZoneInfo('UTC')).isoformat(),
+        detail='Verification failed', percent=99))
+    job['evidence'] = ['Self-test: Edge transfer reported complete before its final receipt']
+    feeds['exercise'] = dict(enabled=True, online=True, jobs=[job])
+
+
 def tick(connect, body, stamp, now):
     state, enabled = read(connect)
     last = state.get('stamp', 0)
@@ -97,8 +134,9 @@ def tick(connect, body, stamp, now):
     tracked = {lane: [w['latest']['id'] for w in state.get('watches', {}).values()
                       if w['lane'] == lane and w.get('incident')] for lane in LANES}
     feeds = snapshot(connect, tracked)
-    observe(state, feeds, now)
     revision = os.environ.get('RENDER_GIT_COMMIT', '')
+    add_self_test(state, feeds, body, now, revision, enabled)
+    observe(state, feeds, now)
     result = body.get('result') or {}
     retry = None
     allowed = release_allowed = False
@@ -139,7 +177,9 @@ def tick(connect, body, stamp, now):
                     and issue.get('state') == 'attention' and not issue.get('draft')
                     and w['sent']['recoverable'] and w['sent']['step'] in (1, 2, 3)):
                 w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
-            if ok and same and w['latest']['state'] == 'failed' and result.get('retry') is True:
+            if w['lane'] == 'exercise':
+                w['edge_invoked'] = result.get('edge_invoked') is True
+            elif ok and same and w['latest']['state'] == 'failed' and result.get('retry') is True:
                 if w['lane'] == 'design' and not w['latest']['recoverable']:
                     w.update(status='Needs attention', retry='Automatic delivery is unavailable for this design.')
                 else:
@@ -155,6 +195,8 @@ def tick(connect, body, stamp, now):
         w = candidate(state, now)
         if w:
             w.update(status='Diagnosing', sent_at=now, sent=w['latest'])
+            if w['lane'] == 'exercise':
+                w['probe_revision'] = state['self_test']['revision']
             dispatch = w
     # Commit the one-shot claim before any launch or retry. Concurrent polls
     # cannot claim the same incident. A lost acknowledgement isn't a retry.
@@ -181,6 +223,7 @@ def tick(connect, body, stamp, now):
         idle = not (extra.get('unavailable') or extra.get('waiting') or
                     any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', [])))
     return dict(dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
+                exercise=(state.get('self_test') or {}).get('id'),
                 idle=idle, revision=revision, enabled=enabled,
                 lanes=state['lanes'], incidents=sum(bool(w.get('incident')) for w in state['watches'].values()))
 
@@ -258,7 +301,7 @@ def render_page(user):
                 st.caption('No incidents to display.')
             for w in sorted(items, key=lambda w: w.get('closed', w['opened']), reverse=True):
                 job = w['latest']
-                with st.expander(f"{LANES[w['lane']]} · {w['status']} · {w['reason']} · {local(w['opened'])}"):
+                with st.expander(f"{LANES.get(w['lane'], 'Isolated self-test')} · {w['status']} · {w['reason']} · {local(w['opened'])}"):
                     st.text(job['id'])
                     st.caption('Last checkpoint · ' + job['updated'])
                     if job.get('cover_issue'):
