@@ -151,10 +151,33 @@ def test_restart_only_continues_the_post_push_wait(tmp_path,monkeypatch):
                 ('status','--porcelain'):'', ('diff','--name-only','base','patch'):'\n'.join(files)}[args]
     monkeypatch.setattr(controller,'run',run)
     monkeypatch.setattr(controller,'poll',lambda **kw:dict(allowed=True))
-    monkeypatch.setattr(controller,'prepare_edge',lambda *a:[(tmp_path/'composer.js',b'old',b'tested')])
+    monkeypatch.setattr(controller,'prepare_edge',lambda *a:('1.0',[(tmp_path/'composer.js',b'old',b'tested')]))
     monkeypatch.setattr(controller,'wait_live',lambda *a:'later')
     monkeypatch.setattr(controller,'reload_edge',lambda *a:'later')
     (here/'tested-composer.js').write_bytes(b'tested')
     controller.resume_placement(here)
     result=json.loads((here/'result.json').read_text())
     assert result['ok'] and result['commit']=='later' and not result['retry']
+
+
+def test_real_split_installer_contract_and_receipt(tmp_path,monkeypatch):
+    import subprocess
+    repo=tmp_path/'repo'
+    subprocess.run(['git','init',str(repo)],check=True)
+    edge=tmp_path/'edge'
+    edge.mkdir()
+    monkeypatch.setattr(controller,'EDGE',edge)
+    (edge/'manifest.json').write_text(json.dumps(dict(name='Sports Cave Companion',version='1.2.3',
+        background=dict(service_worker='split-background.js'))))
+    js='windows-upload-companion/empty-room-page.js'
+    (repo/js).parent.mkdir()
+    (repo/js).write_text('const original=1;\n')
+    controller.run(repo,'git','add',js)
+    base=controller.run(repo,'git','write-tree')
+    (edge/'composer.js').write_text('const other=0;\nconst original=1;\n')
+    (repo/js).write_text('const original=2;\n')
+    version,plan=controller.prepare_edge(repo,base,[js],tmp_path)
+    assert version=='1.2.3' and len(plan)==1
+    for target,before,after in plan:
+        assert target.read_bytes()==before and b'original=2' in after and b'other=0' in after
+        assert (tmp_path/('tested-'+target.name)).read_bytes()==after

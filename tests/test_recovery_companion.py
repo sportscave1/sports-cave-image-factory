@@ -30,6 +30,26 @@ def feed(*jobs, online=True, enabled=True):
     return dict(jobs=list(jobs), online=online, enabled=enabled)
 
 
+def test_only_signed_same_room_preinstall_verification_can_continue(store,monkeypatch):
+    queue, sql = store
+    sql.execute("CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz DEFAULT now())")
+    room = job(state='running',stage=5,dispatch_id=KEY,checkpoint=3,placement_stalled=True)
+    monkeypatch.setattr(server,'snapshot',lambda *_:{'upload':feed(room),'design':feed(),'ads':feed(),'editions':feed()})
+    monkeypatch.setattr(server,'placement_idle',lambda *_:False)
+    def tick(n,**body):
+        return server.tick(queue.connect, body, NOW+n, NOW+n)
+    incident=tick(1,ready=True)['dispatch']['incident']
+    stopped=dict(ok=False,incident=incident,message='Stopped during placement verification: bad plan')
+    tick(2,result=stopped)
+    assert not tick(3,check=incident)['allowed']
+    room['step']=2
+    assert not tick(4,check=incident,resume_placement=True)['allowed']
+    room['step']=3
+    assert tick(5,check=incident,resume_placement=True)['allowed']
+    tick(6,result=stopped)
+    assert not tick(7,check=incident,resume_placement=True)['allowed']
+
+
 @pytest.mark.parametrize('lane', signals.LANES)
 def test_immediate_once_and_explicit_success(lane):
     state = dict(started=NOW)

@@ -154,7 +154,14 @@ def tick(connect, body, stamp, now):
     placement = None
     busy = False
     for w in state['watches'].values():
-        if w.get('status') != 'Diagnosing':
+        resume_check = (body.get('resume_placement') is True and body.get('check')
+                        and w.get('status') == 'Needs attention' and body['check'] == w.get('incident')
+                        and w['lane'] == 'upload' and w.get('sent', {}).get('placement_stalled')
+                        and w.get('message', '').startswith('Stopped during placement verification:')
+                        and not w.get('commit') and not w.get('retry') and not w.get('placement_rechecked')
+                        and now - w['sent_at'] < 7200 and not result
+                        and not any(x.get('status') == 'Diagnosing' for x in state['watches'].values()))
+        if w.get('status') != 'Diagnosing' and not resume_check:
             continue
         current = (enabled and w['seen'] == now and not w['held']
                 and w['latest']['id'] == w['sent']['id']
@@ -169,6 +176,10 @@ def tick(connect, body, stamp, now):
                 and w['latest']['percent'] == w['sent']['percent']
                 and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
         same = current and w['eligible']
+        if resume_check:
+            if not same:
+                continue
+            w.update(placement_rechecked=True, status='Diagnosing')
         if body.get('check') == w['incident']:
             allowed = same
             if same and w['lane'] == 'upload' and w['sent'].get('placement_stalled'):

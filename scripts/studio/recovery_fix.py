@@ -569,14 +569,24 @@ def resume_placement(folder):
                 and answer['outcome']=='patch' and answer['reload'] and not answer['retry']
                 and git('branch','--show-current')==task['branch'] and git('rev-parse','HEAD')==commit
                 and git('remote','get-url','origin')==REPO and not git('status','--porcelain')
-                and not any((folder/n).exists() for n in ('edge.json','result.json','acknowledged.json')),
+                and not any((folder/n).exists() for n in ('edge.json','result.json')),
                 'Placement receipt mismatch')
         base = git('rev-parse','HEAD^')
         files = git('diff','--name-only',base,commit).splitlines()
-        require(scope('upload',files,True) and poll(check=incident)['allowed'], 'Placement changed')
+        require(scope('upload',files,True), 'Placement changed')
         edge = [f for f in files if f.endswith('.js')]
-        for target, _, patched in prepare_edge(root, base, edge, folder/'recheck'):
+        _, plan = prepare_edge(root, base, edge, folder/'recheck')
+        for target, _, patched in plan:
             require(patched == (folder/('tested-'+target.name)).read_bytes(), 'Edge candidate changed')
+        if (folder/'acknowledged.json').exists():
+            prior = read('acknowledged')
+            require(prior.get('incident') == incident and prior.get('ok') is False
+                    and prior.get('message','').startswith('Stopped during placement verification:')
+                    and not (folder/'recheck'/'prior.json').exists(), 'Not a pre-install stop')
+            require(poll(check=incident, resume_placement=True)['allowed'], 'Placement no longer eligible')
+            (folder/'acknowledged.json').rename(folder/'recheck'/'prior.json')
+        else:
+            require(poll(check=incident)['allowed'], 'Placement changed')
         wait_live(git, base, commit, incident, folder, True)
         live = reload_edge(root, base, edge, folder, incident, commit)
         result.update(ok=True, commit=live, task=task['id'], message=answer['message'][:540],
@@ -584,7 +594,8 @@ def resume_placement(folder):
     except Exception as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__
         result['message'] = 'Stopped during placement verification: '+reason[:180]
-    atomic(folder/'result.json', result)
+    if not (folder/'acknowledged.json').exists():
+        atomic(folder/'result.json', result)
 
 
 def investigate(folder, watch, binary):
@@ -663,9 +674,10 @@ def monitor():
     if request.is_file():
         try:
             folder = HOME/str(uuid.UUID(request.read_text(encoding='utf8').strip()))
-            if folder.is_dir() and not any((folder/n).exists() for n in ('edge.json','result.json','acknowledged.json')):
-                (folder/'recheck').mkdir()
-                request.rename(folder/'recheck'/'request')
+            if folder.is_dir() and not any((folder/n).exists() for n in ('edge.json','result.json','recheck/prior.json')):
+                (folder/'recheck').mkdir(exist_ok=True)
+                target = 'retry-request' if (folder/'acknowledged.json').exists() else 'request'
+                request.rename(folder/'recheck'/target)
                 pending = worker.submit(resume_placement, folder)
         except (ValueError, OSError):
             pass
