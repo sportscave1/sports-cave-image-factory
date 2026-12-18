@@ -67,6 +67,15 @@ async function observeUploadStage(local) {
       if(failed?.state==='failed' && failed.reason===adDraftReason)
         return {id:stage.id,index:record.index,state:'attention',complete:false,blocked:'draft_before_send',
           age:Math.max(0,Math.floor((Date.now()-(record.draftSince||record.time))/1000))};
+      if(failed?.state==='failed') {
+        const reason=failed.reason||'';
+        const cause=/enabled Send button/.test(reason)?'send_disabled':
+          /could not reserve/.test(reason)?'permit_declined':
+          /attachment|attach the verified/.test(reason)?'attachment':
+          /destination/.test(reason)?'destination':'before_permit';
+        return {id:stage.id,index:record.index,state:'attention',complete:false,cause,
+          prepared_check:!record.checkedIncident,inspected:Boolean(record.checkedIncident)};
+      }
     }
     return ['attention','uncertain','sending'].includes(record.state) && (local.adJob || record.index<3) ?
       {id:stage.id,index:record.index,state:record.state,complete:false} : null;
@@ -156,6 +165,9 @@ async function continueUploadStages(local, status) {
   const draftChecked=local.adJob ? record.suggestionChecked : record.retriedBeforeSend;
   const retry = record.state==='attention' && status.index===record.index && (!draftChecked || Boolean(local.adJob));
   if (!advancing && !retry) return;
+  const preparedCheck = Boolean(retry && local.adJob && status.version===2 && !record.checkedIncident &&
+    !record.previousUnavailable && !record.providerRejected && !status.placed?.length &&
+    /^[a-f0-9-]{36}$/.test(status.prepared_check||''));
   let retryReference=false;
   if (retry) {
     // A missing acknowledgement or a reserved Send must never be replayed.
@@ -166,7 +178,8 @@ async function continueUploadStages(local, status) {
     retryReference=!local.adJob && status.version===2 && status.index<3 &&
       Boolean(record.reference) && !record.roomReceipt && !status.recovered?.length &&
       failed.reason==='ChatGPT could not attach the verified black-frame WebP. The prompt was not sent without its original.';
-    if (!retryReference && failed.reason!==adDraftReason) return;
+    if (preparedCheck && (failed.reason===adDraftReason || /refusal|moderation|policy|uncertain/i.test(failed.reason||'')))return;
+    if (!preparedCheck && !retryReference && failed.reason!==adDraftReason) return;
     if (retryReference && Date.now()-record.time<30000) return;
   }
   const fresh=await staffRead(local.adJob ? adStorage : staffJobKey);
@@ -182,7 +195,10 @@ async function continueUploadStages(local, status) {
   const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
     detectRejection:!record.refresh,checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if(retryReference && (observed?.chat_url!==record.chatUrl || !observed.image || !observed.complete))return;
-  if (local.adJob && retry && (observed?.editorClear!==true || observed.chat_url!==record.chatUrl)) return;
+  if (preparedCheck && (observed?.preparedSupport!==true || observed?.chat_url!==record.chatUrl || !observed?.image || !observed?.complete ||
+      fresh.receipt!==local.receipt || fresh.chat_url!==record.chatUrl || !observed.owned || tab.pendingUrl ||
+      (fresh.windowId!=null && fresh.windowId!==tab.windowId)))return;
+  if (local.adJob && retry && !preparedCheck && (observed?.editorClear!==true || observed.chat_url!==record.chatUrl)) return;
   const previousUnavailable=Boolean(local.adJob && (retry ? record.previousUnavailable : record.unavailable));
   const recoveredFailure=!local.adJob && status.recovered?.includes(prior.id) && observed?.roomFailure;
   if(recoveredFailure && (observed.chat_url!==record.chatUrl ||
@@ -218,7 +234,8 @@ async function continueUploadStages(local, status) {
   if(!latestRecord || latestRecord.retired || latestRecord.job!==local.id || latestRecord.index!==record.index ||
       latestRecord.state!==record.state || latestRecord.time!==record.time || pending.has(stage.id))return;
   const draftSince=retry ? record.draftSince||record.time : null;
-  await chrome.storage.local.set({[key]:{...record,...(notes.length?{handoffs}:{}),index,draftSince,state:'opening',previousUnavailable,unavailable:false,providerRejected:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
+  if(preparedCheck && (latestRecord.checkedIncident || (await staffRead(keyFor(stage.id)))?.state!=='failed'))return;
+  await chrome.storage.local.set({[key]:{...record,checkedIncident:preparedCheck?status.prepared_check:undefined,...(notes.length?{handoffs}:{}),index,draftSince,state:'opening',previousUnavailable,unavailable:false,providerRejected:false,retriedBeforeSend:retry,suggestionChecked:retry,completeSince:null,time:Date.now()}});
   pending.set(stage.id,operation);
   const keepAlive=setInterval(()=>{void chrome.storage.local.get(key).catch(()=>{});},20000);
   try {
@@ -236,7 +253,7 @@ async function continueUploadStages(local, status) {
       prompt=lines.join('\n');
     }
     const result=await companionMessage(local.chatTab,{type:'project:send',id:stage.id,prompt,
-      continuation:true,chatUrl:record.chatUrl,stage:roomStage,
+      continuation:true,chatUrl:record.chatUrl,stage:roomStage,preparedCheck,
       reference:index<3?record.reference:undefined,shopifyFiles},{frameId:0});
     if(!operation.cancelled && !stageStopped(local))
       await save(stage.id,result?.sent && operation.sending?'submitted':operation.sending?'uncertain':'failed',

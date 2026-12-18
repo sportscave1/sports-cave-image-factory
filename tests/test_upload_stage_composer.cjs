@@ -41,7 +41,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLa
     if(event.key==='Escape'&&!sticky&&!closeOnFocus)expanded=false;}};
   const menu={matches:()=>true,querySelectorAll:selector=>selector==='[role="menuitem"]'?(missingPower?[]:[power]):[{textContent:'5 of 6.'}]};
   const form={querySelector:()=>picker,querySelectorAll:selector=>selector.includes('send-button')?[button]:
-    selector==='input[type="file"]'?[]:files};
+    selector==='input[type="file"]'?[]:selector==='button'?files.map(file=>({getAttribute:()=>file.preview})):files};
   let editor={innerText:draft,matches:()=>stageIndex===0,closest:()=>form,focus(){document.activeElement=this;},
     dispatchEvent(event){
       if(event.clipboardData.image){
@@ -442,5 +442,22 @@ test('Ads detects a refusal only on the finished, owned image turn',async()=>{
       const refresh=await f.invoke({type:'project:room-state',marker,anchor:marker,complete:done,detectRejection:false});
       assert.equal(Boolean(refresh.providerRejected),false);
     }
+  }
+});
+
+test('prepared Ads resume requires the matching reference, brief and unmodified assignment through permit',async()=>{
+  for(const variant of ['valid','text','file','brief','intervene','overlay']){
+    const f=fixture({ads:true,intervene:variant==='intervene',openAfterPermit:variant==='overlay'});
+    const id='b'.repeat(64),marker='SC_AD_STAGE: '+id,anchor='SC_AD_STAGE: '+'a'.repeat(64);
+    const stage={id,marker,index:1,anchor,previousMarker:anchor,previousComplete:'SC_AD_GENERATED: '+'a'.repeat(64)};
+    const assignment='Companion message 2/4. Generate ONLY image 2 in this turn.';
+    f.files.push({getAttribute:()=>variant==='file'?'Remove different.webp':'Remove original(1).webp'},
+      {getAttribute:()=> 'Remove pasted text attachment',preview:(variant==='brief'?anchor:marker)+' C...'});
+    f.editor.innerText=marker+'\n\nRead the attached brief. '+assignment+(variant==='text'?' manual':'');
+    const result=await f.invoke({type:'project:send',id,stage,preparedCheck:true,continuation:true,
+      chatUrl:f.location.href,reference,prompt:marker+'\n'+assignment+'\nFrozen brief'});
+    assert.equal(result.sent,variant==='valid',variant+' '+result.reason);
+    assert.equal(f.sent.length,variant==='valid'?1:0);assert.equal(f.pasted.length,0);
+    if(['text','file','brief'].includes(variant))assert.equal(f.permits(),0);
   }
 });

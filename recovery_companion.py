@@ -60,6 +60,23 @@ def resume(connect, watch):
         action(user, key, 'play', recovery_at=stamp)
 
 
+def ad_check(connect, value):
+    """Authorize a local inspection only. Edge still owns the one-use Send permit."""
+    try:
+        state, enabled = read(connect)
+        w = state.get('watches', {}).get('ads:' + value['upload']) or {}
+        issue = value.get('last_cover_issue') or {}
+        if (enabled and w.get('permit') and w['status'] == 'Verifying' and not w['held']
+                and w['eligible'] and time.time() - w['seen'] < 100 and time.time() - w['finished'] < 900
+                and w['sent']['step'] == value['cover_index'] == issue.get('index')
+                and issue['state'] == 'attention' and not issue.get('draft_before_send') and not issue.get('inspected')
+                and w['sent']['cover_issue']['since'] == issue['first_seen']):
+            return w['incident']
+    except Exception:
+        logging.getLogger(__name__).warning('Ad checkpoint check unavailable')
+    return None
+
+
 def tick(connect, body, stamp, now):
     state, enabled = read(connect)
     last = state.get('stamp', 0)
@@ -83,6 +100,7 @@ def tick(connect, body, stamp, now):
                 and w['latest']['dispatch'] == w['sent']['dispatch']
                 and w['latest']['stage'] == w['sent']['stage']
                 and w['latest']['state'] == w['sent']['state']
+                and w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
                 and w['latest']['step'] == w['sent']['step']
                 and w['latest']['percent'] == w['sent']['percent']
                 and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
@@ -93,6 +111,11 @@ def tick(connect, body, stamp, now):
                      commit=str(result.get('commit', ''))[:40], task=str(result.get('task', ''))[:32])
             ok = result.get('ok') is True and (not w['commit'] or revision == w['commit'])
             w['status'] = 'Verifying' if ok else 'Needs attention'
+            issue = w['sent'].get('cover_issue') or {}
+            if (ok and same and w['lane'] == 'ads' and result.get('retry') is True
+                    and issue.get('state') == 'attention' and not issue.get('draft')
+                    and w['sent']['recoverable'] and w['sent']['step'] in (1, 2, 3)):
+                w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
             if ok and same and w['latest']['state'] == 'failed' and result.get('retry') is True:
                 retry = w
         elif now - w['sent_at'] > 7200:
@@ -211,6 +234,10 @@ def render_page(user):
                 with st.expander(f"{LANES[w['lane']]} · {w['status']} · {w['reason']} · {local(w['opened'])}"):
                     st.text(job['id'])
                     st.caption('Last checkpoint · ' + job['updated'])
+                    if job.get('cover_issue'):
+                        st.text(f"Message {job['cover_issue']['message']}/4 · {job['cover_issue']['state']}")
+                        if job['cover_issue'].get('cause'):
+                            st.caption('Edge reported ' + job['cover_issue']['cause'].replace('_', ' '))
                     if job['evidence']:
                         st.text(' / '.join(job['evidence']))
                     if w.get('held'):

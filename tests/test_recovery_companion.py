@@ -239,3 +239,37 @@ def test_one_shot_retry_and_pause_guard(store, monkeypatch):
         server.tick(queue.connect, dict(result=result), i, NOW+i)
     assert calls == [incident]
     assert server.read(queue.connect)[0]['watches']['design:'+KEY]['status'] == 'Verifying'
+
+
+def test_confirmed_ads_stall_is_immediate_and_bound_to_one_checkpoint(store, monkeypatch):
+    queue, sql = store
+    sql.execute('CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz DEFAULT now())')
+    feeds = {lane: feed() for lane in signals.LANES}
+    monkeypatch.setattr(server, 'snapshot', lambda *_: feeds)
+    row = job('running', 'ads', stage='generating', checkpoint=1, resumable=True,
+              label='Needs attention - message 2/4 stalled',
+              cover_issue=dict(state='attention', since=NOW-181, draft=False, message=2))
+    assert row['error']
+    feeds['ads'] = feed(row)
+    claim = server.tick(queue.connect, dict(ready=True), 1, NOW)['dispatch']
+    assert claim['reason'] == 'Message 2/4 stalled'
+    incident = claim['incident']
+    assert not server.tick(queue.connect, dict(ready=True), 2, NOW+1)['dispatch']
+    value = dict(upload=KEY, cover_index=1,
+                 last_cover_issue=dict(index=1, first_seen=NOW-181, state='attention'))
+    monkeypatch.setattr(server.time, 'time', lambda: NOW+4)
+    assert not server.ad_check(queue.connect, value)
+    server.tick(queue.connect, dict(result=dict(incident=incident, ok=True, retry=True)), 3, NOW+2)
+    assert server.ad_check(queue.connect, value) == incident
+    for change in (dict(state='sending'), dict(state='uncertain'), dict(draft_before_send=True),
+                   dict(index=2), dict(first_seen=NOW)):
+        other = dict(value, last_cover_issue=dict(value['last_cover_issue'], **change))
+        assert not server.ad_check(queue.connect, other)
+    feeds['ads']['enabled'] = False
+    server.tick(queue.connect, {}, 4, NOW+3)
+    assert not server.ad_check(queue.connect, value)
+    feeds['ads'] = feed(dict(row, step=2, cover_issue=dict(row['cover_issue'], message=3)))
+    assert server.tick(queue.connect, dict(ready=True), 5, NOW+4)['dispatch']['incident'] != incident
+    feeds['ads'] = feed(job('complete', 'ads'))
+    server.tick(queue.connect, {}, 6, NOW+5)
+    assert server.read(queue.connect)[0]['history'][0]['status'] == 'Verified complete'

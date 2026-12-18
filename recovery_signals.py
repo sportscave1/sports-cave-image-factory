@@ -18,12 +18,12 @@ TERMS = (
     'needs attention', 'no transfer progress', 'update needed', 'needs help', 'retrying',
     'permission', 'authentication', 'quota', 'destination conflict', 'not found',
     'preparing', 'transferring', 'generating', 'validating', 'publishing', 'verifying',
-    'handoff remains unconfirmed', 'content policy', 'approval required', 'sign-in', 'paused by user',
+    'stalled', 'waiting for confirmed submission', 'handoff remains unconfirmed', 'content policy', 'approval required', 'sign-in', 'paused by user',
     'repair', 'reconciliation', 'technical', 'replacement', 'rejected', 'invalid',
 )
 HUMAN = set(TERMS[:9]) | {'permission', 'authentication', 'content policy', 'approval required',
                           'sign-in', 'paused by user', 'handoff remains unconfirmed'}
-ERROR = {'blocked', 'error', 'failed', 'stopped', 'automatic retries paused', 'needs help',
+ERROR = {'stalled', 'needs attention', 'blocked', 'error', 'failed', 'stopped', 'automatic retries paused', 'needs help',
          'no transfer progress', 'update needed', 'timed out', 'timeout', 'lease expired'}
 
 
@@ -48,7 +48,8 @@ def checkpoint(lane, job):
         state = 'review'
     if state == 'waiting' and job.get('dependency'):
         state = 'dependency'
-    return dict(id=identity, state=state, stage=job.get('stage', state),
+    issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
+    return dict(id=identity, state=state, stage=job.get('stage', state), cover_issue=issue,
                 updated=job['updated_at'], evidence=evidence, terms=terms, error=bool(ERROR.intersection(terms) or job.get('blocked')),
                 percent=job.get('percent', 0), step=job.get('checkpoint'), attempts=job.get('attempts') or 0,
                 due=job.get('due') or 0, recoverable=bool(job.get('can_recover') or job.get('resumable')),
@@ -186,7 +187,10 @@ def observe(state, feeds, now):
                 continue
             elapsed = now - watch['since']
             reason = None
-            if current == 'failed':
+            if job.get('cover_issue'):
+                # Ads has already waited 180s and verified the stage and saved conversation.
+                reason = f"Message {job['cover_issue']['message']}/4 stalled"
+            elif current == 'failed':
                 if 'next check from' not in job['terms'] or elapsed >= 900:
                     reason = 'Failed'
             elif job['attempts'] >= 4 and elapsed >= 60:
@@ -199,6 +203,11 @@ def observe(state, feeds, now):
                              dict(upload=600, design=1200, ads=1200, editions=1800)[lane]):
                 reason = 'No progress'
             if reason:
+                if (job.get('cover_issue') and watch.get('sent') and watch['sent'].get('cover_issue')
+                        and job['step'] > watch['sent']['step'] and watch.get('status') != 'Diagnosing'):
+                    history.insert(0, dict(watch, status='Message advanced', closed=now))
+                    for field in ('incident','sent','sent_at','finished','message','commit','task','retry','permit'):
+                        watch.pop(field, None)
                 watch['eligible'] = True
                 if not watch.get('incident'):
                     from uuid import uuid4

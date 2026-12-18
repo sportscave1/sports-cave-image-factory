@@ -439,7 +439,28 @@
         (/^SC_ROOM_GENERATED: [a-f0-9]{64}$/.test(complete||'')&&image)) && hasLine(body,complete),
       image,responded:replies.length>0,chat_url:location.href,userBody:user.body};
   }
-  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles}) {
+  // A stalled pre-permit Ads turn may already have a prepared composer. Do
+  // not paste over it. Match the exact frozen assignment, the stage-specific
+  // pasted brief preview and the reference, then use the normal Send boundary.
+  function preparedAd(editor, form, stage, prompt, reference) {
+    if(!editor || !form || !ad || ![1,2,3].includes(stage?.index) ||
+        !prompt.startsWith(stage.marker+'\n') || adPickerOpen() ||
+        Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+          .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden'))return false;
+    const original=referenceControl(form,reference);
+    if(reference && (!original || !matchesWebP((original.getAttribute('aria-label')||'')
+      .replace(/^Remove (?:file |image )?/, '').trim(),reference.name)))return false;
+    const files=attachments(form).filter(f=>f!==original);
+    if(!files.length)return exactText(editor,prompt);
+    if(files.length!==1 || files[0].getAttribute('aria-label')!==pastedText)return false;
+    const assignment=prompt.split('\n')[1];
+    if(!assignment?.startsWith('Companion message '+(stage.index+1)+'/4.') || assignment.length>900)return false;
+    const visible=stage.marker+'\nRead the attached brief. '+assignment;
+    const preview=Array.from(form.querySelectorAll('button')).filter(button=>
+      (button.getAttribute('aria-label')||button.innerText||'').trim().startsWith(stage.marker));
+    return preview.length===1 && (exactText(editor,visible)||exactText(editor,visible.replace('\n','\n\n')));
+  }
+  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles,preparedCheck=false}) {
     if(shopifyFiles&&(design||ad||!continuation||stage?.index!==3||reference))return {sent:false};
     const shopifyStage=!design&&continuation&&stage?.index===3;
     const controls=form=>shopifyStage?shopifyAttachments(form):attachments(form);
@@ -456,6 +477,25 @@
     try {
       let node = await waitFor(() => destination() && input(), 7500);
       let form = formFor(node);
+      if(preparedCheck) {
+        if(!ad || !continuation || !stage || id!==stage.id || !node || !form || !destination())return {sent:false};
+        if(hasDraft(node) || controls(form).length) {
+          const ready=()=>{
+            const editor=input(), current=formFor(editor), button=sendButton(current);
+            return !cancelled && destination() && button?.isConnected && !button.disabled &&
+              button.getAttribute('aria-disabled')!=='true' &&
+              preparedAd(editor,current,stage,prompt,reference) && button;
+          };
+          if(!await waitFor(ready,15000))return {sent:false,reason:'Prepared Ads draft could not be verified.'};
+          const permission=await chrome.runtime.sendMessage({type:'project:permit',id});
+          const button=permission?.ok && ready();
+          if(!button)return {sent:false};
+          button.click();
+          return {sent:Boolean(await waitFor(()=>submittedPrompt(prompt,true,reference,stage,null,chatUrl),30000))};
+        }
+        // A refreshed page may have dropped the draft. In a proven empty
+        // composer the usual verified-file upload and permit checks still apply.
+      }
       if (!node || !form || !destination() || controls(form).length) return {sent:false,
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
       if (continuation ? hasDraft(node) : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
@@ -722,6 +762,7 @@
               .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden'));
         };
         state.editorClear=clear();
+        state.preparedSupport=!busy && !cancelled;
       }
       const {userBody,...safe}=state;
       reply(safe);
