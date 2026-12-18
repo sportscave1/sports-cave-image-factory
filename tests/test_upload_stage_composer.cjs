@@ -446,8 +446,9 @@ test('Ads detects a refusal only on the finished, owned image turn',async()=>{
 });
 
 test('prepared Ads resume requires the matching reference, brief and unmodified assignment through permit',async()=>{
-  for(const variant of ['valid','text','file','brief','intervene','overlay','orphan','edited-orphan']){
-    const f=fixture({ads:true,intervene:variant==='intervene',openAfterPermit:variant==='overlay'});
+  for(const variant of ['valid','text','file','brief','intervene','overlay','orphan','edited-orphan','visible-orphan']){
+    const f=fixture({ads:true,intervene:variant==='intervene',openAfterPermit:variant==='overlay',
+      dialogs:[{getClientRects:()=>variant==='visible-orphan'?[{}]:[]}]});
     const id='b'.repeat(64),marker='SC_AD_STAGE: '+id,anchor='SC_AD_STAGE: '+'a'.repeat(64);
     const stage={id,marker,index:1,anchor,previousMarker:anchor,previousComplete:'SC_AD_GENERATED: '+'a'.repeat(64)};
     const assignment='Companion message 2/4. Generate ONLY image 2 in this turn.';
@@ -462,6 +463,6 @@ test('prepared Ads resume requires the matching reference, brief and unmodified 
     }
     assert.equal(result.sent,variant==='valid',variant+' '+result.reason);
     assert.equal(f.sent.length,variant==='valid'?1:0);assert.equal(f.pasted.length,0);
-    if(['text','file','brief'].includes(variant))assert.equal(f.permits(),0);
+    if(['text','file','brief','visible-orphan','edited-orphan'].includes(variant))assert.equal(f.permits(),0);
   }
 });

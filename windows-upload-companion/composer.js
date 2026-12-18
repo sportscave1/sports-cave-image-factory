@@ -485,7 +485,9 @@
         const assignment=prompt.split('\n')[1];
         const stub=stage.marker+'\nRead the attached brief. '+assignment;
         const orphan=()=>!cancelled && destination() && input()===node && formFor(node)===form &&
-          !controls(form).length && !adPickerOpen() && !document.querySelector('[role="dialog"], [aria-modal="true"]') &&
+          !controls(form).length && !adPickerOpen() &&
+          !Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+            .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden') &&
           [1,2].includes(stage.index) && reference && stage.marker==='SC_AD_STAGE: '+id &&
           /^[a-f0-9]{64}$/.test(id) && prompt.startsWith(stage.marker+'\n') &&
           assignment?.startsWith('Companion message '+(stage.index+1)+'/4.') && assignment.length<=900 &&
