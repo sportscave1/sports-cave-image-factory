@@ -136,6 +136,11 @@ def request_photoshop(cur, job):
         if (isinstance(source, dict) and source.get('id') == job['file_id']
                 and source.get('rev') == job['file_rev']):
             request['source'] = source
+            portrait = re.fullmatch(
+                r'(?:Image provider moderation_blocked[.] )?Image generation blocked[.] '
+                r'Portrait (left|right) SHA256 ([0-9a-f]{64})', job.get('message', '').strip(), re.I)
+            if portrait and not request.get('unpublished'):
+                request.update(portrait_side=portrait[1].lower(), portrait_sha256=portrait[2].lower())
     _save(cur, FALLBACK + output, request)
     cur.execute("UPDATE morning_design_jobs SET message=%s WHERE id=%s AND stage=5",
                 ('Image generation blocked. Companion is preparing the Photoshop proof.', job['id']))
@@ -160,11 +165,23 @@ def record_attempt(cur, report):
     if type(report.get('revision')) is not int or report['revision'] != previous.get('revision', 0):
         return
     code = report['code']
+    source_checks = previous.get('source_checks', 0)
+    retry_source = False
     if code in ('photo_required', 'source_required'):
-        if not _load(cur, FALLBACK + report['output']) or _load(cur, PREFIX + report['output']):
+        fallback = _load(cur, FALLBACK + report['output'])
+        if not fallback or _load(cur, PREFIX + report['output']):
             return
+        # A new revision may still be hydrating. Recheck only the same queued
+        # edit, never a paused transfer, approval gate or changed revision.
+        source = fallback.get('source') or {}
+        if (code == 'source_required' and job['section'] == 'edit' and job['stage'] == 5
+                and source.get('id') == job['file_id'] and source.get('rev') == job['file_rev']):
+            source_checks += 1
+            retry_source = source_checks < 3
+        message = ('Companion is rechecking the selected PSD.' if retry_source else
+                   PHOTO_REQUIRED if code == 'photo_required' else SOURCE_REQUIRED)
         cur.execute("UPDATE morning_design_jobs SET message=%s,updated_at=now() WHERE id=%s AND stage=5",
-                    (PHOTO_REQUIRED if code == 'photo_required' else SOURCE_REQUIRED, key))
+                    (message, key))
     count = previous.get('attempts', 0) + 1
     # A first interrupted ZIP transfer should not inherit Photoshop or sync delays.
     network_attempts = previous.get('network_attempts', 0)
@@ -172,6 +189,8 @@ def record_attempt(cur, report):
         network_attempts += 1
     backoff = network_attempts if code == 'network' and network_attempts else count
     delay = (30, 120, 300, 900, 1800, 3600)[min(backoff-1, 5)]
+    if retry_source:
+        delay = 20 if source_checks == 1 else 90
     if code == 'sync':
         delay = 15 if count < 8 else 60
     # A busy desktop must not inherit the delay or retry count of Dropbox sync.
@@ -181,10 +200,12 @@ def record_attempt(cur, report):
         delay = (30, 60, 120, 300, 600, 900)[min(checks-1, 5)]
     from design_protected_contract import binding
     legacy_chat = job['stage'] == 5 and EXPORT_MARKER not in job['prompt'] and not binding(job)
-    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous', 'photo_required', 'source_required')
+    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous', 'photo_required')
+            or (code == 'source_required' and not retry_source)
             or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
                 ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
     _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, network_attempts=network_attempts,
+                          source_checks=source_checks,
                           hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
 
@@ -294,7 +315,10 @@ def diagnostics(cur, jobs):
         elif active and ready and recent and (not state or state['code'] == 'sync'):
             label = 'Ready for Review' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
         elif active and failed and state['code'] in REASONS:
-            parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
+            if state['code'] == 'source_required' and state['hold'] != 'true':
+                label = 'Companion · rechecking PSD'
+            else:
+                parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
             if state['hold'] == 'true':
                 parts.append('Automatic retries paused for inspection')
             else:
@@ -361,9 +385,12 @@ def instructions(job):
                f'review_edit_source_revision="{job["file_rev"]}". This' if edit else 'new design this')
     scene = ""
     if "Edit this selected artwork according to the comments above." in job['prompt']:
-        scene = f"""If image generation rejects a selected PSD edit, keep the subject unchanged. Do not retry the rejected edit. For an unnumbered single-scene landscape draft, generate just the empty setting once, matching the original lighting, perspective and subject position. No people, products, text, logos or badge. Save as opaque RGB PNG 1536 x 1086, under 24 MiB. Upload only {_output_key(job)}.background.png create-only to the Companion Exports inbox below. Verify its size, then finish with this single line replacing <digest> with the lowercase SHA-256 of the PNG and no extra punctuation.
+        scene = f"""If image generation rejects a selected PSD edit, do not retry the rejected edit. Continue with the original layers and available photographs in Photoshop without further subject generation. If you can finish the requested edit locally, use steps 1 to 5.
+For a numbered landscape PSD where the brief explicitly asks to replace a portrait, if you cannot assemble the PSD but already have a suitable authorised real photo, hand it to Companion for private Review. Only use this for a portrait occupying the left or right half where the other half holds the title and signature. Use an RGB JPEG at least 720 pixels each side, under 20 MiB, with the subject filling the image and no watermark or other people. Save it create-only as {_output_key(job)}.portrait.jpg in the Companion Exports inbox below, verify its size and SHA-256, and end with exactly this line replacing <side> with left or right (the original portrait side) and <digest> with the lowercase hex SHA-256:
+SC_DESIGN_BLOCKED: Image generation blocked. Portrait <side> SHA256 <digest>
+Otherwise preserve the subject. For an unnumbered single-scene landscape draft, generate just the empty setting once, matching the original lighting, perspective and subject position. No people, products, text, logos or badge. Save as opaque RGB PNG 1536 x 1086, under 24 MiB. Upload only {_output_key(job)}.background.png create-only to the Companion Exports inbox below. Verify its size, then finish with this single line replacing <digest> with the lowercase SHA-256 of the PNG and no extra punctuation.
 SC_DESIGN_BLOCKED: Image generation blocked. Background SHA256 <digest>
-If that separate background fails, report SC_DESIGN_BLOCKED: Image generation blocked. Background unavailable. Never label a provisional proof as complete.
+If no eligible portrait or separate background is available, report SC_DESIGN_BLOCKED: Image generation blocked. Background unavailable. Never label a provisional proof as complete.
 For normal successful artwork only, follow steps 1 to 5.
 """
     return f"""

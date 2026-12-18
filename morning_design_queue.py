@@ -782,7 +782,10 @@ def control(key, user, expected, action, *, recovery=False):
             name = RECOVERY + _output_key(job)
             state = _load(cur, name) or {}
             _save(cur, name, dict(revision=state.get('revision', 0)+1, due=0))
-            cur.execute("UPDATE morning_design_jobs SET updated_at=now() WHERE id=%s", (key,))
+            from design_delivery_upload import SOURCE_REQUIRED
+            cur.execute("""UPDATE morning_design_jobs SET updated_at=now(),
+                        message=CASE WHEN message=%s THEN 'Companion is rechecking the selected PSD.'
+                                     ELSE message END WHERE id=%s""", (SOURCE_REQUIRED, key))
             return dict(id=str(key), stage=5)
         message = (CANCELLED if action == 'cancel' else 'Moved to pending by user.') + (
             ' Queue continues. Saved chat and files retained; no automatic resubmission. Late verified delivery will still be checked.')

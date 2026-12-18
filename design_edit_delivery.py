@@ -241,6 +241,8 @@ def finish(job):
         state.update(metadata=final, receipt=record[1], path=final['path_display'],
                      applied_source_revision=current['file_rev'])
         _save(cur, key, state)
+        if record[0].get('review_status') == 'needs_attention' and not state.get('scene_background_sha256'):
+            warnings.insert(0, 'Saved to Review. Check the artwork notes before publishing.')
         if state.get('scene_background_sha256'):
             warnings.insert(0, 'Background placed. Original subject and uniform retained. Check outstanding edits in Review.')
         cur.execute("""UPDATE morning_design_jobs SET stage=4,file_rev=%s,file_path=%s,message=%s,

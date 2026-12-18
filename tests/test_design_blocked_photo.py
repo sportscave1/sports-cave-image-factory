@@ -228,3 +228,88 @@ def test_unnumbered_scene_rejects_hidden_collector_or_duplicate_subject():
         with pytest.raises(ValueError):
             scene_source(Doc([scene, SimpleNamespace(kind="type", layer_id=2, name=name,
                                                      visible=False, text=name)]))
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_bound_portrait_reaches_numbered_edit(setup, store, side):
+    from design_edit_delivery import brief, SHARED, desktop_job
+    from product_upload_dropbox import REVIEW
+    cur, job, *_ = setup
+    key = job["id"]
+    source = dict(id="id:proof", rev="original", path_display=REVIEW + "/Art.psd",
+                  size=123, content_hash="1"*64)
+    prompt = queue._job_prompt(key, "Art", "**USER-REQUESTED NEW DESIGN**\n" +
+                               brief("Change the portrait", source)) + SHARED
+    prompt += delivery.instructions(desktop_job(dict(job, section="edit", prompt=prompt)))
+    assert key + ".portrait.jpg" in prompt
+    cur.execute("UPDATE morning_design_jobs SET section='edit',file_id=%s,file_rev=%s,prompt=%s WHERE id=%s",
+                (source["id"], source["rev"], prompt, key))
+    event = dict(blocked(key), reason=f"Image generation blocked. Portrait {side} SHA256 " + "a"*64)
+    offer, = queue.tick(store[1], [event])["delivery_jobs"]
+    assert offer["fallback"] == dict(output=key, title="Design 0", edit=True, source=source,
+                                     portrait_side=side, portrait_sha256="a"*64)
+    assert delivery.pending_deliveries(cur)[0]["fallback"] == offer["fallback"]
+
+
+def test_portrait_is_scoped_to_job_and_digest(tmp_path):
+    from design_layered_review import portrait_bytes
+    from PIL import Image
+    key = str(uuid4())
+    path = tmp_path / (key + ".portrait.jpg")
+    Image.new("RGB", (800, 900)).save(path)
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert portrait_bytes(tmp_path, key, "right", digest) == raw
+    with pytest.raises(FileNotFoundError):
+        portrait_bytes(tmp_path, str(uuid4()), "left", digest)
+    for side, check in [("top", digest), ("right", "a"*64), ("left", None)]:
+        with pytest.raises(ValueError):
+            portrait_bytes(tmp_path, key, side, check)
+    Image.new("RGB", (100, 100)).save(path)
+    with pytest.raises(ValueError):
+        portrait_bytes(tmp_path, key, "left", hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def test_layered_source_rejects_duplicate_or_missing_badges():
+    from design_layered_review import source_state
+    from types import SimpleNamespace
+    class Doc(list):
+        def descendants(self):
+            return iter(self)
+    doc = Doc()
+    with pytest.raises(ValueError):
+        source_state(doc, False)
+    doc.extend([SimpleNamespace(name="SC_EDITION_PLAQUE", parent=doc, visible=True)]*2)
+    with pytest.raises(ValueError):
+        source_state(doc, False)
+
+
+def test_blocked_layered_edit_rechecks_same_revision_before_hold(setup, store):
+    from design_edit_delivery import brief, SHARED, desktop_job
+    from product_upload_dropbox import REVIEW
+    cur, job, *_ = setup
+    key = job["id"]
+    source = dict(id="id:layered", rev="selected", path_display=REVIEW + "/Layers.psd",
+                  size=123, content_hash="1"*64)
+    setup[5][source["path_display"]] = dict(meta=source)
+    prompt = queue._job_prompt(key, "Layers", "**USER-REQUESTED NEW DESIGN**\n" +
+                               brief("Darken", source)) + SHARED
+    prompt += delivery.instructions(desktop_job(dict(job, section="edit", prompt=prompt)))
+    cur.execute("UPDATE morning_design_jobs SET section='edit',file_id=%s,file_rev=%s,prompt=%s WHERE id=%s",
+                (source["id"], source["rev"], prompt, key))
+    event = dict(blocked(key), reason="Image generation blocked. Background unavailable.")
+    offer, = queue.tick(store[1], [event])["delivery_jobs"]
+    assert offer["fallback"]["source"] == source
+    for i in range(3):
+        report = dict(id=key, output=key, code="source_required", revision=i)
+        delivery.record_attempt(cur, report)
+        delivery.record_attempt(cur, report)
+        state = delivery._load(cur, delivery.RECOVERY + key)
+        assert state["source_checks"] == i+1 and state["hold"] == (i == 2)
+        assert not delivery.pending_deliveries(cur)
+        if i < 2:
+            row = next(j for j in queue.list_jobs(display_only=True) if j["id"] == key)
+            assert row["label"] == "Companion · rechecking PSD"
+            delivery._save(cur, delivery.RECOVERY + key, dict(state, due=0))
+            assert delivery.pending_deliveries(cur)[0]["fallback"] == offer["fallback"]
+    row = next(j for j in queue.list_jobs(display_only=True) if j["id"] == key)
+    assert row["label"] == delivery.SOURCE_REQUIRED

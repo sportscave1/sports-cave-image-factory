@@ -137,6 +137,16 @@ def prepare(output, request, home, template, exports):
             master = template.read_bytes()
             if sha256(master).hexdigest() != MASTER:
                 raise ValueError("Master changed")
+        layered = portrait = None
+        side, digest = request.get("portrait_side"), request.get("portrait_sha256")
+        if digest is not None or side is not None:
+            if not edit or source or request.get("unpublished") or request.get("plate_sha256"):
+                raise ValueError("Conflicting portrait request")
+            from design_layered_review import portrait_bytes
+            try:
+                portrait = portrait_bytes(exports, output, side, digest)
+            except FileNotFoundError:
+                return None, {"failure": "sync"}
         scene = plate = digest_plate = None
         keep = []
         if edit and not source:
@@ -188,13 +198,20 @@ def prepare(output, request, home, template, exports):
                         for point in keep)):
                     raise ValueError("Invalid source mask bounds")
             if edit and not scene:
-                art, old_background = _art(before)
-                if source:
-                    bounds = _photo(before, source.original_hash)
-                alternate = _one(before, "Background | charcoal", "pixel").topil(
-                    apply_icc=False).convert("RGB").getpixel((0, 0)) == (16, 32, 51)
+                if not source and (portrait or not any(l.name == "Background | charcoal"
+                                                       for l in before.descendants())):
+                    import design_layered_review as layers
+                    layered = layers.source_state(before, bool(portrait))
+                    key = fingerprint([request, "layered-v1"])
+                    cache = folder / ("fallback-" + key)
+                else:
+                    art, old_background = _art(before)
+                    if source:
+                        bounds = _photo(before, source.original_hash)
+                    alternate = _one(before, "Background | charcoal", "pixel").topil(
+                        apply_icc=False).convert("RGB").getpixel((0, 0)) == (16, 32, 51)
             del before
-            if scene:
+            if scene or layered:
                 import gc
                 gc.collect()
             if cache.exists():
@@ -207,6 +224,8 @@ def prepare(output, request, home, template, exports):
             else:
                 if scene:
                     render_scene(tmp, template, scene[0][0], plate, keep)
+                elif layered:
+                    layers.render(tmp, portrait, side)
                 else:
                     _render(copy, photo if original else None, result, title,
                             source.subject if source else "", edit, edit and alternate)
@@ -227,6 +246,8 @@ def prepare(output, request, home, template, exports):
                     raise ValueError("Unexpected typography proof")
             if scene:
                 verify_scene(after, scene, digest_plate)
+            elif layered:
+                layers.verify(after, layered, digest)
             elif edit:
                 preserved, background = _art(after)
                 if preserved != art or background == old_background:
@@ -250,6 +271,11 @@ def prepare(output, request, home, template, exports):
             review.update(scene_background_sha256=digest_plate, review_status="needs_attention",
                           review_notes="Companion placed the original subject over a generated background. "
                                        "Subject and uniform are unchanged. Check the mask and outstanding edit before publication.")
+        if layered:
+            note = ("Replaced the portrait using a masked photograph. Verify image rights and mask before publication."
+                    if portrait else "Preserved original artwork and applied a contrast adjustment. "
+                    "No replacement photograph supplied. Check remaining edits before publication.")
+            review.update(review_status="needs_attention", review_notes=note)
         if not edit:
             if source:
                 title = product_title(source)
