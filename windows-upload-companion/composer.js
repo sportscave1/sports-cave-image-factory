@@ -479,6 +479,30 @@
       let form = formFor(node);
       if(preparedCheck) {
         if(!ad || !continuation || !stage || id!==stage.id || !node || !form || !destination())return {sent:false};
+        // A reload can restore only our two-line marker and discard *both*
+        // files. The marker is fully reproducible from the frozen journal.
+        // Never clear a partial attachment set, an edited draft or user text.
+        const assignment=prompt.split('\n')[1];
+        const stub=stage.marker+'\nRead the attached brief. '+assignment;
+        const orphan=()=>!cancelled && destination() && input()===node && formFor(node)===form &&
+          !controls(form).length && !adPickerOpen() && !document.querySelector('[role="dialog"], [aria-modal="true"]') &&
+          [1,2].includes(stage.index) && reference && stage.marker==='SC_AD_STAGE: '+id &&
+          /^[a-f0-9]{64}$/.test(id) && prompt.startsWith(stage.marker+'\n') &&
+          assignment?.startsWith('Companion message '+(stage.index+1)+'/4.') && assignment.length<=900 &&
+          [stub,stub.replace('\n','\n\n')].includes(literalText(node).replace(/\r\n?/g,'\n').replace(/\n+$/,''));
+        if(orphan()){
+          node.focus();
+          if(document.activeElement!==node || !orphan())return {sent:false};
+          const range=document.createRange();
+          range.selectNodeContents(node);
+          const selection=window.getSelection();
+          selection.removeAllRanges();selection.addRange(range);
+          if(!orphan())return {sent:false};
+          document.execCommand('insertText',false,'');
+          if(!await waitFor(()=>destination() && input() && !hasDraft(input()) &&
+              !controls(formFor(input())).length,1500))return {sent:false};
+          node=input();form=formFor(node);
+        }
         if(hasDraft(node) || controls(form).length) {
           const ready=()=>{
             const editor=input(), current=formFor(editor), button=sendButton(current);

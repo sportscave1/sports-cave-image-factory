@@ -66,7 +66,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLa
     if(selector==='img[alt^="Generated image" i]')return cards;
     if(selector.includes('Select ChatGPT model'))return [picker];
     return selector.startsWith('h4')?turns:[];
-  },getElementById:()=>expanded?menu:null,execCommand(_cmd,_ui,text){editor.innerText=text;return true;}};
+  },createRange:()=>({selectNodeContents(){}}),getElementById:()=>expanded?menu:null,execCommand(_cmd,_ui,text){editor.innerText=text;return true;}};
   class Transfer{files=[];items={add:file=>{this.image=true;this.files.push(file);}};setData(_mime,value){this.value=value;}}
   const chrome={runtime:{id:'fixture',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{
     permits++;
@@ -75,7 +75,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLa
     if(resetAfterPermit)editor.innerText='';
     return {ok:true};
   }}};
-  vm.runInNewContext(source,{getComputedStyle:()=>({visibility:'visible'}),Node:{DOCUMENT_POSITION_FOLLOWING:4,DOCUMENT_POSITION_PRECEDING:2},chrome,location,document,window:{},atob,crypto:crypto.webcrypto,Uint8Array,
+  vm.runInNewContext(source,{getComputedStyle:()=>({visibility:'visible'}),Node:{DOCUMENT_POSITION_FOLLOWING:4,DOCUMENT_POSITION_PRECEDING:2},chrome,location,document,window:{getSelection:()=>({removeAllRanges(){},addRange(){}})},atob,crypto:crypto.webcrypto,Uint8Array,
     DataTransfer:Transfer,File:class{constructor(_bytes,name){this.name=name;}},ClipboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     KeyboardEvent:class{constructor(_name,options){Object.assign(this,options);}},
     Date:{now:()=>now},setTimeout(callback,ms){now+=ms;
@@ -446,16 +446,20 @@ test('Ads detects a refusal only on the finished, owned image turn',async()=>{
 });
 
 test('prepared Ads resume requires the matching reference, brief and unmodified assignment through permit',async()=>{
-  for(const variant of ['valid','text','file','brief','intervene','overlay']){
+  for(const variant of ['valid','text','file','brief','intervene','overlay','orphan','edited-orphan']){
     const f=fixture({ads:true,intervene:variant==='intervene',openAfterPermit:variant==='overlay'});
     const id='b'.repeat(64),marker='SC_AD_STAGE: '+id,anchor='SC_AD_STAGE: '+'a'.repeat(64);
     const stage={id,marker,index:1,anchor,previousMarker:anchor,previousComplete:'SC_AD_GENERATED: '+'a'.repeat(64)};
     const assignment='Companion message 2/4. Generate ONLY image 2 in this turn.';
-    f.files.push({getAttribute:()=>variant==='file'?'Remove different.webp':'Remove original(1).webp'},
+    if(!variant.endsWith('orphan'))f.files.push({getAttribute:()=>variant==='file'?'Remove different.webp':'Remove original(1).webp'},
       {getAttribute:()=> 'Remove pasted text attachment',preview:(variant==='brief'?anchor:marker)+' C...'});
-    f.editor.innerText=marker+'\n\nRead the attached brief. '+assignment+(variant==='text'?' manual':'');
+    f.editor.innerText=marker+'\n\nRead the attached brief. '+assignment+(['text','edited-orphan'].includes(variant)?' manual':'');
     const result=await f.invoke({type:'project:send',id,stage,preparedCheck:true,continuation:true,
       chatUrl:f.location.href,reference,prompt:marker+'\n'+assignment+'\nFrozen brief'});
+    if(variant==='orphan'){
+      assert.equal(result.sent,true,result.reason);assert.deepEqual(f.attached,['original.webp']);
+      assert.equal(f.sent.length,1);assert.equal(f.permits(),1);continue;
+    }
     assert.equal(result.sent,variant==='valid',variant+' '+result.reason);
     assert.equal(f.sent.length,variant==='valid'?1:0);assert.equal(f.pasted.length,0);
     if(['text','file','brief'].includes(variant))assert.equal(f.permits(),0);
