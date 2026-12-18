@@ -358,9 +358,13 @@ def published_placement(git, commit, live):
     if git('rev-parse','origin/main') != live or git('merge-base', commit, live) != commit:
         return False
     files = git('diff', '--name-only', commit+'^', commit).splitlines()
+    # A server-side continuation fix must be paired with this exact controller.
+    if git('diff', '--name-only', commit, live, '--', 'recovery_companion.py'):
+        if git('show',live+':scripts/studio/recovery_fix.py') != Path(__file__).read_text(encoding='utf8').strip():
+            return False
     return scope('upload', files, True) and not git('diff', '--name-only', commit, live, '--',
         *files, 'windows-upload-companion', 'product_upload_staff_queue.py', 'product_upload_room_stages.py',
-        'product_upload_room_recovery.py', 'recovery_companion.py', 'recovery_signals.py',
+        'product_upload_room_recovery.py', 'recovery_signals.py',
         'scripts/install_empty_rooms.py', 'scripts/studio/recovery_edge.ps1')
 
 
