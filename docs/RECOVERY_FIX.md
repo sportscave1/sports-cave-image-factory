@@ -15,6 +15,9 @@ the page shows the monitor as offline. A missing feed cannot verify completion.
 * New explicit failures are eligible on the first successful poll. The first
   installation ignores historical failures older than ten minutes. Active work
   is observed even when it started earlier.
+* A confirmed Ads “Needs attention” stall is eligible on the first poll.
+  Ads already observed the same message and saved conversation for three
+  minutes. An ordinary generation in progress keeps its normal timeout.
 * Persistent error signals get 60 seconds. Disconnected desktops with work get
   90 seconds. The available head of an idle queue gets three minutes.
 * Unchanged running checkpoints get ten minutes for Uploads, twenty for
@@ -24,6 +27,25 @@ the page shows the monitor as offline. A missing feed cannot verify completion.
   backoff are respected. A queue pause stops new fixes for that lane.
   One Codex investigation runs at a time. An ambiguous dispatch times out for
   inspection instead of launching a second copy.
+
+## Staged Ads recovery
+
+For a confirmed stall the desktop asks Codex for a read-only diagnosis. A
+signed resume decision allows Edge to inspect the original job for up to
+15 minutes. Only messages 2–4 with a proven failure before reserving Send
+can proceed. Edge requires the original tab, saved chat, previous completed
+image and stage journal. It checks the editor again at the Send boundary.
+If a refresh kept just the exact generated instruction for an image, Edge
+can rebuild the missing files from the saved stage. Edits, partial attachments,
+unconfirmed sends, visible dialogs and rejected images block this path.
+
+The installed split companion loads the Ads journal from
+`group-upload-stages.js`. Keep its tab ownership and other local adaptations
+when updating it from `upload-stages.js`. Refreshing the Ads worker alone
+does not replace an already running chat content script. A worker waits for
+the chat to report support before touching a restored draft. Verify recovery
+by checking subsequent messages and the original posting receipt. A Codex
+decision by itself does not indicate completion.
 
 ## Repair boundary
 
