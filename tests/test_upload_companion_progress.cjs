@@ -32,6 +32,17 @@ test('visible Shopify question pauses an active response and clears without chan
   visible=true;prompt.innerText='Question\nConfirm this unrelated change';
   assert.ok(!read().approvalPending);
 });
+test('Shopify target mismatch waits for confirmation without leaking details or retrying',()=>{
+  const text='Needs attention — Shopify product mismatch.\nShopify remains unchanged.\n\n'+
+    'Please confirm whether this refresh intentionally replaces Example or provide the correct product ID.\nCompanion handoff pending.';
+  const result=progress(text);
+  assert.equal(result.approvalPending,true);
+  assert.ok(!result.finished && !result.blocked && !JSON.stringify(result).includes('Example'));
+  assert.ok(!progress(text,true).approvalPending);
+  for(const example of [text+'\nCompanion handoff verified.', text+'\nSC_UPLOAD_BLOCKED: SHOPIFY',
+      text.replaceAll('Shopify','File'), 'Shopify product mismatch resolved.', 'Shopify saved.\nPlease confirm receipt.'])
+    assert.ok(!progress(example).approvalPending,example);
+});
 test('Shopify confirmation without a marker is a pause, never a send or failure',()=>{
   const reply='Awaiting Shopify confirmation for Stephen Crichton Canterbury Bulldogs Wall Art.\n'+
     'All eight Dropbox WebPs are verified. The 16 variant reassignments and Companion handoff remain pending approval.';

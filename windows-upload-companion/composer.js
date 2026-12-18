@@ -652,10 +652,12 @@
     const marker = !generating && clean.match(ad ? /(?:^|\n)\s*SC_AD_BLOCKED:\s*([^\n]+)/ : design ? /(?:^|\n)\s*SC_DESIGN_BLOCKED:\s*([^\n]+)/ : /(?:^|\n)\s*SC_UPLOAD_BLOCKED:\s*([A-Z_]+)/);
     // A Shopify approval can be a plain-language reply without a status line.
     // Never infer consent or expose the contents of the conversation to the queue.
+    const targetQuestion = /\b(?:product|listing|title|product ID) mismatch\b|\b(?:correct|different) product ID\b/i.test(clean) &&
+      /(?:^|\n)\s*(?:please confirm|can you confirm|could you confirm|confirm whether)\b/i.test(clean);
     const approvalPending = !design && !ad && !generating && (marker
       ? marker[1] === 'APPROVAL'
       : /\bShopify\b/i.test(clean) &&
-        /(?:^|\n)\s*(?:awaiting|waiting for|needs?|requires?) (?:your |Shopify )?(?:confirmation|approval)\b|\bShopify requires (?:your )?(?:confirmation|approval)\b|\bremain(?:s)? pending (?:your )?(?:approval|confirmation)\b/i.test(clean) &&
+        (targetQuestion || /(?:^|\n)\s*(?:awaiting|waiting for|needs?|requires?) (?:your |Shopify )?(?:confirmation|approval)\b|\bShopify requires (?:your )?(?:confirmation|approval)\b|\bremain(?:s)? pending (?:your )?(?:approval|confirmation)\b/i.test(clean)) &&
         !/\b(?:approval|confirmation) (?:was |has been )?(?:received|granted|resolved)|\bhandoff (?:is )?(?:verified|complete)\b/i.test(clean));
     // A completed response can report a tool rejection without emitting our
     // status marker. Preserve that concrete blocker instead of an idle timeout.
@@ -680,7 +682,10 @@
     for (let i = 0; i < text.length; i++) activity = ((activity << 5) - activity + text.charCodeAt(i)) | 0;
     const result = {blocked:Boolean(reason), reason:reason.slice(0,1600), generating,
       finished:!generating && Boolean(text.trim()), activity:String(activity), chat_url:location.href};
-    if (approvalPending && (!reason || marker)) result.approvalPending = true;
+    if (approvalPending && (!reason || marker)) {
+      result.approvalPending = true;
+      result.finished = false;
+    }
     if (question && !reason) {
       result.approvalPending = true;
       result.generating = false;
