@@ -40,6 +40,18 @@ def test_waiting_backlog_keeps_recent_design_outcomes_and_exact_progress(monkeyp
     assert visible[0]['phase'] == 'handoff' and visible[0]['percent'] == 0
 
 
+def test_unresolved_delivery_stays_in_header_after_later_completions(monkeypatch):
+    from companion_status_payload import payload
+    jobs = [dict(id=str(i), stage=4, label='Done', updated_at='2026-12-18T04:00:00Z') for i in range(12)]
+    jobs.append(dict(id='missed', stage=5, label='Delivery incomplete · needs attention',
+                     file_path='', updated_at='2026-12-18T03:00:00Z', detail='Missing layer'))
+    monkeypatch.setattr(morning_design_queue, 'list_jobs', lambda **kwargs: jobs)
+    queues = companion_header.enrich_queues(dict(design={}, upload={}), include_ads=False)
+    visible = payload(dict(queues=queues))['queues']['design']['jobs']
+    assert len(visible) == 10 and visible[0]['state'] == 'complete'
+    assert [j['id'] for j in visible if j['delivery_error']] == ['missed']
+
+
 def test_delivered_design_review_notes_are_not_a_failed_generation(monkeypatch):
     jobs = [dict(id='giannis', stage=5, file_path='/Review/Giannis.psd',
                  label='Uploaded · needs review', detail='Check artwork and upload metadata.'),

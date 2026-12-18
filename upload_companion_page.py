@@ -31,7 +31,7 @@ def _summary(jobs, *, designs, paused=False):
     waiting = sum(j['stage'] == 0 for j in jobs)
     saved = sum(bool(j.get('file_path')) if designs else j['stage'] == 6 for j in jobs)
     attention = sum(j['stage'] == (5 if designs else 7) and not j.get('file_path') and not j.get('cancelled') and not j.get('transferring') for j in jobs)
-    cards = [('Running', active, 'One active job', 'blue'),
+    cards = [('Running', active, 'In progress' if active else 'No active jobs', 'blue'),
              ('Waiting', waiting, 'Paused · press Play' if paused else 'Starts automatically', 'gold'),
              ('Completed' if designs else 'Published', saved, 'Verified output', 'green'),
              ('Needs attention', attention, 'Does not block the queue', 'amber')]

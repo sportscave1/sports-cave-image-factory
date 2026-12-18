@@ -390,6 +390,7 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                     digest.update(block)
             if digest.hexdigest() != edit_receipt.get('psd_sha256'):
                 raise ValueError('Companion PSD digest does not match the staged JSON.')
+        expected_copy = staged
         if companion and companion.get('scene_background_sha256'):
             if collector_layers or edit_receipt.get('review_status') != 'needs_attention':
                 raise ValueError('Scene proofs require review.')
@@ -397,8 +398,28 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                      confirmed_draft=companion.get('confirmed_draft') is True and
                      record[0].get('upload_intent') == 'new_product')
         elif companion and collector_layers is None:
-            _inspect(*files, companion_edit=True, confirmed_draft=(
-                companion.get('confirmed_draft') is True and record[0].get('upload_intent') == 'new_product'))
+            draft = companion.get('confirmed_draft') is True and record[0].get('upload_intent') == 'new_product'
+            try:
+                _inspect(*files, companion_edit=True, confirmed_draft=draft)
+            except ArtworkStructureError as error:
+                if draft:
+                    raise
+                # The downloaded pair has already passed revision, identity, target and digest checks.
+                # Keep the Dropbox staging receipt unchanged. Repair a separate local copy once.
+                from design_edit_repair import repair_labels
+                repaired = Path(directory) / 'verified-labels.psd'
+                try:
+                    digest = repair_labels(files[0], files[2], repaired)
+                except Exception:
+                    logging.getLogger(__name__).exception('Could not prove a lossless layer repair')
+                    raise error
+                if not digest:
+                    raise
+                _inspect(files[0], repaired, repaired, companion_edit=True)
+                expected_copy = dict(content_hash=file_hash(repaired, dropbox=True), size=repaired.stat().st_size)
+                edit_receipt['psd_sha256'] = digest
+                companion['label_repair'] = dict(source_hash=staged['content_hash'], sha256=digest, **expected_copy)
+                files[2] = repaired
         else:
             _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
         if not _same(provider.metadata_if_present(original['id']), original):
@@ -416,7 +437,7 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
         if not _same(current, final) or not _same(final, original, ('id', 'path_display')):
             raise ValueError('Replacement identity could not be confirmed. The backup, trial and staged file were retained.')
         try:
-            if not _same(final, staged, ('content_hash', 'size')):
+            if not _same(final, expected_copy, ('content_hash', 'size')):
                 raise ValueError('The canonical copy does not match staging.')
             _verify_saved(provider, final)
         except Exception as error:

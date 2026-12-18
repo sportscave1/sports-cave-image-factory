@@ -16,7 +16,8 @@ def enrich_queues(queues, *, include_ads=True):
             percent, label = job.get('percent', 0), design_stage(job)
         else:
             percent, label = (100 if state == 'complete' else 0), job['label']
-        designs.append({**job, 'state': state, 'percent': percent,
+        delivery_error = state == 'failed' and stage == 5 and label == 'Delivery incomplete · needs attention'
+        designs.append({**job, 'state': state, 'percent': percent, 'delivery_error': delivery_error,
                         'label': label, 'estimated': state == 'running' and job.get('phase') not in ('upload', 'reupload')})
     # Active work first, then the oldest queued job, then the latest outcome.
     running = sorted((j for j in designs if j['state'] == 'running'), key=lambda j: j.get('created_at', ''))
@@ -25,7 +26,12 @@ def enrich_queues(queues, *, include_ads=True):
                       key=lambda j: j.get('updated_at', ''), reverse=True)
     # Leave room for outcomes so a long waiting list cannot swallow completion notices.
     slots = max(1, 10 - len(running) - min(2, len(outcomes)))
-    queues['design']['jobs'] = (running + waiting[:slots] + outcomes)[:10]
+    visible = (running + waiting[:slots] + outcomes)[:10]
+    # Keep a current missed delivery reachable even if later jobs finish while the tab is hidden.
+    missed = next((j for j in outcomes if j['delivery_error']), None)
+    if missed and missed not in visible and len(running) < 10:
+        visible[-1] = missed
+    queues['design']['jobs'] = visible
     if include_ads:
         queues['ads'] = ads_status()
     return queues

@@ -1,7 +1,13 @@
+from unittest.mock import MagicMock
+
 import pytest
 
 @pytest.fixture(autouse=True)
 def synchronous_display_controls(monkeypatch):
+    # The Design queue reads its file-transfer heartbeat separately from the jobs.
+    connection = MagicMock()
+    connection.__enter__.return_value.cursor.return_value.__enter__.return_value.fetchone.return_value = None
+    monkeypatch.setattr('morning_design_queue.connect', lambda: connection)
     monkeypatch.setattr('upload_companion_page.visible', lambda: True)
     # Exercise controls deterministically; background cache races have separate tests.
     monkeypatch.setattr('upload_companion_page.read_display', lambda name, loader: loader())
@@ -9,6 +15,22 @@ def synchronous_display_controls(monkeypatch):
 from streamlit.testing.v1 import AppTest
 import morning_design_queue
 import product_upload_staff_queue
+
+
+@pytest.mark.parametrize('designs,jobs,count,hint', [
+    (True, [{'stage': 4}], 0, 'No active jobs'),
+    (False, [{'stage': 0}, {'stage': 6}], 0, 'No active jobs'),
+    (True, [{'stage': 5, 'transferring': True}], 1, 'In progress'),
+    (False, [{'stage': 5}], 1, 'In progress'),
+    (True, [{'stage': 1}, {'stage': 4, 'transferring': True}], 2, 'In progress'),
+])
+def test_running_caption_matches_queue_count(monkeypatch, designs, jobs, count, hint):
+    import upload_companion_page as page
+    rendered = []
+    monkeypatch.setattr(page, '_markup', rendered.append)
+    monkeypatch.setattr('streamlit.caption', lambda *_: None)
+    page._summary(jobs, designs=designs)
+    assert f'<span>Running</span><strong>{count:02d}</strong><small>{hint}</small>' in rendered[0]
 
 
 def test_play_pause_buttons_and_waiting_status(monkeypatch):

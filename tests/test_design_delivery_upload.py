@@ -812,6 +812,7 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
         VERIFY_OUTPUTS([row])
         held = next(item for item in queue.list_jobs(display_only=True) if item['id'] == job['id'])
         assert held['can_recover'] and not held['transferring']
+        assert 'Review delivery failed. Staged edit retained.' in held['detail']
         assert 'Missing hidden ORIGINAL EDITABLE ARTWORK' in held['detail']
         monkeypatch.setattr('product_upload_staff_queue.can_control_queues', lambda user: True)
         queue.control(job['id'], {}, held['updated_at'], 'recover')
@@ -822,6 +823,11 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
         if scene:
             assert companion['scene_background_sha256'] == 'a'*64
         final = dict(source, rev='new', content_hash=descriptor['content_hash'])
+        if kind == 'linked':
+            companion['label_repair'] = dict(source_hash=descriptor['content_hash'],
+                                            content_hash='new-hash', sha256='b'*64, size=1234)
+            final.update(content_hash='new-hash', size=1234)
+            value['psd_sha256'] = 'b'*64
         saved[path]['meta'] = final
         saved[side]['raw'] = json.dumps(dict(value, dropbox_file_id=source['id'], dropbox_revision='new', dropbox_path=path))
         saved[side]['meta']['rev'] = 'new-json'
@@ -831,6 +837,11 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     done = cur.fetchone()
     assert done['stage'] == 4 and done['file_rev'] == 'new' and done['file_path'] == path
+    if kind == 'linked':
+        assert 'repaired and verified' in done['message']
+        delivered = delivery._load(cur, delivery.PREFIX + job['id'])
+        assert delivered['content_hash'] == 'new-hash' and delivered['offset'] == 1234
+        assert delivered['label_repair']['source_hash'] == descriptor['content_hash']
     assert delivery.diagnostics(cur, [done])[job['id']]['applied_source_revision'] == 'old'
     if scene:
         assert 'Original subject and uniform retained' in done['message']

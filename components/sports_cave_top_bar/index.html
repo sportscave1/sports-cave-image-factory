@@ -1257,14 +1257,27 @@
     };
     const uploadNotices = root.querySelector("#sc-upload-notices");
     const shownUploadNotices = new Set();
+    const deliveryAlerts = new Map();
+    const clearTransientNotices = () => {
+      for (const node of Array.from(uploadNotices.children)) {
+        if (!node.dataset.deliveryError) node.remove();
+      }
+    };
     const showUploadNotice = notice => {
       if (!notice?.id || !notice.text) return;
       const key = "sc-upload-notice:" + (state.config.uploadScope || "") + ":" + notice.kind + ":" + notice.id;
       if (shownUploadNotices.has(key)) return;
       try { if (parentWindow.sessionStorage.getItem(key)) return; } catch (_) {}
-      shownUploadNotices.add(key);
-      try { parentWindow.sessionStorage.setItem(key, "shown"); } catch (_) {}
+      const remember = () => {
+        shownUploadNotices.add(key);
+        try { parentWindow.sessionStorage.setItem(key, "shown"); } catch (_) {}
+      };
+      if (!notice.delivery) remember();
       const toast = doc.createElement("div");
+      if (notice.delivery) {
+        toast.dataset.deliveryError = 'true';
+        deliveryAlerts.set(notice.delivery, {toast, id:notice.id});
+      }
       toast.className = "sc-upload-notice";
       toast.dataset.kind = notice.kind;
       toast.setAttribute("role", notice.kind === "error" ? "alert" : "status");
@@ -1273,7 +1286,10 @@
       const close = doc.createElement("button");
       close.type = "button"; close.textContent = "×";
       close.setAttribute("aria-label", String(notice.id).startsWith('design-') ? 'Dismiss design notification' : 'Dismiss upload notification');
-      const dismiss = () => toast.remove();
+      const dismiss = () => {
+        if (notice.delivery) {remember(); deliveryAlerts.delete(notice.delivery);}
+        toast.remove();
+      };
       close.addEventListener("click", dismiss);
       toast.append(message, close); uploadNotices.append(toast);
       if (notice.kind !== "error") later(() => {
@@ -1285,7 +1301,7 @@
     const staffProgress = root.querySelector("#sc-os-staff-uploads");
     const uploadSummary = root.querySelector("#sc-os-staff-upload-summary");
     staffProgress.addEventListener('toggle', () => {
-      if (staffProgress.open) uploadNotices.replaceChildren();
+      if (staffProgress.open) clearTransientNotices();
     }, listenerOptions);
     const queueButtons = Object.fromEntries(["design", "upload", "ads"].map(queue => [
       queue, root.querySelector("#sc-os-queue-" + queue),
@@ -1299,13 +1315,19 @@
       meter:root.querySelector(`#sc-os-${name}-meter`),
       list:root.querySelector(`#sc-os-${name}-list`),
     }]));
-    // Retain only observed, unfinished jobs across navigation in this account and tab.
-    // A historical outcome, a cache miss or a repeated poll must never trigger an alert.
+    // Ordinary outcomes require an observed transition. A recent undelivered design
+    // also needs to be visible when the user first opens the OS after a failure.
+    const recentDeliveryError = item => {
+      const age = Date.now() - Date.parse(item.updated_at);
+      return item.state === 'failed' && item.delivery_error && age >= -60000 && age < 86400000;
+    };
     let designScope, observedDesigns = new Map();
     const observeDesigns = jobs => {
       const key = 'sc-design-observed:' + state.config.uploadScope;
       if (designScope !== key) {
         designScope = key;
+        for (const {toast} of deliveryAlerts.values()) toast.remove();
+        deliveryAlerts.clear();
         observedDesigns.clear();
         try {
           const saved = JSON.parse(parentWindow.sessionStorage.getItem(key) || '[]');
@@ -1317,6 +1339,21 @@
         const prior = observedDesigns.get(item.id);
         const phase = item.state === 'running' ? item.phase || 'running' : item.state;
         const ongoing = ['running','waiting'].includes(item.state);
+        const noticeId = 'design-'+item.id+'-'+phase+'-'+item.updated_at;
+        const openAlert = deliveryAlerts.get(item.id);
+        if (openAlert && openAlert.id !== noticeId) {
+          openAlert.toast.remove();
+          deliveryAlerts.delete(item.id);
+        }
+        if (phase === 'failed') {
+          if ((recentDeliveryError(item) || prior?.until > Date.now()) && !deliveryAlerts.has(item.id)) {
+            const reason = String(item.detail || '').split(' · Verified PSD revision')[0].slice(0,240);
+            showUploadNotice({id:noticeId, delivery:item.id, kind:'error',
+              text:[item.title, item.label, reason !== item.label ? reason : ''].filter(Boolean).join(' · ')});
+          }
+          if (prior) {observedDesigns.delete(item.id);changed=true;}
+          continue;
+        }
         if (prior?.phase === phase || (!prior && !ongoing)) continue;
         changed = true;
         if (ongoing) observedDesigns.set(item.id, {phase, until:Date.now() + 86400000});
@@ -1325,10 +1362,8 @@
         const message = {photoshop:'Companion is preparing the Photoshop proof',
           retry:'Companion will retry automatically', reupload:'PSD transfer restarted with the same artwork',
           upload:prior.phase === 'retry' ? 'PSD upload resumed' : 'PSD upload started',
-          complete:item.label === 'Done' ? 'Delivered to Review' : item.label,
-          failed:item.label}[phase];
-        if (message) showUploadNotice({id:'design-'+item.id+'-'+phase+'-'+item.updated_at,
-          kind:phase === 'failed' ? 'attention' : 'design', text:message+' · '+item.title});
+          complete:item.label === 'Done' ? 'Delivered to Review' : item.label}[phase];
+        if (message) showUploadNotice({id:noticeId, kind:'design', text:message+' · '+item.title});
       }
       if (changed) {
         observedDesigns = new Map([...observedDesigns].slice(-40));
@@ -1370,6 +1405,8 @@
       if (job && (name === 'editions' || ['waiting','running'].includes(job.state)) && !online) label += ' · companion offline';
       if(name==='orders' && control.automation_enabled===false)label+=' · submit paused';
       if (control.waiting) label += ` · ${control.waiting} waiting`;
+      if (name === 'design' && jobs.some(item => item.id !== job?.id && recentDeliveryError(item)))
+        label += ' · Another delivery failed';
       const changed = elements.title.dataset.jobId && elements.title.dataset.jobId !== job?.id;
       elements.title.dataset.jobId = job?.id || '';
       elements.title.textContent = job?.title || 'No current job';
@@ -1865,6 +1902,7 @@
       staffProgress.open = false;
       for (const {panel} of Object.values(companionPanels)) panel.open=false;
       uploadNotices.replaceChildren();
+      deliveryAlerts.clear();
       quick.open=false;closeProducts();
     };
     // The shell can outlive its controller during Streamlit reruns.
@@ -1880,7 +1918,7 @@
       for (const {panel} of Object.values(companionPanels)) if (panel.open && !path.includes(panel) && !panel.contains(event.target)) panel.open=false;
     }, listenerOptions);
     for (const [name, {panel}] of Object.entries(companionPanels)) {
-      panel.addEventListener('toggle',()=>{if(panel.open)uploadNotices.replaceChildren();},listenerOptions);
+      panel.addEventListener('toggle',()=>{if(panel.open)clearTransientNotices();},listenerOptions);
       const close=()=>{panel.open=false;root.querySelector(`#sc-os-${name}-status > summary`)?.focus();};
       root.querySelector(`#sc-os-${name}-close`).addEventListener('click',close,listenerOptions);
       panel.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();close();}},listenerOptions);

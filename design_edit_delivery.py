@@ -216,8 +216,13 @@ def finish(job):
                     before = read_handoff_record(provider, original)
                     if not before or before[0] != draft:
                         raise ValueError('Review metadata changed after draft confirmation.')
-                final, _, warnings = apply(provider, original, '', state['path'],
-                                           companion=dict(state, confirmed_draft=bool(draft)))
+                request = dict(state, confirmed_draft=bool(draft))
+                final, _, warnings = apply(provider, original, '', state['path'], companion=request)
+                repair = request.get('label_repair')
+                if repair and repair['source_hash'] == state['content_hash']:
+                    state.update(label_repair=repair, content_hash=repair['content_hash'],
+                                 size=repair['size'], offset=repair['size'])
+                    warnings.append('Companion repaired and verified the artwork layer names.')
             else:
                 # A restart after Dropbox committed must never repeat the write.
                 final, warnings = original, ['Check temporary files after interrupted replacement.']
@@ -227,7 +232,8 @@ def finish(job):
                     or final['content_hash'] != state['content_hash']
                     or record[0].get('review_edit_job_id') != str(current['id'])
                     or record[0].get('review_edit_source_id') != current['file_id']
-                    or record[0].get('review_edit_source_revision') != current['file_rev']):
+                    or record[0].get('review_edit_source_revision') != current['file_rev']
+                    or state.get('label_repair') and record[0].get('psd_sha256') != state['label_repair']['sha256']):
                 raise ValueError('Canonical edit verification pending.')
         except Exception as error:
             logging.getLogger(__name__).exception('Companion edit replacement needs review')
@@ -236,7 +242,7 @@ def finish(job):
             reason = str(error) if isinstance(error, ArtworkStructureError) else (
                 'Check the selected revision and staged files in Design Studio Editing.')
             cur.execute("""UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now() WHERE id=%s""",
-                        ('Edit saved. ' + reason, current['id']))
+                        ('Review delivery failed. Staged edit retained. ' + reason, current['id']))
             return
         state.update(metadata=final, receipt=record[1], path=final['path_display'],
                      applied_source_revision=current['file_rev'])
