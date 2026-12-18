@@ -625,10 +625,27 @@
     const alert = !generating && [...document.querySelectorAll('[role="alert"]')].find(node =>
       node.getClientRects?.().length && /something went wrong|network error|failed to|unable to|error generating|conversation not found|try again/i.test(node.innerText || ''));
     const alertText = alert?.innerText || '';
+    // A live question keeps the Stop button mounted. Only the visible question
+    // controls count, never an old message, a quoted prompt or a selected answer.
+    const question = !design && !ad && [...document.querySelectorAll('[role="radiogroup"]')].some(group => {
+      if (!group.getClientRects?.().length || !group.querySelector?.('[role="radio"]')) return false;
+      let box = group.parentElement;
+      for (let depth=0; box && depth<5; depth++, box=box.parentElement) {
+        if (box.matches?.('main,body,[data-message-author-role]')) break;
+        const value = (box.innerText || '').trim();
+        if (value.length>4096) break;
+        if (!/^Question\s+/i.test(value) || !/\bShopify\b/i.test(value) ||
+            !/\b(?:confirmation|approval|approve|confirm|may I)\b/i.test(value)) continue;
+        const actions = [...box.querySelectorAll('button')].filter(b=>b.getClientRects().length)
+          .map(b=>b.innerText.trim());
+        if (actions.includes('Skip') && actions.includes('Send')) return true;
+      }
+      return false;
+    });
     // Re-read the live DOM and visible alerts on every observation. Only the
     // unchanged text analysis/hash is reused, never a generation or ownership read.
     const memo = projectProgress.memo;
-    if (memo && memo.text === text && memo.generating === generating &&
+    if (memo && memo.question === question && memo.text === text && memo.generating === generating &&
         memo.alertText === alertText && memo.href === location.href) return {...memo.result};
     projectProgress.memo = null;
     const clean = text.replace(/[*`]/g, '');
@@ -664,13 +681,18 @@
     const result = {blocked:Boolean(reason), reason:reason.slice(0,1600), generating,
       finished:!generating && Boolean(text.trim()), activity:String(activity), chat_url:location.href};
     if (approvalPending && (!reason || marker)) result.approvalPending = true;
+    if (question && !reason) {
+      result.approvalPending = true;
+      result.generating = false;
+      result.finished = false;
+    }
     if(design && !generating) {
       const files=clean.match(/(?:^|\n)\s*SC_DESIGN_FILES:\s*([a-f0-9-]{36})\s*$/);
       if(files)result.files_ready=files[1];
     }
     // At most one response, bounded independently of conversation history.
     if (text.length <= 1024 * 1024 && alertText.length <= 1600)
-      projectProgress.memo = {text, generating, alertText, href:location.href, result};
+      projectProgress.memo = {text, generating, question, alertText, href:location.href, result};
     return {...result};
   }
   function watchDesignResponse() {

@@ -15,6 +15,23 @@ function progress(text, generating = false, project = '6a387a17627081918e1700ec2
   listener({type:'project:progress'}, {id:'test'}, value=>result=value);
   return result;
 }
+test('visible Shopify question pauses an active response and clears without changing the message',()=>{
+  let listener,visible=true;
+  const prompt={innerText:'Question\nShopify requires confirmation before changing multiple records. May I update this gallery?',
+    querySelectorAll:()=>['Skip','Send'].map(innerText=>({innerText,getClientRects:()=>[{}]}))};
+  const group={parentElement:prompt,querySelector:()=>({}),getClientRects:()=>visible?[{}]:[]};
+  const document={querySelector:()=>({}),querySelectorAll:q=>q==='[role="radiogroup"]'?[group]:[]};
+  vm.runInNewContext(source,{document,location:{href:'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/c/01234567-0123-0123-0123-0123456789ab'},
+    chrome:{runtime:{id:'test',onMessage:{addListener(fn){listener=fn;}}}}});
+  const read=()=>{let result;listener({type:'project:progress'},{id:'test'},v=>result=v);return result;};
+  const paused=read();
+  assert.ok(paused.approvalPending && !paused.generating && !paused.blocked && !paused.finished);
+  assert.ok(!JSON.stringify(paused).includes('gallery'));
+  visible=false;
+  assert.ok(!read().approvalPending && read().generating);
+  visible=true;prompt.innerText='Question\nConfirm this unrelated change';
+  assert.ok(!read().approvalPending);
+});
 test('Shopify confirmation without a marker is a pause, never a send or failure',()=>{
   const reply='Awaiting Shopify confirmation for Stephen Crichton Canterbury Bulldogs Wall Art.\n'+
     'All eight Dropbox WebPs are verified. The 16 variant reassignments and Companion handoff remain pending approval.';

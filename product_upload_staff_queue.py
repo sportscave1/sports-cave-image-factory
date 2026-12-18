@@ -302,9 +302,13 @@ def display_job(row):
         elif detail.startswith('Photoshop placement verified'):
             phase, label = 'placement', 'Placement verified · next frame'
         elif job['storefront'] or detail.startswith('Resuming verified publication'):
-            phase = 'mapping'
-            if not job['storefront']:
-                label = 'Mapping original PSD'
+            phase, label = 'mapping', 'Mapping original PSD'
+            if detail.startswith('Shopify published · waiting for Edition Ops'):
+                phase, label = 'sync', 'Shopify live · syncing Edition Ops'
+            elif detail.startswith('Shopify published · waiting for the complete Dropbox'):
+                phase, label = 'files', 'Shopify live · checking WebPs'
+            elif detail and not detail.startswith(('Shopify published · companion is mapping', 'Resuming verified publication')):
+                phase, label = 'retry', 'PSD mapping · retrying'
         elif job['checkpoint'] in (1, 2, 3):
             from product_upload_room_stages import LABELS as rooms
             n = job['checkpoint']

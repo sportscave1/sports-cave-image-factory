@@ -44,6 +44,62 @@ def test_temporary_tick_failure_is_retryable_and_logs_only_the_error_category(mo
     assert 'synthetic private provider detail' not in caplog.text + response.text
 
 
+@pytest.mark.parametrize('stage,detail,phase,label', [
+    (2, 'Generating mockups · 2 of 5', 'generate', '2/5'),
+    (2, 'Ready', 'generate', 'awaiting save'),
+    (3, 'Ready · 5 of 5', 'save', 'Dropbox save complete'),
+    (4, 'ChatGPT handoff unconfirmed · check the existing conversation', 'review', 'unconfirmed'),
+    (5, 'ChatGPT · Office · one room at a time', 'room', '2/3 Office'),
+    (5, 'Living Room · Companion preparing empty frame and Photoshop placement', 'placement', '3/3 Living Room'),
+    (5, 'Could not verify publication or PSD mapping.', 'retry', 'retrying'),
+    (5, 'Room held for manual review.', 'review', 'Needs review'),
+    (5, queue.APPROVAL_WAIT, 'approval', 'Approval needed'),
+    (7, 'ChatGPT reported an upload failure: MODERATION', 'error', 'MODERATION'),
+    (7, queue.ROOM_READY, 'review', '8/8'),
+    (6, 'Original PSD mapped', 'complete', 'Published and PSD mapped'),
+])
+def test_display_checkpoint_preserves_action_identity(stage, detail, phase, label):
+    from datetime import datetime, timezone
+    from companion_status_payload import payload
+    row = dict(id=uuid4(), dispatch_id=uuid4(), title='Art', stage=stage, message=detail,
+               updated_at=datetime.now(timezone.utc), storefront='')
+    status = payload(dict(jobs=[queue.display_job(row)], upload_polling=True, upload_report_at=123))
+    job = status['jobs'][0]
+    assert job['phase'] == phase and label in job['label']
+    assert job['dispatch_id'] == str(row['dispatch_id']) and job['updated_at'] == row['updated_at'].isoformat()
+    assert status['upload_report_at'] == 123 and status['upload_polling']
+    if phase in ('room','placement'):
+        assert 'publication' not in job['label'] and job['checkpoint'] in (2,3)
+    if detail == queue.ROOM_READY:
+        assert job['room_ready']
+
+
+def test_upload_status_distinguishes_live_publication_from_final_mapping():
+    from datetime import datetime, timezone
+    from companion_status_payload import payload
+    row = dict(id=uuid4(), intake_id=uuid4(), stage=5, title='Art', updated_at=datetime.now(timezone.utc),
+               storefront='https://example.org/product')
+    for detail, phase in [('Shopify published · waiting for Edition Ops sync', 'sync'),
+                          ('Shopify published · waiting for the complete Dropbox WebP package', 'files'),
+                          ('Shopify published · companion is mapping the original PSD', 'mapping'),
+                          ('Companion mapping needs attention. Retrying the saved PSD.', 'retry')]:
+        job = queue.display_job(dict(row, message=detail))
+        assert job['phase'] == phase and job['stage'] == 5 and job['percent'] < 100
+    ready = queue.display_job(dict(row, stage=7, message=queue.ROOM_READY, storefront=''))
+    assert payload(dict(jobs=[ready]))['jobs'][0]['shopify_resumable']
+
+
+def test_invalidation_only_for_changed_upload_receipts(store, monkeypatch):
+    key = submit('owner')
+    queue.tick(queue.pair({'id':'desktop'}), {})
+    changed = []
+    monkeypatch.setattr(queue._HEADER_DISPLAYS, 'invalidate_matching', lambda predicate: changed.append(True))
+    for stage, message in [(2,'Generating'), (2,'Generating'), (7,'Renderer stopped'), (2,'Late')]:
+        queue.advance(key, 'desktop', stage, message)
+    assert changed == [True, True]
+    assert queue.requested_status({'id':'owner'}, key)['job']['phase'] == 'error'
+
+
 def test_chat_links_are_private_attempt_bound_and_do_not_fake_progress(store, monkeypatch):
     key = submit('owner')
     token = queue.pair({'id':'desktop'})

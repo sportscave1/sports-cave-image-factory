@@ -5,7 +5,7 @@ import json
 JOB_FIELDS = frozenset(('id', 'title', 'label', 'stage', 'state', 'percent', 'detail',
     'chat_url', 'updated_at', 'estimated', 'cancelled', 'can_cancel', 'can_defer', 'can_recover',
     'can_play', 'control_action', 'posting_id','can_restart'))
-UPLOAD_FIELDS = JOB_FIELDS | {'phase', 'checkpoint', 'room_ready', 'dispatch_id', 'storefront', 'restartable', 'cancellable', 'stalled'}
+UPLOAD_FIELDS = JOB_FIELDS | {'phase', 'checkpoint', 'room_ready', 'shopify_resumable', 'dispatch_id', 'storefront', 'restartable', 'cancellable', 'stalled'}
 
 
 def pick(row, fields):

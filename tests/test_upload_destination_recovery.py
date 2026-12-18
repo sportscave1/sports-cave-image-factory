@@ -95,3 +95,7 @@ def test_verified_progress_is_reported_without_manufacturing_a_heartbeat(monkeyp
     progress('dispatch', 'intake', 'actor')
     assert advance.call_args.args == ('dispatch', 'actor', 2, 'Generating mockups · 2 of 5')
     assert advance.call_args.kwargs == {'allowed':[1, 2, 3]}
+    progress('dispatch', 'intake', 'actor')
+    assert advance.call_count == 1
+    progress('next-dispatch', 'intake', 'actor')
+    assert advance.call_count == 2

@@ -112,3 +112,43 @@ def test_chat_link_and_cancel_receipt_survive_a_stalled_and_stale_poll(tmp_path)
             assert not errors
         finally:
             browser.close()
+
+
+def test_automatic_poll_shows_approval_and_error_without_refresh():
+    import time
+    source = (Path(__file__).parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
+    config = dict(appName='Sports Cave OS', filesEnabled=True, uploadScope='transition-test',
+                  staffUploadProgress=True, currentRouteKey='dashboard', revision='automatic-status',
+                  searchIndex=[], navigationRouteLabels={}, navigationRouteKeys={})
+    html = source.replace('__SPORTS_CAVE_TOP_BAR_CONFIG__', json.dumps(config))
+    job = dict(id='upload', dispatch_id='dispatch', title='Artwork', stage=5, phase='placement',
+               checkpoint=2, label='2/3 Office · Companion placement', updated_at='2026-12-18T02:00:00Z')
+    history = dict(id='old', stage=6, title='Older upload', phase='complete', label='Done',
+                   updated_at='2026-12-17T00:00:00Z')
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='msedge', headless=True)
+        try:
+            page = browser.new_page(viewport={'width':1600,'height':750})
+            def respond(route):
+                if route.request.url=='http://fixture.test/':
+                    route.fulfill(body=html, content_type='text/html')
+                elif '/api/staff-product-uploads/status' in route.request.url:
+                    route.fulfill(json=dict(online=True, upload_polling=True, checked_at=time.time(),
+                        upload_report_at=time.time(), display_state='ready', jobs=[history, job],
+                        queues=dict(upload=dict(enabled=True, waiting=0, display=True))))
+                else:
+                    route.fulfill(json={})
+            page.route('**/*', respond)
+            page.goto('http://fixture.test/')
+            stage = page.locator('#sc-os-staff-upload-stage')
+            expect(stage).to_have_text(job['label'])
+            expect(page.locator('#sc-upload-notices .sc-upload-notice')).to_have_count(0)
+            for phase, label in [('approval','Approval needed · see chat'), ('error','Shopify · needs attention')]:
+                start = time.monotonic()
+                job.update(phase=phase,label=label,stage=7 if phase=='error' else 5)
+                expect(stage).to_have_text(label, timeout=3500)
+                print('Observed',phase,round(time.monotonic()-start,2),'seconds')
+                expect(page.locator('#sc-upload-notices .sc-upload-notice').filter(has_text=label)).to_have_count(1)
+            expect(page.locator('#sc-os-staff-upload-title')).to_have_text('Artwork')
+        finally:
+            browser.close()
