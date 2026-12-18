@@ -9,6 +9,15 @@ from product_upload_live_refresh import queue_revision, check_master
 from product_upload_intake import Intakes
 
 
+class SoldOutReview(ValueError):
+    message = ('Edition sold out · listing live. Review the existing run in Edition Ops '
+               'before resuming PSD mapping. No edition numbers were changed.')
+
+    def __init__(self, storefront):
+        super().__init__(self.message)
+        self.storefront = storefront
+
+
 def package(job, row, receipt, planned, originals):
     source = row['data']['source']
     details = dict(job=str(UUID(str(job))), source=source, folder=planned['folder_path'],
@@ -191,7 +200,8 @@ def run(connect, job, row, progress):
     if not product:
         return False
     url, pid = product['online_store_url'], product['shopify_product_id']
-    if not read_edition(connect, pid):
+    edition = read_edition(connect, pid)
+    if not edition:
         progress('Shopify published · waiting for Edition Ops sync', url)
         return False
     actor_id = job['worker_actor']
@@ -220,6 +230,10 @@ def run(connect, job, row, progress):
             if mapped_id(cur, saved['source']) != pid:
                 raise ValueError('The live PSD mapping changed. Check the listing before retrying.')
         return url
+    # A verified gallery cannot reopen a sold-out run. Release the single
+    # upload slot before any move, keeping this exact package for manual resume.
+    if edition.get('run_status') == 'sold_out':
+        raise SoldOutReview(url)
     if not job['storefront'] or job['message'].startswith('Shopify published · waiting for'):
         progress('Shopify published · companion is mapping the original PSD', url)
     status = Mapping(connect, provider).map(key, actor, product_id=pid, confirm_product=True,

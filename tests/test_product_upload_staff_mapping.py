@@ -42,7 +42,7 @@ def test_reset_rearms_mapping_version_without_losing_moved_psd(monkeypatch):
      + [(True, 'different', kind) for kind in ['collision', 'collision_lost']]
      + [(refresh, None, 'dropbox_reconciled') for refresh in [False, True]]
      + [(refresh, None, 'generation_reconciled') for refresh in [False, True]]
-     + [(False, 'same', 'busy_recovery')])
+     + [(False, 'same', 'busy_recovery'), (False, None, 'sold_out')])
 def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monkeypatch, lost_move_response, refresh, old_mapping):
     service, intake_id, original, listing = setup(env, arrived=False)
     store, sql, provider = env
@@ -136,6 +136,24 @@ def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monk
         path = f'{folder}/WEBP/{name}'
         provider.files.setdefault(path, dict(id='id:' + name, rev='new', content_hash='a' * 64,
                                              size=90, path_display=path, name=name))
+    if lost_move_response == 'sold_out':
+        sql.execute("UPDATE edition_runs SET status='sold_out' WHERE id=%s", (before['run_id'],))
+        closed = read_edition(store.connect, PID)
+        queue.tick(token, {})
+        held = queue.list_jobs('staff-fixture')['jobs'][0]
+        assert held['stage'] == 7 and held['manual'] and not held['shopify_resumable']
+        assert held['storefront'] == listing['online_store_url']
+        assert 'Sold out' in held['label'] and not provider.api.move_path.called
+        assert read_edition(store.connect, PID) == closed
+        other = queue.enqueue({'id': 'staff-fixture'}, dict(original, id='id:another'), 'Another', 'Baseball')
+        assert queue.tick(token, {})['job']['id'] == str(other)
+        queue.advance(other, ADMIN['id'], 7, 'Test finished')
+        sql.execute("UPDATE edition_runs SET status='active' WHERE id=%s", (before['run_id'],))
+        assert queue.restart(job_id, {'id': 'staff-fixture'}, held['updated_at'])['stage'] == 0
+        assert store.read(intake_id, ADMIN['id'])['data']['staff_mapping_resume'] == str(job_id)
+        assert queue.tick(token, {}) == {}
+        assert queue.list_jobs('staff-fixture')['jobs'][0]['stage'] == 6
+        return
     if lost_move_response in ('dropbox_reconciled', 'generation_reconciled'):
         from copy import deepcopy
         reason = 'GENERATION' if lost_move_response == 'generation_reconciled' else 'DROPBOX'

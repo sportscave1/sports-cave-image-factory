@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from threading import BoundedSemaphore
 from copy import deepcopy
 from product_upload_live_refresh import queue_revision
+from product_upload_staff_mapping import SoldOutReview
 
 LABELS = ('Waiting for desktop companion', 'Preparing the original PSD', 'Generating mockups',
           'Saving WebPs to Dropbox', 'Opening the ChatGPT project',
@@ -240,6 +241,8 @@ def public(row):
         label, stalled = 'Approval needed · see chat', False
     elif stage == 7 and detail == ROOM_READY:
         label, percent = '8/8 images verified · ready for Shopify', 95
+    elif stage == 7 and detail == SoldOutReview.message:
+        label, percent = 'Sold out · review PSD mapping', 96
     elif cancelled:
         label = 'Cancelled'
     elif stage == 5 and ('manual review' in detail.lower() or 'Check Companion for empty frame' in detail):
@@ -256,7 +259,7 @@ def public(row):
                 percent=percent, detail=detail, storefront=row['storefront'],
                 checkpoint=checkpoint, placement_stalled=stalled and placement,
                 room_ready=stage == 7 and detail == ROOM_READY,
-                manual=label == 'Needs review · check Companion' or (stage == 7 and detail == ROOM_READY),
+                manual=label == 'Needs review · check Companion' or (stage == 7 and detail in (ROOM_READY, SoldOutReview.message)),
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
                 shopify_resumable=bool(stage == 7 and row.get('intake_id') and 'SHOPIFY' in row['message'].upper()))
@@ -503,7 +506,8 @@ def restart(key, user, expected, *, recovery=False):
                            or job['worker_actor'] != before['worker_actor']
                            or job.get('dispatch_id') != before.get('dispatch_id')):
             raise ValueError('The upload assignment changed during recovery. Refresh its status.')
-        if intake and (reconciled or job['message'].startswith('Destination conflict:')):
+        sold_out_review = job['message'] == SoldOutReview.message
+        if intake and (reconciled or sold_out_review or job['message'].startswith('Destination conflict:')):
             data = dict(intake['data'])
             saved = data.get('staff_mapping') or {}
             dispatch = str(job.get('dispatch_id') or job['id'])
@@ -525,6 +529,8 @@ def restart(key, user, expected, *, recovery=False):
                 cur.execute('''UPDATE product_upload_staff_jobs SET stage=0,message=%s,updated_at=now()
                     WHERE id=%s RETURNING *''', (MAPPING_RESUME, key))
                 return public(cur.fetchone())
+        if sold_out_review:
+            raise ValueError('The verified PSD package changed. Review Edition Ops before continuing.')
         if recovery:
             raise ValueError('A verified same-package resume is required.')
         result = public(_reset_attempt(cur, job, intake))
@@ -735,6 +741,9 @@ def verify(job):
             advance(job['id'], job['worker_actor'], 5, message, storefront=storefront, allowed=[5])
         try:
             storefront = run(connect, job, intake, progress)
+        except SoldOutReview as error:
+            advance(job['id'], job['worker_actor'], 7, str(error), storefront=error.storefront, allowed=[5])
+            return
         except (ValueError, PermissionError) as error:
             advance(job['id'], job['worker_actor'], 7, str(error), storefront=job['storefront'], allowed=[5])
             return
