@@ -25,6 +25,7 @@ _UPLOAD_POLL_SLOTS = BoundedSemaphore(1)
 STALL_MINUTES = 30
 CANCELLED = 'Cancelled by user.'
 MAPPING_RESUME = 'Verified publication · waiting to resume PSD mapping'
+ROOM_READY = 'Living Room recovered · 8/8 WebPs verified · ready to resume Shopify'
 APPROVAL_WAIT = 'Approval needed · open See chat to review the Shopify changes. This upload will keep checking automatically.'
 CHAT_KEY = 'staff_upload_chat:'
 CANCEL_KEY = 'staff_upload_cancel:'
@@ -235,6 +236,8 @@ def public(row):
             checkpoint = 4
     if stage == 5 and row['message'] == APPROVAL_WAIT:
         label, stalled = 'Approval needed · see chat', False
+    elif stage == 7 and detail == ROOM_READY:
+        label, percent = '8/8 images verified · ready for Shopify', 95
     elif cancelled:
         label = 'Cancelled'
     elif stage == 5 and ('manual review' in detail.lower() or 'Check Companion for empty frame' in detail):
@@ -250,7 +253,7 @@ def public(row):
                 chat_url=chat_url(row.get('chat_url')),
                 percent=percent, detail=detail, storefront=row['storefront'],
                 checkpoint=checkpoint, placement_stalled=stalled and placement,
-                manual=label == 'Needs review · check Companion',
+                manual=label == 'Needs review · check Companion' or (stage == 7 and detail == ROOM_READY),
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
                 shopify_resumable=bool(stage == 7 and row.get('intake_id') and 'SHOPIFY' in row['message'].upper()))
@@ -394,6 +397,8 @@ def restart(key, user, expected, *, recovery=False):
         raise PermissionError('This upload is unavailable to this account.')
     if before['stage'] != 7 or before['updated_at'] != datetime.fromisoformat(expected):
         raise ValueError('This upload changed or is no longer failed. Refresh its status.')
+    if before['message'] == ROOM_READY:
+        raise ValueError('All eight files are saved. Use Resume Shopify to keep these rooms.')
     reconciled = None
     if before['message'] in ('ChatGPT reported an upload failure: DROPBOX',
                              'ChatGPT reported an upload failure: SHOPIFY',
@@ -846,6 +851,9 @@ async def pair_route(request):
 
 
 def tick(token, event):
+    if event.get('control') in ('room-offer', 'room-prepare', 'room-receipt'):
+        from product_upload_room_resume import recover
+        return recover(token, event)
     if event.get('control') == 'cancel':
         return _cancel_checkpoint(token, event.get('id'))
     job = desktop_tick(token, room_recovery=event.get('room_recovery') == 1)

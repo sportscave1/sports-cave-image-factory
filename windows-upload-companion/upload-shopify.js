@@ -63,8 +63,19 @@ async function continueShopifyRecovery(job,local){
   const stage={index:3,id:resume.id,marker:resume.marker,anchor:resume.anchor,
     previousMarker:resume.previous_marker,previousMarkers:resume.previous_markers,
     previousComplete:'SC_UPLOAD_BLOCKED: SHOPIFY'};
-  const ready=await companionMessage(tab.id,{type:'project:shopify-ready',stage,chatUrl:resume.chat_url},{frameId:0}).catch(()=>null);
+  // Multiple tabs may share this URL. Prefer the one where the recovery
+  // worker actually verified the image. An older tab can hold an unsent draft.
+  if(resume.empty_finish && typeof groupSession!=='undefined'){
+    const key='contactRoom:'+resume.room_incident+':tab';
+    const saved=(await groupSession.get(key))[key];
+    tab=tabs.find(t=>t.id===saved && t.url===resume.chat_url && !t.pendingUrl) || tab;
+  }
+  const ready=resume.empty_finish
+    ? {ready:(await companionMessage(tab.id,{type:'project:empty-room',op:'check',
+        marker:stage.previousMarker,anchor:stage.anchor,chatUrl:resume.chat_url},{frameId:0}).catch(()=>null))?.state==='bound'}
+    : await companionMessage(tab.id,{type:'project:shopify-ready',stage,chatUrl:resume.chat_url},{frameId:0}).catch(()=>null);
   if(!ready?.ready){await staffDiagnostic('shopify-resume-refresh-existing-chat');return;}
+  if(resume.empty_finish)stage.emptyFinish=true;
   if(ready.marker)stage.previousMarker=ready.marker;
   staffStops.delete(job.id); // Only this explicit server-approved recovery clears the old stop.
   const current={id:job.id,receipt:resume.id,chatTab:tab.id,chatUrl:resume.chat_url,

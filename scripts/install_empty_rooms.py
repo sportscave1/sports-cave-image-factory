@@ -118,7 +118,29 @@ if __name__=='__main__':
     updated=source[source.index('(refusal.some(pattern=>pattern.test(answer)) ||'):source.index(" ? 'refusal' :")+len(" ? 'refusal' :")]
     if updated not in composer:
         changes[composer_path]=replace(composer,original,updated)
+    stages=ext/'group-upload-stages.js'
+    transfer=ext/'group-upload-shopify.js'
+    contact=read(js/'room-contact-resume.js')
+    changes[stages]=changes[stages].rstrip()+'\n\n'+contact
+    body=read(transfer)
+    source=read(js/'upload-shopify.js')
+    start="  // Multiple tabs may share this URL."
+    stop="  if(ready.marker)stage.previousMarker"
+    new=source[source.index(start):source.index(stop)]
+    if new not in body:
+        old="""  const ready=await companionMessage(tab.id,{type:'project:shopify-ready',stage,chatUrl:resume.chat_url},{frameId:0}).catch(()=>null);
+  if(!ready?.ready){await staffDiagnostic('shopify-resume-refresh-existing-chat');return;}
+"""
+        changes[transfer]=replace(body,old,new)
+    if '--contact-only' in sys.argv:
+        if (read(js/'empty-room-worker.js').rstrip() not in installed or
+                read(js/'empty-room-page.js').rstrip() not in read(composer_path) or
+                (not installed.endswith(contact) and not installed.rstrip().endswith(read(js/'empty-room-worker.js').rstrip()))):
+            raise RuntimeError('Unexpected split worker. Preserve existing files.')
+        changes={p:body for p,body in changes.items() if p in (stages,transfer)}
     changes={p:body for p,body in changes.items() if not p.exists() or read(p)!=body}
+    if '--contact-only' in sys.argv:
+        print('Checked upload group files:',[p.name for p in changes])
     if not changes:
         print('Empty room recovery already installed')
         sys.exit(0)

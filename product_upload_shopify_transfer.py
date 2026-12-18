@@ -128,7 +128,26 @@ def resume(key, user, expected):
     if not queue.can_control_queues(user):
         raise PermissionError('A Companion administrator must resume this transfer.')
     key = UUID(str(key))
+    # A lost-contact recovery has verified placement pins, not generation
+    # markers. Revalidate before locking. Only an explicit resume can send.
+    restored = None
     with queue.connect() as conn, conn.cursor() as cur:
+        cur.execute('SELECT * FROM product_upload_staff_jobs WHERE id=%s', (key,))
+        before = cur.fetchone()
+    if before and before['message'] == queue.ROOM_READY:
+        from product_upload_staff_mapping import handoff_snapshot
+        from product_upload_room_recovery import recovery_status as room_status
+        from product_upload_services import Dropbox
+        _, restored = handoff_snapshot(queue.connect, queue.delivery(before))
+        rooms = restored.get('room_stages') or {}
+        if (not rooms.get('restored') or rooms.get('finish_submitted') or restored.get('shopify_resume')
+                or len(rooms.get('completed',[])) != 3 or not all(r.get('pin') for r in rooms['completed'])):
+            raise ValueError('The recovered room receipts have changed.')
+        checked = room_status(dict(index=3,version=2), rooms, Dropbox(), restored)
+        if not checked.get('recovery_finish') or checked.get('hold'):
+            raise ValueError('Check all eight saved images before resuming.')
+    with queue.connect() as conn, conn.cursor() as cur:
+        queue._lock_upload_queue(cur)
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
         desktop = cur.fetchone()
         cur.execute('SELECT intake_id FROM product_upload_staff_jobs WHERE id=%s', (key,))
@@ -159,7 +178,10 @@ def resume(key, user, expected):
         state = saved.get('room_stages') or {}
         protocol = state.get('protocol') or {}
         text_only = protocol.get('version') == 2
-        if text_only:
+        if job['message'] == queue.ROOM_READY:
+            if not text_only or saved != restored or not queue._enabled(cur):
+                raise ValueError('The recovered upload changed or was paused.')
+        elif text_only:
             completed = state.get('completed') or []
             if len(protocol.get('stages') or []) != 4 or len(completed) != 3 or any(
                 item.get('id') != stage['id'] or item.get('generated') is not True
@@ -177,6 +199,12 @@ def resume(key, user, expected):
         predecessors = list(dict.fromkeys([previous['marker'],
             *(previous.get('previous_markers') or []), protocol['stages'][3]['marker']]))[:32]
         body = protocol['stages'][3]['prompt'] if text_only else prompt(protocol['stages'][3]['prompt'])
+        if restored:
+            if chat != state['restored']['chat'] or job['message'] != queue.ROOM_READY:
+                raise ValueError('Recovered chat changed.')
+            body = checked['recovery_finish']
+            previous = dict(marker='SC_UPLOAD_STAGE: ' + state['completed'][2]['ticket']['nonce'] * 2)
+            predecessors = [previous['marker']]
         identity = hashlib.sha256((body + str(uuid4())).encode()).hexdigest()
         marker = 'SC_UPLOAD_STAGE: ' + identity
         body = body.split('\n', 1)[1]
@@ -187,6 +215,9 @@ def resume(key, user, expected):
             prompt=marker + '\nResume only the remaining workflow using this conversation’s existing originals. '
                    'Preserve every completed Dropbox save and reuse confirmed READY Shopify files from this chat. '
                    'Generate no images.\n\n' + body)
+        if restored:
+            saved['shopify_resume'].update(empty_finish=True, room_incident=state['restored']['incident'],
+                                           prompt=marker + '\n' + body)
         cur.execute('UPDATE product_upload_intakes SET data=%s::jsonb,updated_at=now() WHERE id=%s',
                     (json.dumps(data), job['intake_id']))
         message = ('Resuming fourth prompt · Dropbox saves and Shopify upload' if text_only
