@@ -46,6 +46,10 @@ def checkpoint(lane, job):
     if not re.fullmatch(r'gid://shopify/Product/\d+' if lane == 'editions' else r'[a-f0-9-]{36}', identity):
         raise ValueError('Unexpected job identity')
     state = job['state']
+    placement = (lane == 'upload' and state == 'running' and job.get('stage') == 5
+                 and job.get('placement_stalled') and job.get('checkpoint') in (1, 2, 3))
+    if placement:
+        evidence.append('Empty-frame placement unverified for 10+ minutes')
     if lane == 'design' and job.get('edit_hold'):
         evidence.append('Staged edit held for final revision verification')
         state = 'review' if state not in ('complete', 'pending', 'cancelled') else state
@@ -55,6 +59,7 @@ def checkpoint(lane, job):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state, stage=job.get('stage', state), cover_issue=issue,
+                placement_stalled=bool(placement and state == 'running'),
                 staged_edit_hold=bool(lane == 'design' and job.get('edit_hold') and job.get('stage') == 5),
                 updated=job['updated_at'], evidence=evidence, terms=terms, error=bool(ERROR.intersection(terms) or job.get('blocked')),
                 percent=job.get('percent', 0), step=job.get('checkpoint'), attempts=job.get('attempts') or 0,
@@ -211,7 +216,10 @@ def observe(state, feeds, now):
                                             eligible=False, held=False, online=feed['online'], waiting=len(waiting))
             elapsed = now - watch['since']
             reason = None
-            if job.get('cover_issue'):
+            if job.get('placement_stalled'):
+                reason = f"Room {job['step']}/3 placement stalled"
+                summary = 'Needs attention'
+            elif job.get('cover_issue'):
                 # Ads has already waited 180s and verified the stage and saved conversation.
                 reason = f"Message {job['cover_issue']['message']}/4 stalled"
             elif current == 'failed':
@@ -233,9 +241,19 @@ def observe(state, feeds, now):
                             and watch.get('message', '').startswith('Stopped: The original checkpoint changed')
                             and not watch.get('permit') and not watch.get('commit')
                             and enriched_ad_issue(watch.get('sent', {}), job))
-                if enriched or (job.get('cover_issue') and watch.get('sent') and watch['sent'].get('cover_issue')
+                # A legacy diagnosis could only see 93%. Re-open once when a specific
+                # placement times out after an explicit pre-push stop. Never replay a send.
+                sent = watch.get('sent') or {}
+                room = (job.get('placement_stalled') and watch.get('status') == 'Needs attention'
+                        and not watch.get('commit') and not watch.get('retry')
+                        and sent.get('dispatch') == job['dispatch'] and sent.get('stage') == 5
+                        and (not sent.get('placement_stalled') or job['step'] > sent['step'])
+                        and watch.get('message', '').startswith(('Stopped: Job or production changed.',
+                                                                  'Stopped: Main changed.')))
+                if room or enriched or (job.get('cover_issue') and watch.get('sent') and watch['sent'].get('cover_issue')
                         and job['step'] > watch['sent']['step'] and watch.get('status') != 'Diagnosing'):
-                    history.insert(0, dict(watch, status='Edge evidence received' if enriched else 'Message advanced', closed=now))
+                    history.insert(0, dict(watch, status='Room stall identified' if room else
+                                           'Edge evidence received' if enriched else 'Message advanced', closed=now))
                     for field in ('incident','sent','sent_at','finished','message','commit','task','retry','permit'):
                         watch.pop(field, None)
                 watch['eligible'] = True

@@ -70,7 +70,7 @@ install();
  notModified=false;
  assert.equal(timers.length,1,'manual refresh replaces scheduled refresh');
  const beforeCommit=reads.length;
- documentEvents['sc-design-edit-queued']();
+ documentEvents['sc-design-edit-queued']({type:'sc-design-edit-queued',detail:null});
  for(let i=0;i<20;i++)await Promise.resolve();
  assert.equal(reads.length,beforeCommit+1,'committed enqueue refreshes header immediately');
  assert.equal(reads.at(-1).headers['If-None-Match'],undefined,'committed actions demand a full response');

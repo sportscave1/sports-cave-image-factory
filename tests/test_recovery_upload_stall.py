@@ -1,0 +1,102 @@
+"""Synthetic checks for the room receipt timeout. No network or browser."""
+from datetime import datetime, timezone, timedelta
+import json
+from uuid import uuid4
+
+import pytest
+
+import product_upload_staff_queue as queue
+import recovery_signals as signals
+from scripts.studio import recovery_fix as controller
+
+
+def upload(age=11, room='Living Room', message=None):
+    return queue.public(dict(id=str(uuid4()), stage=5, title='Test', storefront='',
+        updated_at=datetime.now(timezone.utc)-timedelta(minutes=age),
+        message=message or f'{room} · Companion preparing empty frame and Photoshop placement'))
+
+
+def test_room_stall_is_visible_nonterminal_and_clears_on_progress():
+    job = upload()
+    assert job['stalled'] and job['placement_stalled'] and job['stage'] == 5
+    assert not job['restartable'] and job['cancellable']
+    assert job['label'] == 'Needs attention · Living Room stalled' and '3/3' in job['detail']
+    assert [upload(1, room)['checkpoint'] for room in ('Man Cave', 'Office', 'Living Room')] == [1, 2, 3]
+    assert not upload(1)['placement_stalled']
+    assert not upload(1, message='Other · Companion preparing empty frame and Photoshop placement')['checkpoint']
+
+
+@pytest.mark.parametrize('message', [queue.APPROVAL_WAIT, 'Room held for manual review.',
+    'Office · Check Companion for empty frame or Photoshop review'])
+def test_review_is_not_a_stall(message):
+    job = upload(45, message=message)
+    assert not job['stalled']
+    assert signals.checkpoint('upload', dict(job, state='running'))['state'] == 'review'
+
+
+def test_upgrade_reopens_only_an_explicit_pre_push_stop_once():
+    row = upload()
+    job = signals.checkpoint('upload', dict(row, state='running'))
+    old = dict(job, placement_stalled=False, step=None, evidence=[])
+    key = 'upload:' + row['id']
+    now = int(datetime.now(timezone.utc).timestamp())
+    def observe(state, n):
+        signals.observe(state, {'upload':dict(enabled=True,online=True,jobs=[job])}, n)
+        return signals.candidate(state, n)
+    def prior(**changes):
+        w = dict(lane='upload', status='Needs attention', incident='old', latest=old, sent=old,
+                 message='Stopped: Job or production changed. Retained tested task.', since=now, trail=[])
+        w.update(changes)
+        return dict(watches={key:w})
+    for state in (prior(commit='live'), prior(status='Diagnosing'), prior(message='unknown'), prior(retry='sent')):
+        assert not observe(state,now)
+    state = prior()
+    w = observe(state,now)
+    assert w['incident'] != 'old' and w['reason']=='Room 3/3 placement stalled'
+    assert w['latest']['error'] and w['latest']['step']==3 and state['history'][0]['incident']=='old'
+    w.update(status='Needs attention',sent=job,message='Stopped: Job or production changed.')
+    assert not observe(state,now+600)
+    assert observe({},now) is not None
+
+
+def test_placement_scope_and_private_evidence(tmp_path, monkeypatch):
+    js = 'windows-upload-companion/empty-room-worker.js'
+    test = 'tests/test_recovery_case.py'
+    assert controller.scope('upload', [js,test], True)
+    assert not controller.scope('upload', [js,test])
+    for path in ['windows-upload-companion/composer.js','product_upload_staff_queue.py','../worker.js']:
+        assert not controller.scope('upload', [js,test,path], True)
+    home=tmp_path/'RecoveryFix'
+    home.mkdir()
+    monkeypatch.setattr(controller, 'HOME', home)
+    sent=dict(dispatch=str(uuid4()),step=3,updated='time')
+    nonce=uuid4().hex
+    room=tmp_path/'Companion/ProductUploadRooms'/nonce
+    room.mkdir(parents=True)
+    (room/'request.json').write_text(json.dumps(dict(job=sent['dispatch'],index=2,nonce=nonce,
+        failure='plate_only',filename='private')))
+    (room/'source.psd').touch()
+    observation=dict(job=sent['dispatch'],nonce=nonce,updated='time',at=controller.time.time(),
+                     matching_turn_image=True,other_tab_draft='private')
+    (home/'room-observation.json').write_text(json.dumps(observation))
+    assert controller.placement_evidence(sent)==dict(source_cached=True,qa_present=False,
+        empty_saved=False,matching_turn_image=True)
+    assert 'matching_turn_image' not in controller.placement_evidence(dict(sent,updated='new'))
+    assert not controller.placement_evidence(dict(sent,step=1))
+
+
+def test_reload_gate_protects_other_active_work():
+    import recovery_companion as server
+    target = signals.checkpoint('upload', dict(upload(), state='running'))
+    feeds = {k:dict(jobs=[], enabled=True, online=True) for k in signals.LANES}
+    feeds['upload']['jobs'] = [target, dict(state='waiting')]
+    assert not server.browser_idle(feeds)
+    assert server.placement_idle(feeds, target)
+    for lane in ('design', 'ads', 'upload'):
+        for state in ('running', 'review'):
+            feeds[lane]['jobs'].append(dict(state=state))
+            assert not server.placement_idle(feeds, target)
+            feeds[lane]['jobs'].pop()
+    assert not server.placement_idle(feeds, dict(target, step=1))
+    feeds['upload']['enabled'] = False
+    assert not server.placement_idle(feeds, target)

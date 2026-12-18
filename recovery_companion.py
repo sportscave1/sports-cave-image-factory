@@ -87,6 +87,17 @@ def browser_idle(feeds):
                for k in ('design', 'upload', 'ads'))
 
 
+def placement_idle(feeds, target):
+    # A stalled upload holds the sole slot. Jobs waiting behind it cannot run.
+    # Ignore only this exact ticket and its backlog when checking the other workers.
+    upload = feeds['upload']
+    if not (upload.get('online') and upload.get('enabled') and target.get('placement_stalled')
+            and target['state'] == 'running' and target in upload['jobs']):
+        return False
+    others = [j for j in upload['jobs'] if j != target and j['state'] != 'waiting']
+    return browser_idle(dict(feeds, upload=dict(upload, jobs=others)))
+
+
 def add_self_test(state, feeds, body, now, revision, enabled):
     """An explicit, device-signed exercise. Never create a customer queue row."""
     from uuid import UUID
@@ -140,6 +151,7 @@ def tick(connect, body, stamp, now):
     result = body.get('result') or {}
     retry = None
     allowed = release_allowed = False
+    placement = None
     busy = False
     for w in state['watches'].values():
         if w.get('status') != 'Diagnosing':
@@ -152,11 +164,15 @@ def tick(connect, body, stamp, now):
                 and (w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
                      or w['lane'] == 'ads' and enriched_ad_issue(w['sent'], w['latest']))
                 and w['latest']['step'] == w['sent']['step']
+                and (not w['sent'].get('placement_stalled') or
+                     (w['latest'].get('placement_stalled') and w['latest']['updated'] == w['sent']['updated']))
                 and w['latest']['percent'] == w['sent']['percent']
                 and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
         same = current and w['eligible']
         if body.get('check') == w['incident']:
             allowed = same
+            if same and w['lane'] == 'upload' and w['sent'].get('placement_stalled'):
+                placement = w['latest']
             # A wording change resets the stall timer. Once a patch is tested,
             # that timer alone must not veto an unchanged running checkpoint.
             # Resubmission, reload and recovery still require the stricter gate.
@@ -217,14 +233,16 @@ def tick(connect, body, stamp, now):
             cur.execute("""UPDATE app_settings SET value=%s::jsonb WHERE key=%s
                 AND (value->>'stamp')::bigint=%s""", (json.dumps(state), STATE, stamp))
     idle = browser_idle(feeds)
-    if idle and body.get('check'):
+    room_idle = bool(placement and placement_idle(feeds, placement))
+    if (idle or room_idle) and body.get('check'):
         from orders_companion_header import snapshot as orders
         extra = orders(connect)
-        idle = not (extra.get('unavailable') or extra.get('waiting') or
-                    any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', [])))
+        if (extra.get('unavailable') or extra.get('waiting') or
+                any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', []))):
+            idle = room_idle = False
     return dict(dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
                 exercise=(state.get('self_test') or {}).get('id'),
-                idle=idle, revision=revision, enabled=enabled,
+                idle=idle, placement_idle=room_idle, revision=revision, enabled=enabled,
                 lanes=state['lanes'], incidents=sum(bool(w.get('incident')) for w in state['watches'].values()))
 
 

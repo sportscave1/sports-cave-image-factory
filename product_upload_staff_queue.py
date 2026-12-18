@@ -221,15 +221,36 @@ def public(row):
             label = 'Verifying the existing product gallery'
     cancelled = stage == 7 and row['message'].startswith(CANCELLED)
     stalled = 1 <= stage <= 5 and row['updated_at'] < datetime.now(timezone.utc) - timedelta(minutes=10)
+    detail = row['message']
+    checkpoint = None
+    placement = False
+    if stage == 5:
+        from product_upload_room_stages import LABELS as rooms
+        for number, room in enumerate(rooms, 1):
+            placement = detail == f'{room} · Companion preparing empty frame and Photoshop placement'
+            if placement or detail == f'ChatGPT · {room} · one room at a time':
+                checkpoint = number
+                break
+        if detail.startswith(('Three rooms generated ·', 'Three rooms saved ·')):
+            checkpoint = 4
     if stage == 5 and row['message'] == APPROVAL_WAIT:
         label, stalled = 'Approval needed · see chat', False
     elif cancelled:
         label = 'Cancelled'
+    elif stage == 5 and ('manual review' in detail.lower() or 'Check Companion for empty frame' in detail):
+        label, stalled = 'Needs review · check Companion', False
+    elif stalled and placement:
+        label = f'Needs attention · {room} stalled'
+        detail = (f'Room {checkpoint}/3 · No verified empty-frame placement for at least 10 minutes. '
+                  'Check the existing chat and Photoshop receipt. Do not resend.')
     elif stalled:
-        label = 'Waiting for verified progress · check conversation' if stage == 5 else 'Taking longer · check companion'
+        label = ('Needs attention · Waiting for verified progress' if stage == 5
+                 else 'Needs attention · upload stalled')
     return dict(id=str(row['id']), dispatch_id=str(row.get('dispatch_id') or row['id']), title=row['title'], stage=stage, label=label,
                 chat_url=chat_url(row.get('chat_url')),
-                percent=percent, detail=row['message'], storefront=row['storefront'],
+                percent=percent, detail=detail, storefront=row['storefront'],
+                checkpoint=checkpoint, placement_stalled=stalled and placement,
+                manual=label == 'Needs review · check Companion',
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
                 shopify_resumable=bool(stage == 7 and row.get('intake_id') and 'SHOPIFY' in row['message'].upper()))

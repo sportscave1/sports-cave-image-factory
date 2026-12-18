@@ -223,6 +223,7 @@
     #sc-os-staff-upload-title {font-size:12px;font-weight:700;line-height:14px;}
     #sc-os-staff-upload-stage {font-size:11px;line-height:12px;}
     #sc-os-staff-upload-meter {display:block;width:100%;height:3px;margin-top:2px;accent-color:#d3a94e;}
+    #sc-os-staff-uploads[data-stalled="true"] summary,
     #sc-os-staff-uploads[data-stage="7"] summary {border-color:#c87872;color:#ffd3cb;}
     #sc-os-staff-uploads[data-stage="6"] summary {border-color:#71936d;color:#cef1c9;}
     .sc-os-queue-control, #sc-os-staff-upload-close {
@@ -1995,6 +1996,7 @@
           staffProgress.open = false;
           summaryReset.hidden = true;
           staffProgress.dataset.stage='0';
+          delete staffProgress.dataset.stalled;
           root.querySelector('#sc-os-staff-upload-title').textContent='No current job';
           root.querySelector('#sc-os-staff-upload-stage').textContent=queues.upload?.enabled === false ? 'Queue paused' : status.online ? 'Ready' : 'Companion offline';
           root.querySelector('#sc-os-staff-upload-meter').value=0;
@@ -2010,6 +2012,7 @@
         const job = jobs.find(item=>item.id===requestedUploadId && !item.cancelled) || jobs.find(item=>item.stage>0 && item.stage<6) || jobs.find(item=>item.stage===0) || newestCompleted || jobs[0];
         bindRestart(summaryReset, job);
         staffProgress.dataset.stage = job.stage;
+        staffProgress.dataset.stalled = String(Boolean(job.stalled));
         const currentLabel = label(job)
           + (queues.upload?.waiting ? ` · ${queues.upload.waiting} waiting` : '');
         uploadSummary.title = job.title + " · " + currentLabel;
