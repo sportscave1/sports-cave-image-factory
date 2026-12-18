@@ -200,6 +200,15 @@ def placement_evidence(sent):
 def diagnose(folder, watch, binary, root, task):
     lane = watch['lane']
     instructions = ''
+    contact_lost = lane == 'upload' and watch.get('sent', {}).get('room_contact_lost')
+    if contact_lost:
+        instructions = """The upload worker explicitly reported expired room chat contact.
+The installed split worker can expire an old completed turn immediately when browser contact
+is lost. Distinguish this from the cause of the original stall. Check the server's saved-package
+restart guards and whether a full restart would discard room progress. Report what proof is
+missing and the safest way to preserve progress. This is diagnostic only. No retry, release,
+resend, publication or reload. Return blocked with retry and reload both false.
+"""
     if lane == 'ads' and watch.get('sent', {}).get('cover_issue'):
         instructions = """This is a staged Ads handoff. Diagnose the reported checkpoint in the assigned
 checkout first. Inspect design_publish_ad.py, recovery_companion.ad_check and upload-stages.js.
@@ -287,6 +296,8 @@ Report follows:
     answer = json.loads(final.read_text(encoding='utf8'))
     require(answer['outcome'] in ('blocked', 'resume', 'patch') and isinstance(answer['message'], str),
             'Invalid Codex result')
+    if contact_lost:
+        answer.update(outcome='blocked', retry=False, reload=False)
     return answer
 
 
@@ -520,6 +531,7 @@ def reload_edge(root, base, files, folder, incident, expected=None):
         sent = json.loads((folder/'report.json').read_text(encoding='utf8'))['sent']
         local = placement_evidence(sent)
         return (sent.get('placement_stalled') and local.get('source_cached') and
+                local.get('other_tab_draft') is False and local.get('separate_stale_tab') is False and
                 local.get('matching_turn_image') and not local['empty_saved'] and not local['qa_present'])
 
     for _ in range(120):
@@ -527,6 +539,8 @@ def reload_edge(root, base, files, folder, incident, expected=None):
         require(gate['allowed'], 'Job changed before reload')
         if safe(gate):
             break
+        if files and all('/empty-room-' in f for f in files):
+            raise ValueError('Room reload deferred. Confirm recent chat contact, one matching tab without drafts and idle workers.')
         time.sleep(15)
     require(safe(gate), 'Edge stayed busy. No reload attempted.')
     expected = expected or base

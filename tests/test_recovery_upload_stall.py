@@ -59,6 +59,28 @@ def test_upgrade_reopens_only_an_explicit_pre_push_stop_once():
     assert observe({},now) is not None
 
 
+def test_contact_failure_supersedes_stall_only_once():
+    row = upload()
+    first = signals.checkpoint('upload', dict(row, state='running'))
+    key = 'upload:' + row['id']
+    now = int(datetime.now(timezone.utc).timestamp())
+    old = dict(lane='upload', status='Verifying', sent=first, latest=first, since=now,
+               incident='old', commit='live', trail=[], placement_rechecked=True)
+    state = dict(watches={key:old})
+    failure = signals.checkpoint('upload',dict(row,stage=7,state='failed',placement_stalled=False,
+        detail='Room generation lost contact with the upload chat for too long. Review the saved conversation.'))
+    feeds = dict(upload=dict(jobs=[failure],enabled=True,online=True))
+    signals.observe(state, feeds, now)
+    w = signals.candidate(state,now)
+    assert w['previous_room']==3 and w['placement_released'] and w['incident']!='old'
+    assert w['latest']['room_contact_lost'] and w['reason']=='Room chat contact lost'
+    assert state['history'][0]['commit']=='live' and 'commit' not in w
+    assert state['lanes']['upload']=='Needs attention'
+    w.update(sent=failure,status='Needs attention')
+    signals.observe(state,feeds,now+2)
+    assert not signals.candidate(state,now+2) and len(state['history'])==1
+
+
 def test_placement_scope_and_private_evidence(tmp_path, monkeypatch):
     js = 'windows-upload-companion/empty-room-worker.js'
     test = 'tests/test_recovery_case.py'
@@ -85,6 +107,18 @@ def test_placement_scope_and_private_evidence(tmp_path, monkeypatch):
     assert not controller.placement_evidence(dict(sent,step=1))
 
 
+def test_stale_or_draft_tab_defers_reload_before_install(tmp_path, monkeypatch):
+    (tmp_path/'report.json').write_text(json.dumps(dict(sent=dict(placement_stalled=True))))
+    monkeypatch.setattr(controller,'poll',lambda **kw:dict(idle=False,placement_idle=True,allowed=True))
+    for extra in ({},dict(other_tab_draft=True,separate_stale_tab=False),
+                  dict(other_tab_draft=False,separate_stale_tab=True)):
+        monkeypatch.setattr(controller,'placement_evidence',lambda sent:dict(source_cached=True,
+            matching_turn_image=True,empty_saved=False,qa_present=False,**extra))
+        with pytest.raises(ValueError,match='Room reload deferred'):
+            controller.reload_edge(tmp_path,'base',['windows-upload-companion/empty-room-worker.js'],
+                                   tmp_path,'test')
+
+
 def test_reload_gate_protects_other_active_work():
     import recovery_companion as server
     target = signals.checkpoint('upload', dict(upload(), state='running'))
@@ -92,6 +126,10 @@ def test_reload_gate_protects_other_active_work():
     feeds['upload']['jobs'] = [target, dict(state='waiting')]
     assert not server.browser_idle(feeds)
     assert server.placement_idle(feeds, target)
+    original=target['updated']
+    target['updated']=(datetime.now(timezone.utc)-timedelta(minutes=30)).isoformat()
+    assert not server.placement_idle(feeds,target)
+    target['updated']=original
     for lane in ('design', 'ads', 'upload'):
         for state in ('running', 'review'):
             feeds[lane]['jobs'].append(dict(state=state))

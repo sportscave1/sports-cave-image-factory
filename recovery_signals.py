@@ -50,6 +50,10 @@ def checkpoint(lane, job):
                  and job.get('placement_stalled') and job.get('checkpoint') in (1, 2, 3))
     if placement:
         evidence.append('Empty-frame placement unverified for 10+ minutes')
+    contact_lost = (lane == 'upload' and state == 'failed' and job.get('stage') == 7 and
+                    str(job.get('detail') or '').startswith('Room generation lost contact with the upload chat for too long.'))
+    if contact_lost:
+        evidence.append('Room chat contact expired before verification')
     if lane == 'design' and job.get('edit_hold'):
         evidence.append('Staged edit held for final revision verification')
         state = 'review' if state not in ('complete', 'pending', 'cancelled') else state
@@ -59,6 +63,7 @@ def checkpoint(lane, job):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state, stage=job.get('stage', state), cover_issue=issue,
+                room_contact_lost=bool(contact_lost and state == 'failed'),
                 placement_stalled=bool(placement and state == 'running'),
                 staged_edit_hold=bool(lane == 'design' and job.get('edit_hold') and job.get('stage') == 5),
                 updated=job['updated_at'], evidence=evidence, terms=terms, error=bool(ERROR.intersection(terms) or job.get('blocked')),
@@ -223,8 +228,10 @@ def observe(state, feeds, now):
                 # Ads has already waited 180s and verified the stage and saved conversation.
                 reason = f"Message {job['cover_issue']['message']}/4 stalled"
             elif current == 'failed':
+                if lane == 'upload' and (watch.get('incident') or job.get('room_contact_lost')):
+                    summary = 'Needs attention'
                 if 'next check from' not in job['terms'] or elapsed >= 900:
-                    reason = 'Failed'
+                    reason = 'Room chat contact lost' if job.get('room_contact_lost') else 'Failed'
             elif job['attempts'] >= 4 and elapsed >= 60:
                 reason = 'Repeated recovery'
             elif not feed['online'] and elapsed >= 90:
@@ -244,6 +251,17 @@ def observe(state, feeds, now):
                 # A legacy diagnosis could only see 93%. Re-open once when a specific
                 # placement times out after an explicit pre-push stop. Never replay a send.
                 sent = watch.get('sent') or {}
+                # A hard failure is new evidence even when the patch was acknowledged.
+                # Retire the stall once. Never reopen a diagnosis of that same failure.
+                if (lane == 'upload' and current == 'failed' and job.get('stage') == 7
+                        and sent.get('placement_stalled') and sent.get('state') == 'running'
+                        and job['dispatch'] and job['dispatch'] == sent.get('dispatch')
+                        and watch.get('status') in ('Verifying', 'Needs attention')):
+                    history.insert(0, dict(watch, status='Upload failed after stall', closed=now))
+                    watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job,
+                        seen=now, held=False, online=feed['online'], waiting=len(waiting),
+                        previous_room=sent['step'], placement_released=bool(watch.get('commit')))
+                    sent = {}
                 room = (job.get('placement_stalled') and watch.get('status') == 'Needs attention'
                         and not watch.get('commit') and not watch.get('retry')
                         and sent.get('dispatch') == job['dispatch'] and sent.get('stage') == 5

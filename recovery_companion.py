@@ -94,6 +94,14 @@ def placement_idle(feeds, target):
     if not (upload.get('online') and upload.get('enabled') and target.get('placement_stalled')
             and target['state'] == 'running' and target in upload['jobs']):
         return False
+    # The split worker expires old chat contact at 30 minutes. A reload
+    # disconnects content scripts, so reserve time for the final checks.
+    try:
+        age = time.time() - datetime.fromisoformat(target['updated']).timestamp()
+    except (TypeError, ValueError, KeyError):
+        return False
+    if not 0 <= age < 28 * 60:
+        return False
     others = [j for j in upload['jobs'] if j != target and j['state'] != 'waiting']
     return browser_idle(dict(feeds, upload=dict(upload, jobs=others)))
 
@@ -213,6 +221,8 @@ def tick(connect, body, stamp, now):
                 w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
             if w['lane'] == 'exercise':
                 w['edge_invoked'] = result.get('edge_invoked') is True
+            elif w['latest'].get('room_contact_lost'):
+                w.update(status='Needs attention', retry='Chat contact expired. No prompt replayed.')
             elif ok and same and w['latest']['state'] == 'failed' and result.get('retry') is True:
                 if w['lane'] == 'design' and not w['latest']['recoverable']:
                     w.update(status='Needs attention', retry='Automatic delivery is unavailable for this design.')
