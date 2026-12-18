@@ -585,13 +585,22 @@ def test_header_tracks_real_bytes_and_commits_pair_without_another_tick(setup, s
         rows = enrich_queues(dict(upload={}, design={}))["design"]["jobs"]
         return next(j for j in rows if j["id"] == output)
 
-    assert header()["estimated"]
+    first = header()
+    assert first["estimated"] and first["phase"] == "creating" and first["percent"] == 0
+    queue.tick(desktop, [dict(event, activity="fingerprint")])
+    active = header()
+    assert active["last_signal"] and active["started_at"] == first["started_at"]
+    assert "fingerprint" not in str(active)
+    queue.tick(desktop, [dict(event, activity="fingerprint", finished=True, generating=False)])
+    assert header()["phase"] == "checking"
     delivery.transfer(token, "start", descriptor)
     delivery.transfer(token, "chunk", chunk=raw[:40], offset=0)
     assert header()["percent"] == 37
     queue.tick(desktop, [dict(event, finished=True, generating=False, files_ready=output)])
     job = header()
     assert job["state"] == "running" and job["label"] == "Uploading PSD · 37%"
+    assert job["phase"] == "upload" and "Ready for Review" not in job["detail"]
+    assert job["started_at"] == first["started_at"]
     assert not job["estimated"] and not job["can_recover"]
     delivery.transfer(token, "chunk", chunk=raw[40:], offset=40, final=True)
     assert header()["label"] == "PSD uploaded · verifying JSON"

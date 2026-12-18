@@ -25,6 +25,21 @@ def test_header_preserves_real_states_and_marks_estimates(monkeypatch):
     assert not any(job['estimated'] for job in queues['ads']['jobs'])
 
 
+def test_waiting_backlog_keeps_recent_design_outcomes_and_exact_progress(monkeypatch):
+    from companion_status_payload import payload
+
+    jobs = [dict(id=str(i), stage=0, label='Pending') for i in range(16)]
+    jobs.extend([dict(id='old', stage=4, label='Done'), dict(id='new', stage=5, label='Ready for Review',
+                 transferring=True, phase='handoff', started_at=111, last_signal=222, percent=0)])
+    monkeypatch.setattr(morning_design_queue, 'list_jobs', lambda **kwargs: jobs)
+    queues = companion_header.enrich_queues(dict(design={}, upload={}), include_ads=False)
+    visible = payload(dict(queues=queues))['queues']['design']['jobs']
+    assert len(visible) == 10 and visible[-1]['id'] == 'old'
+    assert visible[0]['label'] == 'Companion · checking files' and visible[0]['state'] == 'running'
+    assert visible[0]['last_signal'] == 222 and visible[0]['started_at'] == 111
+    assert visible[0]['phase'] == 'handoff' and visible[0]['percent'] == 0
+
+
 def test_delivered_design_review_notes_are_not_a_failed_generation(monkeypatch):
     jobs = [dict(id='giannis', stage=5, file_path='/Review/Giannis.psd',
                  label='Uploaded · needs review', detail='Check artwork and upload metadata.'),

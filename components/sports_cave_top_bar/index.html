@@ -39,7 +39,7 @@
   const STYLE_ID = "sports-cave-os-top-bar-styles";
   const ROOT_ID = "sports-cave-os-top-bar";
   const LOADER_ID = "sports-cave-navigation-loader";
-  const CONTROLLER_VERSION = "companion-header-v14-upload-controls";
+  const CONTROLLER_VERSION = "companion-header-v15-design-status";
   const TEMPORARY_TOAST_MS = 3000;
   let incomingNavigationEpoch = Number(config.navigationEpoch || 0);
   const liveNavigationEpoch = Number(
@@ -209,7 +209,7 @@
     #sc-os-posting-slot {width:250px;height:40px;margin-right:8px;}
     #sc-upload-notices {position:fixed;right:24px;top:calc(var(--sc-topbar-height, 80px) + 14px);z-index:2147483000;max-width:min(420px,calc(100vw - 32px));display:grid;gap:8px;}
     .sc-upload-notice {display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border-radius:10px;background:#edf8ef;border:1px solid #9ac8a2;color:#174c27;box-shadow:0 6px 24px #0002;font:14px/1.45 Arial,sans-serif;transition:opacity .2s;}
-    .sc-upload-notice[data-kind="error"] {background:#fff1ef;border-color:#d69e96;color:#762820;}
+    .sc-upload-notice[data-kind="error"],.sc-upload-notice[data-kind="attention"] {background:#fff1ef;border-color:#d69e96;color:#762820;}
     .sc-upload-notice button {border:0;background:none;color:inherit;font:20px/1 Arial,sans-serif;cursor:pointer;padding:0 2px;}
     #sc-os-companion-status {display:flex;align-items:center;gap:4px;min-width:0;margin-right:8px;color:#f8edcf;}
     #sc-os-companion-status[hidden], #sc-os-staff-uploads[hidden], .sc-os-queue-control[hidden] {display:none;}
@@ -983,6 +983,8 @@
     .sc-companion-name {display:block;font-size:10px;line-height:12px;letter-spacing:.06em;text-transform:uppercase;color:#d3ae61;font-weight:700;}
     .sc-companion-title,.sc-companion-stage {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
     .sc-companion-title {font-size:12px;line-height:14px;font-weight:700;}
+    #sc-os-design-clock {float:right;font:600 11px/12px Arial,sans-serif;font-variant-numeric:tabular-nums;color:#eac675;margin-left:5px;}
+    #sc-os-design-freshness {font:11px/1.35 Arial,sans-serif;color:#eac675;padding:0 20px 6px 0;}
     .sc-companion-stage {font-size:11px;line-height:12px;}
     .sc-companion-details progress {display:block;width:100%;height:3px;margin-top:2px;accent-color:#d3a94e;}
     .sc-companion-details[data-state="failed"] summary {border-color:#c87872;color:#ffd3cb;}
@@ -1137,12 +1139,12 @@
       <div id="sc-os-search-results" class="sc-os-topbar-panel" role="listbox" aria-label="Global search results" hidden></div>
     </div>
     <div id="sc-os-posting-slot" aria-hidden="true" hidden></div>
-    <div id="sc-upload-notices" aria-label="Upload notifications"></div>
+    <div id="sc-upload-notices" aria-label="Upload and design notifications"></div>
     <div id="sc-os-companion-status" hidden>
       <div id="sc-os-design-card" class="sc-companion-card" hidden>
         <details id="sc-os-design-status" class="sc-companion-details">
-          <summary><span class="sc-companion-name">Design</span><span id="sc-os-design-title" class="sc-companion-title"></span><span id="sc-os-design-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-design-meter" max="100" aria-label="Design progress"></progress></summary>
-          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-design-close" type="button" aria-label="Close design status">×</button><div id="sc-os-design-list"></div><button id="sc-os-queue-design" class="sc-os-queue-control" type="button" hidden></button></div>
+          <summary><span class="sc-companion-name">Design</span><span id="sc-os-design-title" class="sc-companion-title"></span><span id="sc-os-design-clock" aria-hidden="true"></span><span id="sc-os-design-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-design-meter" max="100" aria-label="Design progress"></progress></summary>
+          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-design-close" type="button" aria-label="Close design status">×</button><div id="sc-os-design-freshness"></div><div id="sc-os-design-list"></div><button id="sc-os-queue-design" class="sc-os-queue-control" type="button" hidden></button></div>
         </details>
       </div>
       <div id="sc-os-upload-card" class="sc-companion-card">
@@ -1266,13 +1268,13 @@
       message.textContent = notice.text;
       const close = doc.createElement("button");
       close.type = "button"; close.textContent = "×";
-      close.setAttribute("aria-label", "Dismiss upload notification");
+      close.setAttribute("aria-label", String(notice.id).startsWith('design-') ? 'Dismiss design notification' : 'Dismiss upload notification');
       const dismiss = () => toast.remove();
       close.addEventListener("click", dismiss);
       toast.append(message, close); uploadNotices.append(toast);
       if (notice.kind !== "error") later(() => {
         toast.style.opacity = "0"; later(dismiss, 200);
-      }, 3000);
+      }, notice.kind === 'attention' ? 12000 : notice.kind === 'design' ? 6000 : 3000);
     };
     let staffProgressStarted = false;
     const companionStatus = root.querySelector("#sc-os-companion-status");
@@ -1293,6 +1295,57 @@
       meter:root.querySelector(`#sc-os-${name}-meter`),
       list:root.querySelector(`#sc-os-${name}-list`),
     }]));
+    // Retain only observed, unfinished jobs across navigation in this account and tab.
+    // A historical outcome, a cache miss or a repeated poll must never trigger an alert.
+    let designScope, observedDesigns = new Map();
+    const observeDesigns = jobs => {
+      const key = 'sc-design-observed:' + state.config.uploadScope;
+      if (designScope !== key) {
+        designScope = key;
+        observedDesigns.clear();
+        try {
+          const saved = JSON.parse(parentWindow.sessionStorage.getItem(key) || '[]');
+          observedDesigns = new Map(saved.filter(([,entry]) => entry.until > Date.now()));
+        } catch (_) {}
+      }
+      let changed = false;
+      for (const item of jobs) {
+        const prior = observedDesigns.get(item.id);
+        const phase = item.state === 'running' ? item.phase || 'running' : item.state;
+        const ongoing = ['running','waiting'].includes(item.state);
+        if (prior?.phase === phase || (!prior && !ongoing)) continue;
+        changed = true;
+        if (ongoing) observedDesigns.set(item.id, {phase, until:Date.now() + 86400000});
+        else observedDesigns.delete(item.id);
+        if (!prior || prior.until < Date.now()) continue;
+        const message = {photoshop:'Companion is preparing the Photoshop proof',
+          upload:'PSD upload started', complete:item.label === 'Done' ? 'Delivered to Review' : item.label,
+          failed:item.label}[phase];
+        if (message) showUploadNotice({id:'design-'+item.id+'-'+phase+'-'+item.updated_at,
+          kind:phase === 'failed' ? 'attention' : 'design', text:message+' · '+item.title});
+      }
+      if (changed) {
+        observedDesigns = new Map([...observedDesigns].slice(-40));
+        try { parentWindow.sessionStorage.setItem(key, JSON.stringify([...observedDesigns])); } catch (_) {}
+      }
+    };
+    const designClock = root.querySelector('#sc-os-design-clock');
+    const designFreshness = root.querySelector('#sc-os-design-freshness');
+    let timedDesign = null, designChecked = 0, designDelayed = false;
+    const updateDesignClock = () => {
+      if (doc.hidden) return;
+      const now = Date.now()/1000;
+      const age = stamp => {
+        const seconds = Math.max(0, Math.floor(now-stamp));
+        return seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+String(seconds%60).padStart(2,'0')+'s';
+      };
+      const delayed = designDelayed || (designChecked && now-designChecked > (timedDesign ? 15 : 45));
+      designClock.textContent = delayed ? 'Delayed' : timedDesign?.started_at ? age(timedDesign.started_at) : '';
+      designFreshness.textContent = (delayed ? 'Reconnecting · ' : '') +
+        (designChecked ? 'Checked '+age(designChecked)+' ago' : 'Checking status') +
+        (timedDesign?.last_signal ? ' · Last report '+age(timedDesign.last_signal)+' ago' : '');
+    };
+    timers.add(parentWindow.setInterval(updateDesignClock, 1000));
     let designRotation = 0, designRunningKey = '', lastCompanionStatus = null;
     const renderCompanionSummary = (name, elements, control, status) => {
       const jobs = control.jobs;
@@ -1315,14 +1368,19 @@
       elements.title.dataset.jobId = job?.id || '';
       elements.title.textContent = job?.title || 'No current job';
       elements.title.style.textDecoration = job?.crossed_out ? 'line-through' : '';
-      elements.stage.textContent = label;
+      if (name === 'design') {
+        timedDesign = job?.state === 'running' ? job : null;
+        updateDesignClock();
+      }
+      if (elements.stage.textContent !== label) elements.stage.textContent = label;
       if (name === 'ads') elements.stage.dataset.lastStage = job ? label : '';
       elements.panel.title = '';
       elements.panel.dataset.state = job?.state || 'idle';
       elements.panel.dataset.stale = String(Boolean(control.unavailable));
-      if (job?.state === 'running' && ['editions','orders'].includes(name)) elements.meter.removeAttribute('value');
+      const indeterminate = name === 'design' && job?.phase && job.phase !== 'upload';
+      if (job?.state === 'running' && (indeterminate || ['editions','orders'].includes(name))) elements.meter.removeAttribute('value');
       else elements.meter.value = job?.percent || 0;
-      elements.meter.setAttribute('aria-valuetext', job?.estimated ? `Estimated ${job.percent}% · ${label}` : label);
+      elements.meter.setAttribute('aria-valuetext', job?.estimated && !indeterminate ? `Estimated ${job.percent}% · ${label}` : label);
       if (rotating && changed && !parentWindow.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         elements.title.animate([{opacity:0},{opacity:1}], {duration:250});
       }
@@ -1468,7 +1526,18 @@
         elements.card.hidden = !Array.isArray(control?.jobs);
         if (elements.card.hidden) {elements.panel.open=false;continue;}
         const jobs = control.jobs;
+        if (name === 'design') {
+          designChecked = Number(status.checked_at) || 0;
+          designDelayed = Boolean(control.unavailable || (status.display_state === 'stale' && !designChecked));
+          if ((!status.display_state || status.display_state === 'ready') && !control.unavailable && !doc.hidden)
+            observeDesigns(jobs);
+        }
         renderCompanionSummary(name, elements, control, status);
+        if (name === 'design') {
+          const signature = JSON.stringify([state.config.uploadScope, jobs.map(({last_signal,...row})=>row)]);
+          if (elements.list.dataset.signature === signature) continue;
+          elements.list.dataset.signature = signature;
+        }
         // Status timestamps change while the user is pressing a control.
         // Keep unchanged ad buttons mounted so polling cannot swallow the click.
         if(name==='ads') {
@@ -1490,7 +1559,13 @@
           let designActions;
           title.textContent=item.title;
           title.style.textDecoration=item.crossed_out ? 'line-through' : '';
-          detail.textContent=item.label + (item.detail ? ' · '+item.detail : '');
+          const description = name === 'design' && item.detail?.startsWith(item.label+' · ')
+            ? item.detail.slice(item.label.length+3) : item.detail;
+          detail.textContent=item.label + (description && description !== item.label ? ' · '+description : '');
+          if (name === 'design' && ['complete','failed'].includes(item.state) && Number.isFinite(Date.parse(item.updated_at))) {
+            const stamp = new Date(item.updated_at).toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+            detail.textContent = stamp+' · '+detail.textContent;
+          }
           detail.title=detail.textContent;
           if(name==='design') {
             const actions=doc.createElement('span');actions.className='sc-design-actions';
@@ -1972,6 +2047,8 @@
           || Object.values(status.queues || {}).some(queue => queue.jobs?.some(item => item.state === 'running')
             || queue.enabled && (queue.waiting > 0 || queue.jobs?.some(item => item.state === 'waiting')));
         staffDelay = active ? 2000 : 15000;
+        if (status.display_state === 'stale' && status.queues?.design?.jobs?.length)
+          staffDelay = active ? 1000 : 3000;
         // Polling historical failures must not create popups or rebuild unchanged DOM.
         const serialized = JSON.stringify(status);
         if (serialized === lastStaffStatus) return;
@@ -1981,7 +2058,8 @@
         root.querySelector('#sc-os-upload-card').hidden=staffProgress.hidden;
         rotateMobileQueues();
         staffProgress.dataset.stale=String(status.display_state === 'stale');
-        for (const {panel} of Object.values(companionPanels)) panel.dataset.stale=String(status.display_state === 'stale' || (panel.id==='sc-os-editions-status' && queues.editions?.unavailable));
+        for (const [name,{panel}] of Object.entries(companionPanels))
+          panel.dataset.stale=String(status.display_state === 'stale' || Boolean(queues[name]?.unavailable));
         renderQueueButtons();
         lastStaffStatus = revision === queueRevision && !pendingQueues.size ? serialized : '';
         if (pendingUploadReveal) {
@@ -2126,6 +2204,8 @@
         if (!response.ok) throw new Error([401,403].includes(response.status) ? 'Session needs refreshing' : 'Companion status unavailable');
         const status = await response.json();
         if (listenerController.signal.aborted || scope !== state.config.uploadScope || !state.config.staffUploadProgress) return;
+        // A reply arriving in a background tab must not consume a design notification.
+        if (doc.hidden) { staffValidator = null; lastStaffStatus = ''; return; }
         // A cold or invalidated display cache starts a background read. Its
         // empty response says nothing about the outcome of the current ad.
         const adState = status.ads_display_state;
@@ -2135,6 +2215,8 @@
           lastStaffStatus = '';
           staffDelay = 1000;
           for (const button of Object.values(queueButtons)) button.disabled = true;
+          designDelayed = true;
+          updateDesignClock();
           for (const {panel} of Object.values(companionPanels)) panel.dataset.stale = 'true';
           staffProgress.dataset.stale = 'true';
           if (adState && adQueue && revision === queueRevision && !pendingQueues.size) {
@@ -2157,6 +2239,10 @@
         staffValidator = tag ? {key:validatorKey,tag} : null;
         // A delayed Ads read must not erase a known job or block other queues.
         if (adState && !adQueue && queues.ads) status.queues = {...status.queues, ads:queues.ads};
+        // A direct upload receipt may arrive before the Design snapshot is available.
+        if (requestedUploadId && !status.checked_at && queues.design && !status.queues?.design && status.queues?.upload) {
+          status.queues.design = {...queues.design, unavailable:true};
+        }
         renderStaffStatus(status, revision);
         if (adState) {
           companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
@@ -2173,7 +2259,13 @@
         lastStaffStatus='';
         for (const button of Object.values(queueButtons)) button.disabled=true;
         staffDelay = _error.message === 'Status refreshing' ? 1000 : Math.min(30000, 2000 * 2 ** Math.min(++staffFailures, 4));
+        designDelayed = true;
+        updateDesignClock();
         for (const {panel,stage} of Object.values(companionPanels)) {
+          if (panel === companionPanels.design.panel && panel.dataset.state && _error.message !== 'Session needs refreshing') {
+            panel.dataset.stale='true';
+            continue;
+          }
           panel.dataset.stale='true';if(panel.id==='sc-os-editions-status'){const stamp=root.querySelector('#sc-os-editions-freshness');stamp.textContent='Status delayed · last successful update: '+(stamp.dataset.checkedAt||'not available')+' · showing last known state';}stage.textContent=_error.message === 'Session needs refreshing' ? 'Refresh your session to reconnect' : 'Status delayed · retrying';
         }
         if (_error.message !== 'Session needs refreshing') showAdRefresh('Retrying status');
@@ -4368,6 +4460,8 @@
         if (root.dataset.uploadScope !== nextConfig.uploadScope) {
           clearStaffTimer();staffProgressStarted=false;
           dismissUploadOverlays();queues={};lastStaffStatus='';
+          delete companionPanels.design.list.dataset.signature;
+          timedDesign = null;designChecked = 0;designDelayed = false;updateDesignClock();
           confirmedUploads.clear();uploadRows.clear();hintedUploadStops.clear();staffSnapshot=null;
           staffProgress.hidden=true;summaryReset.hidden=true;
           uploadSummary.title='';

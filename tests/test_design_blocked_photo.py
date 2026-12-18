@@ -39,12 +39,25 @@ def test_legacy_host_missing_photo_releases_queue(setup, store):
     offer, = result['delivery_jobs']
     assert offer['fallback'] == dict(output=key, title='Design 0', edit=False)
     assert offer['export_pair']
+    takeover = next(j for j in queue.list_jobs(display_only=True) if j['id'] == key)
+    assert takeover['phase'] == 'photoshop' and takeover['transferring']
+    assert not takeover['can_recover'] and 'blocked' not in takeover['detail']
     report = dict(code='photo_required', id=key, output=key, revision=offer['revision'])
     result = queue.tick(store[1], [], recovery=report)
     assert all(j['id'] != key for j in result['delivery_jobs'])
     row = next(j for j in queue.list_jobs(display_only=True) if j['id'] == key)
     assert row['stage'] == 5 and row['can_recover'] and row['label'] == delivery.PHOTO_REQUIRED
     assert not delivery._load(cur, delivery.PREFIX + key)
+
+
+def test_takeover_reports_scheduled_retry_without_false_failure(setup, store):
+    cur, job, *_ = setup
+    key = job['id']
+    offer, = queue.tick(store[1], [blocked(key)])['delivery_jobs']
+    delivery.record_attempt(cur, dict(code='photoshop', id=key, output=key, revision=offer['revision']))
+    row = next(j for j in queue.list_jobs(display_only=True) if j['id'] == key)
+    assert row['phase'] == 'retry' and row['transferring'] and not row['can_recover']
+    assert 'retry scheduled' in row['label'] and 'Next check' in row['detail']
 
 
 def test_block_uses_existing_verified_pair_gate(setup, store):

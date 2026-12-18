@@ -70,6 +70,57 @@ def test_two_designs_rotate_in_one_card_without_changing_other_panels():
             browser.close()
 
 
+def test_design_progress_survives_reload_without_replaying_history():
+    import time
+    source = (Path(__file__).resolve().parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
+    config = dict(appName='Sports Cave OS', filesEnabled=True, uploadScope='progress-fixture',
+                  staffUploadProgress=True, currentRouteKey='dashboard', revision='progress-fixture',
+                  searchIndex=[], navigationRouteLabels={}, navigationRouteKeys={})
+    job = dict(id='new', title='Same title', state='running', phase='editing', label='Editing PSD',
+               started_at=time.time()-129, last_signal=time.time(), percent=0, estimated=True)
+    past = dict(id='old', title='Same title', state='complete', label='Done', percent=100)
+    payload = dict(online=True, jobs=[], display_state='ready', checked_at=time.time(), queues=dict(
+        design=dict(enabled=True, waiting=0, jobs=[job, past]), upload=dict(enabled=True, waiting=0, display=True)))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel=os.environ.get('STATUS_TEST_BROWSER_CHANNEL', 'msedge') or None, headless=True)
+        try:
+            page = browser.new_page(viewport={'width':1440, 'height':800})
+            def respond(route):
+                if route.request.url == 'http://fixture.test/':
+                    route.fulfill(body=source.replace('__SPORTS_CAVE_TOP_BAR_CONFIG__', json.dumps(config)), content_type='text/html')
+                elif route.request.url.split('?')[0].endswith('/status'):
+                    route.fulfill(json=payload)
+                else:
+                    route.fulfill(json={})
+            page.route('**/*', respond)
+            page.goto('http://fixture.test/')
+            stage = page.locator('#sc-os-design-stage')
+            clock = page.locator('#sc-os-design-clock')
+            meter = page.locator('#sc-os-design-meter')
+            notices = page.locator('#sc-upload-notices .sc-upload-notice')
+            expect(stage).to_have_text('Editing PSD')
+            expect(clock).to_contain_text('2m')
+            expect(clock).to_be_visible()
+            expect(meter).to_have_attribute('aria-valuetext','Editing PSD')
+            assert meter.get_attribute('value') is None
+            expect(notices).to_have_count(0)
+            job.update(phase='upload', label='Uploading PSD · 63%', percent=63, estimated=False)
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(meter).to_have_attribute('value','63')
+            expect(notices).to_have_count(1)
+            expect(notices).to_contain_text('PSD upload started')
+            job.update(state='complete', phase='', label='Done', percent=100)
+            page.reload()
+            expect(stage).to_have_text('Done')
+            expect(notices).to_have_count(1)
+            expect(notices).to_contain_text('Delivered to Review')
+            page.reload()
+            expect(stage).to_have_text('Done')
+            expect(notices).to_have_count(0)
+        finally:
+            browser.close()
+
+
 def test_four_cards_search_overlay_and_responsive_layout(tmp_path):
     source = (Path(__file__).resolve().parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
     payload = dict(online=True, jobs=[dict(id='upload',title='Collector Tribute',stage=2,

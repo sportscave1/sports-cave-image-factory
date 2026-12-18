@@ -257,10 +257,17 @@ def checkpoint(cur, output, **times):
 
 
 def _elapsed(times):
-    pairs = [('queued', 'claimed', 'Queue'), ('claimed', 'submitted', 'Opening'),
+    pairs = [('queued', 'done', 'Total'), ('queued', 'claimed', 'Queue'), ('claimed', 'submitted', 'Opening'),
              ('submitted', 'transfer', 'Preparing'), ('transfer', 'psd', 'PSD'),
-             ('psd', 'done', 'Verification'), ('queued', 'done', 'Total')]
-    return ' · '.join(f"{label} {max(0, times[b]-times[a]):.1f}s"
+             ('psd', 'done', 'Verification')]
+
+    def duration(seconds):
+        if seconds < 60:
+            return f"{max(0, seconds):.1f}s"
+        minutes, seconds = divmod(int(seconds), 60)
+        return f"{minutes}m {seconds:02d}s"
+
+    return ' · '.join(f"{label} {duration(times[b]-times[a])}"
                       for a, b, label in pairs if a in times and b in times)
 
 
@@ -275,7 +282,10 @@ def diagnostics(cur, jobs):
     if not ids:
         return {}
     keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY, TIMING)]
-    cur.execute("""SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
+    # Read only the watchdog timestamps. The activity fingerprint stays private.
+    keys.extend('design_queue_progress:' + str(job['id']) for job in jobs if job['stage'] == 2)
+    cur.execute("""SELECT key, value->'started_at' AS started_at, value->'finished_at' AS finished_at,
+        value->>'code' AS code, value->>'attempts' AS attempts,
         value->>'hold' AS hold, value->>'edit_hold' AS edit_hold, value->>'due' AS due, value->>'offset' AS bytes,
         value->>'applied_source_revision' AS applied_source_revision,
         value->>'size' AS size, value->'receipt'->>'rev' AS json_rev,
@@ -295,24 +305,37 @@ def diagnostics(cur, jobs):
         times = (rows.get(TIMING + output) or {}).get('timing') or {}
         parts = []
         label, percent = '', 0
+        phase, signal = '', None
+        watch = rows.get('design_queue_progress:' + key)
+        if job['stage'] == 2 and watch and watch['started_at'] == job['updated_at'].timestamp():
+            signal = watch['updated_at'].timestamp()
+            if watch['finished_at']:
+                phase = 'checking'
         active = not job.get('file_path') and not job['message'].startswith(
             ('Cancelled by user.', 'Moved to pending by user.'))
         ready = job['message'].startswith(('Ready for Review.', 'Artwork saved in chat.'))
+        takeover = job['stage'] == 5 and job['message'].startswith(
+            'Image generation blocked. Companion is preparing the Photoshop proof.')
         recent = (now - (upload or job)['updated_at'].astimezone(timezone.utc)).total_seconds() < 300
         failed = state and (not upload or state['updated_at'] >= upload['updated_at'])
         if upload and upload['json_rev'] and upload['psd_rev']:
             parts.append(f"Verified PSD revision {upload['psd_rev']} and JSON revision {upload['json_rev']}")
             if active and recent and upload.get('edit_hold') != 'true':
-                label, percent = 'Confirming Review', 99
+                label, percent, phase = 'Confirming Review', 99, 'confirming'
         elif active and upload and recent and not failed:
             size, offset = int(upload['size'] or 0), int(upload['bytes'] or 0)
             if size and offset >= size:
-                label, percent = 'PSD uploaded · verifying JSON', 99
+                label, percent, phase = 'PSD uploaded · verifying JSON', 99, 'metadata'
             elif size:
+                phase = 'upload'
                 percent = min(99, max(0, offset * 100 // size))
                 label = f'Uploading PSD · {percent}%'
-            parts.append(f'PSD {offset:,} / {size:,} bytes')
+            parts.append(f'{offset / 1e6:.1f} / {size / 1e6:.1f} MB' if size >= 1_000_000
+                         else f'PSD {offset:,} / {size:,} bytes')
+        elif active and recent and not failed and takeover:
+            label, phase = 'Companion · preparing Photoshop proof', 'photoshop'
         elif active and ready and recent and (not state or state['code'] == 'sync'):
+            phase = 'handoff'
             label = 'Ready for Review' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
         elif active and failed and state['code'] in REASONS:
             if state['code'] == 'source_required' and state['hold'] != 'true':
@@ -323,14 +346,23 @@ def diagnostics(cur, jobs):
                 parts.append('Automatic retries paused for inspection')
             else:
                 due = datetime.fromtimestamp(int(state['due']), timezone.utc)
-                if state['code'] == 'photoshop' and due > now and ready:
-                    label = 'Photoshop verification · retry scheduled'
+                if state['code'] == 'photoshop' and (ready or takeover) and (now - due).total_seconds() < 90:
+                    label = 'Photoshop verification · retry scheduled' if due > now else 'Awaiting Photoshop retry'
+                elif state['code'] == 'network' and upload and (now - due).total_seconds() < 90:
+                    label = 'PSD transfer · retry scheduled' if due > now else 'Awaiting transfer retry'
                 parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
         elif active and upload and not recent:
             parts.append('No transfer progress for five minutes')
         if times:
-            parts.append(_elapsed(times))
-        details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)))
+            if 'done' in times:
+                parts.insert(0, _elapsed(times))
+            else:
+                parts.append(_elapsed(times))
+        if label:
+            signal = (state if failed else upload or job)['updated_at'].timestamp()
+            phase = phase or 'retry'
+        details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)),
+                            phase=phase, last_signal=signal, started_at=times.get('claimed'))
         if upload and upload['json_rev'] and upload['psd_rev'] and job.get('section') == 'edit':
             details[key].update(edit_hold=upload.get('edit_hold') == 'true',
                                 applied_source_revision=upload.get('applied_source_revision'))

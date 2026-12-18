@@ -436,13 +436,18 @@ def list_jobs(day=None, *, display_only=False):
                             else DELIVERED if r['stage'] == 4 and r['message'] == DELIVERED
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
                      transferring=bool(status.get('label')), percent=status.get('percent', 0),
+                     phase=status.get('phase') or {1:'opening', 2:'editing' if r['section']=='edit' else 'creating',
+                                                   3:'metadata'}.get(r['stage'], ''),
+                     started_at=status.get('started_at') or r['updated_at'].timestamp(),
+                     last_signal=status.get('last_signal'),
                      cancelled=r['message'].startswith(CANCELLED),
                      can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path'])
                      and not r['message'].startswith(CANCELLED) and r['id'] not in superseded,
                      can_defer=1 <= r['stage'] <= 3,
                      chat_url=r['chat_url'], file_path=r['file_path'],
                      detail='Earlier staged files retained.' if r['id'] in superseded else
-                     ' · '.join(filter(None, (r['message'], status.get('detail')))),
+                     ' · '.join(filter(None, ('' if status.get('label') or r['message'] == 'Done' else r['message'],
+                                              status.get('detail')))),
                      can_recover=r['stage'] == 5 and r['id'] not in superseded and not status.get('label') and eligible(r),
                      updated_at=r['updated_at'].isoformat(), created_at=r['created_at'].isoformat()) for r in jobs for status in [progress.get(str(r['id']), {})]]
 

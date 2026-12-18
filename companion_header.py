@@ -3,7 +3,7 @@
 
 def enrich_queues(queues, *, include_ads=True):
     from morning_design_queue import list_jobs
-    from upload_companion_page import estimated_progress
+    from upload_companion_page import design_stage
 
     queues['upload']['display'] = True
     designs = []
@@ -11,21 +11,21 @@ def enrich_queues(queues, *, include_ads=True):
         stage = job['stage']
         delivered = stage == 5 and bool(job.get('file_path')) or job['label'] == 'Completed · uploaded'
         state = ('cancelled' if job.get('cancelled') else 'waiting' if stage == 0 else 'running' if stage < 4 or job.get('transferring')
-                 else 'complete' if stage == 4 or delivered else 'pending' if job['label'].startswith(('Deferred','Artwork saved ·')) else 'failed')
-        if job.get('transferring'):
-            percent, label = job['percent'], job['label']
-        elif state == 'running':
-            percent, label = estimated_progress(job)
+                 else 'complete' if stage == 4 or delivered else 'pending' if job['label'].startswith(('Deferred','Artwork saved ·','Superseded')) else 'failed')
+        if state == 'running':
+            percent, label = job.get('percent', 0), design_stage(job)
         else:
             percent, label = (100 if state == 'complete' else 0), job['label']
         designs.append({**job, 'state': state, 'percent': percent,
-                        'label': label, 'estimated': state == 'running' and not job.get('transferring')})
+                        'label': label, 'estimated': state == 'running' and job.get('phase') != 'upload'})
     # Active work first, then the oldest queued job, then the latest outcome.
-    designs = (sorted((j for j in designs if j['state'] == 'running'), key=lambda j: j.get('created_at', ''))
-               + sorted((j for j in designs if j['state'] == 'waiting'), key=lambda j: j.get('created_at', ''))
-               + sorted((j for j in designs if j['state'] not in ('running', 'waiting')),
-                        key=lambda j: j.get('updated_at', ''), reverse=True))
-    queues['design']['jobs'] = designs[:10]
+    running = sorted((j for j in designs if j['state'] == 'running'), key=lambda j: j.get('created_at', ''))
+    waiting = sorted((j for j in designs if j['state'] == 'waiting'), key=lambda j: j.get('created_at', ''))
+    outcomes = sorted((j for j in designs if j['state'] not in ('running', 'waiting')),
+                      key=lambda j: j.get('updated_at', ''), reverse=True)
+    # Leave room for outcomes so a long waiting list cannot swallow completion notices.
+    slots = max(1, 10 - len(running) - min(2, len(outcomes)))
+    queues['design']['jobs'] = (running + waiting[:slots] + outcomes)[:10]
     if include_ads:
         queues['ads'] = ads_status()
     return queues
