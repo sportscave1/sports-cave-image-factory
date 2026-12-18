@@ -1319,7 +1319,9 @@
         else observedDesigns.delete(item.id);
         if (!prior || prior.until < Date.now()) continue;
         const message = {photoshop:'Companion is preparing the Photoshop proof',
-          upload:'PSD upload started', complete:item.label === 'Done' ? 'Delivered to Review' : item.label,
+          retry:'Companion will retry automatically', reupload:'PSD transfer restarted with the same artwork',
+          upload:prior.phase === 'retry' ? 'PSD upload resumed' : 'PSD upload started',
+          complete:item.label === 'Done' ? 'Delivered to Review' : item.label,
           failed:item.label}[phase];
         if (message) showUploadNotice({id:'design-'+item.id+'-'+phase+'-'+item.updated_at,
           kind:phase === 'failed' ? 'attention' : 'design', text:message+' · '+item.title});
@@ -1377,7 +1379,7 @@
       elements.panel.title = '';
       elements.panel.dataset.state = job?.state || 'idle';
       elements.panel.dataset.stale = String(Boolean(control.unavailable));
-      const indeterminate = name === 'design' && job?.phase && job.phase !== 'upload';
+      const indeterminate = name === 'design' && job?.phase && !['upload','reupload'].includes(job.phase);
       if (job?.state === 'running' && (indeterminate || ['editions','orders'].includes(name))) elements.meter.removeAttribute('value');
       else elements.meter.value = job?.percent || 0;
       elements.meter.setAttribute('aria-valuetext', job?.estimated && !indeterminate ? `Estimated ${job.percent}% · ${label}` : label);

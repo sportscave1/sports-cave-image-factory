@@ -17,7 +17,7 @@ def enrich_queues(queues, *, include_ads=True):
         else:
             percent, label = (100 if state == 'complete' else 0), job['label']
         designs.append({**job, 'state': state, 'percent': percent,
-                        'label': label, 'estimated': state == 'running' and job.get('phase') != 'upload'})
+                        'label': label, 'estimated': state == 'running' and job.get('phase') not in ('upload', 'reupload')})
     # Active work first, then the oldest queued job, then the latest outcome.
     running = sorted((j for j in designs if j['state'] == 'running'), key=lambda j: j.get('created_at', ''))
     waiting = sorted((j for j in designs if j['state'] == 'waiting'), key=lambda j: j.get('created_at', ''))

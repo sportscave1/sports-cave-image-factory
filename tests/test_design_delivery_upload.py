@@ -148,6 +148,8 @@ def test_lost_process_session_restarts_same_descriptor_and_bounds(setup):
     delivery.transfer(token,'chunk',chunk=raw[:40],offset=0)
     files.UPLOAD_MANAGER._records.clear()
     assert delivery.transfer(token,'start',descriptor)['offset'] == 0
+    current = next(row for row in queue.list_jobs(display_only=True) if row['id'] == job['id'])
+    assert current['phase'] == 'reupload' and current['label'] == 'Re-uploading PSD · 0%'
     for name in ['../escape.psd','bad\\escape.psd','Other.png']:
         with pytest.raises(ValueError,match='bounded'):
             delivery.transfer(token,'start',dict(descriptor,name=name))
@@ -649,6 +651,24 @@ def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup
                 (delivery.PREFIX + attempt,))
     stalled = queue.list_jobs(display_only=True)[0]
     assert not stalled["transferring"] and "No transfer progress" in stalled["detail"]
+
+
+def test_partial_network_interruption_shows_retry_before_attention(setup):
+    cur, job, token, raw, descriptor, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s, message='Ready for Review.',
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (delivery.EXPORT_MARKER, key))
+    delivery.transfer(token, 'start', descriptor)
+    delivery.transfer(token, 'chunk', chunk=raw[:40], offset=0)
+    delivery.record_attempt(cur, dict(id=key, output=key, revision=0, code='network'))
+    row = queue.list_jobs(display_only=True)[0]
+    assert row['phase'] == 'retry' and row['transferring']
+    assert 'retry scheduled' in row['label'] and 'interrupted at 37%' in row['detail']
+    assert 'Ready for Review' not in row['detail']
+    assert delivery.transfer(token, 'start', descriptor)['offset'] == 40
+    delivery.transfer(token, 'chunk', chunk=raw[40:60], offset=40)
+    assert queue.list_jobs(display_only=True)[0]['phase'] == 'upload'
 
 
 def test_export_first_network_interruption_after_photoshop_uses_short_delay(setup):

@@ -111,7 +111,7 @@ def _jobs(jobs, *, designs, paused=False, user=None):
                 text = f"{elapsed // 60}m {elapsed % 60:02d}s elapsed"
                 if job.get('last_signal'):
                     text += f" · Last report {max(0, int(time.time() - job['last_signal']))}s ago"
-                if job.get('phase') == 'upload':
+                if job.get('phase') in ('upload', 'reupload'):
                     st.progress(job['percent'] / 100, text=text)
                 else:
                     st.caption(text)

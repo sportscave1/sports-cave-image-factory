@@ -288,7 +288,7 @@ def diagnostics(cur, jobs):
         value->>'code' AS code, value->>'attempts' AS attempts,
         value->>'hold' AS hold, value->>'edit_hold' AS edit_hold, value->>'due' AS due, value->>'offset' AS bytes,
         value->>'applied_source_revision' AS applied_source_revision,
-        value->>'size' AS size, value->'receipt'->>'rev' AS json_rev,
+        value->>'size' AS size, value->>'restarted' AS restarted, value->'receipt'->>'rev' AS json_rev,
         value->'metadata'->>'rev' AS psd_rev, updated_at,
         CASE WHEN left(key,%s)=%s THEN value END AS timing
         FROM app_settings WHERE key=ANY(%s::text[])""", (len(TIMING), TIMING, keys))
@@ -327,9 +327,10 @@ def diagnostics(cur, jobs):
             if size and offset >= size:
                 label, percent, phase = 'PSD uploaded · verifying JSON', 99, 'metadata'
             elif size:
-                phase = 'upload'
+                phase = 'reupload' if upload.get('restarted') == 'true' else 'upload'
                 percent = min(99, max(0, offset * 100 // size))
-                label = f'Uploading PSD · {percent}%'
+                operation = 'Re-uploading PSD' if phase == 'reupload' else 'Uploading PSD'
+                label = f'{operation} · {percent}%'
             parts.append(f'{offset / 1e6:.1f} / {size / 1e6:.1f} MB' if size >= 1_000_000
                          else f'PSD {offset:,} / {size:,} bytes')
         elif active and recent and not failed and takeover:
@@ -341,7 +342,11 @@ def diagnostics(cur, jobs):
             if state['code'] == 'source_required' and state['hold'] != 'true':
                 label = 'Companion · rechecking PSD'
             else:
-                parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
+                reason = REASONS[state['code']]
+                if state['code'] == 'network' and upload and int(upload['size'] or 0):
+                    prior = int(upload['bytes'] or 0) * 100 // int(upload['size'])
+                    reason = f'Transfer interrupted at {prior}%'
+                parts.append(f"{reason} (attempt {state['attempts']})")
             if state['hold'] == 'true':
                 parts.append('Automatic retries paused for inspection')
             else:
@@ -546,6 +551,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                     except Exception:
                         pass  # Restart only the same descriptor after process/session loss.
                 if not current:
+                    # Only report a restart if a lost session had acknowledged bytes.
+                    if state.get('offset', 0) > 0:
+                        state['restarted'] = True
                     current = UPLOAD_MANAGER.start(access_token=provider.token,
                         root_path=provider.context['root_path'], current_path=REVIEW,
                         relative_path=name, size=size, conflict='cancel',
