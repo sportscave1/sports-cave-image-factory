@@ -775,6 +775,18 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     row = cur.fetchone()
     assert row['stage'] == 5 and source['rev'] == 'old'
+    if kind == 'linked':
+        # A layer hold must show immediately even with fresh upload receipts.
+        def reject(*args, **kwargs):
+            raise design_review_replace.ArtworkStructureError('Missing hidden ORIGINAL EDITABLE ARTWORK.')
+        monkeypatch.setattr(design_review_replace, 'apply', reject)
+        VERIFY_OUTPUTS([row])
+        held = next(item for item in queue.list_jobs(display_only=True) if item['id'] == job['id'])
+        assert held['can_recover'] and not held['transferring']
+        assert 'Missing hidden ORIGINAL EDITABLE ARTWORK' in held['detail']
+        monkeypatch.setattr('product_upload_staff_queue.can_control_queues', lambda user: True)
+        queue.control(job['id'], {}, held['updated_at'], 'recover')
+        assert not delivery.pending_deliveries(cur)
     def apply(provider, original, trial, staged, companion):
         assert staged == result['metadata']['path_display'] and companion['edit_id'] == job['id']
         assert companion['confirmed_draft'] is (kind == 'draft')
@@ -790,6 +802,7 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     done = cur.fetchone()
     assert done['stage'] == 4 and done['file_rev'] == 'new' and done['file_path'] == path
+    assert delivery.diagnostics(cur, [done])[job['id']]['applied_source_revision'] == 'old'
     if scene:
         assert 'Original subject and uniform retained' in done['message']
     assert not delivery.pending_deliveries(cur)

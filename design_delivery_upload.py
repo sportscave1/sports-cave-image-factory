@@ -255,7 +255,8 @@ def diagnostics(cur, jobs):
         return {}
     keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY, TIMING)]
     cur.execute("""SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
-        value->>'hold' AS hold, value->>'due' AS due, value->>'offset' AS bytes,
+        value->>'hold' AS hold, value->>'edit_hold' AS edit_hold, value->>'due' AS due, value->>'offset' AS bytes,
+        value->>'applied_source_revision' AS applied_source_revision,
         value->>'size' AS size, value->'receipt'->>'rev' AS json_rev,
         value->'metadata'->>'rev' AS psd_rev, updated_at,
         CASE WHEN left(key,%s)=%s THEN value END AS timing
@@ -280,7 +281,7 @@ def diagnostics(cur, jobs):
         failed = state and (not upload or state['updated_at'] >= upload['updated_at'])
         if upload and upload['json_rev'] and upload['psd_rev']:
             parts.append(f"Verified PSD revision {upload['psd_rev']} and JSON revision {upload['json_rev']}")
-            if active and recent:
+            if active and recent and upload.get('edit_hold') != 'true':
                 label, percent = 'Confirming Review', 99
         elif active and upload and recent and not failed:
             size, offset = int(upload['size'] or 0), int(upload['bytes'] or 0)
@@ -306,6 +307,9 @@ def diagnostics(cur, jobs):
         if times:
             parts.append(_elapsed(times))
         details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)))
+        if upload and upload['json_rev'] and upload['psd_rev'] and job.get('section') == 'edit':
+            details[key].update(edit_hold=upload.get('edit_hold') == 'true',
+                                applied_source_revision=upload.get('applied_source_revision'))
     return details
 
 

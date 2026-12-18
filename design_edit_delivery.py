@@ -19,7 +19,9 @@ def brief(comments, source):
             + json.dumps(original, ensure_ascii=False) +
             '\nPreserve the original plaque and editable number layer IDs. Rename those layers in the copy '
             'to SC_EDITION_PLAQUE and SC_EDITION_NUMBER if needed. Keep the pre-edit artwork in a hidden '
-            'top-level ORIGINAL REVIEW SOURCE without duplicating the plaque or number.')
+            'top-level ORIGINAL REVIEW SOURCE without duplicating the plaque or number. '
+            'Use exact top-level names for the hidden ORIGINAL EDITABLE ARTWORK and visible '
+            'FINAL POLISHED ARTWORK layer or group. Put descriptions on child layers only.')
 
 
 def desktop_job(job):
@@ -189,7 +191,7 @@ def finish(job):
     from morning_design_queue import connect
     from design_delivery_upload import PREFIX, _load, _save, checkpoint, eligible
     from design_review_metadata import read_handoff_record
-    from design_review_replace import apply
+    from design_review_replace import ArtworkStructureError, apply
     from product_upload_services import Dropbox
     import time
     with connect() as conn, conn.cursor() as cur:
@@ -227,14 +229,17 @@ def finish(job):
                     or record[0].get('review_edit_source_id') != current['file_id']
                     or record[0].get('review_edit_source_revision') != current['file_rev']):
                 raise ValueError('Canonical edit verification pending.')
-        except Exception:
+        except Exception as error:
             logging.getLogger(__name__).exception('Companion edit replacement needs review')
             state['edit_hold'] = True
             _save(cur, key, state)
+            reason = str(error) if isinstance(error, ArtworkStructureError) else (
+                'Check the selected revision and staged files in Design Studio Editing.')
             cur.execute("""UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now() WHERE id=%s""",
-                        ('Edit saved. Check the selected revision and staged files in Design Studio Editing.', current['id']))
+                        ('Edit saved. ' + reason, current['id']))
             return
-        state.update(metadata=final, receipt=record[1], path=final['path_display'])
+        state.update(metadata=final, receipt=record[1], path=final['path_display'],
+                     applied_source_revision=current['file_rev'])
         _save(cur, key, state)
         if state.get('scene_background_sha256'):
             warnings.insert(0, 'Background placed. Original subject and uniform retained. Check outstanding edits in Review.')

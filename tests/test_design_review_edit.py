@@ -504,6 +504,54 @@ def test_legacy_layer_mapping_is_bound_to_the_selected_revision_before_writes(fi
     provider.api.upload_revision.assert_not_called()
 
 
+@pytest.mark.parametrize('grouped', [True, False])
+def test_described_companion_layers_require_intact_pixel_master(grouped):
+    from PIL import Image
+    from psd_tools import PSDImage
+    from design_review_replace import _described_pixel_edit, _pixel_master
+
+    def master():
+        doc = PSDImage.new('RGB', (16, 16))
+        doc.create_pixel_layer(Image.new('RGB', (8, 8)), 'ORIGINAL EDITABLE ARTWORK').visible = False
+        doc.create_pixel_layer(Image.new('RGB', doc.size), 'Generation 1 | match')
+        doc.create_pixel_layer(Image.new('RGB', doc.size), 'FINAL POLISHED ARTWORK | border')
+        return doc
+
+    expected = _pixel_master(master())
+    doc = master()
+    original = list(doc)
+    if grouped:
+        source = doc.create_group(original, name='ORIGINAL REVIEW SOURCE')
+        doc.create_pixel_layer(Image.new('RGB', (8, 8)), 'ORIGINAL EDITABLE ARTWORK | footer').visible = False
+        base = doc.create_pixel_layer(Image.new('RGB', doc.size), 'Locked artwork')
+        final = doc.create_pixel_layer(Image.new('RGB', (6, 2)), 'FINAL POLISHED ARTWORK | correction')
+    else:
+        source = doc.create_pixel_layer(Image.new('RGB', doc.size), 'ORIGINAL REVIEW SOURCE')
+        final = original[-1]
+    source.visible = False
+    assert _described_pixel_edit(doc, expected)
+    assert not _described_pixel_edit(doc, ())
+    source.visible = True
+    assert not _described_pixel_edit(doc, expected)
+    source.visible = False
+    final.visible = False
+    assert not _described_pixel_edit(doc, expected)
+    final.visible = True
+    if grouped:
+        base.visible = False
+        assert not _described_pixel_edit(doc, expected)
+        base.visible = True
+        final.name = 'FINAL POLISHED ARTWORK | '
+        assert not _described_pixel_edit(doc, expected)
+        final.name = 'FINAL POLISHED ARTWORK | correction'
+    assert _described_pixel_edit(doc, expected)
+    duplicate = doc.create_pixel_layer(Image.new('RGB', doc.size), 'FINAL POLISHED ARTWORK')
+    assert not _described_pixel_edit(doc, expected)
+    doc.remove(duplicate)
+    original[1]._channels[0].data = b'changed'
+    assert not _described_pixel_edit(doc, expected)
+
+
 def test_draft_archive_requires_every_original_layer_and_embedded_object(monkeypatch):
     from copy import deepcopy
     from design_review_replace import _inspect

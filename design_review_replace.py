@@ -10,6 +10,10 @@ from product_upload_dropbox import REVIEW, approved, within, validate_structure
 from product_upload_intake import MAX_BYTES
 
 
+class ArtworkStructureError(ValueError):
+    """A controlled layer diagnostic safe to display in the delivery queue."""
+
+
 def _same(actual, expected, keys=('id', 'rev', 'path_display', 'content_hash')):
     return bool(actual and all(actual.get(key) == expected.get(key) for key in keys))
 
@@ -160,6 +164,50 @@ def _complete_draft_archive(document, expected):
                     and layer.bbox == (0, 0, document.width, document.height) for layer in finals[0]))
 
 
+def _pixel_master(layers):
+    """Create exports can have anonymous pixel layers (all IDs -1). Pin bytes in order."""
+    from hashlib import sha256
+    layers = list(layers)
+    if (any(layer.kind != 'pixel' for layer in layers)
+            or sum(layer.name == 'ORIGINAL EDITABLE ARTWORK' and not layer.is_visible()
+                   for layer in layers) != 1):
+        return ()
+    return tuple((sha256(layer._record.tobytes()).digest(), sha256(layer._channels.tobytes()).digest())
+                 for layer in layers)
+
+
+def _described_pixel_edit(document, expected):
+    """Verify a labelled correction over a full-size base against the exact Create master."""
+    if not expected:
+        return False
+    sources = [layer for layer in document if layer.name == 'ORIGINAL REVIEW SOURCE']
+    if len(sources) != 1 or sources[0].is_visible():
+        return False
+    source = sources[0]
+    canvas = (0, 0, document.width, document.height)
+    if source.is_group():
+        originals = source
+    else:
+        # Earlier exports kept the editable stack in place with a hidden full-canvas copy.
+        if source.kind != 'pixel' or not source.has_pixels() or source.bbox != canvas:
+            return False
+        originals = list(document)[:len(expected)]
+    if _pixel_master(originals) != expected:
+        return False
+
+    for role, visible in (('ORIGINAL EDITABLE ARTWORK', False), ('FINAL POLISHED ARTWORK', True)):
+        prefix = role + ' | '
+        matches = [layer for layer in document if layer.name == role or layer.name.startswith(prefix)]
+        if len(matches) != 1:
+            return False
+        layer = matches[0]
+        if (layer.kind != 'pixel' or not layer.has_pixels() or layer.is_visible() != visible
+                or (layer.name != role and not layer.name[len(prefix):].strip())):
+            return False
+    return any(layer.kind == 'pixel' and layer.is_visible() and layer.has_pixels()
+               and layer.bbox == canvas for layer in document)
+
+
 def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False, confirmed_draft=False,
              scene_background=None):
     from auto_editions_colour_source import inspect_psd
@@ -224,9 +272,11 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
                 # Unsupported embedded data cannot prove this optional archive.
                 # The ordinary named layers and retouch checks still apply.
                 archive = ()
-        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects, archive
+        pixels = _pixel_master(layer for layer in doc if layer is not plaque and layer is not number) if companion_edit else ()
+        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects, archive, pixels
 
-    original_text, original_number_id, original_plaque_kind, original_plaque_id, original_objects, archive = original_collector()
+    (original_text, original_number_id, original_plaque_kind, original_plaque_id,
+     original_objects, archive, pixels) = original_collector()
     # psd-tools layers reference their parent document; release cycles before
     # loading another master, especially for large layered Review files.
     import gc
@@ -238,6 +288,11 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
     if not (plaque.left <= number.left < number.right <= plaque.right
             and plaque.top <= number.top < number.bottom <= plaque.bottom):
         raise ValueError('The editable edition number must be aligned inside the plaque.')
+    if pixels and any(layer.name.startswith(('ORIGINAL EDITABLE ARTWORK | ', 'FINAL POLISHED ARTWORK | '))
+                      for layer in document):
+        if not _described_pixel_edit(document, pixels):
+            raise ArtworkStructureError('Check the preserved source layers, hidden editable artwork and visible final artwork.')
+        return
     for name, visible in (('ORIGINAL REVIEW SOURCE', False),
                           ('ORIGINAL EDITABLE ARTWORK', False),
                           ('FINAL POLISHED ARTWORK', True)):
@@ -246,7 +301,7 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
                 and (_retouch_reference(document, original_objects) or _complete_draft_archive(document, archive))):
             continue
         if len(matches) != 1 or matches[0].is_visible() != visible:
-            raise ValueError(f'The staged PSD must contain one {name} layer or group with the required visibility.')
+            raise ArtworkStructureError(f'The staged PSD must contain one {"visible" if visible else "hidden"} {name} layer or group.')
 
 
 def apply(provider, original, trial_path, staged_path, *, title='', review_notes='', title_guard=nullcontext, companion=None):
