@@ -325,6 +325,22 @@ test('v2 sends exactly three individual generation turns followed by one text-on
   f.foreign(true);assert.equal(await f.context.observeUploadStage(local),null);
   f.foreign(false);
   assert.deepEqual(copy(await f.context.observeUploadStage(local)),{id:protocol.stages[3].id,index:3,submitted:true});
+  const events=[];
+  f.records.staffQueueCredential='paired';
+  const original=f.context.chrome.tabs.sendMessage;
+  f.context.chrome.tabs.sendMessage=async(tab,m)=>m.type==='project:progress' ?
+    {chat_url:chat,finished:true,approvalPending:true} : original(tab,m);
+  f.context.fetch=async(_,opts)=>{
+    events.push(JSON.parse(opts.body));
+    return {ok:true,json:async()=>({job:{id:job,stage:5,room_stage:{index:3,version:2}}})};
+  };
+  await f.context.staffQueueTick();
+  assert.equal(events[0].approval_pending,true);
+  assert.equal(events[0].state,'submitted');
+  f.foreign(true);
+  await f.context.staffQueueTick();
+  assert.equal(events[1].approval_pending,undefined);
+  assert.equal(f.sent.length,4);
 });
 
 test('recover only a confirmed pre-permit draft failure in the same chat',async()=>{

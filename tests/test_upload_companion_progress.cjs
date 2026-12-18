@@ -15,6 +15,22 @@ function progress(text, generating = false, project = '6a387a17627081918e1700ec2
   listener({type:'project:progress'}, {id:'test'}, value=>result=value);
   return result;
 }
+test('Shopify confirmation without a marker is a pause, never a send or failure',()=>{
+  const reply='Awaiting Shopify confirmation for Stephen Crichton Canterbury Bulldogs Wall Art.\n'+
+    'All eight Dropbox WebPs are verified. The 16 variant reassignments and Companion handoff remain pending approval.';
+  assert.equal(progress(reply).approvalPending,true);
+  assert.equal(progress(reply).blocked,false);
+  assert.equal(progress('Shopify requires confirmation for changes across multiple records.').approvalPending,true);
+  assert.equal(progress('SC_UPLOAD_BLOCKED: APPROVAL').approvalPending,true);
+  assert.ok(!progress(reply,true).approvalPending);
+  for (const project of ['6a6bd98cd6f081918788b544dcdecfc2','6a1e449948e881919c1e345006d63654'])
+    assert.ok(!progress(reply,false,project).approvalPending);
+  for (const text of ['Shopify update complete. Companion handoff verified.',
+      'Previously awaiting Shopify confirmation. Approval received.',
+      'Shopify product images are ready.','Awaiting confirmation for a design.',
+      reply+'\nSC_UPLOAD_BLOCKED: SHOPIFY'])
+    assert.ok(!progress(text).approvalPending,text);
+});
 test('recognizes observed pending publication moderation response without marker',()=>{
   const result=progress('Silver & Soul is pending publication. The image tool returned moderation_blocked for Office and Living Room. Publication and the Upload Companion handoff remain pending.');
   assert.equal(result.blocked,true);

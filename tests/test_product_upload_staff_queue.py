@@ -574,6 +574,41 @@ def test_verification_failure_is_visible_and_does_not_extend_timeout(store, monk
     assert queue.list_jobs('staff')['jobs'][0]['stage'] == 6
 
 
+def test_shopify_approval_stays_on_same_attempt_until_verified(store, monkeypatch):
+    key = submit('staff')
+    token = queue.pair({'id': 'desktop'})
+    queue.tick(token, {})
+    queue.advance(key, 'desktop', 5, 'Three rooms generated · processing')
+    monkeypatch.setattr('product_upload_room_stages.checkpoint',
+                        lambda *_: dict(index=3, version=2, finish_submitted=True))
+    monkeypatch.setattr('product_upload_shopify_transfer.recovery_status', lambda *_: None)
+    checked = []
+    monkeypatch.setattr(queue, 'verify', lambda job: checked.append(str(job['id'])))
+    event = dict(id=str(key), state='submitted', approval_pending=True, chat_url=CHAT)
+    def status():
+        return queue.list_jobs('staff')['jobs'][0]
+    queue.tick(token, dict(event, id=str(uuid4())))
+    assert status()['label'].startswith('Three rooms generated')
+    assert queue.tick(token, event)['job']['stage'] == 5
+    wait = status()
+    assert wait['chat_url'] == CHAT and not wait['restartable']
+    assert wait['label'] == 'Approval needed · see chat'
+    queue.tick(token, event)
+    assert status()['updated_at'] == wait['updated_at']
+    with store() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE product_upload_staff_jobs SET updated_at=now()-interval '31 minutes' WHERE id=%s", (key,))
+    queue.tick(token, {})
+    assert status()['label'] == wait['label'] and not status()['stalled']
+    queue.tick(token, dict(event, approval_pending=False))
+    assert 'resumed' in status()['detail']
+    legacy = dict(id=str(key), state='blocked', reason='ChatGPT reported an upload failure: APPROVAL', chat_url=CHAT)
+    queue.tick(token, legacy)
+    assert status()['label'] == wait['label'] and checked == [str(key)] * 6
+    monkeypatch.setattr(queue, 'verify', lambda job: queue.advance(job['id'], 'desktop', 6))
+    queue.tick(token, event)
+    assert status()['stage'] == 6 and status()['dispatch_id'] == str(key)
+
+
 def test_uncertain_handoff_releases_slot_without_republishing_or_losing_source(store):
     first = submit('staff', 'blocked')
     second = submit('staff', 'next')

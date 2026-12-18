@@ -567,6 +567,13 @@
     projectProgress.memo = null;
     const clean = text.replace(/[*`]/g, '');
     const marker = !generating && clean.match(ad ? /(?:^|\n)\s*SC_AD_BLOCKED:\s*([^\n]+)/ : design ? /(?:^|\n)\s*SC_DESIGN_BLOCKED:\s*([^\n]+)/ : /(?:^|\n)\s*SC_UPLOAD_BLOCKED:\s*([A-Z_]+)/);
+    // A Shopify approval can be a plain-language reply without a status line.
+    // Never infer consent or expose the contents of the conversation to the queue.
+    const approvalPending = !design && !ad && !generating && (marker
+      ? marker[1] === 'APPROVAL'
+      : /\bShopify\b/i.test(clean) &&
+        /(?:^|\n)\s*(?:awaiting|waiting for|needs?|requires?) (?:your |Shopify )?(?:confirmation|approval)\b|\bShopify requires (?:your )?(?:confirmation|approval)\b|\bremain(?:s)? pending (?:your )?(?:approval|confirmation)\b/i.test(clean) &&
+        !/\b(?:approval|confirmation) (?:was |has been )?(?:received|granted|resolved)|\bhandoff (?:is )?(?:verified|complete)\b/i.test(clean));
     // A completed response can report a tool rejection without emitting our
     // status marker. Preserve that concrete blocker instead of an idle timeout.
     const moderationBlocked = !design && !ad && !generating &&
@@ -590,6 +597,7 @@
     for (let i = 0; i < text.length; i++) activity = ((activity << 5) - activity + text.charCodeAt(i)) | 0;
     const result = {blocked:Boolean(reason), reason:reason.slice(0,1600), generating,
       finished:!generating && Boolean(text.trim()), activity:String(activity), chat_url:location.href};
+    if (approvalPending && (!reason || marker)) result.approvalPending = true;
     if(design && !generating) {
       const files=clean.match(/(?:^|\n)\s*SC_DESIGN_FILES:\s*([a-f0-9-]{36})\s*$/);
       if(files)result.files_ready=files[1];
@@ -650,7 +658,8 @@
     const timer = setInterval(() => {
       if (!conversation.test(location.href)) return;
       const status = projectProgress().reason.match(/ChatGPT reported an upload failure: ([A-Z_]+)/);
-      if (!status) return;
+      // Approval is reversible. Only a fresh observation should report it.
+      if (!status || status[1] === 'APPROVAL') return;
       stop();
       void chrome.runtime.sendMessage({type:'project:blocked', code:status[1]}).catch(() => {});
     }, 3500);

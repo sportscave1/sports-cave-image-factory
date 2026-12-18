@@ -25,6 +25,7 @@ _UPLOAD_POLL_SLOTS = BoundedSemaphore(1)
 STALL_MINUTES = 30
 CANCELLED = 'Cancelled by user.'
 MAPPING_RESUME = 'Verified publication · waiting to resume PSD mapping'
+APPROVAL_WAIT = 'Approval needed · open See chat to review the Shopify changes. This upload will keep checking automatically.'
 CHAT_KEY = 'staff_upload_chat:'
 CANCEL_KEY = 'staff_upload_cancel:'
 CHAT_URL = re.compile(r'https://chatgpt\.com/g/g-p-6a387a17627081918e1700ec2783a12b(?:-sc-mockups-uploads)?/c/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
@@ -220,7 +221,9 @@ def public(row):
             label = 'Verifying the existing product gallery'
     cancelled = stage == 7 and row['message'].startswith(CANCELLED)
     stalled = 1 <= stage <= 5 and row['updated_at'] < datetime.now(timezone.utc) - timedelta(minutes=10)
-    if cancelled:
+    if stage == 5 and row['message'] == APPROVAL_WAIT:
+        label, stalled = 'Approval needed · see chat', False
+    elif cancelled:
         label = 'Cancelled'
     elif stalled:
         label = 'Waiting for verified progress · check conversation' if stage == 5 else 'Taking longer · check companion'
@@ -901,6 +904,20 @@ def tick(token, event):
                        and not observation_only and event.get('state') in ('failed', 'blocked'))
     if recovery and event.get('shopify_resume') != recovery['id']:
         browser_failure = False  # The earlier response cannot fail an explicitly resumed transfer.
+    elif (current['stage'] == 5 and str(key) == event.get('id') and not current.get('storefront')
+          and room_status and room_status.get('finish_submitted') and not room_status.get('hold')
+          and room_status['index'] == 3 and chat_url(event.get('chat_url'))):
+        # Keep the provider verification above authoritative. An approval cannot
+        # complete, restart or fail the job, even if an older client sent a blocker.
+        legacy_approval = event.get('state') == 'blocked' and event.get('reason') in (
+            'ChatGPT reported an upload failure: APPROVAL',
+            'ChatGPT paused for an approval. Open the upload conversation to review the requested action.')
+        if legacy_approval or (event.get('state') == 'submitted' and event.get('approval_pending') is True):
+            browser_failure = False
+            if current['message'] != APPROVAL_WAIT:
+                advance(key, actor, 5, APPROVAL_WAIT, allowed=[5])
+        elif current['message'] == APPROVAL_WAIT and event.get('approval_pending') is False:
+            advance(key, actor, 5, 'ChatGPT resumed · verifying the Shopify upload', allowed=[5])
     if browser_failure and current['stage'] == 5 and current.get('intake_id'):
         with connect() as conn, conn.cursor() as cur:
             cur.execute('SELECT data FROM product_upload_intakes WHERE id=%s', (current['intake_id'],))
