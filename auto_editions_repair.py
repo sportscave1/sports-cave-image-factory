@@ -24,7 +24,7 @@ def checkpoint(connect,record,state,reason='',**extra):
         cur.execute("UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s AND event=%s AND detail=%s::jsonb",(encode(detail),record['id'],EVENT,encode(record['detail'])))
     return detail
 
-def request(connect,pid,actor,request_id,allocation_id=None):
+def request(connect,pid,actor,request_id,allocation_id=None,*,recovery_at=None):
     from worker_health_queue import identity
     identity(pid);request_id=str(uuid.UUID(request_id))
     if not actor:raise PermissionError('Identified administrator required.')
@@ -40,6 +40,15 @@ def request(connect,pid,actor,request_id,allocation_id=None):
         cur.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s FOR UPDATE',(pid,));row=cur.fetchone()
         if not mapping or not row or mapping['dropbox_file_id']!=row['file_id']:raise ValueError('Restore the exact PSD mapping before repair.')
         if (row.get('replacement') or {}).get('manual_required') or (row.get('reset_cancellation') or {}).get('stage') in ('Cancelling','Confirmed'):raise ValueError('Resolve the pending manual mapping/cancellation first.')
+        if recovery_at:
+            cur.execute("""SELECT (detail->>'paused')::boolean AS paused FROM auto_edition_onboarding_audit
+                WHERE product_gid='auto-editions-worker-control' AND event IN ('worker_paused','worker_resumed')
+                ORDER BY created_at DESC,id DESC LIMIT 1""")
+            if ((cur.fetchone() or {}).get('paused') or row['updated_at'] != datetime.fromisoformat(recovery_at)
+                    or row['status'] not in ('Blocked','Needs PSD Repair') or row.get('priority', 0) <= 0
+                    or (row.get('replacement') or {}).get('stage') not in (None, 'Complete')
+                    or row.get('lease_until') and row['lease_until'] > datetime.now(timezone.utc)):
+                raise ValueError('An unchanged failed preparation is required.')
         if allocation_id:
             cur.execute("""SELECT shopify_product_gid FROM edition_orders e WHERE id=%s
               AND status='assigned' AND allocation_valid=true AND identity_enforced=true

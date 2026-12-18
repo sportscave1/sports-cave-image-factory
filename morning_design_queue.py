@@ -732,7 +732,7 @@ async def tick_route(request):
         return failure(error)
 
 
-def control(key, user, expected, action):
+def control(key, user, expected, action, *, recovery=False):
     from product_upload_staff_queue import can_control_queues
     if not can_control_queues(user):
         raise PermissionError('An administrator must control design jobs.')
@@ -748,6 +748,10 @@ def control(key, user, expected, action):
                           and not job['message'].startswith(CANCELLED))
         if not allowed or job['updated_at'] != datetime.fromisoformat(expected):
             raise ValueError('This design changed. Refresh its status and try again.')
+        if recovery:
+            cur.execute('SELECT enabled FROM morning_design_control WHERE singleton')
+            if action != 'recover' or not (cur.fetchone() or {}).get('enabled') or job['section'] == 'edit':
+                raise ValueError('Design recovery requires an enabled original delivery.')
         if action == 'recover':
             from design_delivery_upload import RECOVERY, eligible, _load, _save
             if job['stage'] != 5 or not eligible(job):

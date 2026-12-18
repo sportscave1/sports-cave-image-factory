@@ -355,7 +355,7 @@ def delivery(row):
     return dict(row, id=row.get('dispatch_id') or row['id']) if row else None
 
 
-def restart(key, user, expected):
+def restart(key, user, expected, *, recovery=False):
     """Resume a reconciled handoff or mapping conflict; otherwise restart preparation."""
     key = UUID(str(key))
     if not isinstance(expected, str) or not expected:
@@ -400,6 +400,9 @@ def restart(key, user, expected):
             raise PermissionError('This upload is unavailable to this account.')
         if job['stage'] != 7 or job['updated_at'] != datetime.fromisoformat(expected):
             raise ValueError('This upload changed or is no longer failed. Refresh its status.')
+        if recovery and (not administrator or not _enabled(cur) or job['message'].startswith(CANCELLED)
+                         or cancellation_requested(cur, job.get('dispatch_id') or key)):
+            raise ValueError('Recovery stopped by an operator.')
         if reconciled and (not intake or job['intake_id'] != before['intake_id']
                            or job['worker_actor'] != before['worker_actor']
                            or job.get('dispatch_id') != before.get('dispatch_id')):
@@ -426,6 +429,8 @@ def restart(key, user, expected):
                 cur.execute('''UPDATE product_upload_staff_jobs SET stage=0,message=%s,updated_at=now()
                     WHERE id=%s RETURNING *''', (MAPPING_RESUME, key))
                 return public(cur.fetchone())
+        if recovery:
+            raise ValueError('A verified same-package resume is required.')
         result = public(_reset_attempt(cur, job, intake))
     _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
     return result

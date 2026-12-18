@@ -1,0 +1,64 @@
+# Recovery & Fix
+
+Companion → Recovery & Fix shows the last Sydney heartbeat, four independent feeds,
+open incidents, and the last 20 outcomes. Administrators can pause new fixes
+without pausing the underlying queues. An already submitted push cannot be recalled.
+
+The Windows task SportsCave-RecoveryFix runs as the signed-in desktop user.
+It contacts only the existing Sports Cave OS app every 20 seconds, plus release
+checks. No extension update or new Render service is needed for monitoring.
+Windows sleep, network loss, or signing out interrupts polling. After 90 seconds
+the page shows the monitor as offline. A missing feed cannot verify completion.
+
+## Detection
+
+* New explicit failures are eligible on the first successful poll. The first
+  installation ignores historical failures older than ten minutes. Active work
+  is observed even when it started earlier.
+* Persistent error signals get 60 seconds. Disconnected desktops with work get
+  90 seconds. The available head of an idle queue gets three minutes.
+* Unchanged running checkpoints get ten minutes for Uploads, twenty for
+  Designs and Ads, and thirty for Auto Editions. Heartbeats alone do not reset
+  these timers. Transfer percentages and real step changes do.
+* Manual holds, moderation, user cancellations, approvals, and scheduled
+  backoff are respected. A queue pause stops new fixes for that lane.
+  One Codex investigation runs at a time. An ambiguous dispatch times out for
+  inspection instead of launching a second copy.
+
+## Repair boundary
+
+The server sends a bounded history with job IDs, times, stage, progress,
+recognised diagnostic phrases and codes. It omits prompts, titles, URLs,
+unfiltered provider text, and credentials. The desktop activates Codex and
+submits the report via its CLI in Sports Cave OS AI worktree. The controller
+assigns a new Studio checkout and asks Codex to edit only that checkout.
+It keeps the normal sandbox and requires a new regression, focused tests,
+topology and Studio checks, a matching tested Git tree, a current incident
+and unchanged live and main revisions. Only listed workflow modules and
+focused new tests may ship automatically. The controller never force-pushes.
+A failed check leaves the worktree for review.
+
+Only the live revision reported by the application permits post-release
+recovery. The controller may invoke the matching Edge extension's Reload
+button when the monitored browser queues and Orders are idle. It backs up
+changed files and rejects drift. It does not restart Edge or click Send.
+A guarded retry can retrieve design delivery from its original chat,
+resume a reconciled upload mapping, observe the same ad posting or collect
+from the saved ad chat, or invoke an existing mapped preparation repair.
+Unsupported resets and uncertain submissions need review. Only the original
+queue's completion state closes a job as verified.
+
+## Operations
+
+The Windows account's %LOCALAPPDATA%/SportsCave/RecoveryFix directory contains
+health.json, the DPAPI-protected private key, the offline PGlite test dependency,
+and one local receipt directory per incident. Keep these local. Rotate or revoke
+the device by replacing or removing the enrolled public key in recovery_companion.py
+and releasing the change. No other companion uses this key. The signed endpoint
+rejects expired and replayed requests. Its state is stored in two app_settings
+keys, recovery_fix:v1 and recovery_fix:enabled.
+
+To stop the monitor, disable and stop only SportsCave-RecoveryFix in Windows
+Task Scheduler. Retain the installed runtime and receipts. Pause fixes before
+maintenance. Check for an in-flight release before stopping a process.
+Re-enable and start the same task to resume. Never manually replay a receipt.

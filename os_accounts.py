@@ -57,6 +57,7 @@ PAGE_REGISTRY = (
     {"key": "ai_automations", "route": "AI Automations", "label": "Automations", "worker_assignable": False, "top_level": True},
     {"key": "task_recorder", "route": "Task Recorder", "label": "Task Recorder", "worker_assignable": False, "top_level": True},
     {"key": "worker_health", "route": "Worker Health", "label": "Editions Companion", "worker_assignable": False, "top_level": True},
+    {"key": "recovery_fix", "route": "Recovery & Fix", "label": "Recovery & Fix", "worker_assignable": False, "top_level": True},
     {"key": "upload_companion", "route": "Upload Companion", "label": "Companion Queues", "worker_assignable": False, "top_level": True},
     {"key": "mockup_studio", "route": "Mockup Studio", "label": "Mockup Studio", "worker_assignable": False, "top_level": True},
     {"key": "developer_studio", "route": "Developer Studio", "label": "Dev Mode", "worker_assignable": False, "top_level": True},
@@ -443,7 +444,7 @@ def can_access_page(user, route_or_key):
         return is_admin(user) or (page['key'] == 'ai_assistant' and 'ai_assistant' in permission_keys(user))
     if page and page["key"] in {"developer_studio", "speed_optimisation"}:
         return is_reporting_owner(user)
-    if page and page['key'] in {'worker_health', 'upload_companion', 'mockup_studio', 'task_recorder', 'prompts', 'marketplace'}:return is_admin(user)
+    if page and page['key'] in {'worker_health', 'upload_companion', 'recovery_fix', 'mockup_studio', 'task_recorder', 'prompts', 'marketplace'}:return is_admin(user)
     if page and page['key']=='crm_settings_view':
         return is_admin(user) or any(key in permission_keys(user) for key,_,_ in crm_navigation.PAGES)
     if page and page["key"] == REPORTING_PAGE_KEY:

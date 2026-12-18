@@ -1,0 +1,227 @@
+"""Device-signed recovery polling and admin-only incident history."""
+import json
+import logging
+import os
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from recovery_signals import LANES, candidate, observe, snapshot
+
+PUBLIC_KEY = '819c4fb69548751071a542c8f591c024c7c8083afe608971ba7bf33bc77cf093'
+STATE = 'recovery_fix:v1'
+CONTROL = 'recovery_fix:enabled'
+PATH = '/api/recovery-fix/poll'
+
+
+def authenticate(headers, raw, now):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if headers.get('origin') or len(raw) > 4096:
+        raise PermissionError()
+    stamp = headers['x-recovery-time']
+    if abs(int(stamp) - now * 1000) > 60000:
+        raise PermissionError()
+    Ed25519PublicKey.from_public_bytes(bytes.fromhex(PUBLIC_KEY)).verify(
+        bytes.fromhex(headers['x-recovery-signature']), stamp.encode() + b'\n' + raw)
+    return int(stamp)
+
+
+def read(connect):
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('SELECT key,value FROM app_settings WHERE key IN (%s,%s)', (STATE, CONTROL))
+        rows = {row['key']: row['value'] for row in cur.fetchall()}
+    return rows.get(STATE, {}), rows.get(CONTROL, True) is True
+
+
+def resume(connect, watch):
+    """Use only guarded existing operations. No generic restart or unpause."""
+    from product_upload_staff_queue import can_control_queues, restart
+    from auto_editions_repair import request
+    from morning_design_queue import control
+    from ads_companion_controls import action
+    import os_accounts
+    job = watch['latest']
+    key, stamp = job['id'], job['updated']
+    if watch['lane'] == 'editions':
+        request(connect, key, 'auto-editions-repair', watch['incident'], recovery_at=stamp)
+        return
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton')
+        actor = cur.fetchone()['actor_id']
+    user = (dict(id=actor, role=os_accounts.ROLE_ADMIN, is_active=True, page_permissions=[])
+            if actor == 'legacy-master-admin' else os_accounts.DEFAULT_STORE.get_user(actor))
+    if not can_control_queues(user):
+        raise PermissionError()
+    if watch['lane'] == 'design':
+        control(key, user, stamp, 'recover', recovery=True)
+    elif watch['lane'] == 'upload':
+        restart(key, user, stamp, recovery=True)
+    elif watch['lane'] == 'ads':
+        action(user, key, 'play', recovery_at=stamp)
+
+
+def tick(connect, body, stamp, now):
+    state, enabled = read(connect)
+    last = state.get('stamp', 0)
+    if stamp <= last:
+        raise PermissionError()
+    state.setdefault('started', now)
+    state.update(stamp=stamp, checked=now, enabled=enabled, ready=body.get('ready') is True)
+    tracked = {lane: [w['latest']['id'] for w in state.get('watches', {}).values()
+                      if w['lane'] == lane and w.get('incident')] for lane in LANES}
+    feeds = snapshot(connect, tracked)
+    observe(state, feeds, now)
+    revision = os.environ.get('RENDER_GIT_COMMIT', '')
+    result = body.get('result') or {}
+    retry = None
+    allowed = False
+    busy = False
+    for w in state['watches'].values():
+        if w.get('status') != 'Diagnosing':
+            continue
+        same = (enabled and w['seen'] == now and w['eligible'] and not w['held']
+                and w['latest']['dispatch'] == w['sent']['dispatch']
+                and w['latest']['stage'] == w['sent']['stage']
+                and w['latest']['state'] == w['sent']['state']
+                and w['latest']['step'] == w['sent']['step']
+                and w['latest']['percent'] == w['sent']['percent']
+                and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
+        if body.get('check') == w['incident']:
+            allowed = same
+        if result.get('incident') == w['incident']:
+            w.update(finished=now, message=str(result.get('message', ''))[:600],
+                     commit=str(result.get('commit', ''))[:40], task=str(result.get('task', ''))[:32])
+            ok = result.get('ok') is True and (not w['commit'] or revision == w['commit'])
+            w['status'] = 'Verifying' if ok else 'Needs attention'
+            if ok and same and w['latest']['state'] == 'failed' and result.get('retry') is True:
+                retry = w
+        elif now - w['sent_at'] > 7200:
+            w.update(status='Needs attention', message='Desktop acknowledgement overdue. Check the local receipt.')
+        else:
+            busy = True
+    dispatch = None
+    if not busy and not result and state['ready'] and not body.get('check'):
+        w = candidate(state, now)
+        if w:
+            w.update(status='Diagnosing', sent_at=now, sent=w['latest'])
+            dispatch = w
+    # Commit the one-shot claim before any launch or retry. Concurrent polls
+    # cannot claim the same incident. A lost acknowledgement isn't a retry.
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()
+            WHERE (app_settings.value->>'stamp')::bigint=%s RETURNING key""", (STATE, json.dumps(state), last))
+        if not cur.fetchone():
+            raise PermissionError()
+    if retry and read(connect)[1]:
+        try:
+            resume(connect, retry)
+            retry['retry'] = 'Saved checkpoint queued'
+        except Exception:
+            retry.update(status='Needs attention', retry='Could not safely resume the same checkpoint.')
+            logging.getLogger(__name__).warning('Checkpoint resume declined for %s', retry['incident'])
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("""UPDATE app_settings SET value=%s::jsonb WHERE key=%s
+                AND (value->>'stamp')::bigint=%s""", (json.dumps(state), STATE, stamp))
+    idle = all(not feeds[k].get('unavailable') and
+               not any(j['state'] in ('waiting', 'running', 'review') for j in feeds[k]['jobs'])
+               for k in ('design', 'upload', 'ads'))
+    if idle and body.get('check'):
+        from orders_companion_header import snapshot as orders
+        extra = orders(connect)
+        idle = not (extra.get('unavailable') or extra.get('waiting') or
+                    any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', [])))
+    return dict(dispatch=dispatch, allowed=allowed, idle=idle, revision=revision, enabled=enabled,
+                lanes=state['lanes'], incidents=sum(bool(w.get('incident')) for w in state['watches'].values()))
+
+
+async def poll(request):
+    from starlette.responses import JSONResponse
+    from starlette.concurrency import run_in_threadpool
+    from product_upload_staff_queue import connect
+    headers = {'Cache-Control': 'no-store'}
+    try:
+        if not 0 < int(request.headers.get('content-length', 0)) <= 4096:
+            raise ValueError()
+        raw = await request.body()
+        now = time.time()
+        stamp = authenticate(request.headers, raw, now)
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise ValueError()
+    except Exception:
+        return JSONResponse({}, 403, headers=headers)
+    try:
+        value = await run_in_threadpool(tick, connect, body, stamp, int(now))
+        return JSONResponse(value, headers=headers)
+    except PermissionError:
+        return JSONResponse({}, 409, headers=headers)
+    except Exception:
+        logging.getLogger(__name__).exception('Recovery monitor unavailable')
+        return JSONResponse({}, 503, headers=headers)
+
+
+ROUTES = ((PATH, poll, ('POST',)),)
+
+
+def render_page(user):
+    import streamlit as st
+    import os_accounts
+    from product_upload_staff_queue import connect
+    if not os_accounts.can_access_page(user, 'Recovery & Fix'):
+        st.error('Administrator access required.')
+        return
+    st.title('Recovery & Fix')
+    st.caption('This computer watches four queues. Manual pauses, approvals and cancellations stay in your hands.')
+
+    def local(value):
+        return datetime.fromtimestamp(value, ZoneInfo('Australia/Sydney')).strftime('%d %b · %H:%M:%S')
+
+    @st.fragment(run_every=20)
+    def panel():
+        state, enabled = read(connect)
+        checked = state.get('checked')
+        if not checked or time.time() - checked > 90:
+            st.warning('Desktop monitor offline. Keep the Windows account signed in.')
+        elif not enabled:
+            st.info('Automatic fixes paused. Monitoring continues.')
+        elif not state.get('ready') and not any(w.get('status') == 'Diagnosing' for w in state['watches'].values()):
+            st.warning('Codex is unavailable or finishing an earlier investigation.')
+        else:
+            st.success('Monitoring · last check ' + local(checked) + ' Sydney')
+        if st.button('Pause automatic fixes' if enabled else 'Resume automatic fixes', key='recovery-toggle'):
+            with connect() as conn, conn.cursor() as cur:
+                cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()""",
+                            (CONTROL, json.dumps(not enabled)))
+            st.rerun()
+        for column, (key, name) in zip(st.columns(4), LANES.items()):
+            with column.container(border=True):
+                st.markdown('**' + name + '**')
+                st.write(state.get('lanes', {}).get(key, 'Awaiting first check'))
+                count = sum(w['lane'] == key and bool(w.get('incident')) for w in state.get('watches', {}).values())
+                st.caption(f'{count} open')
+        for heading, items in [('Open incidents', [w for w in state.get('watches', {}).values() if w.get('incident')]),
+                               ('Recent outcomes', state.get('history', []))]:
+            st.subheader(heading)
+            if not items:
+                st.caption('No incidents to display.')
+            for w in sorted(items, key=lambda w: w.get('closed', w['opened']), reverse=True):
+                job = w['latest']
+                with st.expander(f"{LANES[w['lane']]} · {w['status']} · {w['reason']} · {local(w['opened'])}"):
+                    st.text(job['id'])
+                    st.caption('Last checkpoint · ' + job['updated'])
+                    if job['evidence']:
+                        st.text(' / '.join(job['evidence']))
+                    if w.get('held'):
+                        st.caption('On hold · waiting for an eligible checkpoint')
+                    for entry in w['trail']:
+                        st.text(f"{local(entry['time'])}   {entry['state']} · {entry['stage']}   " +
+                                (f"{entry['percent']}%   " if entry['percent'] else '') +
+                                ' / '.join(entry['terms']))
+                    for field in ('message', 'retry', 'task', 'commit'):
+                        if w.get(field):
+                            st.text(w[field])
+                    if w.get('closed'):
+                        st.caption('Closed ' + local(w['closed']))
+    panel()

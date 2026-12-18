@@ -7220,6 +7220,7 @@ SIDEBAR_ICON_BY_ROUTE = {
     "Speed Optimisation": ":material/speed:",
     "Worker Health": ":material/monitor_heart:",
     "Upload Companion": ":material/upload:",
+    "Recovery & Fix": ":material/healing:",
     "Mockup Studio": ":material/photo_frame:",
     "Task Recorder": ":material/videocam:",
     "Accounts & Access": ":material/settings:"
@@ -7267,7 +7268,7 @@ def _active_sidebar_group(route):
     import crm_navigation
     if route in (*analytics_nav.WEBSITE_ROUTES, *analytics_nav.ANALYTICS_ROUTES):
         return "website"
-    if route in {"Worker Health", "Upload Companion", "Mockup Studio"}:
+    if route in {"Worker Health", "Upload Companion", "Recovery & Fix", "Mockup Studio"}:
         return "companion"
     if route in {"Developer", "Developer Studio", "Task Recorder", "Image Protection", "Speed Optimisation", "AI Settings"}:
         return "developer"
@@ -7431,6 +7432,8 @@ def _render_sidebar_create_growth(current_page, allowed_routes, history_routes):
             child_button(children, 'Upload Companion', 'Companion Queues', icon=SIDEBAR_ICON_BY_ROUTE['Upload Companion'])
         if 'Worker Health' in allowed_routes:
             child_button(children, 'Worker Health', 'Editions Companion', icon=SIDEBAR_ICON_BY_ROUTE['Worker Health'])
+        if 'Recovery & Fix' in allowed_routes:
+            child_button(children, 'Recovery & Fix', 'Recovery & Fix', icon=SIDEBAR_ICON_BY_ROUTE['Recovery & Fix'])
     if ({'Task Recorder', 'Developer', 'Developer Studio', 'Speed Optimisation'}.intersection(allowed_routes) or 'Image Protection' in history_routes) and disclosure(
         'developer','Developer',':material/developer_mode:','Developer',
         can_open_overview='Developer' in allowed_routes,
@@ -13714,7 +13717,7 @@ def render_selected_page(current_page):
     if current_page in {
         "Image Protection", "Product Uploads", "Design Studio", "Ads", "Marketplace",
         "Reporting", os_accounts.WEEKLY_REVIEW_ROUTE, "Accounts & Access", "Accounting",
-        "Developer Studio", "Developer", "Worker Health", "Upload Companion", "Task Recorder", "Product Quiz", "Products", "Product Assets", *analytics_nav.ANALYTICS_ROUTES,
+        "Developer Studio", "Developer", "Worker Health", "Upload Companion", "Recovery & Fix", "Task Recorder", "Product Quiz", "Products", "Product Assets", *analytics_nav.ANALYTICS_ROUTES,
     }:
         from page_presentation import inject_compact_page
         inject_compact_page(st)
@@ -13761,6 +13764,9 @@ def render_selected_page(current_page):
         render_page(current_os_user())
     elif current_page == 'Worker Health':
         from worker_health_page import render_page
+        render_page(current_os_user())
+    elif current_page == 'Recovery & Fix':
+        from recovery_companion import render_page
         render_page(current_os_user())
     elif current_page == 'Upload Companion':
         from upload_companion_page import render_page

@@ -1,0 +1,226 @@
+"""Bounded read-only checkpoints for the independent Windows recovery monitor."""
+import logging
+import re
+from datetime import datetime
+
+LANES = dict(design='Designs', upload='Uploads', ads='Ads', editions='Auto Editions')
+# Only fixed technical terms may cross the desktop boundary. Never forward titles,
+# prompts, credentials, paths, arbitrary provider text or instructions from a job.
+TERMS = (
+    'moderation', 'policy rejection', 'safety rejection', 'sign in', 'signed out',
+    'approval needed', 'approved photo needed', 'source psd needs review', 'manual review',
+    'uncertain', 'no prompt was sent', 'timed out', 'timeout', 'rate limit', 'cooldown',
+    'connection', 'offline', 'edge', 'window', 'composer', 'chatgpt', 'conversation',
+    'shopify', 'dropbox', 'photoshop', 'psd', 'mapping', 'metadata', 'upload', 'download',
+    'verification', 'lease expired', 'attachment', 'catalogue', 'posting', 'receipt',
+    'colour', 'font', 'layer', 'missing', 'blocked', 'failed', 'error', 'stopped',
+    'automatic retries paused', 'next check from', 'retry scheduled', 'recovering',
+    'needs attention', 'no transfer progress', 'update needed', 'needs help', 'retrying',
+    'permission', 'authentication', 'quota', 'destination conflict', 'not found',
+    'preparing', 'transferring', 'generating', 'validating', 'publishing', 'verifying',
+    'handoff remains unconfirmed', 'content policy', 'approval required', 'sign-in', 'paused by user',
+    'repair', 'reconciliation', 'technical', 'replacement', 'rejected', 'invalid',
+)
+HUMAN = set(TERMS[:9]) | {'permission', 'authentication', 'content policy', 'approval required',
+                          'sign-in', 'paused by user', 'handoff remains unconfirmed'}
+ERROR = {'blocked', 'error', 'failed', 'stopped', 'automatic retries paused', 'needs help',
+         'no transfer progress', 'update needed', 'timed out', 'timeout', 'lease expired'}
+
+
+def checkpoint(lane, job):
+    text = (str(job.get('label') or '') + ' ' + str(job.get('detail') or '')).lower()
+    terms = [term for term in TERMS if term in text]
+    markers = ('ChatGPT project readiness timed out', 'Shopify published', 'ChatGPT reported an upload failure',
+               'No verified progress', 'Technical verification pending', 'Automatic recovery scheduled',
+               'Automatic retries paused for inspection', 'Could not confirm', 'Original PSD mapped',
+               'Failed to fetch', 'Missing source ICC', 'Recovered existing conversation',
+               'review metadata', 'Queue paused', 'Waiting for Meta catalogue', 'waiting for live publication')
+    evidence = [m for m in markers if m.lower() in text]
+    terms.extend(re.findall(r'\b(?:4\d\d|5\d\d|[a-z]+error)\b', text)[:3])
+    # Keep only recognised exception names, never arbitrary alphanumeric strings.
+    terms = [t for t in terms if t in TERMS or t.isdigit() or t in (
+        'timeouterror', 'valueerror', 'connectionerror', 'typeerror', 'keyerror', 'oserror')]
+    identity = str(job['id'])
+    if not re.fullmatch(r'gid://shopify/Product/\d+' if lane == 'editions' else r'[a-f0-9-]{36}', identity):
+        raise ValueError('Unexpected job identity')
+    state = job['state']
+    if state not in ('complete', 'cancelled', 'pending') and (HUMAN.intersection(terms) or job.get('manual')):
+        state = 'review'
+    if state == 'waiting' and job.get('dependency'):
+        state = 'dependency'
+    return dict(id=identity, state=state, stage=job.get('stage', state),
+                updated=job['updated_at'], evidence=evidence, terms=terms, error=bool(ERROR.intersection(terms) or job.get('blocked')),
+                percent=job.get('percent', 0), step=job.get('checkpoint'), attempts=job.get('attempts') or 0,
+                due=job.get('due') or 0, recoverable=bool(job.get('can_recover') or job.get('resumable')),
+                posting=bool(job.get('posting_id')), dispatch=job.get('dispatch_id'))
+
+
+def desktop(connect, lane, ids):
+    from companion_read_connection import read_connection
+    import product_upload_staff_queue as uploads
+    import morning_design_queue as designs
+    import design_delivery_upload as delivery
+    with read_connection(connect) as conn, conn.cursor() as cur:
+        cur.execute("SELECT seen_at > now()-interval '95 seconds' AS online FROM product_upload_desktop WHERE singleton")
+        online = bool((cur.fetchone() or {}).get('online'))
+        if lane == 'upload':
+            enabled = uploads._enabled(cur)
+            cur.execute("""SELECT id, dispatch_id, stage, updated_at, message, source_rev, storefront,
+                intake_id, '' AS title, EXISTS(SELECT 1 FROM app_settings
+                WHERE key=%s || coalesce(j.dispatch_id,j.id)::text) AS stopped
+                FROM product_upload_staff_jobs j
+                ORDER BY (id::text=ANY(%s::text[])) DESC, (stage BETWEEN 1 AND 5) DESC,
+                updated_at DESC LIMIT 80""", (uploads.CANCEL_KEY, ids))
+            jobs = []
+            for row in cur.fetchall():
+                job = uploads.public(row)
+                stage = row['stage']
+                job['state'] = ('cancelled' if row['stopped'] or job['cancelled'] else 'complete' if stage == 6
+                                else 'failed' if stage == 7 else 'waiting' if not stage else 'running')
+                jobs.append(job)
+        else:
+            cur.execute("SELECT enabled FROM morning_design_control WHERE singleton")
+            enabled = bool((cur.fetchone() or {}).get('enabled'))
+            cur.execute(r"""SELECT id, stage, updated_at, message, section, file_path, file_id, file_rev,
+                chat_url, CASE WHEN section='edit' AND strpos(prompt,'SC_REVIEW_EDIT_V1')>0
+                AND strpos(prompt,'SC_REVIEW_EXPORT_V1')>0 THEN 'SC_REVIEW_EDIT_V1 SC_REVIEW_EXPORT_V1'
+                ELSE left(prompt,64) END AS prompt,
+                nullif(split_part(split_part(prompt,E'\nQueue output receipt: ',2),E'\n',1),'') AS display_output
+                FROM morning_design_jobs ORDER BY (id::text=ANY(%s::text[])) DESC,
+                (stage BETWEEN 1 AND 3) DESC, updated_at DESC LIMIT 80""", (ids,))
+            rows = cur.fetchall()
+            progress = delivery.diagnostics(cur, rows)
+            jobs = []
+            for row in rows:
+                stage, message = row['stage'], row['message']
+                transfer = progress.get(str(row['id']), {})
+                state = ('cancelled' if message.startswith(designs.CANCELLED)
+                         else 'pending' if message.startswith('Moved to pending by user.')
+                         else 'complete' if stage == 4 or stage == 5 and row['file_path']
+                         else 'waiting' if not stage else 'running' if stage < 4 or transfer.get('label') else 'failed')
+                jobs.append(dict(id=row['id'], stage=stage, state=state, updated_at=row['updated_at'].isoformat(),
+                                 detail=message + ' ' + transfer.get('detail', ''), label=transfer.get('label') or designs.LABELS[stage],
+                                 percent=transfer.get('percent', 0), can_recover=stage == 5 and delivery.eligible(row)))
+    return dict(online=online, enabled=enabled, jobs=jobs)
+
+
+def snapshot(connect, tracked):
+    import auto_editions_header
+    import design_publish_ad
+    result = {}
+    for lane in LANES:
+        ids = tracked.get(lane, [])[:32]
+        try:
+            if lane == 'editions':
+                source = auto_editions_header.snapshot(connect, recovery_ids=ids)
+            elif lane == 'ads':
+                source = design_publish_ad.dashboard(recovery_ids=ids)
+                for job in source['jobs']:
+                    stage = job['stage']
+                    job['state'] = stage if stage in ('waiting', 'cancelled', 'failed', 'complete') else 'running'
+            else:
+                source = desktop(connect, lane, ids)
+            if source.get('unavailable'):
+                raise RuntimeError('Unavailable')
+            result[lane] = dict(enabled=source['enabled'], online=source['online'],
+                                jobs=[checkpoint(lane, j) for j in source['jobs']])
+        except Exception:
+            logging.getLogger(__name__).warning('Recovery feed unavailable for %s', lane, exc_info=True)
+            result[lane] = dict(unavailable=True)
+    return result
+
+
+def observe(state, feeds, now):
+    """Advance only on confirmed observations. Repeated heartbeats aren't progress."""
+    watches = state.setdefault('watches', {})
+    history = state.setdefault('history', [])
+    state['lanes'] = {}
+    for lane, feed in feeds.items():
+        if feed.get('unavailable'):
+            state['lanes'][lane] = 'Status unavailable'
+            continue
+        jobs = feed['jobs']
+        active = any(j['state'] == 'running' for j in jobs)
+        waiting = [j for j in jobs if j['state'] == 'waiting' and j['due'] <= now]
+        summary = ('Paused by operator' if not feed['enabled'] else 'Offline' if not feed['online']
+                   else 'In progress' if active else 'Waiting' if waiting else 'Idle')
+        found = set()
+        for job in jobs:
+            key = lane + ':' + job['id']
+            found.add(key)
+            current = job['state']
+            watch = watches.get(key)
+            if watch and job['dispatch'] and watch['latest']['dispatch'] != job['dispatch']:
+                if watch.get('incident'):
+                    history.insert(0, dict(watch, status='Superseded by a new attempt', closed=now))
+                watches.pop(key)
+                watch = None
+            if current in ('complete', 'cancelled', 'pending'):
+                if watch and watch.get('incident'):
+                    history.insert(0, dict(watch, status={'complete':'Verified complete', 'cancelled':'Cancelled',
+                                                          'pending':'Deferred'}[current], closed=now, latest=job))
+                watches.pop(key, None)
+                continue
+            if current == 'review' and feed['enabled'] and (watch or
+                    datetime.fromisoformat(job['updated']).timestamp() >= state['started'] - 600):
+                summary = 'Needs human review'
+            # Only time the front of a waiting queue when a slot should be free.
+            held = (not feed['enabled'] or current in ('review', 'dependency') or
+                    current == 'waiting' and (active or job['due'] > now or job != waiting[0]))
+            if not watch and (held or current == 'failed' and
+                    datetime.fromisoformat(job['updated']).timestamp() < state['started'] - 600):
+                continue
+            if not watch:
+                watch = watches[key] = dict(lane=lane, since=now, trail=[])
+            previous = watch.get('latest', {})
+            change = any(job.get(k) != previous.get(k) for k in
+                         ('stage', 'state', 'percent', 'step', 'dispatch', 'terms', 'evidence'))
+            if change:
+                watch['since'] = now
+                watch['trail'] = (watch['trail'] + [dict(time=now, stage=job['stage'], state=current,
+                                                        percent=job['percent'], terms=job['terms'])])[-6:]
+            watch.update(latest=job, seen=now, eligible=False, held=held,
+                         online=feed['online'], waiting=len(waiting))
+            if held:
+                watch['since'] = now
+                continue
+            elapsed = now - watch['since']
+            reason = None
+            if current == 'failed':
+                if 'next check from' not in job['terms'] or elapsed >= 900:
+                    reason = 'Failed'
+            elif job['attempts'] >= 4 and elapsed >= 60:
+                reason = 'Repeated recovery'
+            elif not feed['online'] and elapsed >= 90:
+                reason = 'Desktop offline'
+            elif job['error'] and elapsed >= 60:
+                reason = 'Blocked'
+            elif elapsed >= (180 if current == 'waiting' else
+                             dict(upload=600, design=1200, ads=1200, editions=1800)[lane]):
+                reason = 'No progress'
+            if reason:
+                watch['eligible'] = True
+                if not watch.get('incident'):
+                    from uuid import uuid4
+                    watch.update(incident=str(uuid4()), reason=reason, opened=now, original=job, status='Queued')
+            if watch.get('status') == 'Verifying' and now - watch['finished'] > 3600:
+                watch['status'] = 'Needs attention'
+        for key, watch in list(watches.items()):
+            if watch['lane'] == lane and key not in found:
+                if watch.get('incident'):
+                    watch.update(eligible=False, held=True)
+                    if now - watch['seen'] > 3600:
+                        history.insert(0, dict(watch, status='Receipt unavailable', closed=now))
+                        del watches[key]
+                else:
+                    del watches[key]
+        state['lanes'][lane] = summary
+    del history[20:]
+
+
+def candidate(state, now):
+    if not state.get('enabled', True):
+        return None
+    queue = [w for w in state['watches'].values() if w.get('status') == 'Queued'
+             and w.get('eligible') and w['seen'] == now]
+    return min(queue, key=lambda w: w['opened'], default=None)

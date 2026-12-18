@@ -51,12 +51,17 @@ SELECT summary.waiting,
  FROM summary LEFT JOIN recent ON true"""
 
 
-def snapshot(connect):
+def snapshot(connect, *, recovery_ids=None):
     from companion_read_connection import read_connection
     from auto_editions_repair import superseded_by_ready
     try:
         with read_connection(connect) as conn, conn.cursor() as cur:
-            cur.execute(SQL)
+            if recovery_ids is None:
+                cur.execute(SQL)
+            else:
+                # Keep unresolved incidents visible even after the top ten move on.
+                sql = SQL.replace("ORDER BY CASE WHEN status=", "ORDER BY (q.product_gid=ANY(%s::text[])) DESC, CASE WHEN status=")
+                cur.execute(sql.replace("LIMIT 10", "LIMIT 80"), (recovery_ids,))
             rows = cur.fetchall()
         first = rows[0]
         jobs = []
@@ -109,6 +114,9 @@ def snapshot(connect):
                 state, label = 'failed', 'Preparation needs attention'
             jobs.append(dict(id=row['product_gid'],title=row.get('title') or 'Edition artwork',
                 state=state,label=label,updated_at=row['updated_at'].isoformat(),percent=100 if state=='complete' else 0,estimated=False))
+            if recovery_ids is not None:
+                jobs[-1].update(detail=row.get('reason') or '', repair=repair_state,
+                                manual=bool((row.get('repair_detail') or {}).get('jpg_blocked')))
         return dict(enabled=not first['paused'],online=bool(first['online']),waiting=first['waiting'],jobs=jobs)
     except Exception:
         # Do not take down the other companions or publish database error text.
