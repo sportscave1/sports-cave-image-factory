@@ -253,6 +253,7 @@ def public(row):
                 chat_url=chat_url(row.get('chat_url')),
                 percent=percent, detail=detail, storefront=row['storefront'],
                 checkpoint=checkpoint, placement_stalled=stalled and placement,
+                room_ready=stage == 7 and detail == ROOM_READY,
                 manual=label == 'Needs review · check Companion' or (stage == 7 and detail == ROOM_READY),
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
@@ -464,6 +465,10 @@ def restart(key, user, expected, *, recovery=False):
 
 def _reset_attempt(cur, job, intake):
     """Retire the delivery token; retain product identity and audit receipts."""
+    # Design Review can enqueue the same PSD again without going through
+    # restart(). Never retire a verified package from that second entry point.
+    if job['stage'] == 7 and job['message'] == ROOM_READY:
+        raise ValueError('All eight files are saved. Use Resume Shopify in Uploads to keep the recovered rooms.')
     attempt = uuid4()
     if intake:
         data = dict(intake['data'])

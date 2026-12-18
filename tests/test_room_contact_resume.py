@@ -77,8 +77,24 @@ def test_recover_only_the_held_room(env,monkeypatch):
     assert 'held' not in rooms and rooms['completed'][2]['ticket']==ticket
     ready=latest()
     assert ready['shopify_resumable'] and ready['manual'] and ready['dispatch_id']==job
+    import recovery_signals as signals
+    from recovery_companion import browser_idle
+    signal=signals.checkpoint('upload',dict(ready,state='failed'))
+    assert signal['room_ready'] and signal['state']=='pending'
+    feeds={lane:dict(jobs=[],online=True,enabled=True) for lane in signals.LANES}
+    feeds['upload']['jobs']=[signal]
+    monitor=dict(watches={'upload:'+job:watch})
+    signals.observe(monitor,feeds,int(time.time()))
+    signals.observe(monitor,feeds,int(time.time())+30)
+    assert not monitor['watches'] and len(monitor['history'])==1
+    assert monitor['history'][0]['status']=='Images recovered' and browser_idle(feeds)
     with pytest.raises(ValueError,match='Resume Shopify'):
         queue.restart(job,ADMIN,ready['updated_at'])
+    source=store.read(key,ADMIN['id'])['data']['source']
+    with pytest.raises(ValueError,match='Resume Shopify'):
+        queue.enqueue(ADMIN,source,'Same artwork','Motorsport')
+    assert latest()['dispatch_id']==job and latest()['room_ready']
+    assert store.read(key,ADMIN['id'])['data']['staff_mapping']['room_stages']==rooms
     # Simulate a separate administrator decision, never use a real Shopify service.
     provider.files[path]['rev']='different'
     with pytest.raises(ValueError):

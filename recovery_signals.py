@@ -46,6 +46,13 @@ def checkpoint(lane, job):
     if not re.fullmatch(r'gid://shopify/Product/\d+' if lane == 'editions' else r'[a-f0-9-]{36}', identity):
         raise ValueError('Unexpected job identity')
     state = job['state']
+    # The restored package is complete. The separate Shopify handoff has
+    # neither an active browser operation nor a permit to send anything.
+    room_ready = (lane == 'upload' and state == 'failed' and job.get('stage') == 7
+                  and job.get('room_ready') is True and job.get('shopify_resumable') is True)
+    if room_ready:
+        state = 'pending'
+        evidence.append('Living Room recovered · 8/8 WebPs verified · Shopify pending')
     placement = (lane == 'upload' and state == 'running' and job.get('stage') == 5
                  and job.get('placement_stalled') and job.get('checkpoint') in (1, 2, 3))
     if placement:
@@ -63,6 +70,7 @@ def checkpoint(lane, job):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state, stage=job.get('stage', state), cover_issue=issue,
+                room_ready=room_ready,
                 room_contact_lost=bool(contact_lost and state == 'failed'),
                 placement_stalled=bool(placement and state == 'running'),
                 staged_edit_hold=bool(lane == 'design' and job.get('edit_hold') and job.get('stage') == 5),
@@ -186,8 +194,15 @@ def observe(state, feeds, now):
                 watch = None
             if current in ('complete', 'cancelled', 'pending'):
                 if watch and watch.get('incident'):
-                    history.insert(0, dict(watch, status={'complete':'Verified complete', 'cancelled':'Cancelled',
-                                                          'pending':'Deferred'}[current], closed=now, latest=job))
+                    outcome = dict(watch, status={'complete':'Verified complete', 'cancelled':'Cancelled',
+                                                  'pending':'Deferred'}[current], closed=now, latest=job)
+                    if job.get('room_ready'):
+                        outcome.update(status='Images recovered', held=False, eligible=False,
+                                       message='All eight WebPs verified. Resume Shopify from Uploads.',
+                                       retry='Original upload retained. No new generation or publication.')
+                    history.insert(0, outcome)
+                if job.get('room_ready') and summary == 'Idle':
+                    summary = 'Images ready · Shopify pending'
                 watches.pop(key, None)
                 continue
             if current == 'review' and feed['enabled'] and (watch or
