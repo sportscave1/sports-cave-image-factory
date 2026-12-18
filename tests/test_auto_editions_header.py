@@ -13,6 +13,30 @@ def store(discovery_store):
     return discovery_store
 
 
+def test_retry_and_failure_belong_to_exact_checkpoint(store):
+    from companion_status_payload import payload
+    queue, sql = store
+    sql.execute("ALTER TABLE auto_edition_technical_checks ADD attempts int, ADD updated_at timestamptz")
+    sql.execute("INSERT INTO auto_edition_preparations(hash,manifest,proofs,receipts,created_by) VALUES(%s,'{}','[]','{}','fixture')", ('a'*64,))
+    sql.execute("""INSERT INTO auto_edition_onboarding(product_gid,file_id,status,reason,preparation_hash,priority)
+        VALUES(%s,'id:fixture','Blocked','Technical verification pending.',%s,1)""", (PID, 'a'*64))
+    sql.execute("""INSERT INTO auto_edition_technical_checks
+        SELECT product_gid,preparation_hash,updated_at,'Pending',1,now() FROM auto_edition_onboarding""")
+
+    def current():
+        result = payload(dict(queues=dict(editions=header.snapshot(queue.connect))))
+        return result['queues']['editions']['jobs'][0]
+
+    assert current()['verification_retry'] == 1 and 'scheduled' in current()['label']
+    sql.execute("UPDATE auto_edition_technical_checks SET state='Processing',attempts=2")
+    assert current()['verification_retry'] == 1 and current()['label'].startswith('Retrying')
+    sql.execute("UPDATE auto_edition_technical_checks SET state='Failed'")
+    assert current()['state'] == 'failed' and current()['notice_at']
+    assert current()['label'] == 'Cloud verification failed' and 'verification_retry' not in current()
+    sql.execute("UPDATE auto_edition_technical_checks SET checkpoint_at=checkpoint_at-interval '1 hour'")
+    assert current()['state'] == 'running' and 'notice_at' not in current()
+
+
 def test_empty_queue_fresh_stale_expired_and_revoked_hosts(store):
     queue, sql = store
     value = header.snapshot(queue.connect)

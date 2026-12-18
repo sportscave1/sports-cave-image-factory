@@ -1279,13 +1279,16 @@
         deliveryAlerts.set(notice.delivery, {toast, id:notice.id});
       }
       toast.className = "sc-upload-notice";
+      if (notice.edition) toast.dataset.edition = notice.edition;
       toast.dataset.kind = notice.kind;
       toast.setAttribute("role", notice.kind === "error" ? "alert" : "status");
       const message = doc.createElement("span");
       message.textContent = notice.text;
       const close = doc.createElement("button");
       close.type = "button"; close.textContent = "×";
-      close.setAttribute("aria-label", String(notice.id).startsWith('design-') ? 'Dismiss design notification' : 'Dismiss upload notification');
+      const subject = String(notice.id).startsWith('edition-') ? 'Auto Editions' :
+        String(notice.id).startsWith('design-') ? 'design' : 'upload';
+      close.setAttribute("aria-label", 'Dismiss '+subject+' notification');
       const dismiss = () => {
         if (notice.delivery) {remember(); deliveryAlerts.delete(notice.delivery);}
         toast.remove();
@@ -1370,6 +1373,61 @@
         try { parentWindow.sessionStorage.setItem(key, JSON.stringify([...observedDesigns])); } catch (_) {}
       }
     };
+    const recentEditionError = item => {
+      const age = Date.now() - Date.parse(item.notice_at || item.updated_at);
+      return item.state === 'failed' && age >= -60000 && age < 86400000;
+    };
+    let editionScope, observedEditions = new Map();
+    const observeEditions = jobs => {
+      const key = 'sc-editions-observed:' + state.config.uploadScope;
+      if (key !== editionScope) {
+        editionScope = key;
+        observedEditions.clear();
+        for (const [id, alert] of deliveryAlerts) {
+          if (id.startsWith('edition:')) { alert.toast.remove(); deliveryAlerts.delete(id); }
+        }
+        try {
+          const saved = JSON.parse(parentWindow.sessionStorage.getItem(key) || '[]');
+          observedEditions = new Map(saved.filter(([,entry]) => entry.until > Date.now()));
+        } catch (_) {}
+      }
+      let changed = false;
+      for (const item of jobs) {
+        const delivery = 'edition:' + item.id;
+        const prior = observedEditions.get(item.id);
+        const observed = prior?.until > Date.now();
+        const stamp = item.notice_at || item.updated_at;
+        const id = 'edition-'+item.id+'-'+item.state+'-'+stamp;
+        const retry = item.state === 'running' && item.verification_retry;
+        if (!retry) {
+          for (const toast of Array.from(uploadNotices.children)) {
+            if (toast.dataset.edition === item.id) toast.remove();
+          }
+        }
+        const open = deliveryAlerts.get(delivery);
+        if (open && open.id !== id) { open.toast.remove(); deliveryAlerts.delete(delivery); }
+        if (item.state === 'failed') {
+          if (!observed && !recentEditionError(item)) continue;
+          if (!deliveryAlerts.has(delivery))
+            showUploadNotice({id, delivery, kind:'error', text:'Auto Editions · '+item.title+' · '+item.label});
+        } else if (retry) {
+          showUploadNotice({id:id+'-retry-'+retry, edition:item.id, kind:'attention',
+            text:'Auto Editions · '+item.title+' · '+item.label});
+        } else if (item.state === 'complete' && observed) {
+          showUploadNotice({id, kind:'success', text:'Cloud Ready · '+item.title});
+        }
+        if (['running','waiting','failed'].includes(item.state)) {
+          if (observed && prior.id === id) continue;
+          observedEditions.delete(item.id);
+          observedEditions.set(item.id, {id, until:Date.now()+86400000});
+        } else if (!observedEditions.delete(item.id)) continue;
+        changed = true;
+      }
+      if (changed) {
+        observedEditions = new Map([...observedEditions].slice(-40));
+        try { parentWindow.sessionStorage.setItem(key, JSON.stringify([...observedEditions])); } catch (_) {}
+      }
+    };
     const designClock = root.querySelector('#sc-os-design-clock');
     const designFreshness = root.querySelector('#sc-os-design-freshness');
     let timedDesign = null, designChecked = 0, designDelayed = false;
@@ -1407,6 +1465,8 @@
       if (control.waiting) label += ` · ${control.waiting} waiting`;
       if (name === 'design' && jobs.some(item => item.id !== job?.id && recentDeliveryError(item)))
         label += ' · Another delivery failed';
+      if (name === 'editions' && jobs.some(item => item.id !== job?.id && recentEditionError(item)))
+        label += ' · Another edition needs attention';
       const changed = elements.title.dataset.jobId && elements.title.dataset.jobId !== job?.id;
       elements.title.dataset.jobId = job?.id || '';
       elements.title.textContent = job?.title || 'No current job';
@@ -1575,6 +1635,8 @@
           if ((!status.display_state || status.display_state === 'ready') && !control.unavailable && !doc.hidden)
             observeDesigns(jobs);
         }
+        if (name === 'editions' && (!status.display_state || status.display_state === 'ready') &&
+            !control.unavailable && !doc.hidden) observeEditions(jobs);
         renderCompanionSummary(name, elements, control, status);
         if (name === 'design') {
           const signature = JSON.stringify([state.config.uploadScope, jobs.map(({last_signal,...row})=>row)]);

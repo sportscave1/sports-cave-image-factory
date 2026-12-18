@@ -30,6 +30,8 @@ def payload(result):
             queue = pick(control, {'online', 'enabled', 'waiting', 'display', 'unavailable','automation_enabled'})
             if 'jobs' in control:
                 fields = JOB_FIELDS | {'phase', 'started_at', 'last_signal', 'delivery_error'} if name == 'design' else JOB_FIELDS
+                if name == 'editions':
+                    fields = JOB_FIELDS | {'verification_retry', 'notice_at'}
                 queue['jobs'] = [pick(row, fields) for row in control['jobs']]
             value['queues'][name] = queue
     return value
