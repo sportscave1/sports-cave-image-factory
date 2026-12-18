@@ -254,7 +254,9 @@ def test_confirmed_ads_stall_is_immediate_and_bound_to_one_checkpoint(store, mon
     claim = server.tick(queue.connect, dict(ready=True), 1, NOW)['dispatch']
     assert claim['reason'] == 'Message 2/4 stalled'
     incident = claim['incident']
-    assert not server.tick(queue.connect, dict(ready=True), 2, NOW+1)['dispatch']
+    feeds['ads'] = feed(dict(row, cover_issue=dict(row['cover_issue'], cause='attachment')))
+    gate = server.tick(queue.connect, dict(ready=True, check=incident), 2, NOW+1)
+    assert not gate['dispatch'] and gate['allowed']
     value = dict(upload=KEY, cover_index=1,
                  last_cover_issue=dict(index=1, first_seen=NOW-181, state='attention'))
     monkeypatch.setattr(server.time, 'time', lambda: NOW+4)
@@ -273,3 +275,23 @@ def test_confirmed_ads_stall_is_immediate_and_bound_to_one_checkpoint(store, mon
     feeds['ads'] = feed(job('complete', 'ads'))
     server.tick(queue.connect, {}, 6, NOW+5)
     assert server.read(queue.connect)[0]['history'][0]['status'] == 'Verified complete'
+
+
+def test_only_new_edge_evidence_can_reopen_a_prelaunch_decline():
+    state = dict(started=NOW)
+    row = job('running','ads',stage='generating',checkpoint=1,resumable=True,
+              cover_issue=dict(state='attention',since=NOW-181,draft=False,message=2,cause=None))
+    signals.observe(state, {'ads':feed(row)}, NOW)
+    w = signals.candidate(state, NOW)
+    old = w['incident']
+    w.update(sent=row, status='Needs attention', message='Stopped: The original checkpoint changed')
+    for other in (row, dict(row,cover_issue=dict(row['cover_issue'],cause='attachment',draft=True)),
+                  dict(row,cover_issue=dict(row['cover_issue'],cause='attachment',state='uncertain'))):
+        signals.observe(state, {'ads':feed(other)}, NOW+1)
+        assert not signals.candidate(state, NOW+1)
+    latest = dict(row,cover_issue=dict(row['cover_issue'],cause='attachment'))
+    signals.observe(state, {'ads':feed(latest)}, NOW+2)
+    assert signals.candidate(state, NOW+2)['incident'] != old
+    w.update(sent=latest, status='Needs attention', message='Stopped: The original checkpoint changed')
+    signals.observe(state, {'ads':feed(latest)}, NOW+3)
+    assert not signals.candidate(state, NOW+3)

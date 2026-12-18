@@ -131,6 +131,16 @@ def snapshot(connect, tracked):
     return result
 
 
+def enriched_ad_issue(sent, latest):
+    """Edge may add a failure category one poll after a server upgrade."""
+    old, new = sent.get('cover_issue') or {}, latest.get('cover_issue') or {}
+    return (old.get('state') == 'attention' and not old.get('draft') and not old.get('cause')
+            and new.get('cause') in ('attachment', 'send_disabled', 'permit_declined', 'destination', 'before_permit')
+            and dict(old, cause=new['cause']) == new and sent['recoverable'] and latest['recoverable']
+            and not latest['posting'] and not sent['posting'] and latest['step'] in (1, 2, 3)
+            and all(sent[k] == latest[k] for k in ('id', 'state', 'stage', 'step', 'percent', 'dispatch')))
+
+
 def observe(state, feeds, now):
     """Advance only on confirmed observations. Repeated heartbeats aren't progress."""
     watches = state.setdefault('watches', {})
@@ -203,9 +213,15 @@ def observe(state, feeds, now):
                              dict(upload=600, design=1200, ads=1200, editions=1800)[lane]):
                 reason = 'No progress'
             if reason:
-                if (job.get('cover_issue') and watch.get('sent') and watch['sent'].get('cover_issue')
+                # Only re-open an old controller's explicit pre-launch refusal.
+                # New evidence is consumed once. An ambiguous launch stays held.
+                enriched = (lane == 'ads' and watch.get('status') == 'Needs attention'
+                            and watch.get('message', '').startswith('Stopped: The original checkpoint changed')
+                            and not watch.get('permit') and not watch.get('commit')
+                            and enriched_ad_issue(watch.get('sent', {}), job))
+                if enriched or (job.get('cover_issue') and watch.get('sent') and watch['sent'].get('cover_issue')
                         and job['step'] > watch['sent']['step'] and watch.get('status') != 'Diagnosing'):
-                    history.insert(0, dict(watch, status='Message advanced', closed=now))
+                    history.insert(0, dict(watch, status='Edge evidence received' if enriched else 'Message advanced', closed=now))
                     for field in ('incident','sent','sent_at','finished','message','commit','task','retry','permit'):
                         watch.pop(field, None)
                 watch['eligible'] = True

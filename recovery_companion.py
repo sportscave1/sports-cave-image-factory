@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from recovery_signals import LANES, candidate, observe, snapshot
+from recovery_signals import LANES, candidate, enriched_ad_issue, observe, snapshot
 
 PUBLIC_KEY = '819c4fb69548751071a542c8f591c024c7c8083afe608971ba7bf33bc77cf093'
 STATE = 'recovery_fix:v1'
@@ -100,7 +100,8 @@ def tick(connect, body, stamp, now):
                 and w['latest']['dispatch'] == w['sent']['dispatch']
                 and w['latest']['stage'] == w['sent']['stage']
                 and w['latest']['state'] == w['sent']['state']
-                and w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
+                and (w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
+                     or w['lane'] == 'ads' and enriched_ad_issue(w['sent'], w['latest']))
                 and w['latest']['step'] == w['sent']['step']
                 and w['latest']['percent'] == w['sent']['percent']
                 and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
