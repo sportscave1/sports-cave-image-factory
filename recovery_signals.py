@@ -36,7 +36,9 @@ def checkpoint(lane, job):
                'Failed to fetch', 'Missing source ICC', 'Recovered existing conversation',
                'review metadata', 'Queue paused', 'Waiting for Meta catalogue', 'waiting for live publication')
     evidence = [m for m in markers if m.lower() in text]
-    terms.extend(re.findall(r'\b(?:4\d\d|5\d\d|[a-z]+error)\b', text)[:3])
+    # Transfer byte counts such as 403,525 are not HTTP responses.
+    terms.extend(re.findall(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?)\s*[:=]?\s*([45]\d\d)\b', text)[:3])
+    terms.extend(re.findall(r'\b[a-z]+error\b', text)[:3])
     # Keep only recognised exception names, never arbitrary alphanumeric strings.
     terms = [t for t in terms if t in TERMS or t.isdigit() or t in (
         'timeouterror', 'valueerror', 'connectionerror', 'typeerror', 'keyerror', 'oserror')]
@@ -44,15 +46,19 @@ def checkpoint(lane, job):
     if not re.fullmatch(r'gid://shopify/Product/\d+' if lane == 'editions' else r'[a-f0-9-]{36}', identity):
         raise ValueError('Unexpected job identity')
     state = job['state']
+    if lane == 'design' and job.get('edit_hold'):
+        evidence.append('Staged edit held for final revision verification')
+        state = 'review' if state not in ('complete', 'pending', 'cancelled') else state
     if state not in ('complete', 'cancelled', 'pending') and (HUMAN.intersection(terms) or job.get('manual')):
         state = 'review'
     if state == 'waiting' and job.get('dependency'):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state, stage=job.get('stage', state), cover_issue=issue,
+                staged_edit_hold=bool(lane == 'design' and job.get('edit_hold') and job.get('stage') == 5),
                 updated=job['updated_at'], evidence=evidence, terms=terms, error=bool(ERROR.intersection(terms) or job.get('blocked')),
                 percent=job.get('percent', 0), step=job.get('checkpoint'), attempts=job.get('attempts') or 0,
-                due=job.get('due') or 0, recoverable=bool(job.get('can_recover') or job.get('resumable')),
+                due=job.get('due') or 0, recoverable=state != 'review' and bool(job.get('can_recover') or job.get('resumable')),
                 posting=bool(job.get('posting_id')), dispatch=job.get('dispatch_id'))
 
 
@@ -101,7 +107,9 @@ def desktop(connect, lane, ids):
                          else 'waiting' if not stage else 'running' if stage < 4 or transfer.get('label') else 'failed')
                 jobs.append(dict(id=row['id'], stage=stage, state=state, updated_at=row['updated_at'].isoformat(),
                                  detail=message + ' ' + transfer.get('detail', ''), label=transfer.get('label') or designs.LABELS[stage],
-                                 percent=transfer.get('percent', 0), can_recover=stage == 5 and delivery.eligible(row)))
+                                 percent=transfer.get('percent', 0),
+                                 edit_hold=row['section'] == 'edit' and transfer.get('edit_hold'),
+                                 can_recover=stage == 5 and row['section'] != 'edit' and delivery.eligible(row)))
     return dict(online=online, enabled=enabled, jobs=jobs)
 
 
@@ -193,8 +201,14 @@ def observe(state, feeds, now):
             watch.update(latest=job, seen=now, eligible=False, held=held,
                          online=feed['online'], waiting=len(waiting))
             if held:
+                if current == 'review' and watch.get('incident') and watch.get('status') != 'Diagnosing':
+                    watch['status'] = 'Needs human review'
                 watch['since'] = now
                 continue
+            if watch.get('status') == 'Needs human review' and job['updated'] != watch.get('sent', watch['original'])['updated']:
+                history.insert(0, dict(watch, status='Review released', closed=now))
+                watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job, seen=now,
+                                            eligible=False, held=False, online=feed['online'], waiting=len(waiting))
             elapsed = now - watch['since']
             reason = None
             if job.get('cover_issue'):

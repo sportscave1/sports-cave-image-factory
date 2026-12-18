@@ -44,13 +44,21 @@ _poll_lock = Lock()
 
 
 def poll(**body):
-    with _poll_lock:
+    # Only a gate check is safe to repeat. Never replay a dispatch or a
+    # result here. Every attempt signs a fresh timestamp under the same lock.
+    delays = (0, 1, 3, 8, 15) if set(body) == {'check'} and body['check'] else (0,)
+    for index, delay in enumerate(delays):
+        if delay:
+            time.sleep(delay)
         try:
-            return _post(body)
-        except requests.HTTPError as exc:
-            if not body.get('check') or exc.response.status_code != 409:
+            with _poll_lock:
+                return _post(body)
+        except requests.RequestException as exc:
+            status = getattr(exc.response, 'status_code', None)
+            transient = status in (408, 409, 429, 500, 502, 503, 504) or isinstance(
+                exc, (requests.Timeout, requests.ConnectionError))
+            if not transient or index == len(delays)-1:
                 raise
-            return _post(body)
 
 
 def _post(body):
@@ -60,6 +68,8 @@ def _post(body):
     signature = key.sign(stamp.encode() + b'\n' + raw).hex()
     response = requests.post(URL, data=raw, headers={'X-Recovery-Time': stamp,
         'X-Recovery-Signature': signature, 'Content-Type': 'application/json'}, timeout=25, allow_redirects=False)
+    if response.is_redirect:
+        raise ValueError('Unexpected redirect from signed monitor')
     response.raise_for_status()
     return response.json()
 
@@ -103,6 +113,16 @@ def task_for(lane, incident):
     return root, task, run(root, 'git', 'rev-parse', 'HEAD')
 
 
+def codex_environment():
+    # A desktop-initiated test can inherit another Codex session's app runtime
+    # handles. Start the same standalone CLI as Windows Task Scheduler does.
+    keep = {'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'PATH', 'PATHEXT',
+            'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+            'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN', 'COMPUTERNAME', 'SYSTEMDRIVE',
+            'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'PSMODULEPATH', 'CODEX_HOME'}
+    return {k:v for k,v in os.environ.items() if k.upper() in keep}
+
+
 def diagnose(folder, watch, binary, root, task):
     lane = watch['lane']
     instructions = ''
@@ -119,6 +139,11 @@ or sending. Explain what is known and what is still unconfirmed. Do not make spe
 Work ONLY inside {root} (Studio task {task['id']}, owner {task['owner']}). Verify branch and identity.
 Never edit the parent AI worktree. Read AGENTS.md. Trace the actual failure from the recorded
 stages through the queue, worker and receipt logic. Distinguish evidence from hypotheses.
+First identify the last confirmed operation, the failed boundary and the evidence needed to
+resume safely. Start with short read-only commands in the assigned checkout. Use native
+PowerShell and Git. If commands fail, report the failing step and do not seek elevated access.
+A staged file is not a final delivery. Never request automatic retry for a Design edit, an
+unconfirmed replacement or a held revision. A numeric byte count is not an HTTP status.
 Reproduce offline. If proven, make the smallest robust repair, add a new regression in
 tests/test_recovery_<identifier>.py and run focused synthetic tests. Allowed modules match
 {SCOPE[lane]} or Edge JS {JS.get(lane, 'none')}. No other edits. The controller separately
@@ -140,6 +165,8 @@ Do not edit, release, contact services, touch Edge, use live data, or send anyth
 Respect all user holds. If unsafe return blocked. Never include private data.
 Report follows:
 """ + json.dumps(watch)
+    if lane == 'design' and watch.get('sent', {}).get('staged_edit_hold'):
+        raise ValueError('Staged edit requires review')
     try:
         os.startfile(r'shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App')
         atomic(folder/'desktop.json', dict(launch_requested=True, at=time.time()))
@@ -150,7 +177,8 @@ Report follows:
         access = ['--sandbox', 'read-only'] if instructions else ['--sandbox', 'workspace-write', '--add-dir', str(root)]
         subprocess.run([binary, 'exec', *access, '-C', str(PROJECT), '--json', '--output-schema', str(HERE/'recovery_result.json'),
                         '--output-last-message', str(final), '-'], input=prompt.encode(), cwd=PROJECT,
-                       stdout=log, stderr=log, timeout=4200, creationflags=FLAGS, check=True)
+                       stdout=log, stderr=log, timeout=4200, creationflags=FLAGS, check=True,
+                       env=codex_environment())
     answer = json.loads(final.read_text(encoding='utf8'))
     require(answer['outcome'] in ('blocked', 'resume', 'patch') and isinstance(answer['message'], str),
             'Invalid Codex result')
@@ -174,7 +202,8 @@ def release(root, task, lane, base, folder, incident):
     for f in edge:
         run(root, 'node', '--check', f)
     log = folder/'tests.log'
-    suites = ['tests/test_recovery_companion.py', 'tests/test_companion_header.py',
+    suites = ['tests/test_recovery_companion.py', 'tests/test_recovery_controller.py',
+              'tests/test_companion_header.py',
               'tests/test_' + TESTS[lane] + '.py']
     env = {k: v for k, v in os.environ.items() if k.upper() in {
         'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'PATH', 'PATHEXT', 'LOCALAPPDATA', 'APPDATA'}}
@@ -200,49 +229,128 @@ def release(root, task, lane, base, folder, incident):
     studio(root, 'Verify', *identity)
     studio(root, 'RecordTests', *identity, '-Result', 'passed', '-Evidence', str(log))
     studio(root, 'Status', *identity, '-Status', 'Tested')
-    gate = poll(check=incident)
-    require(gate['allowed'] and gate['revision'] == base and
-            git('ls-remote', 'origin', 'refs/heads/main').split()[0] == base,
-            'Job or production changed. Retained tested task.')
-    git('push', 'origin', commit + ':refs/heads/main')
-    for _ in range(60):
+    if edge:
+        prepare_edge(root, base, edge, folder)
+    atomic(folder/'release.json', dict(commit=commit, status='tested', at=time.time()))
+    publish_checked(git, base, commit, incident, folder)
+    return commit, edge
+
+
+def publish_checked(git, base, commit, incident, folder):
+    """Reconcile an interrupted push before making any further attempt."""
+    for delay in (0, 3, 12):
+        if delay:
+            time.sleep(delay)
+        remote = git('ls-remote', 'origin', 'refs/heads/main').split()[0]
+        if remote == commit:
+            break
+        require(remote == base, 'Main changed. Retained tested task.')
+        gate = poll(check=incident)
+        require(gate.get('release_allowed', gate['allowed']) and gate['revision'] == base,
+                'Job or production changed. Retained tested task.')
+        try:
+            git('push', 'origin', commit + ':refs/heads/main')
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if delay == 12:
+                require(git('ls-remote', 'origin', 'refs/heads/main').split()[0] == commit,
+                        'Git push not confirmed. Retained tested task.')
+    atomic(folder/'release.json', dict(commit=commit, status='pushed', at=time.time()))
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
         time.sleep(15)
         try:
             if poll(check=incident)['revision'] == commit:
-                return commit, edge
-        except requests.RequestException:
-            continue
+                atomic(folder/'release.json', dict(commit=commit, status='live', at=time.time()))
+                return
+        except requests.RequestException as exc:
+            if getattr(exc.response, 'status_code', None) in (401, 403):
+                raise
     raise ValueError('Live revision unconfirmed. No retry.')
 
 
-def reload_edge(root, base, files, folder, incident):
-    for _ in range(20):
+# The installed split workers use different filenames from the standard package.
+SPLIT = {'staff-queue.js': 'group-staff.js', **{
+    name: 'group-' + name for name in ('design-delivery.js', 'design-queue.js',
+                                      'upload-stages.js', 'upload-shopify.js', 'ad-queue.js')}}
+
+
+def apply_edge_hunks(before, after, installed):
+    """Preserve split-worker adaptations. No fuzzy matches or whole-file fallback."""
+    from difflib import SequenceMatcher
+    if installed == before:
+        return after
+    old, new = before.splitlines(True), after.splitlines(True)
+    result, pos = [], 0
+    for group in SequenceMatcher(None, old, new, autojunk=False).get_grouped_opcodes(3):
+        prior = ''.join(old[group[0][1]:group[-1][2]])
+        updated = ''.join(new[group[0][3]:group[-1][4]])
+        start = installed.find(prior)
+        require(prior and start >= pos and installed.rfind(prior) == start,
+                'Installed Edge code differs at the repair site')
+        result.extend((installed[pos:start], updated))
+        pos = start + len(prior)
+    require(pos, 'Empty Edge patch')
+    return ''.join(result) + installed[pos:]
+
+
+def prepare_edge(root, base, files, folder):
+    manifest = json.loads((EDGE/'manifest.json').read_text(encoding='utf8'))
+    require(manifest['name'] == 'Sports Cave Companion', 'Unknown installation')
+    split = manifest.get('background', {}).get('service_worker') == 'split-background.js'
+    plan = []
+    for f in files:
+        name = Path(f).name
+        target = EDGE/(SPLIT.get(name, name) if split else name)
+        require(target.is_file() and not target.is_symlink() and target.resolve().parent == EDGE.resolve(),
+                'Edge target unavailable')
+        raw = target.read_bytes()
+        installed = raw.decode('utf8').replace('\r\n', '\n')
+        before = subprocess.check_output(['git', 'show', base + ':' + f], cwd=root,
+                                         creationflags=FLAGS).decode('utf8').replace('\r\n', '\n')
+        after = (root/f).read_text(encoding='utf8')
+        require(split or installed == before, 'Installed file differs from release base')
+        patched = apply_edge_hunks(before, after, installed)
+        if b'\r\n' in raw:
+            patched = patched.replace('\n', '\r\n')
+        candidate = folder/('tested-' + target.name)
+        candidate.write_bytes(patched.encode('utf8'))
+        run(root, 'node', '--check', str(candidate))
+        plan.append((target, raw, candidate.read_bytes()))
+    return manifest['version'], plan
+
+
+def reload_edge(root, base, files, folder, incident, expected=None):
+    for _ in range(120):
         gate = poll(check=incident)
         require(gate['allowed'], 'Job changed before reload')
         if gate['idle']:
             break
         time.sleep(15)
-    require(gate['idle'], 'Edge is busy. Reload deferred.')
-    manifest = json.loads((EDGE/'manifest.json').read_text())
-    require(manifest['name'] == 'Sports Cave Companion', 'Unknown installation')
-    for f in files:
-        target = EDGE/Path(f).name
-        require(not target.is_symlink() and run(root, 'git', 'hash-object', '--path=' + f, str(target))
-                == run(root, 'git', 'rev-parse', base + ':' + f), 'Installed file differs from release base')
-        shutil.copy2(target, folder/target.name)
+    require(gate['idle'], 'Edge stayed busy. No reload attempted.')
+    expected = expected or base
+    require(gate['revision'] == expected and run(root, 'git', 'rev-parse', 'HEAD') == expected
+            and not run(root, 'git', 'status', '--porcelain'), 'Edge release changed')
+    version, plan = prepare_edge(root, base, files, folder)
+    gate = poll(check=incident)
+    require(gate['allowed'] and gate['idle'] and gate['revision'] == expected, 'Edge gate changed')
     installed = []
     try:
-        for f in files:
-            target = EDGE/Path(f).name
+        for target, raw, patched in plan:
+            require(target.read_bytes() == raw, 'Edge changed during installation')
+            (folder/target.name).write_bytes(raw)
             tmp = target.with_suffix('.recovery-tmp')
-            shutil.copy2(root/f, tmp)
+            with tmp.open('xb') as staging:
+                staging.write(patched)
             os.replace(tmp, target)
-            installed.append(target)
+            installed.append((target, raw, patched))
         run(root, 'powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'),
-            manifest['version'], timeout=55)
+            version, timeout=55)
+        atomic(folder/'edge.json', dict(version=version, files=[t.name for t, _, _ in installed],
+                                        revision=expected, invoked_at=time.time()))
     except Exception:
-        for target in installed:
-            if target.read_bytes() == (root/'windows-upload-companion'/target.name).read_bytes():
+        for target, raw, patched in installed:
+            if target.read_bytes() == patched:
                 shutil.copy2(folder/target.name, target)
         raise
 
@@ -250,11 +358,14 @@ def reload_edge(root, base, files, folder, incident):
 def investigate(folder, watch, binary):
     incident, lane = watch['incident'], watch['lane']
     result = dict(incident=incident, ok=False, message='Review local receipt')
+    phase = 'Studio setup'
     try:
         root, task, base = task_for(lane, incident)
         result['task'] = task['id']
         atomic(folder/'task.json', task)
+        phase = 'checkpoint verification'
         require(poll(check=incident)['allowed'], 'The original checkpoint changed')
+        phase = 'Codex diagnosis'
         answer = diagnose(folder, watch, binary, root, task)
         result['message'] = answer['message'][:540]
         if answer['outcome'] == 'blocked':
@@ -262,15 +373,24 @@ def investigate(folder, watch, binary):
         if answer['outcome'] != 'blocked':
             edge = []
             if answer['outcome'] == 'patch':
+                phase = 'tests and live release'
                 result['commit'], edge = release(root, task, lane, base, folder, incident)
+                result['release'] = 'Live on Render at ' + result['commit'][:12] + '.'
             else:
                 require(not run(root, 'git', 'status', '--porcelain') and
                         run(root, 'git', 'rev-parse', 'HEAD') == base, 'Unreleased edits retained')
             if edge or answer.get('reload') is True:
-                reload_edge(root, base, edge, folder, incident)
+                phase = 'Edge installation and reload'
+                reload_edge(root, base, edge, folder, incident, result.get('commit', base))
+                result['release'] = (result.get('release', '') + ' Edge reload invoked.').strip()
             result.update(ok=True, retry=answer.get('retry') is True)
     except Exception as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+        if isinstance(exc, requests.HTTPError) and exc.response is not None:
+            reason = 'HTTP ' + str(exc.response.status_code)
+        if isinstance(exc, subprocess.CalledProcessError):
+            reason = Path(str(exc.cmd[0])).name + ' exited ' + str(exc.returncode)
+        result.setdefault('release', 'Stopped during ' + phase + '.')
         result['message'] = 'Stopped: ' + reason[:160] + ' · ' + result['message'][:380]
     # Keep the signed acknowledgement under the API body limit even for Unicode.
     result['message'] = result['message'].encode('utf8')[:1100].decode('utf8', 'ignore')

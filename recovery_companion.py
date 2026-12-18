@@ -77,6 +77,16 @@ def ad_check(connect, value):
     return None
 
 
+def browser_idle(feeds):
+    # A staged design awaiting revision review has no active Edge transfer.
+    # Other approval states may still have an open editor or pending receipt.
+    def busy(job):
+        return (job['state'] in ('waiting', 'running') or
+                job['state'] == 'review' and not job.get('staged_edit_hold'))
+    return all(not feeds[k].get('unavailable') and not any(map(busy, feeds[k]['jobs']))
+               for k in ('design', 'upload', 'ads'))
+
+
 def tick(connect, body, stamp, now):
     state, enabled = read(connect)
     last = state.get('stamp', 0)
@@ -91,12 +101,13 @@ def tick(connect, body, stamp, now):
     revision = os.environ.get('RENDER_GIT_COMMIT', '')
     result = body.get('result') or {}
     retry = None
-    allowed = False
+    allowed = release_allowed = False
     busy = False
     for w in state['watches'].values():
         if w.get('status') != 'Diagnosing':
             continue
-        same = (enabled and w['seen'] == now and w['eligible'] and not w['held']
+        current = (enabled and w['seen'] == now and not w['held']
+                and w['latest']['id'] == w['sent']['id']
                 and w['latest']['dispatch'] == w['sent']['dispatch']
                 and w['latest']['stage'] == w['sent']['stage']
                 and w['latest']['state'] == w['sent']['state']
@@ -105,20 +116,36 @@ def tick(connect, body, stamp, now):
                 and w['latest']['step'] == w['sent']['step']
                 and w['latest']['percent'] == w['sent']['percent']
                 and (w['latest']['state'] != 'failed' or w['latest']['updated'] == w['sent']['updated']))
+        same = current and w['eligible']
         if body.get('check') == w['incident']:
             allowed = same
+            # A wording change resets the stall timer. Once a patch is tested,
+            # that timer alone must not veto an unchanged running checkpoint.
+            # Resubmission, reload and recovery still require the stricter gate.
+            release_allowed = same or (current and w['reason'] == 'No progress'
+                                       and w['latest']['state'] == 'running'
+                                       and not w['latest'].get('cover_issue')
+                                       and w['latest']['posting'] == w['sent']['posting']
+                                       and w['latest']['attempts'] == w['sent']['attempts']
+                                       and w['latest']['recoverable'] == w['sent']['recoverable'])
         if result.get('incident') == w['incident']:
             w.update(finished=now, message=str(result.get('message', ''))[:600],
                      commit=str(result.get('commit', ''))[:40], task=str(result.get('task', ''))[:32])
             ok = result.get('ok') is True and (not w['commit'] or revision == w['commit'])
             w['status'] = 'Verifying' if ok else 'Needs attention'
+            w['release'] = str(result.get('release', ''))[:180]
             issue = w['sent'].get('cover_issue') or {}
             if (ok and same and w['lane'] == 'ads' and result.get('retry') is True
                     and issue.get('state') == 'attention' and not issue.get('draft')
                     and w['sent']['recoverable'] and w['sent']['step'] in (1, 2, 3)):
                 w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
             if ok and same and w['latest']['state'] == 'failed' and result.get('retry') is True:
-                retry = w
+                if w['lane'] == 'design' and not w['latest']['recoverable']:
+                    w.update(status='Needs attention', retry='Automatic delivery is unavailable for this design.')
+                else:
+                    retry = w
+            if w['latest']['state'] == 'review':
+                w['status'] = 'Needs human review'
         elif now - w['sent_at'] > 7200:
             w.update(status='Needs attention', message='Desktop acknowledgement overdue. Check the local receipt.')
         else:
@@ -147,15 +174,14 @@ def tick(connect, body, stamp, now):
         with connect() as conn, conn.cursor() as cur:
             cur.execute("""UPDATE app_settings SET value=%s::jsonb WHERE key=%s
                 AND (value->>'stamp')::bigint=%s""", (json.dumps(state), STATE, stamp))
-    idle = all(not feeds[k].get('unavailable') and
-               not any(j['state'] in ('waiting', 'running', 'review') for j in feeds[k]['jobs'])
-               for k in ('design', 'upload', 'ads'))
+    idle = browser_idle(feeds)
     if idle and body.get('check'):
         from orders_companion_header import snapshot as orders
         extra = orders(connect)
         idle = not (extra.get('unavailable') or extra.get('waiting') or
                     any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', [])))
-    return dict(dispatch=dispatch, allowed=allowed, idle=idle, revision=revision, enabled=enabled,
+    return dict(dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
+                idle=idle, revision=revision, enabled=enabled,
                 lanes=state['lanes'], incidents=sum(bool(w.get('incident')) for w in state['watches'].values()))
 
 
@@ -247,7 +273,7 @@ def render_page(user):
                         st.text(f"{local(entry['time'])}   {entry['state']} · {entry['stage']}   " +
                                 (f"{entry['percent']}%   " if entry['percent'] else '') +
                                 ' / '.join(entry['terms']))
-                    for field in ('message', 'retry', 'task', 'commit'):
+                    for field in ('message', 'release', 'retry', 'task', 'commit'):
                         if w.get(field):
                             st.text(w[field])
                     if w.get('closed'):

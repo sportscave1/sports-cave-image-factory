@@ -70,6 +70,37 @@ from the saved ad chat, or invoke an existing mapped preparation repair.
 Unsupported resets and uncertain submissions need review. Only the original
 queue's completion state closes a job as verified.
 
+## Release checks and desktop handoff
+
+The desktop starts Codex with the AI project and a dedicated Studio checkout.
+It sends the case through standard input. The CLI uses a standalone environment
+so a desktop test cannot inherit another session's runtime handles. Normal
+sandbox restrictions remain active. A launch receipt records the Windows
+request. The structured Codex answer records the outcome.
+
+Staged design edits awaiting revision verification need review. Their PSD and
+JSON receipts do not confirm replacement. They cannot trigger an automatic
+replacement or block an unrelated idle Edge update. The report extracts HTTP
+codes from explicit status markers and ignores bare transfer byte counts.
+
+The controller serializes signed calls. It retries temporary gate failures
+with fresh signatures and checks main and the live revision before pushing.
+After a lost Git response it reads the remote branch before trying again.
+For an unchanged running job flagged for inactivity, a wording change alone
+can reset the detection timer without invalidating a tested release. The
+stricter retry gate still applies. The local release.json records tested,
+pushed and live milestones. A live
+revision and a completed customer workflow are separate outcomes.
+
+On this desktop the extension uses split workers. Before pushing an Edge fix
+the controller checks the active filename, applies only uniquely matching
+changes and runs a syntax check on the adapted file. It checks the job,
+revision, browser queues and Orders again before installation. It backs up
+the original files and invokes Reload only for the matching extension ID,
+name and version. If the checks time out or the installed code conflicts,
+the incident stays open for inspection. An Edge invocation receipt confirms
+the request. Queue completion still requires the original job receipt.
+
 ## Operations
 
 The Windows account's %LOCALAPPDATA%/SportsCave/RecoveryFix directory contains
