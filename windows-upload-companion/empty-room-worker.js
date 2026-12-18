@@ -11,9 +11,17 @@ async function runEmptyRoom(local,record,key,status){
      record.roomReceipt?.ticket?.nonce===t.nonce)return;
   const active=async()=>{
     const job=await staffRead(staffJobKey), fresh=await staffRead(key);
-    return job?.id===local.id && !job.stopRequested && !stageStopped(local) &&
+    // A collection reply can arrive after this same room was stopped,
+    // reserved again, put under review or given a receipt.
+    return job?.id===local.id && !job.stopRequested && !stageStopped(local) && !job.shopifyResume &&
+      (!job.chatUrl || job.chatUrl===record.chatUrl) &&
       job.receipt===local.receipt && job.chatTab===local.chatTab && fresh?.job===local.id &&
       !fresh.retired && fresh.chatUrl===record.chatUrl && fresh.index===record.index &&
+      fresh.state==='submitted' && fresh.roomFailure===record.roomFailure &&
+      fresh.plate?.ticket?.nonce===record.plate?.ticket?.nonce &&
+      fresh.plate?.marker===record.plate?.marker && fresh.plate?.reserved===record.plate?.reserved &&
+      fresh.plate?.review===record.plate?.review &&
+      fresh.roomReceipt?.ticket?.nonce===record.roomReceipt?.ticket?.nonce &&
       sameRoomOrigin(fresh,local.chatTab,await groupTabs.get(local.chatTab).catch(()=>null));
   };
   const native=(bytes,receipt_only=false)=>chrome.runtime.sendNativeMessage('au.com.sportscave.mockup_studio',
@@ -21,13 +29,13 @@ async function runEmptyRoom(local,record,key,status){
   placingRooms.add(t.nonce);
   try{
     if(!await active())return;
+    const marker='SC_UPLOAD_STAGE: '+t.nonce.repeat(2);
     if(!old || next){
       if(!next && !await ownedRoomFailure(local,record,key))return;
       const info=await native();
       if(info?.state!=='ready'){
         await staffDiagnostic('room-source-review',{room:t.index});return;
       }
-      const marker='SC_UPLOAD_STAGE: '+t.nonce.repeat(2);
       const prompt=emptyFramePrompt(t,info,marker,stage.prompt);
       if(!await active())return;
       record={...record,index:t.index,roomFailure:t.failure,roomReceipt:null,
@@ -35,8 +43,9 @@ async function runEmptyRoom(local,record,key,status){
       await chrome.storage.local.set({[key]:record});
     }
     const p=record.plate;
+    if(p.marker!==marker)return;
     const page=op=>companionMessage(local.chatTab,{type:'project:empty-room',op,
-      chatUrl:record.chatUrl,anchor:record.protocol.stages[0].marker,marker:p.marker,prompt:p.prompt,
+      chatUrl:record.chatUrl,anchor:record.protocol.stages[0].marker,marker,reserved:p.reserved,prompt:p.prompt,
       previous:p.previous,previousComplete:p.previousComplete,afterPlate:p.afterPlate,failure:t.failure},{frameId:0});
     if(!p.reserved){
       const res=await page('prepare');
@@ -55,11 +64,11 @@ async function runEmptyRoom(local,record,key,status){
     }
     const image=await page('collect');
     if(image?.state==='review')throw Error('Check empty room');
-    if(image?.state!=='image' || !await active())return;
+    if(image?.state!=='image' || typeof image.bytes!=='string' || !image.bytes || !await active())return;
     const out=await native(image.bytes);
     if(out?.state==='busy')return;
     if(out?.state!=='saved' || out.receipt?.ticket?.nonce!==t.nonce)throw Error('Check Photoshop');
-    if(await active() && (await page('check'))?.state==='bound')
+    if(await active() && (await page('check'))?.state==='bound' && await active())
       await chrome.storage.local.set({[key]:{...record,roomReceipt:out.receipt}});
   }catch(error){
     if(record.plate && await active() && /Check Photoshop|Check empty room/.test(error.message))
