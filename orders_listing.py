@@ -80,7 +80,7 @@ def manual_production_sql(v):
 
 INDEX_SQL = r"""
 WITH orders AS MATERIALIZED (
- SELECT o.*, to_jsonb(o) AS fields FROM shopify_orders o
+ SELECT o.shopify_order_id,o.created_at,o.raw_json,__order_fields__ AS fields FROM shopify_orders o
  WHERE %s='' OR position(lower(%s) in lower(concat_ws(' ',
    o.order_name,o.order_number,o.customer_name,o.customer_email)))>0
  OR EXISTS(SELECT 1 FROM shopify_order_lines l WHERE l.shopify_order_id=o.shopify_order_id
@@ -105,13 +105,13 @@ WITH orders AS MATERIALIZED (
  SELECT l.order_id,l.line_id,e.id::text AS aid,e.edition_number,e.edition_total,
    greatest(coalesce(nullif(e.allocation_index,0),row_number() OVER(
      PARTITION BY l.order_id,l.line_id ORDER BY e.allocation_index NULLS LAST,e.edition_number NULLS LAST)),1)::integer AS unit_index,
-   to_jsonb(e) AS allocation
+   __allocation_fields__ AS allocation
  FROM lines l JOIN LATERAL (
-   SELECT normal.* FROM edition_orders normal WHERE l.line_id<>'' AND
+   SELECT __normal_columns__ FROM edition_orders normal WHERE l.line_id<>'' AND
      normal.shopify_line_item_id=ANY(ARRAY[l.line_id,regexp_replace(l.line_id,'^gid://shopify/LineItem/',''),
        'gid://shopify/LineItem/'||regexp_replace(l.line_id,'^gid://shopify/LineItem/','')])
    UNION ALL
-   SELECT fallback.* FROM edition_orders fallback WHERE l.line_id='' AND
+   SELECT __fallback_columns__ FROM edition_orders fallback WHERE l.line_id='' AND
      fallback.shopify_order_id=ANY(ARRAY[l.order_id,regexp_replace(l.order_id,'^gid://shopify/Order/',''),
        'gid://shopify/Order/'||regexp_replace(l.order_id,'^gid://shopify/Order/','')])
  ) e ON true
@@ -185,11 +185,16 @@ WITH orders AS MATERIALIZED (
    AND c.edition_number=(s.value->>'edition_number')::integer
    AND coalesce(nullif(nullif(to_jsonb(c)->>'edition_limit','')::integer,0),
      nullif(to_jsonb(c)->>'edition_total','')::integer,0)=(s.value->>'edition_total')::integer
-), frame_units AS (
- SELECT l.*,s.value->>'id' AS aid,(s.value->>'unit_ordinal')::integer AS unit_index,'{"_frame":true}'::jsonb AS allocation
+), frame_matches AS MATERIALIZED (
+ SELECT l.*,s.value AS frame_data,s.request_customer,s.certificate_customer
  FROM lines l JOIN frame_sources s ON
    regexp_replace(s.value->>'shopify_order_id','^.*/','')=regexp_replace(l.order_id,'^.*/','')
    AND regexp_replace(s.value->>'shopify_line_item_id','^.*/','')=regexp_replace(l.line_id,'^.*/','')
+), frame_units AS (
+ SELECT l.order_id,l.line_id,l.stamp,l.quantity,l.product_id,l.raw,l.fields,l.source_name,
+   l.frame_data->>'id' AS aid,(l.frame_data->>'unit_ordinal')::integer AS unit_index,'{"_frame":true}'::jsonb AS allocation
+ FROM frame_matches l
+ CROSS JOIN LATERAL (SELECT l.frame_data AS value,l.request_customer,l.certificate_customer) s
  CROSS JOIN LATERAL (
    SELECT count(*) AS n,jsonb_agg(item)->0 AS item FROM jsonb_array_elements(coalesce(l.raw->'line_items','[]')) item
    WHERE regexp_replace(coalesce(item->>'id',item->>'shopify_line_item_id',''),'^.*/','')=regexp_replace(l.line_id,'^.*/','')
@@ -255,9 +260,9 @@ WITH orders AS MATERIALIZED (
    ORDER BY d.updated_at DESC NULLS LAST,d.submitted_at DESC NULLS LAST,d.row_id DESC LIMIT 1) dispatch ON true
  LEFT JOIN LATERAL (SELECT q.status,to_jsonb(q)->'reset_cancellation' AS reset,to_jsonb(q)->'replacement' AS replacement
    FROM auto_edition_onboarding q WHERE q.product_gid=u.allocation->>'shopify_product_gid') onboarding ON true
- LEFT JOIN LATERAL (SELECT a.detail FROM auto_edition_onboarding_audit a
-   WHERE a.product_gid=u.allocation->>'shopify_product_gid' AND a.event='edition_repair_request'
-   ORDER BY a.id DESC LIMIT 1) repair ON true
+ LEFT JOIN (SELECT DISTINCT ON (a.product_gid) a.product_gid,a.detail
+   FROM auto_edition_onboarding_audit a WHERE a.event='edition_repair_request'
+   ORDER BY a.product_gid,a.id DESC) repair ON repair.product_gid=u.allocation->>'shopify_product_gid'
 ), classified_representations AS (
  SELECT stamp,order_id,line_id,unit_index,aid,
  CASE WHEN closed THEN 'complete'
@@ -319,6 +324,10 @@ def _key(row):
 def index_sql(cur):
     """Retain optional-feature compatibility without executing any schema DDL."""
     cur.execute("""SELECT to_regclass('public.manual_order_line_editions') IS NOT NULL AS manual,
+      ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid='shopify_orders'::regclass
+        AND attnum>0 AND NOT attisdropped) AS order_columns,
+      ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid='edition_orders'::regclass
+        AND attnum>0 AND NOT attisdropped) AS allocation_columns,
       to_regclass('public.collector_frame_requests') IS NOT NULL AS frames,
       to_regclass('public.auto_edition_onboarding') IS NOT NULL AS onboarding,
       to_regclass('public.auto_edition_onboarding_audit') IS NOT NULL AS repair,
@@ -343,6 +352,26 @@ def index_sql(cur):
     edition, edition_value = identity('edition_order_id', capabilities['certificate_edition_type'])
     match = f"({related}={related_value} OR (coalesce({related}::text,'')='' AND {edition}={edition_value}))"
     sql = INDEX_SQL.replace('__certificate_identity_match__', match)
+    # Never serialise complete orders here. The mirror stores the original
+    # payload twice, and every materialized line and unit would copy it again.
+    # Limit optional fields to a fixed allowlist across legacy schemas.
+    def projection(alias, columns):
+        return 'jsonb_build_object(' + ','.join(f"'{k}',{alias}.{k}" for k in columns) + ')'
+    order_fields = [k for k in (
+        'source_name','financial_status','cancelled_at','fulfillment_status',
+        'sports_cave_fulfilment_status','sports_cave_fulfillment_status',
+        'internal_fulfilment_status','internal_fulfillment_status',
+        'marketplace_fulfilment_status','marketplace_fulfillment_status')
+        if k in capabilities['order_columns']]
+    allocation_fields = [k for k in (
+        'allocation_valid','assigned_at','source','status','identity_enforced','invalidated_at',
+        'cancelled_at','duplicate_allocation_warning','shopify_product_gid','_frame')
+        if k in capabilities['allocation_columns']]
+    sql = sql.replace('__order_fields__', projection('o', order_fields))
+    sql = sql.replace('__allocation_fields__', projection('e', allocation_fields))
+    for alias in ('normal','fallback'):
+        columns = ['id','edition_number','edition_total','allocation_index',*allocation_fields]
+        sql = sql.replace(f'__{alias}_columns__', ','.join(f'{alias}.{k}' for k in columns))
     empty = {
         'manual': ('manual_order_line_editions', """(SELECT NULL::text AS external_order_id,
           NULL::text AS external_line_item_id,NULL::text AS canonical_product_gid,
@@ -363,6 +392,29 @@ def index_sql(cur):
     return sql
 
 
+def _window(sql, position, direction):
+    # Seek on order keys first. Keep the boundary order (a page can split
+    # its units) and include every mirror for canonical duplicate precedence.
+    # Restrict the output to the original window only AFTER canonicalisation.
+    predicates, args = [], []
+    for field, op in (('anchor', '<='), ('boundary', '>=' if position['before'] else '<=')):
+        if position[field]:
+            predicates.append(f"(coalesce(created_at,'epoch'::timestamptz),shopify_order_id) {op} (%s::timestamptz,%s)")
+            args.extend(position[field][:2])
+    where = ' WHERE ' + ' AND '.join(predicates) if predicates else ''
+    prefix = f"""WITH page_orders AS MATERIALIZED (
+      SELECT shopify_order_id FROM shopify_orders{where}
+      ORDER BY coalesce(created_at,'epoch'::timestamptz) {direction},shopify_order_id {direction}
+      LIMIT {PAGE_SIZE + 2}
+    ), orders AS MATERIALIZED ("""
+    sql = sql.replace('WITH orders AS MATERIALIZED (', prefix, 1)
+    sql = sql.replace("FROM shopify_orders o\n WHERE", """FROM shopify_orders o
+ JOIN (SELECT DISTINCT regexp_replace(shopify_order_id,'^.*/','') AS canonical
+       FROM page_orders) page ON page.canonical=regexp_replace(o.shopify_order_id,'^.*/','')
+ WHERE""", 1)
+    return sql, args
+
+
 def select_page(actor, query='', kind='all', cursor=None):
     if kind not in KINDS:
         raise ValueError('Choose a valid Orders filter.')
@@ -381,7 +433,18 @@ def select_page(actor, query='', kind='all', cursor=None):
     params.append(PAGE_SIZE + 1)
     import supabase_backend as db
     def read(cur):
-        cur.execute(index_sql(cur) + suffix, tuple(params))
+        sql = index_sql(cur)
+        if kind == 'all' and not query:
+            window, args = _window(sql, position, direction)
+            page = suffix.replace('FROM classified WHERE ', '''FROM classified WHERE
+                order_id IN (SELECT shopify_order_id FROM page_orders) AND ''', 1)
+            cur.execute(window + page, (*args, *params))
+            rows = cur.fetchall()
+            if len(rows) > PAGE_SIZE:
+                return rows
+            # Aliases or missing allocations can leave too few distinct units
+            # to prove exhaustion. Use the full selector for these short pages.
+        cur.execute(sql + suffix, tuple(params))
         return cur.fetchall()
     records, diagnostic = db._run_read_operation('orders.page.identities', read)
     more = len(records) > PAGE_SIZE

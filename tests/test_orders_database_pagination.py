@@ -79,6 +79,36 @@ def test_keyset_covers_tied_dates_and_previous_without_duplicates(sql):
     assert first['page_info']['counts'] is None
 
 
+def test_window_collapses_outside_mirror_and_falls_back_when_short(sql):
+    cur,_ = sql
+    seed(cur,120)
+    actor = {'id':'synthetic','admin':True}
+    # Newer numeric duplicates sit inside the window. Their preferred GID
+    # mirrors are distant. None may displace or hide the real 51st unit.
+    cur.execute("""INSERT INTO shopify_orders(shopify_order_id,order_number,created_at)
+        SELECT lpad(order_number,6,'0'),order_number,'2026-06-01' FROM shopify_orders WHERE order_number::int<=55;
+        INSERT INTO shopify_order_lines(shopify_order_id,shopify_line_item_id,quantity)
+        SELECT shopify_order_id,order_number,1 FROM shopify_orders WHERE shopify_order_id=lpad(order_number,6,'0')""")
+    first=listing.select_page(actor)
+    assert ids(first)==[str(i) for i in range(120,70,-1)]
+    assert first['page_info']['has_next']
+    cur.execute("DELETE FROM shopify_orders WHERE shopify_order_id=lpad(order_number,6,'0') AND order_number::int>1")
+    assert ids(listing.select_page(actor))==ids(first)
+    assert ids(listing.select_page(actor,kind='progress'))==ids(first)
+    assert ids(listing.select_page(actor,query='#SYN22'))==['22']
+
+
+def test_page_limits_expansion_and_avoids_whole_order_json(sql):
+    cur,_=sql
+    seed(cur,110)
+    cur.execute("ALTER TABLE shopify_orders ADD COLUMN raw jsonb DEFAULT '{}'")
+    statement=listing.index_sql(cur)
+    assert 'to_jsonb(o)' not in statement and 'to_jsonb(e)' not in statement
+    window,args=listing._window(statement,dict(before=False,anchor=None,boundary=None),'DESC')
+    cur.execute(window+' SELECT count(*) AS n FROM lines',(*args,*listing.index_params('',True)))
+    assert cur.fetchone()['n']==listing.PAGE_SIZE+2
+
+
 def test_new_arrivals_stay_outside_an_existing_cursor_window(sql):
     cur,_=sql;seed(cur)
     actor={'id':'synthetic'};first=listing.select_page(actor)
