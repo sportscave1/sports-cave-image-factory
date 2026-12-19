@@ -1,5 +1,8 @@
 """Bounded, read-only Orders diagnostics. Never send order content to Codex."""
+import re
+
 from companion_read_connection import read_connection
+from orders_progress import MILESTONES
 
 # The recovery controller accepts only these fixed descriptions. A receipt is
 # evidence of a failed step, never a permit to replay a supplier operation.
@@ -68,6 +71,27 @@ def evidence(message):
     return list(dict.fromkeys(label for phrase, label in SIGNALS.items() if phrase in text))
 
 
+def dashboard_qa_signal(message):
+    # The companion can suffix the product row with a supplier item ID.
+    # Match only the recorded failure, never forward its text or that ID.
+    if re.match(r'^QA product-row(?:-[A-Za-z0-9-]{1,100})?: ', message):
+        return 'Product row check'
+    if message.startswith('QA open: '):
+        return 'Dashboard page check'
+    if message.startswith('QA inserts: '):
+        return 'Saved inserts check'
+    if message.startswith('QA tax-declaration: ') or message in (
+            'The sales-tax-collected declaration was not confirmed; recheck this draft.',
+            'Prodigi has not saved the sales-tax-collected declaration yet; recheck this draft.'):
+        return 'Tax declaration check'
+    if message in ('Dashboard QA evidence is incomplete.', 'The exact item-only QA evidence is incomplete.',
+                   'Every grouped item needs its own quality and product evidence.'):
+        return 'Incomplete dashboard QA evidence'
+    if message == 'Grouped QA item IDs differ from the pinned order.':
+        return 'Grouped item identity check'
+    return None
+
+
 def feed(connect, tracked, *, editions=None):
     """Only recent failures and the exact prior watches, including closures."""
     from prodigi_preparation import enabled
@@ -85,6 +109,8 @@ def feed(connect, tracked, *, editions=None):
                 CASE WHEN value->>'status'='Queued' AND value ? 'preflight_retry'
                      THEN left(value->>'message', 220) END AS lookup_message,
                 value#>>'{last_failure,at}' AS failure_at, value->'psd_recovery' AS repair,
+                CASE WHEN value#>>'{last_failure,stage}'='dashboard_qa'
+                     THEN left(value#>>'{last_failure,message}',240) END AS qa_failure,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
                 left(concat_ws(' ',value#>>'{last_failure,code}',value->>'error_code',value->>'message',
@@ -180,6 +206,16 @@ def feed(connect, tracked, *, editions=None):
             signals.append(problem)
         if row['supplier'] == 'failed':
             signals.append('Supplier reported failure')
+        percent = 30 if lookup else 15 if step == 'Numbered JPG queued' else 0
+        if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA'):
+            percent = MILESTONES[status]
+        elif state == 'failed' and status == 'Needs review' and row['stage'] == 'dashboard_qa':
+            guard = dashboard_qa_signal(row.get('qa_failure') or '')
+            if guard:
+                signals.append(guard)
+            # Active QA is no longer running. Keep only its verified prerequisite.
+            if row['verified'] and row['supplier'] != 'failed':
+                percent = MILESTONES['Awaiting dashboard QA']
         if state == 'failed' and not signals:
             signals.append('Order check failed')
         if row['verified']:
@@ -188,7 +224,7 @@ def feed(connect, tracked, *, editions=None):
             signals.append('Submission uncertain')
         jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' or lookup else
                          'PSD recovery' if problem else STAGES.get(row['stage'], 'Order checks'),
-                         percent=30 if lookup else 15 if step=='Numbered JPG queued' else 0,
+                         percent=percent,
                          attempts=lookup['count'] if lookup else 0,
                          dispatch_id=row['lookup_id'] if lookup else None,
                          updated_at=row['updated_at'].isoformat(), order_evidence=signals))
