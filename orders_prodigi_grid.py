@@ -80,7 +80,7 @@ def batch_status(ids,*,summary=False,read_connection=None):
             # Large QA/history/supplier snapshots stay in the drawer read.
             projection="""coalesce((SELECT jsonb_object_agg(k,v) FROM jsonb_each(value) e(k,v)
                 WHERE k=ANY(ARRAY['status','updated_at','order_id','enabled','active',
-                    'upload_retry_pending','hidden','preflight_retry',
+                    'upload_retry_pending','hidden','preflight_retry','channel_refresh',
                     'product_readback_retry_at','qa_retry_at','certificate_url'])), '{}'::jsonb)
                 || jsonb_build_object('message',left(value->>'message',512),
                    'checks',coalesce((SELECT jsonb_object_agg(k,v) FROM jsonb_each(

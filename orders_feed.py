@@ -148,7 +148,8 @@ class OrdersBusy(RuntimeError):
 
 
 def page_window(*args, **kwargs):
-    if kwargs.get('purpose')!='review':
+    purpose = kwargs.get('purpose')
+    if purpose not in ('initial','review'):
         if not _page_builders.acquire(blocking=False):
             raise OrdersBusy('Orders are busy. Retry shortly.')
         try:return _read_page_window(*args, **kwargs)
@@ -156,12 +157,13 @@ def page_window(*args, **kwargs):
     # Share only identical reads that are currently running. This is never a
     # status/permission cache: authentication precedes admission, the full actor
     # and request are in the key, and completed/failed work is removed at once.
+    builders = _review_builders if purpose == 'review' else _page_builders
     identity=signature([args,kwargs])
     with _review_lock:
         future=_review_pending.get(identity)
         leader=future is None
         if leader:
-            if not _review_builders.acquire(blocking=False):
+            if not builders.acquire(blocking=False):
                 raise OrdersBusy('Orders are busy. Retry shortly.')
             future=Future();_review_pending[identity]=future
     if not leader:return deepcopy(future.result())
@@ -174,7 +176,7 @@ def page_window(*args, **kwargs):
         raise
     finally:
         with _review_lock:_review_pending.pop(identity,None)
-        _review_builders.release()
+        builders.release()
 
 
 

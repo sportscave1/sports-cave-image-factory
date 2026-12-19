@@ -78,6 +78,7 @@ def feed(connect, tracked, *, editions=None):
             SELECT DISTINCT ON (unit) * FROM (
               SELECT value->>'allocation_id' AS unit, value->>'status' AS status,
                 value->'preflight_retry' AS lookup,
+                value->>'channel_refresh' AS refresh,
                 CASE WHEN value ? 'preflight_retry' THEN
                     md5(jsonb_build_array(key,value->'fingerprint',value#>'{stage_timing,entered_at}',
                         value->'order_id',value->'item_id',value->'initial_artwork_permission')::text) END AS lookup_id,
@@ -167,6 +168,8 @@ def feed(connect, tracked, *, editions=None):
         signals = evidence(row['diagnostic']) if state == 'failed' else []
         if lookup:
             signals = [lookup['label'], 'Automatic retry scheduled', 'No supplier write started']
+            if row.get('refresh') == 'dispatched':
+                signals.append('Native channel refresh requested. Do not create a replacement.')
         elif status == 'Queued' and row['stage'] == 'jpg':
             step = 'Numbered JPG queued'
         if state == 'failed' and status in ('Repairing','Needs PSD Repair','PSD repair'):

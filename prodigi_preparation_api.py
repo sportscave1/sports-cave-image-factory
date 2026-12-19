@@ -222,9 +222,17 @@ async def tick(request):
             background.add_task(_kick_durable_recovery if request.headers.get('x-sports-cave-orders-lease')=='1' else _kick_recovery,
                                 actor,capabilities,browser is None)
         elif browser is not None:background.add_task(_prepare_waiting_orders)
+        refresh = None
+        if (browser is None and fast_poll and request.headers.get('x-sports-cave-orders-channel-sync')=='1'
+                and request.headers.get('x-sports-cave-orders-signin-waiting')!='1'):
+            from orders_channel_sync import claim
+            try:
+                refresh = await run_in_threadpool(claim)
+            except Exception as exc:
+                __import__('logging').warning('Channel refresh deferred kind=%s',type(exc).__name__)
         return JSONResponse({'enabled': queue.enabled(), 'job':
             {'allocation_id': value['allocation_id'], 'status': value['status']} if value else None,
-            'browser': browser}, headers=HEADERS,background=background)
+            'browser': browser, **({'channel_refresh':refresh} if refresh else {})}, headers=HEADERS,background=background)
     except Exception as error:
         import logging
         logging.getLogger(__name__).warning('Orders poll retry stage=%s kind=%s',stage,type(error).__name__)

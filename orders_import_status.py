@@ -24,6 +24,8 @@ def checkpoint(value):
     label = LABELS[code]
     if code == 'order':
         detail = 'No matching order in Prodigi. Waiting for the existing import.'
+        if value.get('channel_refresh') == 'dispatched':
+            detail = 'Channel refresh requested. Waiting for the existing Prodigi import.'
     elif code == 'line':
         detail = 'The imported order is missing this exact Shopify line.'
     else:

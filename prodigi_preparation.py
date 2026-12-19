@@ -507,6 +507,7 @@ def run(value, provider, resolver, link, persist,*,api_supported=False):
         raise ValueError('Allocation, artwork or Fulfilment mapping changed. Manual reconciliation is required.')
     if not value['order_id'] and not value['item_id']:
         value['order_id'], value['item_id'] = discover(snapshot, provider,wait_for_import=api_supported)
+        value.pop('preflight_retry', None)
         value['history'].append(dict(at=now(), event='existing_item_matched'))
         persist(value)
     order = provider.order(value['order_id'])
@@ -619,6 +620,9 @@ def tick(*,queued_only=False):
                     return
                 if not save(write_cur,v,expected=expected):
                     raise PreparationChanged('Preparation advanced during verification.')
+                if v.get('status') == 'Queued' and v.get('preflight_retry'):
+                    from orders_channel_sync import offer
+                    offer(write_cur, v)
                 expected=deepcopy(v)
         phase=value['status']
         try:
@@ -666,11 +670,13 @@ def tick(*,queued_only=False):
                 # No supplier write began. Preserve the original request history,
                 # source and owner scope so a retry needs no Reset or new authority.
                 failures=(value.get('preflight_retry') or {}).get('failures',0)+1
-                from orders_import_status import retry_seconds
+                from orders_import_status import retry_seconds, ORDER_WAIT
                 delay = retry_delay(error, failures)
                 if not getattr(error, 'retry_after', None):
                     delay = max(30, min(delay, retry_seconds(str(error), delay)))
-                value['preflight_retry']=dict(failures=failures, stage=phase,
+                empty = (value.get('preflight_retry') or {}).get('empty_checks', 0) + 1 if (
+                    phase == 'supplier_match' and str(error) == ORDER_WAIT and not getattr(error, 'retry_after', None)) else 0
+                value['preflight_retry']=dict(failures=failures, stage=phase, empty_checks=empty,
                     retry_at=(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat())
                 value.update(status='Queued',message=str(error))
                 persist(value)

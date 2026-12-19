@@ -349,7 +349,7 @@ def _record_snapshot_load_error(error, query):
     )
 
 
-def _start_snapshot_load(search="", *, force=False):
+def _start_snapshot_load(search="", *, force=False, retry=False):
     query = str(search or "").strip()
     current = st.session_state.get(LOAD_FUTURE_KEY)
     current_query = str(st.session_state.get(LOAD_REQUEST_KEY) or "")
@@ -360,6 +360,7 @@ def _start_snapshot_load(search="", *, force=False):
         current.cancel()
     st.session_state[LOAD_ERROR_KEY] = ""
     st.session_state[LOAD_REQUEST_KEY] = query
+    st.session_state['orders_load_timeout_retried'] = retry
     user = st.session_state.get('sports_cave_current_user') or {}
     st.session_state[LOAD_SCOPE_KEY] = user_scope(user)
     st.session_state[LOAD_GENERATION_KEY] = int(st.session_state.get(LOAD_GENERATION_KEY) or 0) + 1
@@ -421,6 +422,16 @@ def _consume_snapshot_load():
     except Exception as error:
         if not still_current():
             return 'superseded'
+        # A completed read can time out during pool contention (especially
+        # after deploy). Retry once, under the same live account and query.
+        # Never overlap a still-running future or repeat an action.
+        diagnostic = getattr(error, 'diagnostic', {}) or {}
+        if (diagnostic.get('category') == 'request_timeout'
+                and diagnostic.get('operation') in ('orders.page.identities','orders.page.status_summary')
+                and not st.session_state.get('orders_load_timeout_retried')
+                and not st.session_state.get(ROWS_KEY) and user.get('id')):
+            _start_snapshot_load(query, force=True, retry=True)
+            return 'loading'
         _record_snapshot_load_error(error, query)
         status = "error"
     else:
@@ -3059,7 +3070,7 @@ def _wait_for_snapshot_load():
 
     Only the parallel Orders workspace opts in. The existing read deadline,
     cancellation/generation checks and error handling remain authoritative.
-    No extra timer, read or executor is created.
+    A failed initial database read can retry once on the existing executor.
     """
     while True:
         status = _consume_snapshot_load()

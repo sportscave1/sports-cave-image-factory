@@ -9,6 +9,39 @@ function continueOrdersSoon(delay=100){
   if(ordersContinuationTimer!==null||typeof setTimeout!=='function')return;
   ordersContinuationTimer=setTimeout(()=>{ordersContinuationTimer=null;if(ordersTickRunning)continueOrdersSoon(1000);else void ordersQueueTick();},delay);
 }
+async function ordersRefreshChannel(ticket){
+  const url='https://dashboard.prodigi.com/sales-channels';
+  if(typeof ticket?.nonce!=='string'||!/^[0-9a-f]{32}$/.test(ticket.nonce)||
+      !Number.isSafeInteger(ticket.expires)||ticket.expires*1000<=Date.now()||
+      ticket.expires*1000>Date.now()+60000)return;
+  const {ordersChannelAttempt:prior}=await chrome.storage.local.get('ordersChannelAttempt');
+  if(prior&&(prior.nonce===ticket.nonce||prior.at>Date.now()-3600000))return;
+  const record={nonce:ticket.nonce,at:Date.now(),status:'uncertain'};
+  await chrome.storage.local.set({ordersChannelAttempt:record});
+  let tab;
+  try{
+    tab=await chrome.tabs.create({url,active:false});
+    for(let i=0;i<60&&Date.now()<ticket.expires*1000;i++){
+      const live=await chrome.tabs.get(tab.id);
+      if(live.active||live.incognito||(live.pendingUrl||live.url)!==url)break;
+      if(live.status==='complete'&&live.url===url&&!live.pendingUrl){
+        const result=await chrome.tabs.sendMessage(tab.id,{type:'ordersChannelRefresh',
+          nonce:ticket.nonce,expires:ticket.expires},{frameId:0});
+        if(result==='requested'||result==='unavailable')record.status=result;
+        break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+  }catch{} // Never send a second message after an uncertain response.
+  finally{
+    await chrome.storage.local.set({ordersChannelAttempt:record});
+    if(tab?.id){
+      if(record.status==='requested')await new Promise(resolve=>setTimeout(resolve,5000));
+      const live=await chrome.tabs.get(tab.id).catch(()=>null);
+      if(live&&!live.active&&!live.pendingUrl&&live.url===url)await chrome.tabs.remove(tab.id).catch(()=>{});
+    }
+  }
+}
 async function ordersQueueTick() {
   if (ordersTickRunning) return false;
   ordersTickRunning = true;
@@ -46,6 +79,7 @@ async function ordersQueueTick() {
         'X-Sports-Cave-Orders-Artwork-Hold':'1',
         'X-Sports-Cave-Orders-API-Quality':'1',
         'X-Sports-Cave-Orders-Lease':'1',
+        ...(!step&&!signinWaiting?{'X-Sports-Cave-Orders-Channel-Sync':'1'}:{}),
         ...(signinWaiting?{'X-Sports-Cave-Orders-Signin-Waiting':'1'}:{}),
         ...(typeof preferred==='string'&&/^[A-Za-z0-9-]{1,100}$/.test(preferred)?{'X-Sports-Cave-Orders-Continue':preferred}:{}),
         'X-Sports-Cave-Orders-Browser':'1','X-Sports-Cave-Orders-QA':'1','X-Sports-Cave-Orders-Tax':'1','X-Sports-Cave-Orders-Products':'1','X-Sports-Cave-Orders-QA-Batch':'1','X-Sports-Cave-Orders-Reset':'1','X-Sports-Cave-Orders-Merge':'1','X-Sports-Cave-Orders-Sequential':'1','X-Sports-Cave-Orders-Upload-Ready':'1','X-Sports-Cave-Orders-Fresh-Page':'1','X-Sports-Cave-Orders-Page-Ready':'1','X-Sports-Cave-Orders-Empty-Editor':'1','X-Sports-Cave-Orders-Item-QA':'1'},
@@ -56,6 +90,8 @@ async function ordersQueueTick() {
       return false;
     }
     const result = await response.json();
+    if(!step&&!signinWaiting&&result.enabled===true&&!result.browser&&result.channel_refresh)
+      await ordersRefreshChannel(result.channel_refresh);
     if(result.browser && typeof prodigiBrowserRun==='function')
       result.job={...result.job,...await prodigiBrowserRun(result.browser)};
     await chrome.storage.local.set({ordersCompanionLast:{time:Date.now(), ...result}});
