@@ -35,12 +35,38 @@ SIGNALS = {
 }
 
 
+# Only fixed repair checkpoints and outcomes cross the desktop boundary.
+PSD_STEPS = {
+    'Queued': 'Repaired PSD · JPG queued',
+    'Generating': 'Regenerating numbered JPG',
+    'Verifying': 'Checking saved artwork',
+    'Retry': 'Retrying artwork checks',
+}
+PSD_FAILURES = {
+    'source': 'PSD identity or approval changed',
+    'jpg': 'Numbered JPG generation blocked',
+    'snapshot': 'Numbered JPG or order details changed',
+    'supplier': 'Supplier draft or saved artwork differs',
+    'quality': 'Print quality check failed',
+    'read': 'Artwork read retries exhausted',
+    'timeout': 'Numbered JPG generation timed out',
+}
+
+
+def recovery_step(status, failure, recovery):
+    if (status == 'Needs review' and failure and isinstance(recovery, dict)
+            and recovery.get('failure_at') == failure.get('at')
+            and failure.get('stage') == 'dashboard_qa'):
+        return PSD_STEPS.get(recovery.get('state')), PSD_FAILURES.get(recovery.get('reason'))
+    return None, None
+
+
 def evidence(message):
     text = str(message or '')[:1600].lower()
     return list(dict.fromkeys(label for phrase, label in SIGNALS.items() if phrase in text))
 
 
-def feed(connect, tracked):
+def feed(connect, tracked, *, editions=None):
     """Only recent failures and the exact prior watches, including closures."""
     from prodigi_preparation import enabled
     ids = [str(i) for i in tracked if str(i).isascii() and str(i).isdigit()][:32]
@@ -48,6 +74,7 @@ def feed(connect, tracked):
         cur.execute("""
             SELECT DISTINCT ON (unit) * FROM (
               SELECT value->>'allocation_id' AS unit, value->>'status' AS status,
+                value#>>'{last_failure,at}' AS failure_at, value->'psd_recovery' AS repair,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
                 left(concat_ws(' ',value#>>'{last_failure,code}',value->>'error_code',value->>'message',
@@ -61,7 +88,7 @@ def feed(connect, tracked):
               WHERE (key LIKE 'prodigi_prepare%%' OR key LIKE 'orders_auto_jpg:%%')
                 AND (key='prodigi_prepare:'||(value->>'allocation_id')
                  OR (key='orders_auto_jpg:'||(value->>'allocation_id')
-                     AND value->>'status' IN ('Repair','Needs review')
+                     AND value->>'status' IN ('Repair','Needs review','Repairing','Retrying','Blocked','Needs attention','Needs PSD Repair','PSD repair','Failed','Generating','Queued','Ready')
                      AND NOT EXISTS (SELECT 1 FROM app_settings prior
                        WHERE prior.key='prodigi_prepare:'||(app_settings.value->>'allocation_id')))
                  OR (key='prodigi_prepare_failure:'||(value->>'allocation_id')
@@ -76,29 +103,61 @@ def feed(connect, tracked):
             ) recent ORDER BY unit,precedence DESC,updated_at DESC
         """, (ids, ids))
         rows = cur.fetchall()
+        # Reuse the same edition checkpoints the signed poll already fetched.
+        # An intake receipt can keep saying Repairing after its worker stopped.
+        by_product = {j['id']: j for j in (editions or {}).get('jobs', [])}
+        linked = {}
+        intake = [r['unit'] for r in rows if r['status'] == 'Repairing' or
+                  r['stage'] == 'request' and 'preparationblocked' in r['diagnostic'].lower()]
+        intake = [i for i in intake if int(i) <= 2**63-1]
+        if intake and editions is not None and not editions.get('unavailable'):
+            cur.execute('SELECT id::text AS unit,shopify_product_gid AS pid FROM edition_orders '
+                        'WHERE id=ANY(%s::bigint[])', (intake,))
+            linked = {r['unit']: by_product.get(r['pid']) for r in cur.fetchall()}
     jobs = []
     for row in rows:
         status = row['status']
+        step, problem = recovery_step(status, dict(stage=row['stage'], at=row['failure_at']), row['repair'])
+        edition = linked.get(row['unit'])
         if row['signin']:
             state = 'review'
+        elif row['unit'] in linked and not editions.get('enabled', True):
+            state = 'review'
+        elif edition and edition['state'] in ('running','waiting','complete'):
+            state = 'running'
+            step = {'running':'Preparing PSD','waiting':'PSD repair queued',
+                    'complete':'PSD verified - waiting for JPG'}[edition['state']]
+        elif status == 'Repairing' and row['unit'] in linked:
+            state = 'failed'
+        elif step and row['supplier'] != 'failed':
+            state = 'running'
         elif status == 'Certificate pending' and row['stage'] == 'certificate_after_submission':
             state = 'failed'
-        elif row['supplier'] == 'failed' or status in ('Needs QA', 'Needs review', 'Repair', 'Submission uncertain', 'Failed'):
+        elif row['supplier'] == 'failed' or status in ('Needs QA', 'Needs review', 'Repair', 'Submission uncertain', 'Failed',
+                                                    'Blocked', 'Needs attention', 'Needs PSD Repair', 'PSD repair'):
             state = 'failed'
         elif status in ('API artwork waiting','API artwork uploading','Browser uploading',
                         'Checking dashboard QA','Checking QA','Submitting','Certificate pending',
-                        'Generating','Selecting product','Uploading'):
+                        'Generating','Selecting product','Uploading','Repairing','Retrying',
+                        'Queued','Awaiting dashboard QA','Preparing JPG','Awaiting browser upload',
+                        'Awaiting product selection','Awaiting production image','Awaiting API original attachment'):
             state = 'running'
         elif status in ('Cancelled','Refunded'):
             state = 'cancelled'
         elif row['unit'] not in ids:
             continue
-        elif status in ('Submitted', 'Complete'):
+        elif status in ('Submitted', 'Complete', 'Ready'):
             state = 'complete'
         else:
             # A resumed job is neither failed nor verified complete.
             state = 'review'
         signals = evidence(row['diagnostic']) if state == 'failed' else []
+        if state == 'failed' and status in ('Repairing','Needs PSD Repair','PSD repair'):
+            signals.append('PSD repair needs attention')
+            if edition:
+                signals.extend(s for s in evidence(edition.get('detail')) if s not in signals)
+        if problem and state == 'failed':
+            signals.append(problem)
         if row['supplier'] == 'failed':
             signals.append('Supplier reported failure')
         if state == 'failed' and not signals:
@@ -107,6 +166,7 @@ def feed(connect, tracked):
             signals.append('Supplier original verified')
         if status == 'Submission uncertain':
             signals.append('Submission uncertain')
-        jobs.append(dict(id=row['unit'], state=state, stage=status if state == 'running' else STAGES.get(row['stage'], 'Order checks'),
+        jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' else
+                         'PSD recovery' if problem else STAGES.get(row['stage'], 'Order checks'),
                          updated_at=row['updated_at'].isoformat(), order_evidence=signals))
     return dict(enabled=enabled(), online=True, jobs=jobs)

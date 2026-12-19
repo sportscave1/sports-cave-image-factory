@@ -158,6 +158,19 @@ def tick(connect, body, stamp, now):
     revision = os.environ.get('RENDER_GIT_COMMIT', '')
     add_self_test(state, feeds, body, now, revision, enabled)
     observe(state, feeds, now)
+    # Pass only exact, signed-poll observations to the leased Orders worker.
+    # This is not a Codex-issued retry permit or a supplier write instruction.
+    state['psd_checks'] = []
+    if enabled and body.get('order_diagnostics') is True:
+        from orders_diagnostics import PSD_STEPS
+        for w in state['watches'].values():
+            job = w['latest']
+            if (w['lane'] == 'orders' and w['seen'] == now and not w['held']
+                    and ((job['state'] == 'failed' and 'Dropbox revision changed' in job['evidence'])
+                         or (job['state'] == 'running' and job['stage'] in PSD_STEPS.values()))):
+                state['psd_checks'].append(dict(unit=job['id'], observed=job['updated']))
+                if len(state['psd_checks']) == 32:
+                    break
     result = body.get('result') or {}
     retry = None
     allowed = release_allowed = False

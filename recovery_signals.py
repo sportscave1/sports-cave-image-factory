@@ -141,14 +141,15 @@ def snapshot(connect, tracked):
     import auto_editions_header
     import design_publish_ad
     result = {}
+    editions = None
     for lane in LANES:
         ids = tracked.get(lane, [])[:32]
         try:
             if lane == 'orders':
                 from orders_diagnostics import feed
-                source = feed(connect, ids)
+                source = feed(connect, ids, editions=editions)
             elif lane == 'editions':
-                source = auto_editions_header.snapshot(connect, recovery_ids=ids)
+                source = editions = auto_editions_header.snapshot(connect, recovery_ids=ids)
             elif lane == 'ads':
                 source = design_publish_ad.dashboard(recovery_ids=ids)
                 for job in source['jobs']:
@@ -239,6 +240,12 @@ def observe(state, feeds, now):
                     watch['status'] = 'Needs human review'
                 watch['since'] = now
                 continue
+            if (lane == 'orders' and watch.get('incident') and watch.get('status') != 'Diagnosing'
+                    and (change and current == 'running' or current == 'failed' and change
+                         and watch.get('status') == 'Needs attention')):
+                history.insert(0, dict(watch, status='Order checkpoint changed', closed=now))
+                watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job,
+                    seen=now, eligible=False, held=False, online=feed['online'], waiting=len(waiting))
             if (lane == 'orders' and watch.get('status') == 'Needs human review'
                     and all(job.get(k) == watch.get('sent', {}).get(k) for k in ('stage','evidence'))):
                 # Heartbeats or repeated writes of one failure must not relaunch Codex.

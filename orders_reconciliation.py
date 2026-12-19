@@ -13,7 +13,7 @@ import prodigi_preparation as prep
 
 PREFIX = 'orders_reconcile:'
 CONFIG = 'orders_reconcile_config'
-KINDS = ('execution','upload','empty','product','qa','merge','prepare','prefetch','recipient')
+KINDS = ('execution','upload','empty','product','qa','merge','prepare','prefetch','recipient','psd')
 _gate = threading.Lock()
 _slots = threading.BoundedSemaphore(2)
 
@@ -29,10 +29,12 @@ def schedule(actor, headers, idle):
     with connection(prep.connect, slots=_slots) as conn, conn.cursor() as q:
         q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) '
                   'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()', (CONFIG,json.dumps(value)))
-        for kind in KINDS:
-            task = dict(kind=kind,state='ready',next_at=prep.now(),failures=0)
-            q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) '
-                      'ON CONFLICT(key) DO NOTHING', (PREFIX+kind,json.dumps(task)))
+        # A single seed statement per poll, regardless of the number of tasks.
+        # Existing leases and backoff must survive re-pairing and redeploys.
+        tasks = {PREFIX+k:dict(kind=k,state='ready',next_at=prep.now(),failures=0) for k in KINDS}
+        q.execute('INSERT INTO app_settings(key,value,updated_at) '
+                  'SELECT key,value,now() FROM jsonb_each(%s::jsonb) ORDER BY key '
+                  'ON CONFLICT(key) DO NOTHING', (json.dumps(tasks),))
 
 
 def _load_actor(config):
@@ -93,6 +95,9 @@ def execute(task, actor):
     caps=task['config'].get('capabilities') or {};kind=task['value']['kind']
     if kind=='execution':
         from orders_execution import recover
+        return recover(actor)
+    if kind=='psd':
+        from orders_psd_recovery import recover
         return recover(actor)
     if kind=='recipient':
         from prodigi_recipient_recovery import recover as recover_recipients

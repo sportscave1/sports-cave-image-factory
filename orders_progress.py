@@ -33,6 +33,13 @@ def apply_progress(job, row, edition, held):
 
     status = value.get('status')
     failure = value.get('last_failure') or {}
+    from orders_diagnostics import recovery_step
+    step, problem = recovery_step(status, failure, value.get('psd_recovery'))
+    if step or problem:
+        job.update(label=step or 'PSD recovery needs attention', percent=65, can_restart=False,
+                   state='failed' if problem else 'waiting' if value['psd_recovery']['state'] in ('Queued', 'Retry') else 'running',
+                   detail=problem or 'Checking the current numbered JPG against the saved supplier original before QA.')
+        return
     if status == 'Certificate pending' and failure.get('stage') == 'certificate_after_submission':
         job.update(label='Certificate retry pending', percent=95, can_restart=False,
                    detail='Submission confirmed. Only the certificate needs a retry.')
