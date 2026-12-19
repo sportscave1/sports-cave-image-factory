@@ -180,7 +180,10 @@ def test_cancelled_waiting_receipt_is_excluded_from_header_counts_before_cleanup
     import companion_header, auto_editions_header, orders_companion_header
     monkeypatch.setattr(companion_header, 'enrich_queues', lambda value: value)
     monkeypatch.setattr(auto_editions_header, 'snapshot', lambda *a: {})
-    monkeypatch.setattr(orders_companion_header, 'snapshot', lambda *a: {})
+    def order_snapshot(connect, *, editions):
+        assert editions == {}
+        return {}
+    monkeypatch.setattr(orders_companion_header, 'snapshot', order_snapshot)
     first, second = submit('owner','A'), submit('owner','B')
     token = queue.pair({'id':'desktop'})
     with store() as conn, conn.cursor() as cur:
