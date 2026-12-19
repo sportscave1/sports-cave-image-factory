@@ -163,6 +163,17 @@ def test_status_filter_happens_before_limit_and_counts_are_global(sql,kind,statu
     assert listing.select_page(actor,query='#SYN1',kind=kind)['page_info']['filter']==kind
 
 
+def test_import_retry_threshold_matches_action_count(sql):
+    cur,_=sql
+    seed(cur)
+    for i,attempts in [(1,3),(2,4)]:
+        cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+            ('prodigi_prepare:'+str(i),json.dumps(dict(status='Queued',preflight_retry=dict(failures=attempts)))))
+    actor={'id':'synthetic','admin':True}
+    assert ids(listing.select_page(actor,kind='attention'))==['2']
+    assert listing.counts(actor)['counts']['attention']==1
+
+
 def test_hold_refund_dispatch_and_repair_precedence_match_presenter(sql):
     cur,_=sql;seed(cur,5)
     cur.execute("""UPDATE shopify_orders SET fulfillment_status='fulfilled' WHERE order_number IN ('1','2');

@@ -169,6 +169,14 @@ def snapshot(connect, *, recovery_ids=None):
                 if state == 'failed':
                     detail = row.get('repair_detail') or {}
                     reasons = [reason, row.get('technical_reason')]
+                    if verifying and row.get('technical_state')=='Failed':
+                        from auto_editions_technical import UNAVAILABLE, LOCK_FAILURE
+                        if (repair_state=='Needs help' and row.get('technical_reason') in (UNAVAILABLE, LOCK_FAILURE)
+                                and row.get('verification_attempts')==3 and row.get('verification_updated')
+                                and detail.get('changed_at') and not detail.get('technical_retry_hash')
+                                and not row.get('replacement_manual') and not detail.get('jpg_blocked')):
+                            jobs[-1].update(technical_at=row['verification_updated'],repair_at=detail['changed_at'])
+                            jobs[-1]['label']='Cloud verification needs attention'
                     if repair_state == 'Needs help':
                         reasons.append(detail.get('message'))
                         if isinstance(detail.get('jpg_blocked'), dict):

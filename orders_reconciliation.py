@@ -37,6 +37,17 @@ def schedule(actor, headers, idle):
                   'ON CONFLICT(key) DO NOTHING', (json.dumps(tasks),))
 
 
+def wake_preparation(connect):
+    """Allow a healthy idle preparation task to run on the next worker pass."""
+    if not prep.enabled():
+        return False
+    with connection(connect, slots=_slots) as conn, conn.cursor() as q:
+        q.execute("""UPDATE app_settings SET value=jsonb_set(value,'{next_at}',to_jsonb(now())),updated_at=now()
+            WHERE key=%s AND value->>'state'='ready' AND value->>'lease_owner' IS NULL
+            AND (value->>'next_at')::timestamptz>now() RETURNING key""", (PREFIX+'prepare',))
+        return bool(q.fetchone())
+
+
 def _load_actor(config):
     import os_accounts
     with connection(prep.connect, slots=_slots) as conn, conn.cursor() as q:

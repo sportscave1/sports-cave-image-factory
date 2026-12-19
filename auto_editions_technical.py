@@ -18,6 +18,9 @@ METHOD='auto-editions-technical-v1'
 ACTOR='automatic:'+METHOD
 LEASE_SECONDS=90
 MAX_RUN_SECONDS=900
+UNAVAILABLE = 'Cloud verification unavailable. Check Worker Diagnostics, then retry verification.'
+LOCK_FAILURE = 'Database contention interrupted the technical verification commit.'
+RETRYABLE_SQL = ('40001','40P01','55P03')
 
 
 class VerificationOwnershipLost(RuntimeError):
@@ -584,7 +587,16 @@ class Technical:
                 raise ValueError('Source changed. Prepare the current mapped PSD before retrying.')
             value=certificate(record)
             progress(force=True)
-            return self.commit(job,record,original,value)
+            # Retry only a rolled-back short commit. Recheck all ownership,
+            # mapping and evidence fences without downloading the package again.
+            for attempt in range(3):
+                try:
+                    return self.commit(job,record,original,value)
+                except Exception as error:
+                    if getattr(error,'sqlstate',None) not in RETRYABLE_SQL or attempt == 2:
+                        raise
+                    time.sleep(0.25 * (attempt+1))
+                    progress(force=True)
         except VerificationOwnershipLost:
             return 'Superseded'
         except Exception as error:
@@ -596,14 +608,18 @@ class Technical:
             transient=(detail.get('code') in ('CONNECTION_INTERRUPTED','DOWNLOAD_INTERRUPTED','UPLOAD_INTERRUPTED')
                 or isinstance(error,(TimeoutError,ConnectionError,requests.Timeout,requests.ConnectionError))
                 or getattr(getattr(error,'response',None),'status_code',None) in (408,429,500,502,503,504)
-                or getattr(error,'sqlstate',None) in ('40001','40P01','55P03'))
-            self.fail(job,str(error) if isinstance(error,ValueError) else 'Cloud verification unavailable. Check Worker Diagnostics, then retry verification.',transient)
+                or getattr(error,'sqlstate',None) in RETRYABLE_SQL)
+            reason = LOCK_FAILURE if getattr(error,'sqlstate',None) in RETRYABLE_SQL else UNAVAILABLE
+            self.fail(job,str(error) if isinstance(error,ValueError) else reason,transient)
             return 'Pending' if transient and job['attempts']<3 else 'Failed'
 
     def commit(self,job,record,original,value):
         pid=job['product_gid'];digest=job['preparation_hash']
         with self.connect() as conn,conn.cursor() as cur:
             cur.execute("SET LOCAL lock_timeout='2s'")
+            # Take the write lock before locking any row. Queue claimers take
+            # SHARE ROW EXCLUSIVE first and otherwise deadlock on our row.
+            cur.execute('LOCK TABLE auto_edition_onboarding IN ROW EXCLUSIVE MODE')
             cur.execute('SELECT edition_total FROM edition_products WHERE shopify_product_gid=%s FOR SHARE',(pid,));products=cur.fetchall()
             cur.execute('SELECT dropbox_file_id FROM product_psd_mappings WHERE shopify_product_gid=%s FOR SHARE',(pid,));mapping=cur.fetchone()
             cur.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s FOR UPDATE',(pid,));q=cur.fetchone()
@@ -656,7 +672,7 @@ class Technical:
             from auto_editions_onboarding_store import Queue
             Queue.audit(cur,job['product_gid'],ACTOR,'technical_verification_failed',dict(hash=job['preparation_hash'],attempt=job['attempts'],reason=reason[:500],retrying=transient and job['attempts']<3))
 
-    def retry(self,pid,actor):
+    def retry(self,pid,actor,*,recovery=None):
         if not actor:raise PermissionError('Identified administrator required.')
         with self.connect() as conn,conn.cursor() as cur:
             cur.execute('SELECT edition_total FROM edition_products WHERE shopify_product_gid=%s FOR SHARE',(pid,));products=cur.fetchall()
@@ -669,11 +685,45 @@ class Technical:
             if (not mapping or mapping['dropbox_file_id']!=q['file_id'] or not prepared or q['source']!=prepared['manifest']['source']
                     or len(products)!=1 or products[0]['edition_total']!=prepared['manifest']['edition_total']):
                 raise ValueError('Mapping, source or edition limit changed. Repair the current preparation before retrying verification.')
-            cur.execute('SELECT state FROM auto_edition_technical_checks WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s FOR UPDATE',(pid,q['preparation_hash'],q['updated_at']));job=cur.fetchone()
+            cur.execute('SELECT state,attempts,reason,updated_at FROM auto_edition_technical_checks WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s FOR UPDATE',(pid,q['preparation_hash'],q['updated_at']));job=cur.fetchone()
+            if recovery is not None:
+                from datetime import datetime, timezone
+                from auto_editions_repair import latest
+                from worker_health import control
+                from product_upload_mapping_hold import held
+                from recovery_companion import CONTROL
+                cur.execute('SELECT value FROM app_settings WHERE key=%s FOR SHARE',(CONTROL,))
+                if (not enabled() or (cur.fetchone() or {}).get('value',True) is not True
+                        or control(cur)['paused'] or held(cur,pid,q['file_id'])
+                        or q['status']!='Blocked' or q.get('reason')!='Technical verification pending.'
+                        or q['updated_at']!=datetime.fromisoformat(recovery['updated'])
+                        or (q.get('replacement') or {}).get('manual_required')
+                        or (q.get('replacement') or {}).get('stage') not in (None,'Complete')
+                        or q.get('lease_until') and q['lease_until']>datetime.now(timezone.utc)
+                        or not job or job['state']!='Failed' or job['attempts']!=3
+                        or job['reason'] not in (UNAVAILABLE,LOCK_FAILURE)
+                        or job['updated_at']!=datetime.fromisoformat(recovery['technical_at'])):
+                    return False
+                prior=latest(cur,pid)
+                detail=(prior or {}).get('detail') or {}
+                if (detail.get('state')!='Needs help' or detail.get('file_id')!=q['file_id']
+                        or detail.get('source')!=q['source'] or detail.get('jpg_blocked')
+                        or detail.get('changed_at')!=recovery.get('repair_at')):
+                    return False
+                cur.execute('''SELECT 1 FROM auto_edition_onboarding_audit WHERE product_gid=%s
+                    AND event='technical_retry' AND detail->>'hash'=%s AND detail->>'recovery_at'=%s''',
+                    (pid,q['preparation_hash'],recovery['updated']))
+                if cur.fetchone():return False
+                detail.update(state='Waiting',message='Rechecking the retained package after a cloud verification failure.',
+                              changed_at=datetime.now(timezone.utc).isoformat(),technical_retry_hash=q['preparation_hash'])
+                detail.pop('next_check',None)
+                cur.execute('UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s',
+                            (json.dumps(detail),prior['id']))
             if not job or job['state'] not in ('Failed','Pending','Processing'):raise ValueError('This technical checkpoint cannot be retried. Inspect its current preparation state.')
             cur.execute("""UPDATE auto_edition_technical_checks SET state='Pending',attempts=0,reason='',retry_at=now(),updated_at=now()
                 WHERE product_gid=%s AND preparation_hash=%s AND checkpoint_at=%s AND state='Failed' RETURNING product_gid""",(pid,q['preparation_hash'],q['updated_at']))
             if cur.fetchone():
                 from auto_editions_onboarding_store import Queue
-                Queue.audit(cur,pid,actor,'technical_retry',dict(hash=q['preparation_hash']))
+                Queue.audit(cur,pid,actor,'technical_retry',dict(hash=q['preparation_hash'],
+                    **({'recovery_at':recovery['updated']} if recovery is not None else {})))
             return True

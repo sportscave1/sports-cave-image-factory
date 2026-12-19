@@ -287,6 +287,8 @@ WITH orders AS MATERIALIZED (
    WHEN complete AND ("""+matching_failure_sql('saved')+r""") THEN 'complete'
    WHEN saved->>'status' IN ('Needs QA','Needs review','Submission uncertain','Status unavailable') THEN 'attention'
    WHEN complete THEN 'complete'
+   WHEN saved->>'status'='Queued' AND jsonb_typeof(saved#>'{preflight_retry,failures}')='number'
+     AND saved#>'{preflight_retry,failures}'>='4'::jsonb THEN 'attention'
    ELSE 'progress' END AS category
  FROM status
 ), classified AS (

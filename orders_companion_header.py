@@ -64,6 +64,8 @@ def snapshot(connect, *, editions=None):
             FROM stats LEFT JOIN LATERAL (SELECT * FROM units ORDER BY
               CASE WHEN value->'signin_wait'->>'state'='waiting' THEN -1
                    WHEN value->>'status' IN ('API artwork uploading','Uploading','Selecting product','Browser uploading','Generating','Checking QA','Checking dashboard QA','Submitting','Certificate pending') THEN 0
+                   WHEN value->>'status'='Queued' AND jsonb_typeof(value#>'{preflight_retry,failures}')='number'
+                     AND value#>'{preflight_retry,failures}'>='4'::jsonb THEN 1
                    WHEN value->>'status'='Repairing' OR value#>>'{last_failure,code}'='request.PreparationBlocked' THEN 1
                    WHEN value->>'status' IN ('Needs QA','Needs review','Repair','Submission uncertain') THEN 1
                    WHEN value->>'status' IN ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true

@@ -80,7 +80,7 @@ def batch_status(ids,*,summary=False,read_connection=None):
             # Large QA/history/supplier snapshots stay in the drawer read.
             projection="""coalesce((SELECT jsonb_object_agg(k,v) FROM jsonb_each(value) e(k,v)
                 WHERE k=ANY(ARRAY['status','updated_at','order_id','enabled','active',
-                    'upload_retry_pending','hidden',
+                    'upload_retry_pending','hidden','preflight_retry',
                     'product_readback_retry_at','qa_retry_at','certificate_url'])), '{}'::jsonb)
                 || jsonb_build_object('message',left(value->>'message',512),
                    'checks',coalesce((SELECT jsonb_object_agg(k,v) FROM jsonb_each(
@@ -226,6 +226,8 @@ def review(saved,row,jpg,*,summary=False):
     runtime=(saved or {}).get('_runtime') or {}
     submitted=bool((saved or {}).get('submission'))
     delayed=((saved or {}).get('supplier_sync') or {}).get('delayed') is True
+    from orders_import_status import checkpoint
+    lookup = checkpoint(saved or {}) if not customer_hold and state=='Queued' else None
     stopped=state in ('Needs QA','Needs review','Submission uncertain','Status unavailable')
     snap=(saved or {}).get('snapshot') or {}
     if re.fullmatch('[a-f0-9]{64}',str(snap.get('job_id') or '')) and snap.get('output',{}).get('sha256'):
@@ -243,6 +245,8 @@ def review(saved,row,jpg,*,summary=False):
     timestamps=[str(v) for v in (runtime.get('seen_at'),((saved or {}).get('_execution') or {}).get('seen_at'),(saved or {}).get('updated_at'),
         ((saved or {}).get('last_failure') or {}).get('at'),artwork.get('updated_at'),inbox.get('updated_at')) if v]
     message=(artwork.get('message') if repairing else None) or runtime.get('label') or (saved or {}).get('message') or 'Waiting for automatic artwork preparation.'
+    if lookup and not repairing:
+        state, message, stopped = lookup['label'], lookup['detail'], lookup['failed']
     if submitted:
         message=saved.get('message') or message
         if delayed:message='Supplier sync delayed. Showing last known status. '+message
@@ -259,7 +263,7 @@ def review(saved,row,jpg,*,summary=False):
         return dict(status=state,manual_production=manual,message=str(message)[:512],
             preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '',
             customer_hold=customer_hold,has_error=stopped,submission_recorded=submitted,supplier_delayed=delayed,
-            can_restart=stopped and not submitted and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
+            can_restart=stopped and not lookup and not submitted and not customer_hold,allocation_id=str(row.get('edition_order_id') or ''),
             updated_at=latest_update(timestamps),order_url=supplier_link((saved or {}).get('order_id')),
             submission_enabled=(saved or {}).get('_submit_enabled'),
             artwork_warning=issue_label(saved), protected_save=((saved or {}).get('submission') or {}).get('protected_save') is True, adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
@@ -271,7 +275,7 @@ def review(saved,row,jpg,*,summary=False):
         progress=runtime,execution=(saved or {}).get('_execution') or {},
         diagnostic={k:((saved or {}).get('last_failure') or {}).get(k) for k in ('code','stage','error_type','at')},
         retry_at=next(((saved or {}).get(k) for k in ('product_readback_retry_at','qa_retry_at') if (saved or {}).get(k)),
-            ((saved or {}).get('upload_recovery') or {}).get('retry_at')),
+            (lookup or {}).get('retry_at') or ((saved or {}).get('upload_recovery') or {}).get('retry_at')),
         companion_version=(saved or {}).get('_companion_version',''),
         customer_hold=customer_hold,hold_kind=inbox.get('kind','') if customer_hold else '',has_error=stopped,
         updated_at=latest_update(timestamps),proof_url=jpg if '/api/auto-editions/file?' in jpg else '',
@@ -283,7 +287,7 @@ def review(saved,row,jpg,*,summary=False):
         supplier_checked_at=((saved or {}).get('submission') or {}).get('checked_at'),
         supplier_delayed=((saved or {}).get('supplier_sync') or {}).get('delayed',False),
         can_merge_restart=stopped and not customer_hold and bool((saved or {}).get('merge_pending')),
-        items=items,can_restart=stopped and not submitted and not customer_hold,can_reset=stopped and not customer_hold and not bool((saved or {}).get('submission')) and not bool((saved or {}).get('merge_pending')),allocation_id=str(row.get('edition_order_id') or ''),
+        items=items,can_restart=stopped and not lookup and not submitted and not customer_hold,can_reset=stopped and not lookup and not customer_hold and not bool((saved or {}).get('submission')) and not bool((saved or {}).get('merge_pending')),allocation_id=str(row.get('edition_order_id') or ''),
         order_url=supplier_link((saved or {}).get('order_id')),
         preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '')
 

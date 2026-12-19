@@ -295,6 +295,10 @@ def run_one(connect):
             return False
         if row.get('technical_state') in ('Pending','Processing'):
             checkpoint(connect,record,'Waiting','Verifying the retained PSD package.');return True
+        if (row.get('technical_state')=='Failed' and row.get('preparation_hash')
+                and d.get('technical_retry_hash')==row['preparation_hash']):
+            checkpoint(connect,record,'Needs help','Retained package verification failed after automatic recovery.')
+            return True
         if (row.get('preparation_hash') and row['status']=='Blocked' and row.get('priority',0)>0
                 and row.get('technical_state') is None and d.get('technical_seed_hash')!=row['preparation_hash']):
             from auto_editions_technical import Technical

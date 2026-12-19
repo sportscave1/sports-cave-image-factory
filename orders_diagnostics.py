@@ -15,6 +15,8 @@ STAGES = {
 SIGNALS = {
     'mapping or dropbox revision changed': 'Dropbox revision changed',
     'conflicting retained layout': 'Conflicting retained layout',
+    'cloud verification unavailable': 'Cloud verification unavailable',
+    'database contention interrupted': 'Verification database lock conflict',
     'registry lock': 'Studio registry lock denied',
     'original bytes are settling': 'Supplier original pending',
     'repeatedly differs from the archived jpg': 'Supplier original mismatch',
@@ -69,11 +71,18 @@ def evidence(message):
 def feed(connect, tracked, *, editions=None):
     """Only recent failures and the exact prior watches, including closures."""
     from prodigi_preparation import enabled
+    from orders_import_status import checkpoint
     ids = [str(i) for i in tracked if str(i).isascii() and str(i).isdigit()][:32]
     with read_connection(connect) as conn, conn.cursor() as cur:
         cur.execute("""
             SELECT DISTINCT ON (unit) * FROM (
               SELECT value->>'allocation_id' AS unit, value->>'status' AS status,
+                value->'preflight_retry' AS lookup,
+                CASE WHEN value ? 'preflight_retry' THEN
+                    md5(jsonb_build_array(key,value->'fingerprint',value#>'{stage_timing,entered_at}',
+                        value->'order_id',value->'item_id',value->'initial_artwork_permission')::text) END AS lookup_id,
+                CASE WHEN value->>'status'='Queued' AND value ? 'preflight_retry'
+                     THEN left(value->>'message', 220) END AS lookup_message,
                 value#>>'{last_failure,at}' AS failure_at, value->'psd_recovery' AS repair,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
@@ -119,8 +128,12 @@ def feed(connect, tracked, *, editions=None):
         status = row['status']
         step, problem = recovery_step(status, dict(stage=row['stage'], at=row['failure_at']), row['repair'])
         edition = linked.get(row['unit'])
+        lookup = checkpoint(dict(status=status, preflight_retry=row['lookup'], message=row['lookup_message']))
         if row['signin']:
             state = 'review'
+        elif lookup:
+            state = 'failed' if lookup['failed'] else 'running'
+            step = lookup['label']
         elif row['unit'] in linked and not editions.get('enabled', True):
             state = 'review'
         elif edition and edition['state'] in ('running','waiting','complete'):
@@ -152,6 +165,10 @@ def feed(connect, tracked, *, editions=None):
             # A resumed job is neither failed nor verified complete.
             state = 'review'
         signals = evidence(row['diagnostic']) if state == 'failed' else []
+        if lookup:
+            signals = [lookup['label'], 'Automatic retry scheduled', 'No supplier write started']
+        elif status == 'Queued' and row['stage'] == 'jpg':
+            step = 'Numbered JPG queued'
         if state == 'failed' and status in ('Repairing','Needs PSD Repair','PSD repair'):
             signals.append('PSD repair needs attention')
             if edition:
@@ -166,7 +183,10 @@ def feed(connect, tracked, *, editions=None):
             signals.append('Supplier original verified')
         if status == 'Submission uncertain':
             signals.append('Submission uncertain')
-        jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' else
+        jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' or lookup else
                          'PSD recovery' if problem else STAGES.get(row['stage'], 'Order checks'),
+                         percent=30 if lookup else 15 if step=='Numbered JPG queued' else 0,
+                         attempts=lookup['count'] if lookup else 0,
+                         dispatch_id=row['lookup_id'] if lookup else None,
                          updated_at=row['updated_at'].isoformat(), order_evidence=signals))
     return dict(enabled=enabled(), online=True, jobs=jobs)

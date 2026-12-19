@@ -348,9 +348,10 @@ def discover(snapshot, provider,*,wait_for_import=False):
         for order in provider.find(reference):
             if str(order.get('merchantReference')) in references:
                 candidates[str(order.get('id'))] = order
+    from orders_import_status import ORDER_WAIT, LINE_WAIT
     if not candidates and wait_for_import:
         from prodigi_client import ReadUnavailable
-        raise ReadUnavailable('Waiting for the existing Shopify order to appear in Prodigi; no new order will be created.')
+        raise ReadUnavailable(ORDER_WAIT)
     if len(candidates) != 1:
         raise ValueError('The API could not prove one existing Shopify-imported order. Open Fulfilment for manual matching; no order was created.')
     order_id = next(iter(candidates))
@@ -361,7 +362,7 @@ def discover(snapshot, provider,*,wait_for_import=False):
     items = [i for i in order.get('items', []) if str(i.get('merchantReference')) in {line, line.rsplit('/', 1)[-1]}]
     if not items and wait_for_import and editable_order(order):
         from prodigi_client import ReadUnavailable
-        raise ReadUnavailable('Waiting for this Shopify line to appear in the existing supplier draft.')
+        raise ReadUnavailable(LINE_WAIT)
     if len(items) != 1:
         raise ValueError('The API could not prove one item for this Shopify line. No artwork was attached.')
     item_id = identifier(items[0]['id'])
@@ -665,8 +666,12 @@ def tick(*,queued_only=False):
                 # No supplier write began. Preserve the original request history,
                 # source and owner scope so a retry needs no Reset or new authority.
                 failures=(value.get('preflight_retry') or {}).get('failures',0)+1
-                value['preflight_retry']=dict(failures=failures,
-                    retry_at=(datetime.now(timezone.utc)+timedelta(seconds=retry_delay(error,failures))).isoformat())
+                from orders_import_status import retry_seconds
+                delay = retry_delay(error, failures)
+                if not getattr(error, 'retry_after', None):
+                    delay = max(30, min(delay, retry_seconds(str(error), delay)))
+                value['preflight_retry']=dict(failures=failures, stage=phase,
+                    retry_at=(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat())
                 value.update(status='Queued',message=str(error))
                 persist(value)
                 return value

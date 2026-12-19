@@ -33,6 +33,12 @@ def apply_progress(job, row, edition, held):
 
     status = value.get('status')
     failure = value.get('last_failure') or {}
+    from orders_import_status import checkpoint
+    lookup = checkpoint(value)
+    if lookup:
+        job.update(label=lookup['label'], state='failed' if lookup['failed'] else 'waiting',
+                   detail=lookup['detail'], percent=30, can_restart=False)
+        return
     from orders_diagnostics import recovery_step
     step, problem = recovery_step(status, failure, value.get('psd_recovery'))
     if step or problem:

@@ -41,6 +41,8 @@ def checkpoint(lane, job):
     elif lane == 'editions':
         from orders_diagnostics import evidence as fixed_evidence
         evidence.extend(fixed_evidence(text))
+        if job.get('technical_at'):
+            evidence.append('Retained package verification exhausted')
     # Transfer byte counts such as 403,525 are not HTTP responses.
     terms.extend(re.findall(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?)\s*[:=]?\s*([45]\d\d)\b', text)[:3])
     terms.extend(re.findall(r'\b[a-z]+error\b', text)[:3])
@@ -75,7 +77,9 @@ def checkpoint(lane, job):
     if state == 'waiting' and job.get('dependency'):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
-    return dict(id=identity, state=state, observed_failure=job.get('observed_failure'), stage=job.get('stage', state), cover_issue=issue,
+    return dict(id=identity, state=state,
+                **(dict(technical_at=job['technical_at'],repair_at=job['repair_at'])
+                   if lane=='editions' and job.get('technical_at') else {}), observed_failure=job.get('observed_failure'), stage=job.get('stage', state), cover_issue=issue,
                 room_ready=room_ready,
                 room_contact_lost=bool(contact_lost and state == 'failed'),
                 placement_stalled=bool(placement and state == 'running'),
@@ -240,9 +244,18 @@ def observe(state, feeds, now):
                     watch['status'] = 'Needs human review'
                 watch['since'] = now
                 continue
+            # A later failed verification supersedes an old offline/stall
+            # diagnosis. A heartbeat alone never constitutes new evidence.
+            if (lane == 'editions' and current == 'failed' and watch.get('incident')
+                    and watch.get('status') in ('Needs attention','Verifying','Needs human review')
+                    and ((watch.get('sent') or {}).get('state') in ('running','waiting')
+                         or job.get('technical_at') and job['technical_at'] != (watch.get('sent') or {}).get('technical_at'))):
+                history.insert(0, dict(watch, status='Verification failed after earlier diagnosis', closed=now))
+                watch = watches[key] = dict(lane=lane,since=now,trail=watch['trail'],latest=job,seen=now,
+                    eligible=False,held=False,online=feed['online'],waiting=len(waiting))
             if (lane == 'orders' and watch.get('incident') and watch.get('status') != 'Diagnosing'
                     and (change and current == 'running' or current == 'failed' and change
-                         and watch.get('status') == 'Needs attention')):
+                         and watch.get('status') in ('Needs attention','Verifying'))):
                 history.insert(0, dict(watch, status='Order checkpoint changed', closed=now))
                 watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job,
                     seen=now, eligible=False, held=False, online=feed['online'], waiting=len(waiting))

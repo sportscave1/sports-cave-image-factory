@@ -45,6 +45,11 @@ def resume(connect, watch):
     job = watch['latest']
     key, stamp = job['id'], job['updated']
     if watch['lane'] == 'editions':
+        if job.get('technical_at'):
+            from auto_editions_technical import Technical
+            if not Technical(connect).retry(key, 'auto-editions-repair', recovery=job):
+                raise ValueError('Verification changed or retry already consumed.')
+            return
         request(connect, key, 'auto-editions-repair', watch['incident'], recovery_at=stamp)
         return
     with connect() as conn, conn.cursor() as cur:
@@ -173,6 +178,7 @@ def tick(connect, body, stamp, now):
                     break
     result = body.get('result') or {}
     retry = None
+    wake_orders = False
     allowed = release_allowed = False
     placement = None
     busy = False
@@ -199,6 +205,8 @@ def tick(connect, body, stamp, now):
                 and (w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
                      or w['lane'] == 'ads' and enriched_ad_issue(w['sent'], w['latest']))
                 and w['latest']['step'] == w['sent']['step']
+                and w['latest'].get('technical_at') == w['sent'].get('technical_at')
+                and w['latest'].get('repair_at') == w['sent'].get('repair_at')
                 and (not w['sent'].get('placement_stalled') or
                      (w['latest'].get('placement_stalled') and w['latest']['updated'] == w['sent']['updated']))
                 and w['latest']['percent'] == w['sent']['percent']
@@ -225,7 +233,8 @@ def tick(connect, body, stamp, now):
                                        and w['latest']['attempts'] == w['sent']['attempts']
                                        and w['latest']['recoverable'] == w['sent']['recoverable'])
             if w['lane'] == 'orders':
-                release_allowed = False
+                release_allowed = bool(same and w.get('order_release') and revision
+                                       and w['latest']['state'] == 'failed')
         if result.get('incident') == w['incident']:
             w.update(finished=now, message=str(result.get('message', ''))[:600],
                      commit=str(result.get('commit', ''))[:40], task=str(result.get('task', ''))[:32])
@@ -238,7 +247,19 @@ def tick(connect, body, stamp, now):
                     and w['sent']['recoverable'] and w['sent']['step'] in (1, 2, 3)):
                 w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
             if w['lane'] == 'orders':
-                w.update(status='Needs human review', retry='Review the diagnosis and any local repair. No supplier actions.')
+                if ok and w.get('order_release') and w['commit'] and same:
+                    wake_orders = 'Automatic retry scheduled' in w['latest']['evidence']
+                    w.update(status='Verifying', retry='Live repair verified. Waiting for the next order checkpoint.')
+                elif 'Automatic retry scheduled' in w['latest']['evidence'] and same:
+                    w.update(status='Needs attention', retry='Waiting for the supplier lookup. Automatic retry remains active.')
+                else:
+                    w.update(status='Needs human review', retry='Review the diagnosis and any local repair. No supplier actions.')
+            elif (w['lane']=='editions' and same and w['latest'].get('technical_at')
+                    and (not w['commit'] or revision == w['commit'])):
+                # The existing, independently fenced technical verifier may
+                # recheck a retained package even when Codex found no code bug.
+                # Never pass a generic PSD restart or a supplier action here.
+                retry = w
             elif w['lane'] == 'exercise':
                 w['edge_invoked'] = result.get('edge_invoked') is True
             elif w['latest'].get('room_contact_lost'):
@@ -259,6 +280,10 @@ def tick(connect, body, stamp, now):
         w = candidate(state, now, orders=body.get('order_diagnostics') is True)
         if w:
             w.update(status='Diagnosing', sent_at=now, sent=w['latest'])
+            if w['lane'] == 'orders':
+                w['order_release'] = (body.get('order_release') is True and w['latest']['state']=='failed'
+                    and 'Submission uncertain' not in w['latest']['evidence']
+                    and 'Supplier reported failure' not in w['latest']['evidence'])
             if w['lane'] == 'exercise':
                 w['probe_revision'] = state['self_test']['revision']
             dispatch = w
@@ -270,10 +295,20 @@ def tick(connect, body, stamp, now):
             WHERE (app_settings.value->>'stamp')::bigint=%s RETURNING key""", (STATE, json.dumps(state), last))
         if not cur.fetchone():
             raise PermissionError()
+    if wake_orders and read(connect)[1]:
+        # Wake only the normal preparation scheduler. It owns admission,
+        # supplier cooldowns and all write fences. No job reset or replay.
+        try:
+            from orders_reconciliation import wake_preparation
+            wake_preparation(connect)
+        except Exception:
+            logging.getLogger(__name__).warning('Order wake deferred to normal scheduler')
     if retry and read(connect)[1]:
         try:
             resume(connect, retry)
             retry['retry'] = 'Saved checkpoint queued'
+            if retry['latest'].get('technical_at'):
+                retry['status'] = 'Verifying'
         except Exception:
             retry.update(status='Needs attention', retry='Could not safely resume the same checkpoint.')
             logging.getLogger(__name__).warning('Checkpoint resume declined for %s', retry['incident'])

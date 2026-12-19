@@ -1,0 +1,99 @@
+"""Offline coverage of delayed imports and the signed, scoped release handshake."""
+from datetime import datetime, timezone, timedelta
+import json
+import time
+
+import pytest
+
+from test_orders_api_intake import database, store, imported, fresh, OWNER
+import prodigi_preparation as prep
+import orders_diagnostics as diagnostics
+import orders_prodigi_grid as grid
+import orders_progress
+import recovery_signals as signals
+import recovery_companion as server
+from scripts.studio import recovery_fix as agent
+
+
+def test_late_import_escalates_then_resumes_without_restart(fresh,monkeypatch):
+    _, supplier, connect, _ = fresh
+    find = supplier.find
+    supplier.find=lambda _: []
+    prep.request(OWNER,1)
+    for n in range(1,6):
+        with connect() as c,c.cursor() as q:
+            q.execute("""UPDATE app_settings SET value=value#-'{preflight_retry,retry_at}'
+                         WHERE key='prodigi_prepare:1'""")
+        current = prep.tick(queued_only=True)
+        retry = current['preflight_retry']
+        assert retry['failures']==n and retry['stage']=='supplier_match'
+        assert datetime.fromisoformat(retry['retry_at']) <= datetime.now(timezone.utc)+timedelta(seconds=181)
+        assert not supplier.writes and not current.get('order_id')
+        job, = diagnostics.feed(connect,[])['jobs']
+        assert job['stage']=='Prodigi import missing' and job['attempts']==n
+        assert job['state']==('failed' if n>=4 else 'running')
+        assert 'Automatic retry scheduled' in job['order_evidence'] and job['percent']==30
+        header = dict(id='1',state='waiting')
+        orders_progress.apply_progress(header,dict(value=current),None,False)
+        assert header['label']==job['stage'] and header['percent']==30 and not header['can_restart']
+        for summary in (True,False):
+            view=grid.review(current,{'edition_order_id':1},'',summary=summary)
+            assert view['status']==header['label'] and view['has_error']==(n>=4)
+            assert not view['can_restart'] and not view.get('can_reset')
+        assert not prep.tick(queued_only=True)
+    supplier.find=find
+    with connect() as c,c.cursor() as q:
+        q.execute("UPDATE app_settings SET value=value#-'{preflight_retry,retry_at}' WHERE key='prodigi_prepare:1'")
+    result=prep.tick(queued_only=True)
+    assert result['status']=='API artwork waiting' and 'preflight_retry' not in result
+    assert result['order_id']=='99' and result['item_id']=='88' and supplier.writes==[]
+
+
+def test_orders_release_requires_fresh_checkpoint_and_new_desktop(store,monkeypatch):
+    now=int(time.time())
+    monkeypatch.setenv('RENDER_GIT_COMMIT','a'*40)
+    original=dict(id='1',stage='Prodigi import missing',state='failed',attempts=4,percent=30,
+        order_evidence=['Prodigi import missing','Automatic retry scheduled'],
+        updated_at=datetime.now(timezone.utc).isoformat())
+    feeds={key:dict(enabled=True,online=True,jobs=[]) for key in signals.LANES}
+    feeds['orders']['jobs']=[signals.checkpoint('orders',original)]
+    monkeypatch.setattr(server,'snapshot',lambda *_:feeds)
+    monkeypatch.setattr(server,'resume',lambda *_:pytest.fail('Direct supplier replay'))
+    wakes=[]
+    monkeypatch.setattr('orders_reconciliation.wake_preparation',lambda _:wakes.append(True))
+    def tick(i,**body):
+        return server.tick(store,body,now+i,now+i)
+    sent=tick(1,ready=True,order_diagnostics=True,order_release=True)['dispatch']
+    assert sent['order_release']
+    incident=sent['incident']
+    feeds['orders']['jobs'][0]['attempts']=5
+    assert tick(2,check=incident)['release_allowed']
+    feeds['orders']['jobs'][0]['stage']='Checking QA'
+    assert not tick(3,check=incident)['release_allowed']
+    feeds['orders']['jobs'][0]['stage']=original['stage']
+    tick(4,result=dict(incident=incident,ok=True,commit='a'*40))
+    assert not tick(5,ready=True,order_diagnostics=True,order_release=True)['dispatch']
+    assert server.read(store)[0]['watches']['orders:1']['status']=='Verifying'
+    assert wakes==[True]
+    feeds['orders']['jobs']=[signals.checkpoint('orders',dict(original,stage='API artwork waiting',state='running',attempts=0,order_evidence=[]))]
+    assert tick(6)['incidents']==0
+
+
+def test_controller_routes_only_scoped_order_patch_through_tested_release(tmp_path,monkeypatch):
+    test='tests/test_recovery_orders_synthetic.py'
+    assert agent.scope('orders',['orders_progress.py',test])
+    for excluded in ['prodigi_submission.py','orders_psd_recovery.py','recovery_signals.py','prodigi_client.py',
+                     'orders_auto_jpg.py','scripts/studio/recovery_fix.py','orders_progress.py.bak','../orders_progress.py']:
+        assert not agent.scope('orders',[excluded,test])
+    (tmp_path/'tests').mkdir()
+    (tmp_path/test).write_text('# synthetic regression')
+    (tmp_path/'orders_progress.py').write_text('# tested change')
+    monkeypatch.setattr(agent,'task_for',lambda *_:(tmp_path,dict(id='test',branch='fixture'),'abc'))
+    monkeypatch.setattr(agent,'poll',lambda **_:dict(allowed=True,release_allowed=True,revision='abc'))
+    monkeypatch.setattr(agent,'diagnose',lambda *_:dict(outcome='patch',message='fixture',retry=False,reload=False))
+    commands=iter(['abc','fixture','orders_progress.py',test,''])
+    monkeypatch.setattr(agent,'run',lambda *_:next(commands))
+    calls=[]
+    monkeypatch.setattr(agent,'release',lambda *args:(calls.append(args[2]) or ('b'*40,[])))
+    result=agent.investigate(tmp_path,dict(lane='orders',incident='fixture',order_release=True),'test')
+    assert calls==['orders'] and result['ok'] and not result['retry'] and result['commit']=='b'*40
