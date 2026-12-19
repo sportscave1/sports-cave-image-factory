@@ -1647,26 +1647,36 @@
     // Controller state is initialized below. Bind the scope on first render,
     // after install supplies the account configuration.
     let adActionScope;
-    const renderCompanions = (status, adsOnly = false) => {
+    const editionState = status => status.editions_display_state || status.display_state || 'ready';
+    const editionDelayed = status => {
+      if (status.queues?.editions?.unavailable) return true;
+      if (editionState(status) === 'ready') return false;
+      // A normal background refresh can briefly serve the prior checkpoint.
+      return !status.editions_checked_at || Date.now()/1000 - status.editions_checked_at > 10;
+    };
+    const renderCompanions = (status, partial = false) => {
       if(adActionScope!==state.config.uploadScope) {
         pendingAdActions.clear();deletedAdJobs.clear();adRows.clear();adControlReceipts.clear();adActionScope=state.config.uploadScope;
       }
-      if (!adsOnly) {
-        lastCompanionStatus = status;
+      if (!partial) lastCompanionStatus = status;
+      if (!partial || status.queues?.editions) {
         const editionFreshness=root.querySelector('#sc-os-editions-freshness');
         if(!status.queues?.editions) delete editionFreshness.dataset.checkedAt;
-        if(status.queues?.editions && status.display_state!=='stale' && !status.queues.editions.unavailable){
-          const checked=Date.parse(status.checked_at||'');
+        if(status.queues?.editions && !status.queues.editions.unavailable && (status.editions_checked_at || editionState(status)==='ready')){
+          const stamp=status.editions_checked_at || status.checked_at;
+          const checked=typeof stamp==='number' ? stamp*1000 : Date.parse(stamp||'');
           editionFreshness.dataset.checkedAt=Number.isFinite(checked)?new Date(checked).toLocaleTimeString():new Date().toLocaleTimeString();
         }
-        editionFreshness.textContent='Last successful status: '+(editionFreshness.dataset.checkedAt||'not available')+(status.display_state==='stale'||status.queues?.editions?.unavailable?' · delayed, showing last known state':'');
+        editionFreshness.textContent='Last successful status: '+(editionFreshness.dataset.checkedAt||'not available')+(editionDelayed(status)?' · delayed, showing last known state':'');
+      }
+      if (!partial) {
         if(adQuickScope && adQuickScope!==state.config.uploadScope) {
           adProducts=[];adQuickScope='';adRequest='';quick.open=false;adProduct.value='';adMessage.textContent='';
           root.querySelector('#sc-ad-products').replaceChildren();
         }
       }
       for (const [name, elements] of Object.entries(companionPanels)) {
-        if (adsOnly && name !== 'ads') continue;
+        if (partial && !(['ads','editions'].includes(name) && status.queues?.[name])) continue;
         let rawControl = queues[name];
         if (name === 'orders') {
           if (!rawControl || lastOrders?.scope !== state.config.uploadScope) lastOrders = null;
@@ -1700,7 +1710,7 @@
           if ((!status.display_state || status.display_state === 'ready') && !control.unavailable && !doc.hidden)
             observeDesigns(jobs);
         }
-        if (name === 'editions' && (!status.display_state || status.display_state === 'ready') &&
+        if (name === 'editions' && editionState(status) === 'ready' &&
             !control.unavailable && !doc.hidden) observeEditions(jobs);
         if (name === 'orders' && (!status.display_state || status.display_state === 'ready') &&
             !control.unavailable && !doc.hidden) observeOrders(jobs);
@@ -2490,7 +2500,8 @@
         // empty response says nothing about the outcome of the current ad.
         const adState = status.ads_display_state;
         const adQueue = status.queues?.ads;
-        if (['loading','busy'].includes(status.display_state) || (adQueue && status.display_state === 'unavailable')) {
+        const editionQueue = status.queues?.editions;
+        if (['loading','busy'].includes(status.display_state) || ((adQueue || editionQueue) && status.display_state === 'unavailable')) {
           staffValidator = null;
           lastStaffStatus = '';
           staffDelay = 1000;
@@ -2501,8 +2512,9 @@
           updateDesignClock();
           for (const {panel} of Object.values(companionPanels)) panel.dataset.stale = 'true';
           staffProgress.dataset.stale = 'true';
-          if (adState && adQueue && revision === queueRevision && !pendingQueues.size) {
-            queues = {...queues, ads:adQueue};
+          if (((adState && adQueue) || (status.editions_display_state && editionQueue)) && revision === queueRevision && !pendingQueues.size) {
+            if (adQueue) queues = {...queues, ads:adQueue};
+            if (editionQueue) queues = {...queues, editions:editionQueue};
             renderCompanions(status, true);
             companionStatus.hidden = false;
             renderQueueButtons();
@@ -2510,6 +2522,7 @@
               if (name !== 'ads' || adState !== 'ready') button.disabled = true;
             }
             companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
+            if (editionQueue) companionPanels.editions.panel.dataset.stale = String(editionDelayed(status));
             rotateMobileQueues();
           } else {
             showAdRefresh('Refreshing');
@@ -2521,11 +2534,17 @@
         staffValidator = tag ? {key:validatorKey,tag} : null;
         // A delayed Ads read must not erase a known job or block other queues.
         if (adState && !adQueue && queues.ads) status.queues = {...status.queues, ads:queues.ads};
+        if (status.editions_display_state && !editionQueue && queues.editions)
+          status.queues = {...status.queues, editions:{...queues.editions, unavailable:true}};
         // A direct upload receipt may arrive before the Design snapshot is available.
         if (requestedUploadId && !status.checked_at && queues.design && !status.queues?.design && status.queues?.upload) {
           status.queues.design = {...queues.design, unavailable:true};
         }
         renderStaffStatus(status, revision);
+        if (status.editions_display_state) {
+          companionPanels.editions.panel.dataset.stale = String(editionDelayed(status));
+          if (editionState(status) !== 'ready') staffDelay = Math.min(staffDelay, 1000);
+        }
         if (adState) {
           companionPanels.ads.panel.dataset.stale = String(adState !== 'ready');
           if (adState === 'stale') staffDelay = Math.min(staffDelay, 2000);

@@ -627,7 +627,7 @@ def desktop_online():
     return bool(row and row['online'])
 
 
-def header_queue_status(*, include_ads=True):
+def header_queue_status(*, include_ads=True, edition_context=None):
     from companion_header import enrich_queues
     with connect() as conn, conn.cursor() as cur:
         cur.execute('''SELECT
@@ -637,14 +637,18 @@ def header_queue_status(*, include_ads=True):
                 AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)) AS upload_waiting,
             (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CANCEL_KEY, CONTROL_KEY))
         row = cur.fetchone()
-    from auto_editions_header import snapshot
-    editions = snapshot(connect)
+    if edition_context is None:
+        from auto_editions_header import snapshot
+        editions = snapshot(connect)
+    else:
+        editions = edition_context()
     queues = {
-        'editions': editions,
         'orders': __import__('orders_companion_header').snapshot(connect, editions=editions),
         'design': dict(waiting=row['design_waiting'], enabled=bool(row['design_enabled'])),
         'upload': dict(waiting=row['upload_waiting'], enabled=row['upload_enabled'] is not False),
     }
+    if edition_context is None:
+        queues['editions'] = editions
     return enrich_queues(queues) if include_ads else enrich_queues(queues, include_ads=False)
 
 
@@ -785,9 +789,10 @@ from display_snapshot import Snapshots
 _HEADER_DISPLAYS = Snapshots(workers=2, ttl=2, retry=3, max_age=120, limit=32, byte_limit=8_000_000)
 
 
-# Keep the ad checkpoint independent of the sequential upload, design,
-# orders and editions reads. No database work on the request thread.
+# Keep these checkpoints independent of the sequential upload, design
+# and orders reads. No database work on the request thread.
 _AD_DISPLAYS = Snapshots(workers=1, ttl=4, retry=3, max_age=120, limit=16)
+_EDITION_DISPLAYS = Snapshots(workers=1, ttl=3, retry=3, max_age=60, limit=16)
 
 
 def _header_read(name, loader, *args, **kwargs):
@@ -803,19 +808,29 @@ def _header_read(name, loader, *args, **kwargs):
 def _header_display(user):
     from workspace_display_cache import user_scope
     admin = can_control_queues(user)
+    scope = user_scope(user)
+    def read_editions():
+        from auto_editions_header import snapshot as edition_status
+        return _EDITION_DISPLAYS.read(scope, lambda: _header_read('editions', edition_status, connect))
     def load():
         result = _header_read('uploads', list_jobs, None if admin else user['id'], display_only=True)
         if admin:
-            result['queues'] = _header_read('other_queues', header_queue_status, include_ads=False)
+            # Give Orders the same fresh PSD progress without serialising a second database read.
+            result['queues'] = _header_read('other_queues', header_queue_status, include_ads=False,
+                                            edition_context=lambda: read_editions()['value'])
         return result
-    scope = user_scope(user)
     if admin:
         from companion_header import ads_status
+        editions = read_editions()
         ads = _AD_DISPLAYS.read(scope, lambda: _header_read('ads', ads_status))
     snapshot = _HEADER_DISPLAYS.read((scope, admin), load)
     result = {**(snapshot['value'] or {}), 'display_state': snapshot['state'],
               'checked_at': snapshot['checked_at']}
     if admin:
+        result['editions_display_state'] = editions['state']
+        result['editions_checked_at'] = editions['checked_at']
+        if editions['value'] is not None:
+            result.setdefault('queues', {})['editions'] = editions['value']
         result['ads_display_state'] = ads['state']
         if ads['value'] is not None:
             result.setdefault('queues', {})['ads'] = ads['value']

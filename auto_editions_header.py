@@ -19,6 +19,7 @@ SQL = """WITH latest_repairs AS MATERIALIZED (
 ), recent AS (
  SELECT q.product_gid,q.status,q.reason,q.updated_at,q.priority,q.lease_until,q.preparation_hash,
    to_jsonb(q)->'replacement'->>'stage' AS replacement_stage,
+   to_jsonb(q)->'replacement'->'previous'->>'preparation_hash' AS previous_hash,
    to_jsonb(q)->'replacement'->>'manual_required'='true' AS replacement_manual,
    to_jsonb(q)->'reset_cancellation'->>'stage' AS cancellation_stage,
    r.detail->>'state' AS repair_state,
@@ -66,13 +67,24 @@ def _verification_after_repair(row):
     if (row.get('technical_state') not in ('Pending', 'Processing')
             or not row.get('preparation_hash') or row['priority'] <= 0 or row['paused']
             or row.get('replacement_stage') not in (None, 'Complete')
-            or row.get('replacement_manual') or detail.get('jpg_blocked')):
+            or row.get('replacement_manual') or _current_jpg_hold(row)):
         return False
     try:
         changed = datetime.fromisoformat(detail.get('changed_at'))
         return changed.tzinfo is not None and changed < row['updated_at']
     except (TypeError, ValueError, OverflowError):
         return False
+
+
+def _current_jpg_hold(row):
+    """Only retire a JPG warning proven to refer to the replaced package."""
+    detail = row.get('repair_detail') or {}
+    if not detail.get('jpg_blocked'):
+        return False
+    previous = detail.get('jpg_preparation_hash')
+    return not (row.get('replacement_stage') == 'Complete' and previous
+                and row.get('preparation_hash') and previous != row['preparation_hash']
+                and row.get('previous_hash') == previous)
 
 
 def snapshot(connect, *, recovery_ids=None):
@@ -185,7 +197,7 @@ def snapshot(connect, *, recovery_ids=None):
                             jobs[-1]['observed_failure'] = max(row['updated_at'], row['repair_created']).isoformat()
                     reason = ' '.join(str(r)[:500] for r in reasons if r)
                 jobs[-1].update(detail=reason, repair=repair_state,
-                                manual=bool((row.get('repair_detail') or {}).get('jpg_blocked')))
+                                manual=_current_jpg_hold(row))
         return dict(enabled=not first['paused'],online=bool(first['online']),waiting=first['waiting'],jobs=jobs)
     except Exception:
         # Do not take down the other companions or publish database error text.

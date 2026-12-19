@@ -46,6 +46,17 @@ def test_new_import_verification_does_not_inherit_previous_repair_failure(techni
     assert 'incident' not in monitor['watches']['editions:' + PID]
 
 
+def test_previous_order_warning_only_superseded_for_proven_replacement():
+    detail = dict(jpg_blocked={'1': 'review'}, changed_at=OLD, jpg_preparation_hash='b'*64)
+    options = dict(repair_detail=detail, replacement_stage='Complete', previous_hash='b'*64)
+    job, signal = project(**options)
+    assert job['state'] == 'running' and signal['state'] == 'running'
+    for changes in [dict(previous_hash=None), dict(previous_hash='c'*64),
+                    dict(preparation_hash='b'*64), dict(replacement_stage='Failed')]:
+        _, signal = project(**{**options, **changes})
+        assert signal['state'] == 'review'
+
+
 def test_retry_only_opens_incident_when_progress_stops():
     monitor = {}
     job, signal = project(technical_state='Processing', verification_attempts=2)
