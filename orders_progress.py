@@ -12,6 +12,27 @@ MILESTONES = {
 }
 
 
+PRODUCTION_ISSUES = {
+    'artwork_download': 'Supplier artwork download failed',
+    'artwork_unconfirmed': 'Production image unconfirmed',
+    'supplier_reported_issue': 'Supplier reported a production issue',
+    'external_artwork_changed': 'Supplier artwork changed',
+    'awaiting_support_verification': 'Replacement artwork verification pending',
+}
+
+
+def production_review(status, supplier, kind, confirmed, verified):
+    """A production issue can follow verification without a last_failure record."""
+    if status != 'Needs review' or supplier not in (
+            'submitted', 'paused', 'on_hold', 'in_production', 'partially_shipped', 'shipped', 'completed'):
+        return None
+    if not isinstance(kind, str) or kind not in PRODUCTION_ISSUES:
+        return None
+    # A confirmed handoff says nothing about download, payment or completion.
+    percent = MILESTONES['Awaiting dashboard QA'] if verified is True else 0
+    return PRODUCTION_ISSUES[kind], 90 if confirmed is True else percent
+
+
 def apply_progress(job, row, edition, held):
     value = row['value']
     snapshot = value.get('snapshot') or {}
@@ -33,6 +54,15 @@ def apply_progress(job, row, edition, held):
 
     status = value.get('status')
     failure = value.get('last_failure') or {}
+    if status == 'Needs review' and job['state'] == 'failed' and receipt and not failure.get('stage'):
+        issue = (value.get('supplier_sync') or {}).get('artwork_issue') or {}
+        if isinstance(issue, dict) and issue.get('active') is True:
+            review = production_review(status, receipt.get('supplier_status'), issue.get('kind'),
+                                       receipt.get('confirmed'), (value.get('api_artwork') or {}).get('phase') == 'verified')
+            if review:
+                _, percent = review
+                job.update(percent=percent, can_restart=False)
+                return
     from orders_import_status import checkpoint
     lookup = checkpoint(value)
     if lookup:

@@ -2,7 +2,7 @@
 import re
 
 from companion_read_connection import read_connection
-from orders_progress import MILESTONES
+from orders_progress import MILESTONES, production_review
 
 # The recovery controller accepts only these fixed descriptions. A receipt is
 # evidence of a failed step, never a permit to replay a supplier operation.
@@ -119,6 +119,9 @@ def feed(connect, tracked, *, editions=None):
                      WHEN key LIKE 'prodigi_prepare_failure:%%' THEN 1 ELSE 0 END AS precedence,
                 value#>>'{api_artwork,phase}'='verified' AS verified,
                 value#>>'{submission,supplier_status}' AS supplier,
+                value#>'{submission,confirmed}'='true'::jsonb AS confirmed,
+                CASE WHEN value#>'{supplier_sync,artwork_issue,active}'='true'::jsonb
+                     THEN left(value#>>'{supplier_sync,artwork_issue,kind}',64) END AS issue_kind,
                 value#>>'{signin_wait,state}'='waiting' AS signin
               FROM app_settings
               WHERE (key LIKE 'prodigi_prepare%%' OR key LIKE 'orders_auto_jpg:%%')
@@ -207,8 +210,18 @@ def feed(connect, tracked, *, editions=None):
         if row['supplier'] == 'failed':
             signals.append('Supplier reported failure')
         percent = 30 if lookup else 15 if step == 'Numbered JPG queued' else 0
+        failure_stage = STAGES.get(row['stage'], 'Order checks')
         if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA'):
             percent = MILESTONES[status]
+        elif state == 'failed' and not row['stage'] and not lookup:
+            # Status sync mentions a retained certificate in the production
+            # warning. Use the active guard instead of guessing from that text.
+            review = production_review(status, row['supplier'], row.get('issue_kind'),
+                                       row.get('confirmed'), row['verified'])
+            if review:
+                label, percent = review
+                failure_stage = 'Supplier production check'
+                signals = [label] + [s for s in signals if s != 'Certificate check']
         elif state == 'failed' and status == 'Needs review' and row['stage'] == 'dashboard_qa':
             guard = dashboard_qa_signal(row.get('qa_failure') or '')
             if guard:
@@ -223,7 +236,7 @@ def feed(connect, tracked, *, editions=None):
         if status == 'Submission uncertain':
             signals.append('Submission uncertain')
         jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' or lookup else
-                         'PSD recovery' if problem else STAGES.get(row['stage'], 'Order checks'),
+                         'PSD recovery' if problem else failure_stage,
                          percent=percent,
                          attempts=lookup['count'] if lookup else 0,
                          dispatch_id=row['lookup_id'] if lookup else None,
