@@ -21,13 +21,16 @@ KINDS={'product':('product_browser',{'Selecting product'}),'artwork':('browser',
 def version(value):
     return value if isinstance(value,str) and re.fullmatch(r'1\.\d{1,3}\.\d{1,3}',value) else ''
 
-def record_version(value):
+def record_version(value,build=''):
+    from companion_update import valid
     if not version(value):return
+    if not valid(build) or build.split('+')[0]!=value:build=''
     with connection(prep.connect,slots=SLOTS) as conn,conn.cursor() as cur:
         cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES('orders_companion_runtime',%s::jsonb,now())
           ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()
-          WHERE app_settings.updated_at<now()-interval '20 seconds' OR app_settings.value->>'version'<>excluded.value->>'version'""",
-          (json.dumps(dict(version=value,seen_at=prep.now())),))
+          WHERE app_settings.updated_at<now()-interval '20 seconds' OR app_settings.value->>'version'<>excluded.value->>'version'
+             OR app_settings.value->>'build' IS DISTINCT FROM excluded.value->>'build'""",
+          (json.dumps(dict(version=value,build=build,seen_at=prep.now())),))
 
 
 def record_poll(elapsed_ms,kind):

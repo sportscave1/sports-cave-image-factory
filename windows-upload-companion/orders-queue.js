@@ -72,6 +72,7 @@ async function ordersQueueTick() {
     const response = await fetch(osOrigin + '/api/orders-companion/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json',
         'X-Sports-Cave-Orders-Version':typeof ordersRuntimeVersion==='function'?ordersRuntimeVersion():'1.7.48',
+        ...(typeof companionBuild==='function'?{'X-Sports-Cave-Companion-Build':companionBuild()}:{}),
         'X-Sports-Cave-Orders-Upload-Recovery':'1',
         'X-Sports-Cave-Orders-Preserve-Editor':'1',
         'X-Sports-Cave-Orders-Retained-Original':'1',
@@ -95,6 +96,10 @@ async function ordersQueueTick() {
     if(result.browser && typeof prodigiBrowserRun==='function')
       result.job={...result.job,...await prodigiBrowserRun(result.browser)};
     await chrome.storage.local.set({ordersCompanionLast:{time:Date.now(), ...result}});
+    if(!step&&!signinWaiting&&result.enabled===true&&!result.browser&&!result.job&&!result.channel_refresh&&
+       result.companion_update&&typeof companionApplyUpdate==='function'){
+      await companionApplyUpdate(result.companion_update).catch(()=>{});
+    }
     if(!result.browser||!result.job){continueReady=false;break;}
     const stopped=['Needs review','Needs QA','Submission uncertain','Handoff unavailable','Stopped','Waiting for Prodigi sign-in'].includes(result.job.status);
     await chrome.storage.local.set({ordersContinuationOrder:!stopped?result.browser.order_id||'':''});

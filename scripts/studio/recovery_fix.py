@@ -561,6 +561,72 @@ def exercise_edge(root, folder, revision):
                                     nonce=nonce, confirmed_at=time.time()))
 
 
+def edge_build():
+    """Read only the local installed identity. No browser or network access."""
+    try:
+        manifest = json.loads((EDGE/'manifest.json').read_text(encoding='utf-8-sig'))
+        version = manifest['version']
+        worker = manifest['background']['service_worker']
+        if (manifest.get('name') != 'Sports Cave Companion' or
+                not re.fullmatch(r'1\.\d{1,3}\.\d{1,3}', version) or
+                worker not in ('worker.js', 'split-background.js') or
+                not (EDGE/'companion-update.js').is_file() or
+                'companion-update.js' not in (EDGE/worker).read_text(encoding='utf8')):
+            return ''
+        name = manifest.get('version_name', '')
+        return name if re.fullmatch(re.escape(version)+r'\+sc\.[0-9a-f]{32}', name) else version
+    except (OSError, ValueError, TypeError, KeyError):
+        return ''
+
+
+def install_and_verify(root, plan, folder, incident, expected, live, safe):
+    """Publish the manifest last, then require an exact paired runtime receipt."""
+    previous = edge_build()
+    gate = poll(check=incident, edge_target=previous)
+    prior = gate.get('edge_update') or {}
+    require(previous and prior.get('status') == 'Verified' and prior.get('running') == previous
+            and gate['allowed'] and safe(gate) and gate['revision'] == live, 'Edge preflight unconfirmed')
+    path = EDGE/'manifest.json'
+    raw = path.read_bytes()
+    manifest = json.loads(raw.decode('utf-8-sig'))
+    require(not path.is_symlink() and edge_build() == previous, 'Edge installation changed')
+    target = manifest['version'] + '+sc.' + uuid.uuid4().hex
+    manifest['version_name'] = target
+    published = (json.dumps(manifest, indent=2, ensure_ascii=False)+'\n').encode('utf8')
+    installed = []
+    try:
+        for dest, before, tested in [*plan, (path, raw, published)]:
+            require(dest.read_bytes() == before, 'Edge changed during installation')
+            (folder/dest.name).write_bytes(before)
+            tmp = dest.with_suffix('.recovery-tmp')
+            with tmp.open('xb') as staging:
+                staging.write(tested)
+            os.replace(tmp, dest)
+            installed.append((dest, tested))
+        require(edge_build() == target, 'Published manifest mismatch')
+    except Exception:
+        for dest, data in reversed(installed):
+            if dest.read_bytes() == data:
+                shutil.copy2(folder/dest.name, dest)
+        raise
+    # Never roll back or retry a possibly running build after an uncertain
+    # acknowledgement. The signed monitor continues to report discrepancies.
+    atomic(folder/'edge-pending.json', dict(build=target, revision=live))
+    for attempt in range(16):
+        if attempt:
+            time.sleep(12)
+        require(edge_build() == target, 'Another Edge update superseded this one')
+        response = poll(check=incident, edge_target=target)
+        receipt = response.get('edge_update') or {}
+        if (receipt.get('target') == receipt.get('running') == target
+                and receipt.get('status') == 'Verified' and response['revision'] == live):
+            require(all(p.read_bytes() == v for p,v in installed), 'Installed files changed')
+            atomic(folder/'edge.json', dict(version=manifest['version'], build=target, revision=live,
+                repair=expected, verified_at=receipt['seen'], files=[p.name for p,_ in installed]))
+            return live
+    raise ValueError('Edge runtime did not confirm the installed update. No replay.')
+
+
 def reload_edge(root, base, files, folder, incident, expected=None):
     def safe(gate):
         if gate['idle']:
@@ -591,6 +657,9 @@ def reload_edge(root, base, files, folder, incident, expected=None):
     require(run(root, 'git', 'rev-parse', 'HEAD') == expected
             and not run(root, 'git', 'status', '--porcelain'), 'Edge release changed')
     version, plan = prepare_edge(root, base, files, folder)
+    if edge_build():
+        return install_and_verify(root, plan, folder, incident, expected, live, safe)
+    require(tuple(map(int,version.split('.'))) < (1,7,123), 'Missing Companion update worker')
     command = ('powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'), version)
     # Confirm the exact card before replacing any files. Recheck the signed
     # job and idle state after opening the manager, then resolve the card anew.
@@ -651,8 +720,10 @@ def resume_placement(folder):
             require(plan and prior.get('incident') == incident and prior.get('ok') is False
                     and prior.get('message') == 'Stopped during placement verification: CalledProcessError'
                     and not archive.exists(), 'Not a restored installation')
-            run(root, 'powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'),
-                version, '-CheckOnly', timeout=55)
+            if not edge_build():
+                require(tuple(map(int,version.split('.'))) < (1,7,123), 'Missing Companion update worker')
+                run(root, 'powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(HERE/'recovery_edge.ps1'),
+                    version, '-CheckOnly', timeout=55)
             require(poll(check=incident, resume_edge=True)['allowed'], 'Placement no longer eligible')
             (folder/'acknowledged.json').rename(archive)
         elif (folder/'acknowledged.json').exists():
@@ -749,7 +820,8 @@ def investigate(folder, watch, binary):
                     result['release'] = f"Repair {result['commit'][:12]} live in {live[:12]}."
                     result['commit'] = live
                 result['edge_invoked'] = True
-                result['release'] = (result.get('release', '') + ' Edge reload invoked.').strip()
+                note = ' Edge runtime verified.' if (folder/'edge-pending.json').exists() else ' Edge reload invoked.'
+                result['release'] = (result.get('release', '') + note).strip()
             result.update(ok=True, retry=answer.get('retry') is True)
     except Exception as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__
@@ -788,6 +860,7 @@ def monitor():
             pass
     binary = executable()
     verified_until = 0
+    prior_build = ''
     while True:
         try:
             if pending and pending.done():
@@ -808,7 +881,11 @@ def monitor():
                 exercise = exercise_request() if ready else None
             except (OSError, TypeError, ValueError):
                 exercise = None
+            build = edge_build()
+            stable = build if build == prior_build and not pending else ''
+            prior_build = build
             value = poll(ready=ready, order_diagnostics=True, order_release=True, self_test=exercise,
+                         edge_target=stable,
                          result=json.loads(receipt.read_text()) if receipt else None)
             if exercise and value.get('exercise') == exercise['id']:
                 try:

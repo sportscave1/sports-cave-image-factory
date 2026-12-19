@@ -26,10 +26,15 @@ def authenticate(headers, raw, now):
     return int(stamp)
 
 
-def read(connect):
+def read(connect, *, runtime=None):
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT key,value FROM app_settings WHERE key IN (%s,%s)', (STATE, CONTROL))
         rows = {row['key']: row['value'] for row in cur.fetchall()}
+        if runtime is not None:
+            cur.execute("""SELECT value->>'version' AS version,value->>'build' AS build,
+                    floor(extract(epoch from updated_at))::bigint AS seen
+                FROM app_settings WHERE key='orders_companion_runtime'""")
+            runtime.update(cur.fetchone() or {})
     return rows.get(STATE, {}), rows.get(CONTROL, True) is True
 
 
@@ -151,7 +156,10 @@ def add_self_test(state, feeds, body, now, revision, enabled):
 
 
 def tick(connect, body, stamp, now):
-    state, enabled = read(connect)
+    import companion_update
+    target = body.get('edge_target')
+    runtime = {} if companion_update.valid(target) else None
+    state, enabled = read(connect, runtime=runtime) if runtime is not None else read(connect)
     last = state.get('stamp', 0)
     if stamp <= last:
         raise PermissionError()
@@ -287,6 +295,16 @@ def tick(connect, body, stamp, now):
             if w['lane'] == 'exercise':
                 w['probe_revision'] = state['self_test']['revision']
             dispatch = w
+    edge = companion_update.status(state, target, runtime, now) if runtime is not None else None
+    needs_offer = edge and edge['status'] in ('Waiting for idle','Update unconfirmed') and target!=edge['running']
+    idle = browser_idle(feeds)
+    room_idle = bool(placement and placement_idle(feeds, placement))
+    if (idle or room_idle) and (body.get('check') or needs_offer):
+        from orders_companion_header import snapshot as orders
+        extra = orders(connect)
+        if (extra.get('unavailable') or extra.get('waiting') or
+                any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', []))):
+            idle = room_idle = False
     # Commit the one-shot claim before any launch or retry. Concurrent polls
     # cannot claim the same incident. A lost acknowledgement isn't a retry.
     with connect() as conn, conn.cursor() as cur:
@@ -295,6 +313,9 @@ def tick(connect, body, stamp, now):
             WHERE (app_settings.value->>'stamp')::bigint=%s RETURNING key""", (STATE, json.dumps(state), last))
         if not cur.fetchone():
             raise PermissionError()
+        if edge:
+            companion_update.publish(cur,edge,enabled and not dispatch and not retry
+                and (idle or (room_idle and allowed and body.get('check'))),now)
     if wake_orders and read(connect)[1]:
         # Wake only the normal preparation scheduler. It owns admission,
         # supplier cooldowns and all write fences. No job reset or replay.
@@ -315,15 +336,7 @@ def tick(connect, body, stamp, now):
         with connect() as conn, conn.cursor() as cur:
             cur.execute("""UPDATE app_settings SET value=%s::jsonb WHERE key=%s
                 AND (value->>'stamp')::bigint=%s""", (json.dumps(state), STATE, stamp))
-    idle = browser_idle(feeds)
-    room_idle = bool(placement and placement_idle(feeds, placement))
-    if (idle or room_idle) and body.get('check'):
-        from orders_companion_header import snapshot as orders
-        extra = orders(connect)
-        if (extra.get('unavailable') or extra.get('waiting') or
-                any(j.get('state') in ('waiting', 'running') for j in extra.get('jobs', []))):
-            idle = room_idle = False
-    return dict(dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
+    return dict(edge_update=edge or state.get('edge_update'), dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
                 exercise=(state.get('self_test') or {}).get('id'),
                 idle=idle, placement_idle=room_idle, revision=revision, enabled=enabled,
                 lanes=state['lanes'], incidents=sum(bool(w.get('incident')) for w in state['watches'].values()))
@@ -383,6 +396,12 @@ def render_page(user):
             st.warning('Codex is unavailable or finishing an earlier investigation.')
         else:
             st.success('Monitoring · last check ' + local(checked) + ' Sydney')
+        edge = state.get('edge_update')
+        if edge:
+            active = edge['running'].split('+')[0] or 'unknown'
+            target = edge['target'].split('+')[0]
+            label = edge['status'] if time.time()-edge['seen'] < 95 else 'Waiting for heartbeat'
+            st.caption(f'Edge Companion · running {active} · expected {target} · {label}')
         if st.button('Pause automatic fixes' if enabled else 'Resume automatic fixes', key='recovery-toggle'):
             with connect() as conn, conn.cursor() as cur:
                 cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
