@@ -11,6 +11,7 @@ from copy import deepcopy
 import prodigi_preparation as prep
 import prodigi_submission as submission
 import prodigi_checkpoints as checkpoints
+import prodigi_ticket_recovery as tickets
 
 LOCK = 19721130
 _gate = threading.Lock()
@@ -36,6 +37,13 @@ def budget(q):
 def save(value,*,expected=None):
     with prep.connect() as c,c.cursor() as q:
         budget(q)
+        if expected and tickets.pending(expected) and not tickets.pending(value):
+            # Never advance a ticket after its submission fence or a customer stop changed.
+            if (value.get('status') != 'Certificate pending' or not tickets.bound(value)
+                    or not tickets.fence_intact(q, value)):
+                value = deepcopy(expected)
+                value['message'] = 'Ticket recovery blocked by the submission record or a customer hold. Do not resubmit.'
+                value['submission']['lease_until'] = prep.now()
         return prep.save(q,value,expected=expected)
 
 
@@ -250,6 +258,10 @@ def refresh(value, order, persist, *, poll_interval=60, invoices=None):
                 and len(targets)==1 and len(targets[0].get('assets') or [])==1
                 and prep.digest(targets[0]['assets'][0].get('url'))==value.get('url_hash')
                 and not value.get('supplier_artwork_recovery')):
+            if 'support_ticket' in value:
+                tickets.advance(value, order)
+                persist(value)
+                return
             from prodigi_print_transport import verify_item
             verify_item(value,value['snapshot'],targets[0])
             value.update(status=previous_issue.get('previous_status','Submitted'),
@@ -287,14 +299,18 @@ def tick(limit=20):
           AND NOT COALESCE((value->>'hidden')::boolean,false)
           AND (value->>'status' IN ('Submitted','Complete') OR
             (value->>'status'='Needs review' AND value#>>'{supplier_sync,artwork_issue,active}'='true'))
-          AND COALESCE(value->'supplier_sync'->>'status','') NOT IN ('completed','cancelled','failed')""")
+          AND (COALESCE(value#>>'{supplier_sync,status}','') NOT IN ('completed','cancelled','failed')
+               OR (value ? 'support_ticket' AND value->>'status'='Needs review'
+                  AND value#>>'{supplier_sync,status}'='completed'))""")
         poll_interval=max(60,int(q.fetchone()['total'])*9)
         q.execute("""SELECT key,value FROM app_settings
           WHERE key LIKE 'prodigi_prepare:%%' AND value ? 'submission'
           AND NOT COALESCE((value->>'hidden')::boolean,false)
           AND (value->>'status' IN ('Submitted','Complete') OR
             (value->>'status'='Needs review' AND value#>>'{supplier_sync,artwork_issue,active}'='true'))
-          AND COALESCE(value->'supplier_sync'->>'status','') NOT IN ('completed','cancelled','failed')
+          AND (COALESCE(value#>>'{supplier_sync,status}','') NOT IN ('completed','cancelled','failed')
+               OR (value ? 'support_ticket' AND value->>'status'='Needs review'
+                  AND value#>>'{supplier_sync,status}'='completed'))
           AND COALESCE((value->'supplier_sync'->>'next_at')::timestamptz,'epoch')<now()
           AND COALESCE((value->'submission'->>'lease_until')::timestamptz,'epoch')<now()
           ORDER BY COALESCE(value->'supplier_sync'->>'checked_at',''),updated_at
@@ -330,13 +346,19 @@ def tick(limit=20):
             v['submission']['lease_until']=after(300)
             prep.save(q,v)
     def read(oid):
-        try:return prep.Client().order(oid)
-        except Exception:return None
+        # Search only opted-in Inbox tickets, off the DB transaction. Always
+        # read Prodigi after mail so a notice cannot certify an old response.
+        notices = [tickets.mailbox_update(v) for v in groups[oid]]
+        try:return prep.Client().order(oid), notices
+        except Exception:return None, notices
     invoices=checkpoints.billing_reader()
     with ThreadPoolExecutor(max_workers=4,thread_name_prefix='prodigi-read') as pool:
-        for (oid,values),order in zip(groups.items(),pool.map(read,groups)):
-            for value in values:
+        ordered = sorted(groups, key=lambda oid: any(tickets.pending(v) for v in groups[oid]))
+        for oid, (order, notices) in zip(ordered, pool.map(read, ordered)):
+            for value, notice in zip(groups[oid], notices):
                 expected=deepcopy(value)
+                if notice:
+                    value['support_ticket'] = notice
                 try:
                     if order is None:raise ValueError('Supplier status temporarily unavailable.')
                     refresh(value,order,lambda _:None,poll_interval=poll_interval,invoices=invoices)
@@ -345,6 +367,8 @@ def tick(limit=20):
                     # instead of treating a network failure as a production failure.
                     value.setdefault('supplier_sync',{}).update(next_at=after(60),delayed=True)
                 finally:
+                    if tickets.pending(value) and (value.get('supplier_sync') or {}).get('status') == 'completed':
+                        value['supplier_sync']['next_at'] = after(max(300, poll_interval))
                     value['submission']['lease_until']=prep.now()
                     save(value,expected=expected)
     submission.kick()

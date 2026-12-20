@@ -136,6 +136,13 @@ def snapshot(connect, *, editions=None):
                     elif diagnosis.get('status') == 'Needs human review' and diagnosis.get('finished'):
                         jobs[-1]['label'] += ' · Review needed'
                         jobs[-1]['detail'] = 'Codex diagnosis finished. ' + jobs[-1]['detail']
+            if jobs[-1]['state'] == 'failed' and v.get('support_ticket'):
+                from prodigi_ticket_recovery import pending as ticket_pending, notice
+                if ticket_pending(v):
+                    ticket = v['support_ticket']
+                    if ticket.get('notice_at'):
+                        jobs[-1]['label'] += ' · Ticket update'
+                    jobs[-1]['detail'] = notice(ticket) + ' ' + jobs[-1]['detail']
             if state == 'failed' and jobs[-1]['state'] == 'waiting' and not (signin or recovering):
                 repair_waiting += 1
         return dict(enabled=prep.enabled(),automation_enabled=bool(rows and rows[0]['automatic']),online=bool(rows and rows[0]['online']),waiting=rows[0]['waiting'] + repair_waiting if rows else 0,jobs=jobs)

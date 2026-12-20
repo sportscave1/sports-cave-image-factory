@@ -93,6 +93,14 @@ def scan(config,imap,orders_loader):
         key=PREFIX+prep.digest([imap.configuration.address.casefold(),identity])
         if read(key):continue
         body=imap.read_message(header,load_inline_images=False)
+        from prodigi_ticket_recovery import supplier_mail, incoming
+        if supplier_mail(header):
+            try:
+                incoming(header, body)
+            except Exception:
+                # The leased supplier read also checks for missed notices.
+                __import__('logging').getLogger(__name__).warning('Ticket wake deferred to supplier sync')
+            continue
         request=policy.classify(header.get('subject',''),body.get('text',''),is_reply=bool(header.get('in_reply_to') or header.get('references')))
         if request['kind']=='ignore' or body.get('warnings'):continue
         orders=orders_loader(emails=[header['sender']['email'].casefold()])
