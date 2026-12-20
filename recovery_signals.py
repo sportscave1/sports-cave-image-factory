@@ -27,6 +27,9 @@ ERROR = {'stalled', 'needs attention', 'blocked', 'error', 'failed', 'stopped', 
          'no transfer progress', 'update needed', 'timed out', 'timeout', 'lease expired'}
 
 
+DESIGN_TIMEOUT = 'verified final Review delivery did not arrive'
+
+
 def checkpoint(lane, job):
     text = (str(job.get('label') or '') + ' ' + str(job.get('detail') or '')).lower()
     terms = [term for term in TERMS if term in text]
@@ -36,6 +39,10 @@ def checkpoint(lane, job):
                'Failed to fetch', 'Missing source ICC', 'Recovered existing conversation',
                'review metadata', 'Queue paused', 'Waiting for Meta catalogue', 'waiting for live publication')
     evidence = [m for m in markers if m.lower() in text]
+    if lane == 'design':
+        from design_delivery_upload import PHOTO_UNAVAILABLE
+        evidence.extend(m for m in (DESIGN_TIMEOUT, 'Waiting for the job ZIP', PHOTO_UNAVAILABLE)
+                        if m.lower() in text)
     if lane == 'orders':
         evidence = job.get('order_evidence', [])
     elif lane == 'editions':
@@ -135,6 +142,8 @@ def desktop(connect, lane, ids):
                          else 'waiting' if not stage else 'running' if stage < 4 or transfer.get('label') else 'failed')
                 jobs.append(dict(id=row['id'], stage=stage, state=state, updated_at=row['updated_at'].isoformat(),
                                  detail=message + ' ' + transfer.get('detail', ''), label=transfer.get('label') or designs.LABELS[stage],
+                                 dispatch_id=(row['display_output'] if re.fullmatch(
+                                     r'[a-f0-9-]{36}', row.get('display_output') or '') else None),
                                  percent=transfer.get('percent', 0),
                                  edit_hold=row['section'] == 'edit' and transfer.get('edit_hold'),
                                  can_recover=stage == 5 and row['section'] != 'edit' and delivery.eligible(row)))
@@ -278,11 +287,15 @@ def observe(state, feeds, now):
                 # Ads has already waited 180s and verified the stage and saved conversation.
                 reason = f"Message {job['cover_issue']['message']}/4 stalled"
             elif current == 'failed':
-                if lane in ('orders','editions'):
+                if lane in ('orders','editions','design'):
                     summary = 'Needs attention'
                 if lane == 'upload' and (watch.get('incident') or job.get('room_contact_lost')):
                     summary = 'Needs attention'
-                if 'next check from' not in job['terms'] or elapsed >= 900:
+                # The late ZIP poll is independent of diagnosis. It cannot undo
+                # a terminal watchdog failure, even when its countdown changes.
+                delivery_timeout = (lane == 'design' and job['stage'] == 5
+                                    and DESIGN_TIMEOUT in job['evidence'])
+                if delivery_timeout or 'next check from' not in job['terms'] or elapsed >= 900:
                     reason = 'Room chat contact lost' if job.get('room_contact_lost') else 'Failed'
             elif job['attempts'] >= 4 and elapsed >= 60:
                 reason = 'Repeated recovery'
@@ -303,6 +316,19 @@ def observe(state, feeds, now):
                 # A legacy diagnosis could only see 93%. Re-open once when a specific
                 # placement times out after an explicit pre-push stop. Never replay a send.
                 sent = watch.get('sent') or {}
+                # Recover one proven pre-launch refusal on the same failed
+                # attempt. Never replay an ambiguous launch or a completed run.
+                if (lane == 'design' and current == 'failed' and job['stage'] == 5
+                        and DESIGN_TIMEOUT in job['evidence'] and not watch.get('design_rechecked')
+                        and watch.get('status') == 'Needs attention'
+                        and watch.get('message', '').startswith('Stopped: The original checkpoint changed')
+                        and watch.get('release') == 'Stopped during checkpoint verification.'
+                        and not any(watch.get(k) for k in ('permit','commit','retry'))
+                        and all(sent.get(k) == job[k] for k in
+                                ('id','dispatch','updated','stage','state','percent','step','recoverable'))):
+                    history.insert(0, dict(watch, status='Design diagnosis stopped before launch', closed=now))
+                    watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job,
+                        seen=now, held=False, online=feed['online'], waiting=len(waiting), design_rechecked=True)
                 # A hard failure is new evidence even when the patch was acknowledged.
                 # Retire the stall once. Never reopen a diagnosis of that same failure.
                 if (lane == 'upload' and current == 'failed' and job.get('stage') == 7

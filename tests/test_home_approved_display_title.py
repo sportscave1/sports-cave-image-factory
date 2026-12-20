@@ -30,7 +30,7 @@ def test_home_label_does_not_lock_the_artwork(section, selected, expected):
     assert "Verified Rivals" in prompt
     assert prompt.count(NEW_DESIGN_TITLE_GUIDANCE) == 1
     assert prompt.index(NEW_DESIGN_TITLE_GUIDANCE) < prompt.index("**2.")
-    assert "Make the collector title the main lettering" in prompt
+    assert "Make the collector title the largest lettering" in prompt
     assert "one group at 250 px" in prompt
     assert "continue without pausing for approval" in prompt
     assert _waiting_prompt(dict(id=key, section=section, title=title, prompt=prompt)) == prompt

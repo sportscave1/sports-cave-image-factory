@@ -670,11 +670,18 @@
       /\bbefore I could\b[^.!?\n]{0,160}\b(?:save|deliver|finish)\b/i.test(clean);
     const designFailure = /\b(?:image (?:service|tool)|generation)\b[^.!?\n]{0,100}\b(?:rejected|blocked|failed|cancelled|canceled)\b|\b(?:workspace|session)\b[^.!?\n]{0,80}\bdisconnected\b|\b(?:cannot|could not|unable to)\s+(?:complete|finish|deliver)\b/i.test(clean);
     const imageRejection = /\b(?:image_generation_blocked|image_gen_blocked)\b|\bimage (?:generation|service|tool)\b[^.!?\n]{0,60}\b(?:moderation_blocked|blocked|rejected|refused|denied)\b/i.test(clean);
+    // Some completed design replies omit the marker. Require both the absent
+    // source and a withheld export. Send only a fixed cause, never the reply.
+    const photoMissing = design && !generating &&
+      /\b(?:couldn['’]t|could not|unable to|cannot|failed to)\s+(?:obtain|verify|find|locate|access|source|download)\b[^.!?\n]{0,140}\b(?:photographs?|photos?|images?|originals?)\b/i.test(clean) &&
+      /\b(?:no (?:review )?zip (?:was )?(?:created|exported|uploaded)|(?:companion |review )?export (?:was )?withheld)\b/i.test(clean) &&
+      !/\b(?:SC_DESIGN_FILES|ready for review|successfully (?:exported|uploaded)|resolved|recovered)\b/i.test(clean);
     const designBlocked = design && !generating && ((designIncomplete && designFailure) ||
       (imageRejection && !/\b(?:delivered|saved|resolved|recovered|SC_DESIGN_FILES|publication)\b/i.test(clean)));
     const reason = marker ? (ad && /\bmoderation_blocked\b/i.test(clean)
       ? 'Image provider moderation_blocked. ' + marker[1]
       : design || ad ? marker[1] : 'ChatGPT reported an upload failure: ' + marker[1]) :
+      photoMissing ? 'PHOTO_SOURCE_UNAVAILABLE' :
       designBlocked ? 'Design stopped before delivery: ' + clean.trim() :
       moderationBlocked ? 'ChatGPT reported an upload failure: MODERATION' :
       alert ? 'ChatGPT error: ' + alertText : '';

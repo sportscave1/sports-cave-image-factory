@@ -86,11 +86,15 @@ def edit_export(job):
             and MARKER in job['prompt'] and EXPORT_MARKER in job['prompt'])
 
 
+PHOTO_UNAVAILABLE = 'No usable athlete photo found · Review ZIP not created'
+
+
 def eligible(job):
     from morning_design_queue import CHAT
     return (job['stage'] in (2, 3, 5) and (edit_export(job) if job['section'] == 'edit' else not job['file_id']) and not job['file_path']
             and CHAT.fullmatch(job['chat_url']) is not None
             and not job['prompt'].startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n')
+            and job['message'] != PHOTO_UNAVAILABLE
             and not job['message'].startswith(('Cancelled by user.', 'Moved to pending by user.')))
 
 
@@ -228,10 +232,10 @@ def pending_deliveries(cur, offer=None):
              OR starts_with(j.prompt,%s))
         AND j.prompt NOT LIKE 'SPORTS CAVE EXISTING DESIGN REFRESH%%'
         AND j.message NOT LIKE 'Cancelled by user.%%' AND j.message NOT LIKE 'Moved to pending by user.%%'
-        AND COALESCE(r.value->>'hold','false')='false'
+        AND j.message<>%s AND COALESCE(r.value->>'hold','false')='false'
         AND COALESCE((r.value->>'due')::bigint,0)<=extract(epoch from now())
         AND j.chat_url ~ '^https://chatgpt[.]com/g/g-p-6a1e449948e881919c1e345006d63654(-[a-z0-9-]+)?/c/[a-f0-9-]{36}$'
-        ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""", (EXPORT_MARKER, MARKER))
+        ORDER BY COALESCE((r.value->>'due')::bigint,0),j.updated_at DESC,j.id LIMIT 12""", (EXPORT_MARKER, MARKER, PHOTO_UNAVAILABLE))
     jobs = []
     for job in cur.fetchall():
         if eligible(job) and matches(job, offer):
@@ -300,6 +304,8 @@ def diagnostics(cur, jobs):
         if key not in ids:
             continue
         output = ids[key]
+        if job['stage'] == 5 and job['message'] == PHOTO_UNAVAILABLE:
+            continue  # A pending sync from before the final response is stale.
         state = rows.get(RECOVERY + output)
         upload = rows.get(PREFIX + output)
         times = (rows.get(TIMING + output) or {}).get('timing') or {}
@@ -420,10 +426,14 @@ def instructions(job):
                "Design Studio restores the original upload intent, product link and job ID. "
                f'Include review_edit_job_id="{job["id"]}", review_edit_source_id="{job["file_id"]}", '
                f'review_edit_source_revision="{job["file_rev"]}". This' if edit else 'new design this')
-    scene = ""
+    scene = ("" if edit else
+             "If a photo is unavailable, use the best accessible alternative and continue. Only if no usable "
+             "subject photograph exists after trying alternatives and no ZIP was exported, end with exactly "
+             "SC_DESIGN_BLOCKED: PHOTO_SOURCE_UNAVAILABLE on its own line instead of the success receipt. "
+             "For another unresolved technical failure, end with SC_DESIGN_BLOCKED: followed by a short cause.\n")
     if "Edit this selected artwork according to the comments above." in job['prompt']:
         scene = f"""If image generation rejects a selected PSD edit, do not retry the rejected edit. Continue with the original layers and available photographs in Photoshop without further subject generation. If you can finish the requested edit locally, use steps 1 to 5.
-For a numbered landscape PSD where the brief explicitly asks to replace a portrait, if you cannot assemble the PSD but already have a suitable authorised real photo, hand it to Companion for private Review. Only use this for a portrait occupying the left or right half where the other half holds the title and signature. Use an RGB JPEG at least 720 pixels each side, under 20 MiB, with the subject filling the image and no watermark or other people. Save it create-only as {_output_key(job)}.portrait.jpg in the Companion Exports inbox below, verify its size and SHA-256, and end with exactly this line replacing <side> with left or right (the original portrait side) and <digest> with the lowercase hex SHA-256:
+For a numbered landscape PSD where the brief explicitly asks to replace a portrait, if you cannot assemble the PSD but already have a suitable real photo, hand it to Companion for private Review. Only use this for a portrait occupying the left or right half where the other half holds the title and signature. Use an RGB JPEG at least 720 pixels each side, under 20 MiB, with the subject filling the image and no watermark or other people. Save it create-only as {_output_key(job)}.portrait.jpg in the Companion Exports inbox below, verify its size and SHA-256, and end with exactly this line replacing <side> with left or right (the original portrait side) and <digest> with the lowercase hex SHA-256:
 SC_DESIGN_BLOCKED: Image generation blocked. Portrait <side> SHA256 <digest>
 Otherwise preserve the subject. For an unnumbered single-scene landscape draft, generate just the empty setting once, matching the original lighting, perspective and subject position. No people, products, text, logos or badge. Save as opaque RGB PNG 1536 x 1086, under 24 MiB. Upload only {_output_key(job)}.background.png create-only to the Companion Exports inbox below. Verify its size, then finish with this single line replacing <digest> with the lowercase SHA-256 of the PNG and no extra punctuation.
 SC_DESIGN_BLOCKED: Image generation blocked. Background SHA256 <digest>

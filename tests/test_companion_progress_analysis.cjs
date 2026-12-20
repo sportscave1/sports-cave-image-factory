@@ -73,3 +73,23 @@ test('upload monitoring remains one bounded watcher and reports the unchanged bl
   assert.deepEqual(JSON.parse(JSON.stringify(f.messages)),[{type:'project:blocked',code:'SHOPIFY'}]);
   assert.equal(f.intervals.size,0);assert.equal(f.timeouts.size,0);assert.equal(f.listeners.size,0);
 });
+
+
+test('finished photo failures require an absent source and a withheld export',()=>{
+  const f=probe(candidate,true);
+  for(const text of ['I couldn’t verify a photograph showing both quarterbacks together. Companion export withheld.',
+                     "I couldn't obtain a full-resolution original. No Review ZIP was exported."]){
+    f.state.text=text;
+    assert.equal(f.read().reason,'PHOTO_SOURCE_UNAVAILABLE');
+    f.state.generating=true;
+    assert.equal(f.read().blocked,false);
+    f.state.generating=false;
+    f.state.text=text+' Recovered and successfully exported.';
+    assert.equal(f.read().blocked,false);
+    const upload=probe(candidate);
+    upload.state.text=text;
+    assert.equal(upload.read().blocked,false);
+  }
+  f.state.text='SC_DESIGN_BLOCKED: PHOTO_SOURCE_UNAVAILABLE';
+  assert.equal(f.read().reason,'PHOTO_SOURCE_UNAVAILABLE');
+});

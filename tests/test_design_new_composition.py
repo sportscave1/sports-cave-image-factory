@@ -66,7 +66,7 @@ def test_new_design_replaces_generation_conflicts_without_blocking_review():
                         'Do not automatically paste whole source cutouts over them.',
                         'Reject assumed feelings, invented relationships with a city',
                         'Corner ornaments are optional, never the default.',
-                        'Continue authorised review saves and delivery',
+                        'Continue review saves and delivery',
                         'continue without pausing for approval'):
         assert requirement in prompt
 

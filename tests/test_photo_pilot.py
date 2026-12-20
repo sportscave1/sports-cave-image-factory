@@ -70,3 +70,25 @@ def test_freeform_nfl_and_unrelated_notes():
     assert not photo.is_nfl(brief, "Ice Hockey")
     assert not photo.is_nfl("Sport: College Football")
     assert not photo.is_nfl("NFL mentioned in a comparison")
+
+
+def test_new_design_outbound_title_and_photo_rules_and_legacy_retry():
+    import re
+    key = str(uuid4())
+    brief = "Use an authorised portrait. His name is the enduring title. Check commercial rights. Keep the era."
+    for sport in ("NFL", "NBA"):
+        prompt = queue._job_prompt(key, "Example Player", brief, sport=sport)
+        job = dict(id=key, section="manual", title="Example Player", stage=1, prompt=prompt)
+        outbound = delivery.companion_prompt(job)
+        assert not re.search("authori[sz]ed|commercial|name is the enduring title", outbound, re.I)
+        assert "Keep the era." in outbound and "25–35%" in outbound
+        assert "cinematic Sports Cave title" in outbound and "PHOTO_SOURCE_UNAVAILABLE" in outbound
+        if sport == "NFL":
+            assert "A shared photograph is optional" in outbound
+            old = (photo.HEADING + "Queue label: Example Player\n**STORY-LED COLLECTOR TITLES**\n"
+                   "Old rules\nPrimary market = USA\n" + brief +
+                   "\n\nWork through this authorised job continuously.\nNFL collector background"
+                   "\n\nAUTOMATIC DESIGN QUEUE RECEIPT\nQueue output receipt: " + key + "\n")
+            updated = photo.upgrade_waiting(old)
+            assert "25–35%" in updated and "Keep the era." in updated and "Old rules" not in updated
+            assert updated.endswith(key + "\n") and photo.upgrade_waiting(updated) == updated

@@ -90,6 +90,9 @@ def _prompt(title, story, *, edit=None, primary_market="", refresh_product_id=No
         from design_review_prompt import build_edit_prompt
         return build_edit_prompt(title, context, edit["source"], edit["metadata"])
 
+    if refresh_product_id is None and not preserve_refresh_edition:
+        from design_photo_prompt import creative_brief
+        context = creative_brief(context)
     handoff_fields = 'upload_intent (new_product), existing_shopify_product_id (null)'
     handoff_identity = 'A shared athlete or similar title alone does not make this a refresh.'
     if refresh_product_id is not None:
@@ -143,7 +146,7 @@ Keep the existing full website product title verbatim for JSON design_title and 
                    if primary_market in {'AUS', 'USA', 'UK', 'CA', 'CAN', 'NZ'} else '')
     return f"""Sports Cave event: {title}
 
-**Start the authorised new-design job**
+**Start the new-design job**
 
 {CONTINUOUS_DESIGN_FLOW}Read SPORTS-CAVE-LIMITED-EDITION-COLLECTOR-DESIGNS.txt once for this job. Follow the current brief, job instructions and shared creative standards. For this new-design job, the integration rules below supersede older cutout-only compositing and mandatory whole-subject replacement instructions; photographic identity and factual accuracy remain mandatory. The integrated collector composition below governs creative layout across New Design, Refresh and Edit within the requested scope. Preserve authentic photographic units while composing venue, supporting moment, abstraction, title, exact plaque footprint and border together; source fidelity does not lock the original background or dictate a photo-first layout. These directions supersede conflicting photo-first, optional collector-treatment, pasted-photo and tiny-patch defaults in older guides, including the referenced project file. Treat Decision, Timing, Recommendation, Monitor or Wait in the brief as research context. Proceed through research, composition planning, one creative generation, assembly and finishing, then one verified final PSD and matching JSON in Design Studio Review. Display references/artwork and continue without pausing for approval.
 
@@ -153,7 +156,7 @@ Keep the existing full website product title verbatim for JSON design_title and 
 
 **1. Research the story, sources and master**
 
-Use authorised read-only Shopify reports for comparable bestsellers and a lower-selling print where supported. If unavailable, use verified storefront bestsellers or approved references in the closest comparable sport or collector collection. Treat unranked products as style references only. Draw original cues without attributing sales to design.
+Use read-only Shopify reports for comparable bestsellers and a lower-selling print where supported. If unavailable, use verified storefront bestsellers or approved references in the closest comparable sport or collector collection. Treat unranked products as style references only. Draw original cues without attributing sales to design.
 
 {TIMELESS_ARTWORK_GUIDANCE}{story_guidance}
 
@@ -181,7 +184,7 @@ Inspect generation 1 beside the photographs for identity, natural texture and th
 
 Place the original plaque pair at the reviewed layout transform and verify its title-group anchor in the final composite. Limit other PSD work to a named defect or required photographic source restoration, including local correction of missing selected venue detail, lost supporting imagery, disconnected abstraction, weak title–badge integration or defective border construction. Use verified source layers, editable type and paths, and source-derived collector detail; do not turn finishing into an unrelated redesign or another generation. Retain successfully integrated generated subjects when side-by-side comparison verifies faithful identity, expression, anatomy and sporting details. Do not automatically paste whole source cutouts over them. Apply the coherent original-photo repair method in the existing finishing inspection below on separate editable masked layers; preserve successful generated surroundings. Keep the abstract treatment adjustable through masks. A visual criticism never triggers another generation.
 
-Retry a transient tool failure once per authorised method. Retry image generation once only if a technical failure produced no usable output. Keep a photo-only fallback clearly provisional. If access requires sign-in, use an already authorised method. For moderation, record the exact stated reason, use only a compliant request within the existing allowance, and never retry by disguising or bypassing a rejection. Defer dependencies; finish independent work. Verify an uncertain write’s exact path, identity and contents before retrying.
+Retry a transient tool failure once per available method. Retry image generation once only if a technical failure produced no usable output. Keep a photo-only fallback clearly provisional. If access requires sign-in, use an already connected method. For moderation, record the exact stated reason, use only a compliant request within the existing allowance, and never retry by disguising or bypassing a rejection. Defer dependencies; finish independent work. Verify an uncertain write’s exact path, identity and contents before retrying.
 
 **4. Inspect and finish the assembled PSD**
 
@@ -243,6 +246,7 @@ def article_html(item, *, heading=None, allow_ads=False, legend=False, design_st
             'Uploaded · needs review': ('!', 'attention'),
             'Needs attention': ('!', 'attention'),
             'Delivery incomplete · needs attention': ('!', 'attention'),
+            'No usable athlete photo found · Review ZIP not created': ('!', 'attention'),
             'Deleted · ready to redo': ('!', 'attention'),
             'Generating': ('◌', 'running'),
             'Opening ChatGPT': ('◌', 'running'),

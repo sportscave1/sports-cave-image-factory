@@ -517,8 +517,8 @@ def test_create_design_uses_recent_performance_as_context_for_a_timeless_title()
                      "Decision: Monitor the decider before starting another cricket print.")
     assert 'Execution decision: Create “Tom Banton — The Adelaide Century” now.' not in result
     assert 'Monitor or Wait in the brief as research context' in result
-    assert '**Start the authorised new-design job**' in result
-    research = result.index('Use authorised read-only Shopify reports')
+    assert '**Start the new-design job**' in result
+    research = result.index('Use read-only Shopify reports')
     title = result.index('**STORY-LED COLLECTOR TITLES**')
     assert research < title < result.index('Use web image search')
     assert 'closest comparable sport or collector collection' in result
@@ -565,7 +565,7 @@ def test_full_edition_and_selected_story_design_prompt(monkeypatch):
         "If it passes, proceed directly to the final save",
         "Story-led collector border and print safety",
         "number editable and aligned inside the plaque",
-        "Continue the authorised Review handoff",
+        "Continue the Review handoff",
         "ORIGINAL EDITABLE ARTWORK", "FINAL POLISHED ARTWORK", "SC_EDITION_NUMBER",
         "create-only mode", "Reopen that saved revision", "parser plus a rendered preview",
         "99_PSD_NEEDS_REVIEW_DO_NOT_DELETE/JSON/", "intended_collections", "dropbox_revision",

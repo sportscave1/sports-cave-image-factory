@@ -861,3 +861,21 @@ def test_create_design_queues_shared_prompt_once_and_dispatches_to_companion(sto
     assert 'one creative image-generation call' in job['prompt']
     assert 'sport="NBA"' in job['prompt']
     assert first.json()['id'] in job['prompt']
+
+
+def test_no_photo_stops_zip_polling_only_on_finished_bound_chat(store):
+    from design_delivery_upload import PHOTO_UNAVAILABLE, pending_deliveries
+    cur, token = store
+    publish(cur, count=1)
+    key = queue.tick(token, [])['jobs'][0]['id']
+    chat = 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654-designs/c/00000000-0000-0000-0000-000000000001'
+    queue.tick(token, [dict(id=key, state='submitted', chat_url=chat)])
+    event = dict(id=key, state='blocked', chat_url=chat, finished=True, generating=False,
+                 reason='PHOTO_SOURCE_UNAVAILABLE')
+    for changes in (dict(generating=True), dict(chat_url=chat[:-1]+'2'), dict(files_ready=key)):
+        queue.tick(token,[dict(event,**changes)])
+        assert queue.list_jobs()[0]['stage'] == 2
+    queue.tick(token,[event])
+    result = queue.list_jobs()[0]
+    assert result['stage'] == 5 and result['label'] == PHOTO_UNAVAILABLE
+    assert not pending_deliveries(cur)

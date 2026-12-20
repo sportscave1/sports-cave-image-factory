@@ -23,7 +23,7 @@ Preserve the existing badge position and size unless the user requests a change.
 
 {COLLECTOR_LAYER_RULES}
 
-Inspect the assembled placement at full size and thumbnail size. Verify legibility, layer identity, editability, alignment and the chosen transform. Honour explicit locks and apply changes only within the authorised edit scope.
+Inspect the assembled placement at full size and thumbnail size. Verify legibility, layer identity, editability, alignment and the chosen transform. Honour explicit locks and apply changes only within the requested edit scope.
 
 """
 

@@ -174,9 +174,9 @@ def _waiting_refresh_prompt(job):
 def _waiting_prompt(job):
     """Upgrade only unclaimed snapshots, keeping the saved brief and job ID."""
     prompt = job['prompt']
-    from design_photo_prompt import HEADING
+    from design_photo_prompt import HEADING, upgrade_waiting
     if job.get('section') != 'edit' and prompt.startswith(HEADING):
-        return prompt
+        return upgrade_waiting(prompt)
     if job.get('section') == 'edit':
         from design_edit_delivery import MARKER
         if MARKER in prompt:
@@ -190,7 +190,10 @@ def _waiting_prompt(job):
         return prompt
     if prompt.startswith('SPORTS CAVE EXISTING DESIGN REFRESH\n'):
         return _waiting_refresh_prompt(job)
-    if '\n\n**Start the authorised new-design job**\n\n' in prompt:
+    legacy_start = '\n\n**Start the authorised new-design job**\n\n'
+    start = '\n\n**Start the new-design job**\n\n'
+    if legacy_start in prompt or start in prompt:
+        prompt = prompt.replace(legacy_start, start, 1)
         from design_collector_titles import APPROVED_DISPLAY_TITLE, NEW_DESIGN_TITLE_GUIDANCE
         from design_new_composition import (PURPOSEFUL_ABSTRACT, COMPLEMENTARY_IMAGES, POSTER_IMAGE_SELECTION,
                                             COMPLETE_COMPOSITION, CREATIVE_REVIEW, REVIEW_RELATIONSHIPS)
@@ -212,7 +215,7 @@ def _waiting_prompt(job):
                                           MOTORSPORT_JSON, MOTORSPORT_ARTWORK, MOTORSPORT_PLACEMENT,
                                           MOTORSPORT_INTEGRATION, MOTORSPORT_FINISH_CHECK)):
             return prompt
-        _, _, body = prompt.partition('\n\n**Start the authorised new-design job**\n\n')
+        _, _, body = prompt.partition(start)
         if '**CONTINUOUS DESIGN FLOW — NEW, EDIT AND REFRESH**' in body:
             _, _, body = body.partition('Display references/artwork and continue without pausing for approval.\n\n')
         else:
@@ -374,9 +377,10 @@ def _posted_designs(cur, jobs, published):
 
 def incomplete_deliveries():
     """List unresolved delivery incidents for backend diagnostics only."""
+    from design_delivery_upload import PHOTO_UNAVAILABLE
     return [job for job in list_jobs(display_only=True)
             if job['stage'] == 5 and not job.get('file_path') and not job.get('cancelled')
-            and job['label'] == 'Delivery incomplete · needs attention']
+            and job['label'] in ('Delivery incomplete · needs attention', PHOTO_UNAVAILABLE)]
 
 
 def _superseded_edits(jobs, progress):
@@ -410,7 +414,7 @@ def list_jobs(day=None, *, display_only=False):
             ORDER BY (stage BETWEEN 0 AND 3) DESC,
                      CASE WHEN stage>3 THEN updated_at END DESC,edition_date,created_at,id LIMIT 100''', (day, day))
         jobs = cur.fetchall()
-        from design_delivery_upload import diagnostics, eligible, PHOTO_REQUIRED, SOURCE_REQUIRED
+        from design_delivery_upload import diagnostics, eligible, PHOTO_REQUIRED, SOURCE_REQUIRED, PHOTO_UNAVAILABLE
         progress = diagnostics(cur, jobs)
         published = _published_designs(cur, jobs)
         posted = _posted_designs(cur, jobs, published)
@@ -431,7 +435,7 @@ def list_jobs(day=None, *, display_only=False):
                             and (r['message'].startswith('PSD delivered to Design Studio Review. Delivery is verified;')
                                  or r['message'] == 'Done')
                             else status['label'] if status.get('label')
-                            else r['message'] if r['stage'] == 5 and r['message'] in (PHOTO_REQUIRED, SOURCE_REQUIRED)
+                            else r['message'] if r['stage'] == 5 and r['message'] in (PHOTO_REQUIRED, SOURCE_REQUIRED, PHOTO_UNAVAILABLE)
                             else 'Delivery incomplete · needs attention' if r['stage'] == 5 and not r['file_path']
                             else DELIVERED if r['stage'] == 4 and r['message'] == DELIVERED
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
@@ -666,9 +670,13 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
                 continue
             chat = event.get('chat_url', '')
             chat = chat if isinstance(chat, str) and CHAT.fullmatch(chat) else ''
-            from design_delivery_upload import image_block, request_photoshop
+            from design_delivery_upload import image_block, request_photoshop, PHOTO_UNAVAILABLE
+            photo_missing = state == 'blocked' and event.get('reason') == 'PHOTO_SOURCE_UNAVAILABLE'
+            if photo_missing and (not chat or event.get('finished') is not True
+                                  or event.get('generating') is not False or event.get('files_ready')):
+                continue
             fallback = bool(chat and image_block(event))
-            if fallback:
+            if fallback or photo_missing:
                 cur.execute('SELECT stage,chat_url FROM morning_design_jobs WHERE id=%s FOR UPDATE', (key,))
                 bound = cur.fetchone()
                 if not bound or bound['stage'] not in (1, 2, 3) or bound['chat_url'] not in ('', chat):
@@ -678,7 +686,7 @@ def tick(token, events, capacity=1, recovery=None, library_transfer=True, versio
             cur.execute('''UPDATE morning_design_jobs SET stage=%s,message=%s,
                 chat_url=CASE WHEN %s<>'' THEN %s ELSE chat_url END,updated_at=now()
                 WHERE id=%s AND (stage=1 OR (stage BETWEEN 2 AND 3 AND %s=5)) RETURNING id,prompt''',
-                (stage, str(event.get('reason') or '')[:1600], chat, chat, key, stage))
+                (stage, PHOTO_UNAVAILABLE if photo_missing else str(event.get('reason') or '')[:1600], chat, chat, key, stage))
             changed = cur.fetchone()
             if changed and fallback:
                 cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))

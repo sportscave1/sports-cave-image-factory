@@ -7,7 +7,7 @@ IDENTITY_OVERRIDES_CONTINUITY = (
     "supporting faces. Carry forward successful composition and styling only. Never lock, "
     "regenerate or carry forward an altered face. Preserve facial features, proportions, gaze, "
     "expression, genuine marks and natural texture. Subtle changes to body placement, crop, "
-    "scale or lighting may serve the design within the authorised scope and source rules. "
+    "scale or lighting may serve the design within the requested scope and source rules. "
     "Keep the depicted anatomy, pose and sporting details truthful. If face repair fails, find "
     "a higher-resolution verified original or adapt the subject’s scale and crop. A recognisably "
     "different face fails identity and is ineligible as an accepted final design even if a "
@@ -42,7 +42,7 @@ _SOURCE_FINISH = (
     "successful surrounding generated artwork.\n\n"
 )
 _DELIVERY = (
-    "Continue authorised review saves and delivery.\n\n"
+    "Continue review saves and delivery.\n\n"
 )
 
 AUTHENTICITY_CHECK = f"{AUTHENTICITY_HEADING}\n\n{_SOURCE_COMPARISON}{_SOURCE_FINISH}{_DELIVERY}"
@@ -70,7 +70,7 @@ REVIEW_SUBJECT_PRESERVATION = (
     "**REVIEW REPLACEMENT — EXISTING SUBJECT PRESERVED**\n\n"
     "If verified originals remain unavailable, compare the revision with the exact pre-edit PSD "
     "at 100% and thumbnail size. Restore protected regions from those exact pixels when needed. "
-    "Account for authorised placement or proportional scale and require no visible deterioration "
+    "Account for requested placement or proportional scale and require no visible deterioration "
     "in identity, features or expression. The pre-edit PSD establishes preservation only. "
     "If the edit wins and required PSD and collector-layer checks pass, continue verified replacement "
     "and cleanup in Review. If preservation cannot be verified, a discrepancy is visible, or a "

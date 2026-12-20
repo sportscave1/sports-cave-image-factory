@@ -65,7 +65,7 @@ def test_targeted_edit_overrides_new_design_defaults_before_shared_stages():
                      edit=dict(source=source, metadata=dict(upload_intent='new_product')))
     assert prompt.count(EDIT_EXECUTION_RULES) == 1
     assert prompt.index(EDIT_EXECUTION_RULES) < prompt.index('**1.')
-    assert '**Start the authorised new-design job**' not in prompt
+    assert '**Start the new-design job**' not in prompt
     assert 'Zero creative generations are required for a local correction' in prompt
     assert 'Skip unrelated bestseller research, image searches' in prompt
     assert 'chunked Dropbox upload sessions' in prompt

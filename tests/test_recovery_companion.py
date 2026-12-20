@@ -383,3 +383,43 @@ def test_order_fix_is_retained_in_studio_without_retry_or_release(tmp_path, monk
     result = agent.investigate(tmp_path,dict(lane='orders',incident=KEY),'test')
     assert calls[0][-1]=='Implemented Locally'
     assert 'Local repair' in result['release'] and not result.get('retry') and not result.get('commit')
+
+
+def test_design_sync_countdown_keeps_codex_launch_and_rechecks_one_prelaunch_stop(store,monkeypatch):
+    queue, sql = store
+    sql.execute("CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz DEFAULT now())")
+    detail = 'ChatGPT finished, but a verified final Review delivery did not arrive within five minutes.'
+    failed = job(lane='design', stage=5, detail=detail, can_recover=True)
+    monkeypatch.setattr(server,'snapshot',lambda *_:{'design':feed(failed),'upload':feed(),'ads':feed(),'editions':feed()})
+    monkeypatch.setattr(server,'placement_idle',lambda *_:False)
+    def tick(n, **body):
+        return server.tick(queue.connect, body, NOW+n, NOW+n)
+    first = tick(1, ready=True)['dispatch']['incident']
+    failed.update(job(lane='design', stage=5, can_recover=True,
+                      detail=detail+' Waiting for the job ZIP in Dropbox Companion Exports. Next check from 05:04'))
+    assert tick(24, check=first)['allowed']
+    refusal = dict(ok=False, message='Stopped: The original checkpoint changed · Review local receipt',
+                   release='Stopped during checkpoint verification.')
+    tick(25, result=dict(refusal, incident=first))
+    second = tick(26, ready=True)['dispatch']['incident']
+    assert first != second and tick(27,check=second)['allowed']
+    tick(28, result=dict(refusal,incident=second))
+    assert not tick(29, ready=True)['dispatch']
+    failed['dispatch'] = str(uuid4())
+    third = tick(30, ready=True)['dispatch']['incident']
+    assert third != second
+    failed['updated'] = datetime.fromtimestamp(NOW+31, timezone.utc).isoformat()
+    assert not tick(31, check=third)['allowed']
+    failed['state'] = 'cancelled'
+    assert not tick(32,check=third)['allowed']
+
+
+def test_design_source_diagnosis_is_private_and_no_other_backoff_changes():
+    from design_delivery_upload import PHOTO_UNAVAILABLE
+    failed = job(lane='design', stage=5, detail=PHOTO_UNAVAILABLE+' private name')
+    assert failed['evidence'] == [PHOTO_UNAVAILABLE] and not failed['recoverable']
+    state = dict(started=NOW)
+    signals.observe(state, {'design':feed(job(lane='design',stage=5,detail='Next check from 01:30'))}, NOW)
+    assert not signals.candidate(state,NOW)
+    signals.observe(state, {'design':feed(failed)}, NOW+1)
+    assert signals.candidate(state,NOW+1)['reason'] == 'Failed'

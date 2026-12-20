@@ -2,7 +2,7 @@
 
 MOTORSPORT_ARTWORK = """**MOTORSPORT ONLY — DRIVER AND AUTHENTIC VEHICLE REQUIRED**
 
-For new motorsport artwork and authorised full refreshes only. Exclude other sports and targeted edits.
+For new motorsport artwork and requested full refreshes only. Exclude other sports and targeted edits.
 
 Retain the recognisable driver/rider and their actual race vehicle, even when supporting imagery is normally optional. Choose one main image to dominate at thumbnail size, normally the vehicle for a race-car tribute; blend the supporting portrait into the faded archival background and keep it recognisable on closer inspection. A driver-led brief may reverse these roles. Presence does not require equal scale, brightness or contrast. One genuine photo can show both. Under the shared poster-image criteria, prefer a defining race-action frame and a recognisable competitive or victory expression over a casual portrait or static promotional vehicle image. Verify the approximate portrait era from captions, suit, team or sponsors, including for an intense face-only rivalry profile. Match a recognisable vehicle they raced in that period. Verify model, team, livery, number and sponsors. Use the exact event vehicle and livery for event tributes.
 

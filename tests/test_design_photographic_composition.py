@@ -44,7 +44,7 @@ def test_crop_generation_repair_and_review_are_integrated_in_existing_stages(pro
     assert 'After each repair, inspect that area again' in finishing
     assert finishing.count(FINAL_PHOTOGRAPHIC_REVIEW) == 1
     assert 'review notes' not in finishing.lower() and 'review_notes' not in finishing.lower()
-    assert 'continue the authorised Review delivery' in finishing and 'needs_attention' not in finishing
+    assert 'continue the Review delivery' in finishing and 'needs_attention' not in finishing
     assert 'whole-interaction repairs' in save
     assert 'Never restore a warped generated face, hand, ball' in save
     assert 'smallest coherent region' not in prompt
