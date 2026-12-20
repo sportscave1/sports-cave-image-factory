@@ -77,10 +77,53 @@ def record_production(value, order, item, next_at):
     return True
 
 
+# Never persist the supplier's free text, references or customer details.
+# These are observations only. No category confers a new submission permit.
+HOLD_REASONS = {
+    'unconfirmed': ('check submission', 'Prodigi put the order on hold after the submission attempt.'),
+    'submission': ('submission failed', 'Prodigi reported a submission failure.'),
+    'timeout': ('submission timeout', 'Prodigi reported a timeout after the submission attempt.'),
+    'exists': ('order already exists', 'Prodigi says the order already exists.'),
+    'timeout_exists': ('timeout, order exists', 'Prodigi reported a timeout and an existing order.'),
+    'payment': ('payment review', 'Prodigi requests a payment check.'),
+}
+
+
+def hold_reason(issues, receipt, prior):
+    """Classify a supplier hold after our one-shot attempt, never infer a duplicate."""
+    if (receipt.get('supplier_status') != 'on_hold' or not receipt.get('attempted_at')
+            or receipt.get('confirmed') or receipt.get('observed_external')):
+        return ''
+    parts = []
+    keys = ('type', 'code', 'title', 'message', 'description', 'detail', 'reason')
+    for entry in (issues[:20] if isinstance(issues, list) else [issues]):
+        fields = (entry.get(k) for k in keys) if isinstance(entry, dict) else [entry]
+        parts.extend(re.sub(r'[_ -]+', '', v[:512].lower()) for v in fields if isinstance(v, str))
+    text = ' '.join(parts)
+    # Some reads return only the latest failure. Retain both sides of the
+    # conflict while the same hold is active, independent of their order.
+    last = prior.get('hold_reason') if prior.get('active') and prior.get('kind') == 'supplier_reported_issue' else None
+    exists = 'orderalreadyexists' in text or last in ('exists', 'timeout_exists')
+    timeout = 'timeout' in text or 'timedout' in text or last in ('timeout', 'timeout_exists')
+    if exists:
+        return 'timeout_exists' if timeout else 'exists'
+    if 'paymentrequired' in text or last == 'payment':
+        return 'payment'
+    if timeout:
+        return 'timeout'
+    if 'submissionfailed' in text or 'failedtosubmit' in text or last == 'submission':
+        return 'submission'
+    return 'unconfirmed'
+
+
 def issue_label(value):
     issue = (((value or {}).get('supplier_sync') or {}).get('artwork_issue') or {})
     if not issue.get('active'):
         return ''
+    if issue.get('kind') == 'supplier_reported_issue' and (value.get('submission') or {}).get('supplier_status') == 'on_hold':
+        reason = issue.get('hold_reason')
+        if isinstance(reason, str) and reason in HOLD_REASONS:
+            return HOLD_REASONS[reason][0]
     return {
         'artwork_download': 'download failed',
         'artwork_unconfirmed': 'awaiting image',

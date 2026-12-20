@@ -225,7 +225,19 @@ def refresh(value, order, persist, *, poll_interval=60, invoices=None):
             return
         value['supplier_sync']['artwork_issue']=dict(active=True,kind=issue,detected_at=prep.now(),
             previous_status=previous_issue.get('previous_status',value['status']))
-        value.update(status='Needs review',message='Prodigi reports a production/artwork download issue on this submitted order. Submission and certificate are retained. Review the existing order; it will not be uploaded or submitted again automatically.')
+        from prodigi_download_guard import HOLD_REASONS, hold_reason
+        reason = hold_reason(order.get('issues'), receipt, previous_issue) if issue == 'supplier_reported_issue' else ''
+        if reason:
+            value['supplier_sync']['artwork_issue']['hold_reason'] = reason
+            message = (HOLD_REASONS[reason][1] + ' Check the existing order history with Prodigi support. '
+                       'Verify production and charges before taking action. Do not submit again.')
+        else:
+            message = ('Prodigi reported an artwork download failure.' if issue == 'artwork_download'
+                       else 'Prodigi reported a supplier issue.')
+            message += ' Review the existing order. Do not submit again.'
+        if value.get('certificate_url'):
+            message += ' Existing certificate retained.'
+        value.update(status='Needs review', message=message)
         if issue=='external_artwork_changed':
             value['message']='Final artwork changed. Verify the numbered print on the existing order. Do not submit again.'
         persist(value);return
@@ -241,7 +253,7 @@ def refresh(value, order, persist, *, poll_interval=60, invoices=None):
             from prodigi_print_transport import verify_item
             verify_item(value,value['snapshot'],targets[0])
             value.update(status=previous_issue.get('previous_status','Submitted'),
-                message='Supplier production issue cleared and the unchanged saved print image downloaded successfully. Original submission and certificate retained.')
+                message='Supplier production issue cleared. Prodigi downloaded the unchanged print image.')
             value['supplier_sync']['artwork_issue'].update(active=False,resolved_at=prep.now())
         persist(value);return
     if value.get('supplier_artwork_recovery'):
