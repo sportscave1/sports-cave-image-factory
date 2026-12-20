@@ -8,10 +8,28 @@ import pytest
 import recovery_revision_cache as cache
 
 
-def test_performance_edit_preserves_existing_recovery_revision():
+def test_performance_edit_preserves_existing_recovery_revision(tmp_path):
+    # The alias belongs only to the exact November performance edit. Later
+    # functional recovery changes must keep their own revision and retry budget.
+    source=tmp_path/'auto_editions_recovery.py'
+    source.write_bytes(b'historical source digest supplied below')
+    with patch.object(cache, '_read', return_value=cache.OPTIMISED_RECOVERY_HASH):
+        assert cache.file_digest(source)==cache.PREVIOUS_RECOVERY_HASH
+    other=tmp_path/'other.py'
+    other.write_bytes(b'unrelated source')
+    with patch.object(cache, '_read', return_value=cache.OPTIMISED_RECOVERY_HASH):
+        assert cache.file_digest(other)==cache.OPTIMISED_RECOVERY_HASH
+
+
+def test_current_functional_recovery_keeps_its_actual_revision():
     source=Path(__file__).resolve().parents[1]/'auto_editions_recovery.py'
-    assert hashlib.sha256(source.read_bytes()).hexdigest()==cache.OPTIMISED_RECOVERY_HASH
-    assert cache.file_digest(source)==cache.PREVIOUS_RECOVERY_HASH
+    actual=hashlib.sha256(source.read_bytes()).hexdigest()
+    # Functional change 5ee2583b superseded the historical performance source.
+    assert actual!=cache.OPTIMISED_RECOVERY_HASH
+    assert cache.file_digest(source)==actual
+    with cache.source_snapshot():
+        assert cache.file_digest(source)==actual
+        assert cache.file_digest(source)==actual
 
 
 def test_change_invalidates_hash_even_with_restored_mtime(tmp_path):
