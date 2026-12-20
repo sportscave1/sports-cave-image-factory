@@ -148,6 +148,8 @@ def test_lost_process_session_restarts_same_descriptor_and_bounds(setup):
     delivery.transfer(token,'chunk',chunk=raw[:40],offset=0)
     files.UPLOAD_MANAGER._records.clear()
     assert delivery.transfer(token,'start',descriptor)['offset'] == 0
+    current = next(row for row in queue.list_jobs(display_only=True) if row['id'] == job['id'])
+    assert current['phase'] == 'reupload' and current['label'] == 'Re-uploading PSD · 0%'
     for name in ['../escape.psd','bad\\escape.psd','Other.png']:
         with pytest.raises(ValueError,match='bounded'):
             delivery.transfer(token,'start',dict(descriptor,name=name))
@@ -585,13 +587,22 @@ def test_header_tracks_real_bytes_and_commits_pair_without_another_tick(setup, s
         rows = enrich_queues(dict(upload={}, design={}))["design"]["jobs"]
         return next(j for j in rows if j["id"] == output)
 
-    assert header()["estimated"]
+    first = header()
+    assert first["estimated"] and first["phase"] == "creating" and first["percent"] == 0
+    queue.tick(desktop, [dict(event, activity="fingerprint")])
+    active = header()
+    assert active["last_signal"] and active["started_at"] == first["started_at"]
+    assert "fingerprint" not in str(active)
+    queue.tick(desktop, [dict(event, activity="fingerprint", finished=True, generating=False)])
+    assert header()["phase"] == "checking"
     delivery.transfer(token, "start", descriptor)
     delivery.transfer(token, "chunk", chunk=raw[:40], offset=0)
     assert header()["percent"] == 37
     queue.tick(desktop, [dict(event, finished=True, generating=False, files_ready=output)])
     job = header()
     assert job["state"] == "running" and job["label"] == "Uploading PSD · 37%"
+    assert job["phase"] == "upload" and "Ready for Review" not in job["detail"]
+    assert job["started_at"] == first["started_at"]
     assert not job["estimated"] and not job["can_recover"]
     delivery.transfer(token, "chunk", chunk=raw[40:], offset=40, final=True)
     assert header()["label"] == "PSD uploaded · verifying JSON"
@@ -642,6 +653,24 @@ def test_retry_display_uses_attempt_clock_and_does_not_scan_before_receipt(setup
     assert not stalled["transferring"] and "No transfer progress" in stalled["detail"]
 
 
+def test_partial_network_interruption_shows_retry_before_attention(setup):
+    cur, job, token, raw, descriptor, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s, message='Ready for Review.',
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""", (delivery.EXPORT_MARKER, key))
+    delivery.transfer(token, 'start', descriptor)
+    delivery.transfer(token, 'chunk', chunk=raw[:40], offset=0)
+    delivery.record_attempt(cur, dict(id=key, output=key, revision=0, code='network'))
+    row = queue.list_jobs(display_only=True)[0]
+    assert row['phase'] == 'retry' and row['transferring']
+    assert 'retry scheduled' in row['label'] and 'interrupted at 37%' in row['detail']
+    assert 'Ready for Review' not in row['detail']
+    assert delivery.transfer(token, 'start', descriptor)['offset'] == 40
+    delivery.transfer(token, 'chunk', chunk=raw[40:60], offset=40)
+    assert queue.list_jobs(display_only=True)[0]['phase'] == 'upload'
+
+
 def test_export_first_network_interruption_after_photoshop_uses_short_delay(setup):
     cur, job, *_ = setup
     key = job['id']
@@ -674,8 +703,11 @@ def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
     shown = queue.list_jobs(display_only=True)[0]
     assert shown['can_recover'] and 'processor lock' in shown['detail']
 
-@pytest.mark.parametrize('kind', ['linked', 'draft', 'legacy', 'ambiguous'])
+@pytest.mark.parametrize('kind', ['linked', 'draft', 'legacy', 'ambiguous', 'scene'])
 def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeypatch, kind):
+    scene = kind == 'scene'
+    if scene:
+        kind = 'draft'
     from unittest.mock import AsyncMock
     from starlette.applications import Starlette
     from starlette.routing import Route
@@ -735,6 +767,10 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     assert job['id'] == response.json()['id'] and edits.DRAFT not in job['prompt']
     chat = 'https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' + job['id']
     cur.execute("UPDATE morning_design_jobs SET stage=2, chat_url=%s WHERE id=%s", (chat, job['id']))
+    if scene:
+        assert job['id'] + '.background.png' in job['prompt']
+        queue.tick(store[1], [dict(id=job['id'], state='blocked', finished=True, generating=False,
+                                   chat_url=chat, reason='Image generation blocked. Background SHA256 ' + 'a'*64)])
     offer, = delivery.pending_deliveries(cur)
     assert offer['export_pair'] and offer['output'] == job['id']
     token = offer['capability']
@@ -742,6 +778,10 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     delivery.transfer(token, 'chunk', chunk=raw, offset=0, final=True)
     payload = dict(morning_design_job_id=job['id'], upload_intent='new_product', design_story='Updated',
                    psd_sha256=hashlib.sha256(raw).hexdigest())
+    if scene:
+        payload.update(scene_background_sha256='a'*64, review_status='needs_attention')
+        with pytest.raises(ValueError, match='scene receipt'):
+            delivery.transfer(token, 'receipt', dict(payload, scene_background_sha256='0'*64))
     if kind == 'draft':
         source['content_hash'] = 'changed'
         with pytest.raises(ValueError, match='confirmed unpublished'):
@@ -764,10 +804,30 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     row = cur.fetchone()
     assert row['stage'] == 5 and source['rev'] == 'old'
+    if kind == 'linked':
+        # A layer hold must show immediately even with fresh upload receipts.
+        def reject(*args, **kwargs):
+            raise design_review_replace.ArtworkStructureError('Missing hidden ORIGINAL EDITABLE ARTWORK.')
+        monkeypatch.setattr(design_review_replace, 'apply', reject)
+        VERIFY_OUTPUTS([row])
+        held = next(item for item in queue.list_jobs(display_only=True) if item['id'] == job['id'])
+        assert held['can_recover'] and not held['transferring']
+        assert 'Review delivery failed. Staged edit retained.' in held['detail']
+        assert 'Missing hidden ORIGINAL EDITABLE ARTWORK' in held['detail']
+        monkeypatch.setattr('product_upload_staff_queue.can_control_queues', lambda user: True)
+        queue.control(job['id'], {}, held['updated_at'], 'recover')
+        assert not delivery.pending_deliveries(cur)
     def apply(provider, original, trial, staged, companion):
         assert staged == result['metadata']['path_display'] and companion['edit_id'] == job['id']
         assert companion['confirmed_draft'] is (kind == 'draft')
+        if scene:
+            assert companion['scene_background_sha256'] == 'a'*64
         final = dict(source, rev='new', content_hash=descriptor['content_hash'])
+        if kind == 'linked':
+            companion['label_repair'] = dict(source_hash=descriptor['content_hash'],
+                                            content_hash='new-hash', sha256='b'*64, size=1234)
+            final.update(content_hash='new-hash', size=1234)
+            value['psd_sha256'] = 'b'*64
         saved[path]['meta'] = final
         saved[side]['raw'] = json.dumps(dict(value, dropbox_file_id=source['id'], dropbox_revision='new', dropbox_path=path))
         saved[side]['meta']['rev'] = 'new-json'
@@ -777,6 +837,14 @@ def test_companion_edit_transfer_preserves_selected_target(setup, store, monkeyp
     cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (job['id'],))
     done = cur.fetchone()
     assert done['stage'] == 4 and done['file_rev'] == 'new' and done['file_path'] == path
+    if kind == 'linked':
+        assert 'repaired and verified' in done['message']
+        delivered = delivery._load(cur, delivery.PREFIX + job['id'])
+        assert delivered['content_hash'] == 'new-hash' and delivered['offset'] == 1234
+        assert delivered['label_repair']['source_hash'] == descriptor['content_hash']
+    assert delivery.diagnostics(cur, [done])[job['id']]['applied_source_revision'] == 'old'
+    if scene:
+        assert 'Original subject and uniform retained' in done['message']
     assert not delivery.pending_deliveries(cur)
 
 

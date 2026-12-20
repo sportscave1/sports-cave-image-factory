@@ -30,9 +30,10 @@ def test_changed_master():
         check_master(provider, dict(source=SOURCE))
 
 
-def test_update_reuses_desktop_queue_and_pins_target(store,monkeypatch):
+@pytest.mark.parametrize('size',[450,1270550304,2**31])
+def test_update_reuses_desktop_queue_and_pins_target(store,monkeypatch,size):
     provider = Mock()
-    provider.metadata_if_present.return_value=SOURCE
+    provider.metadata_if_present.return_value=dict(SOURCE,size=size)
     monkeypatch.setattr('product_upload_services.Dropbox',lambda:provider)
     monkeypatch.setattr('shopify_sync.fetch_product_by_shopify_id',lambda pid:PRODUCT)
     monkeypatch.setattr('os_accounts.is_admin',lambda user:True)
@@ -50,6 +51,7 @@ def test_update_reuses_desktop_queue_and_pins_target(store,monkeypatch):
     job=queue.desktop_tick(token)
     assert str(job['id'])==first['job'] and job['sport']=='Golf'
     row=Intakes(store).read(str(job['intake_id']),'desktop')
+    assert row['data']['source']['size']==size
     assert row['mode']=='UPDATE' and row['data']['metadata']['shopify_product_id']==PID
     assert row['data']['design_review']['decision']=='approved'
     receipt=package(job['id'],row,dict(export_fingerprint='a'),dict(folder_path='/out',files=[]),{})
@@ -69,3 +71,14 @@ def test_update_reuses_desktop_queue_and_pins_target(store,monkeypatch):
     product['images']=[dict(url='new')]
     queue.verify(job)
     assert queue.list_jobs('requester')['jobs'][0]['label']=='Product images updated'
+
+
+@pytest.mark.parametrize('size',[None,'500',39,2**31+1])
+def test_refresh_rejects_invalid_or_oversized_master(monkeypatch,size):
+    provider=Mock()
+    provider.metadata_if_present.return_value=dict(SOURCE,size=size)
+    monkeypatch.setattr('product_upload_services.Dropbox',lambda:provider)
+    monkeypatch.setattr('os_accounts.is_admin',lambda user:True)
+    monkeypatch.setattr('os_accounts.can_access_page',lambda user,page:True)
+    with pytest.raises(ValueError,match='2 GiB'):
+        queue_update(dict(id='requester'),SOURCE['id'],SOURCE['rev'],str(uuid4()))

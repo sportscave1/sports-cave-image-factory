@@ -120,7 +120,13 @@ def request_photoshop(cur, job):
     request = dict(output=output, title=job['title'], edit=job['section'] == 'edit')
     if request['edit']:
         # Only the server-created trailing source snapshot can identify a Review copy.
-        from design_edit_delivery import SHARED
+        from design_edit_delivery import SHARED, DRAFT
+        if without_instructions(job['prompt']).rpartition(SHARED)[2].startswith(DRAFT):
+            request['unpublished'] = True
+            background = re.fullmatch(r'Image generation blocked[.] Background SHA256 ([0-9a-f]{64})',
+                                      job.get('message', '').strip(), re.I)
+            if background:
+                request['plate_sha256'] = background[1].lower()
         before = job['prompt'].rpartition(SHARED)[0]
         encoded = before.rpartition('as the master: ')[2].split('\n', 1)[0]
         try:
@@ -130,9 +136,14 @@ def request_photoshop(cur, job):
         if (isinstance(source, dict) and source.get('id') == job['file_id']
                 and source.get('rev') == job['file_rev']):
             request['source'] = source
+            portrait = re.fullmatch(
+                r'(?:Image provider moderation_blocked[.] )?Image generation blocked[.] '
+                r'Portrait (left|right) SHA256 ([0-9a-f]{64})', job.get('message', '').strip(), re.I)
+            if portrait and not request.get('unpublished'):
+                request.update(portrait_side=portrait[1].lower(), portrait_sha256=portrait[2].lower())
     _save(cur, FALLBACK + output, request)
     cur.execute("UPDATE morning_design_jobs SET message=%s WHERE id=%s AND stage=5",
-                ('Image generation blocked. Companion is checking the approved photo for Photoshop.', job['id']))
+                ('Image generation blocked. Companion is preparing the Photoshop proof.', job['id']))
 
 
 def record_attempt(cur, report):
@@ -154,11 +165,23 @@ def record_attempt(cur, report):
     if type(report.get('revision')) is not int or report['revision'] != previous.get('revision', 0):
         return
     code = report['code']
+    source_checks = previous.get('source_checks', 0)
+    retry_source = False
     if code in ('photo_required', 'source_required'):
-        if not _load(cur, FALLBACK + report['output']) or _load(cur, PREFIX + report['output']):
+        fallback = _load(cur, FALLBACK + report['output'])
+        if not fallback or _load(cur, PREFIX + report['output']):
             return
+        # A new revision may still be hydrating. Recheck only the same queued
+        # edit, never a paused transfer, approval gate or changed revision.
+        source = fallback.get('source') or {}
+        if (code == 'source_required' and job['section'] == 'edit' and job['stage'] == 5
+                and source.get('id') == job['file_id'] and source.get('rev') == job['file_rev']):
+            source_checks += 1
+            retry_source = source_checks < 3
+        message = ('Companion is rechecking the selected PSD.' if retry_source else
+                   PHOTO_REQUIRED if code == 'photo_required' else SOURCE_REQUIRED)
         cur.execute("UPDATE morning_design_jobs SET message=%s,updated_at=now() WHERE id=%s AND stage=5",
-                    (PHOTO_REQUIRED if code == 'photo_required' else SOURCE_REQUIRED, key))
+                    (message, key))
     count = previous.get('attempts', 0) + 1
     # A first interrupted ZIP transfer should not inherit Photoshop or sync delays.
     network_attempts = previous.get('network_attempts', 0)
@@ -166,6 +189,8 @@ def record_attempt(cur, report):
         network_attempts += 1
     backoff = network_attempts if code == 'network' and network_attempts else count
     delay = (30, 120, 300, 900, 1800, 3600)[min(backoff-1, 5)]
+    if retry_source:
+        delay = 20 if source_checks == 1 else 90
     if code == 'sync':
         delay = 15 if count < 8 else 60
     # A busy desktop must not inherit the delay or retry count of Dropbox sync.
@@ -175,10 +200,12 @@ def record_attempt(cur, report):
         delay = (30, 60, 120, 300, 600, 900)[min(checks-1, 5)]
     from design_protected_contract import binding
     legacy_chat = job['stage'] == 5 and EXPORT_MARKER not in job['prompt'] and not binding(job)
-    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous', 'photo_required', 'source_required')
+    hold = (checks >= 6 or code in ('permission', 'identity', 'conflict', 'ambiguous', 'photo_required')
+            or (code == 'source_required' and not retry_source)
             or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
                 ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
     _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, network_attempts=network_attempts,
+                          source_checks=source_checks,
                           hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
 
@@ -230,10 +257,17 @@ def checkpoint(cur, output, **times):
 
 
 def _elapsed(times):
-    pairs = [('queued', 'claimed', 'Queue'), ('claimed', 'submitted', 'Opening'),
+    pairs = [('queued', 'done', 'Total'), ('queued', 'claimed', 'Queue'), ('claimed', 'submitted', 'Opening'),
              ('submitted', 'transfer', 'Preparing'), ('transfer', 'psd', 'PSD'),
-             ('psd', 'done', 'Verification'), ('queued', 'done', 'Total')]
-    return ' · '.join(f"{label} {max(0, times[b]-times[a]):.1f}s"
+             ('psd', 'done', 'Verification')]
+
+    def duration(seconds):
+        if seconds < 60:
+            return f"{max(0, seconds):.1f}s"
+        minutes, seconds = divmod(int(seconds), 60)
+        return f"{minutes}m {seconds:02d}s"
+
+    return ' · '.join(f"{label} {duration(times[b]-times[a])}"
                       for a, b, label in pairs if a in times and b in times)
 
 
@@ -248,9 +282,13 @@ def diagnostics(cur, jobs):
     if not ids:
         return {}
     keys = [prefix + value for value in ids.values() for prefix in (PREFIX, RECOVERY, TIMING)]
-    cur.execute("""SELECT key, value->>'code' AS code, value->>'attempts' AS attempts,
-        value->>'hold' AS hold, value->>'due' AS due, value->>'offset' AS bytes,
-        value->>'size' AS size, value->'receipt'->>'rev' AS json_rev,
+    # Read only the watchdog timestamps. The activity fingerprint stays private.
+    keys.extend('design_queue_progress:' + str(job['id']) for job in jobs if job['stage'] == 2)
+    cur.execute("""SELECT key, value->'started_at' AS started_at, value->'finished_at' AS finished_at,
+        value->>'code' AS code, value->>'attempts' AS attempts,
+        value->>'hold' AS hold, value->>'edit_hold' AS edit_hold, value->>'due' AS due, value->>'offset' AS bytes,
+        value->>'applied_source_revision' AS applied_source_revision,
+        value->>'size' AS size, value->>'restarted' AS restarted, value->'receipt'->>'rev' AS json_rev,
         value->'metadata'->>'rev' AS psd_rev, updated_at,
         CASE WHEN left(key,%s)=%s THEN value END AS timing
         FROM app_settings WHERE key=ANY(%s::text[])""", (len(TIMING), TIMING, keys))
@@ -267,39 +305,72 @@ def diagnostics(cur, jobs):
         times = (rows.get(TIMING + output) or {}).get('timing') or {}
         parts = []
         label, percent = '', 0
+        phase, signal = '', None
+        watch = rows.get('design_queue_progress:' + key)
+        if job['stage'] == 2 and watch and watch['started_at'] == job['updated_at'].timestamp():
+            signal = watch['updated_at'].timestamp()
+            if watch['finished_at']:
+                phase = 'checking'
         active = not job.get('file_path') and not job['message'].startswith(
             ('Cancelled by user.', 'Moved to pending by user.'))
         ready = job['message'].startswith(('Ready for Review.', 'Artwork saved in chat.'))
+        takeover = job['stage'] == 5 and job['message'].startswith(
+            'Image generation blocked. Companion is preparing the Photoshop proof.')
         recent = (now - (upload or job)['updated_at'].astimezone(timezone.utc)).total_seconds() < 300
         failed = state and (not upload or state['updated_at'] >= upload['updated_at'])
         if upload and upload['json_rev'] and upload['psd_rev']:
             parts.append(f"Verified PSD revision {upload['psd_rev']} and JSON revision {upload['json_rev']}")
-            if active and recent:
-                label, percent = 'Confirming Review', 99
+            if active and recent and upload.get('edit_hold') != 'true':
+                label, percent, phase = 'Confirming Review', 99, 'confirming'
         elif active and upload and recent and not failed:
             size, offset = int(upload['size'] or 0), int(upload['bytes'] or 0)
             if size and offset >= size:
-                label, percent = 'PSD uploaded · verifying JSON', 99
+                label, percent, phase = 'PSD uploaded · verifying JSON', 99, 'metadata'
             elif size:
+                phase = 'reupload' if upload.get('restarted') == 'true' else 'upload'
                 percent = min(99, max(0, offset * 100 // size))
-                label = f'Uploading PSD · {percent}%'
-            parts.append(f'PSD {offset:,} / {size:,} bytes')
+                operation = 'Re-uploading PSD' if phase == 'reupload' else 'Uploading PSD'
+                label = f'{operation} · {percent}%'
+            parts.append(f'{offset / 1e6:.1f} / {size / 1e6:.1f} MB' if size >= 1_000_000
+                         else f'PSD {offset:,} / {size:,} bytes')
+        elif active and recent and not failed and takeover:
+            label, phase = 'Companion · preparing Photoshop proof', 'photoshop'
         elif active and ready and recent and (not state or state['code'] == 'sync'):
+            phase = 'handoff'
             label = 'Ready for Review' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
         elif active and failed and state['code'] in REASONS:
-            parts.append(f"{REASONS[state['code']]} (attempt {state['attempts']})")
+            if state['code'] == 'source_required' and state['hold'] != 'true':
+                label = 'Companion · rechecking PSD'
+            else:
+                reason = REASONS[state['code']]
+                if state['code'] == 'network' and upload and int(upload['size'] or 0):
+                    prior = int(upload['bytes'] or 0) * 100 // int(upload['size'])
+                    reason = f'Transfer interrupted at {prior}%'
+                parts.append(f"{reason} (attempt {state['attempts']})")
             if state['hold'] == 'true':
                 parts.append('Automatic retries paused for inspection')
             else:
                 due = datetime.fromtimestamp(int(state['due']), timezone.utc)
-                if state['code'] == 'photoshop' and due > now and ready:
-                    label = 'Photoshop verification · retry scheduled'
+                if state['code'] == 'photoshop' and (ready or takeover) and (now - due).total_seconds() < 90:
+                    label = 'Photoshop verification · retry scheduled' if due > now else 'Awaiting Photoshop retry'
+                elif state['code'] == 'network' and upload and (now - due).total_seconds() < 90:
+                    label = 'PSD transfer · retry scheduled' if due > now else 'Awaiting transfer retry'
                 parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
         elif active and upload and not recent:
             parts.append('No transfer progress for five minutes')
         if times:
-            parts.append(_elapsed(times))
-        details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)))
+            if 'done' in times:
+                parts.insert(0, _elapsed(times))
+            else:
+                parts.append(_elapsed(times))
+        if label:
+            signal = (state if failed else upload or job)['updated_at'].timestamp()
+            phase = phase or 'retry'
+        details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)),
+                            phase=phase, last_signal=signal, started_at=times.get('claimed'))
+        if upload and upload['json_rev'] and upload['psd_rev'] and job.get('section') == 'edit':
+            details[key].update(edit_hold=upload.get('edit_hold') == 'true',
+                                applied_source_revision=upload.get('applied_source_revision'))
     return details
 
 
@@ -349,12 +420,22 @@ def instructions(job):
                "Design Studio restores the original upload intent, product link and job ID. "
                f'Include review_edit_job_id="{job["id"]}", review_edit_source_id="{job["file_id"]}", '
                f'review_edit_source_revision="{job["file_rev"]}". This' if edit else 'new design this')
+    scene = ""
+    if "Edit this selected artwork according to the comments above." in job['prompt']:
+        scene = f"""If image generation rejects a selected PSD edit, do not retry the rejected edit. Continue with the original layers and available photographs in Photoshop without further subject generation. If you can finish the requested edit locally, use steps 1 to 5.
+For a numbered landscape PSD where the brief explicitly asks to replace a portrait, if you cannot assemble the PSD but already have a suitable authorised real photo, hand it to Companion for private Review. Only use this for a portrait occupying the left or right half where the other half holds the title and signature. Use an RGB JPEG at least 720 pixels each side, under 20 MiB, with the subject filling the image and no watermark or other people. Save it create-only as {_output_key(job)}.portrait.jpg in the Companion Exports inbox below, verify its size and SHA-256, and end with exactly this line replacing <side> with left or right (the original portrait side) and <digest> with the lowercase hex SHA-256:
+SC_DESIGN_BLOCKED: Image generation blocked. Portrait <side> SHA256 <digest>
+Otherwise preserve the subject. For an unnumbered single-scene landscape draft, generate just the empty setting once, matching the original lighting, perspective and subject position. No people, products, text, logos or badge. Save as opaque RGB PNG 1536 x 1086, under 24 MiB. Upload only {_output_key(job)}.background.png create-only to the Companion Exports inbox below. Verify its size, then finish with this single line replacing <digest> with the lowercase SHA-256 of the PNG and no extra punctuation.
+SC_DESIGN_BLOCKED: Image generation blocked. Background SHA256 <digest>
+If no eligible portrait or separate background is available, report SC_DESIGN_BLOCKED: Image generation blocked. Background unavailable. Never label a provisional proof as complete.
+For normal successful artwork only, follow steps 1 to 5.
+"""
     return f"""
 
 **COMPANION REVIEW HANDOFF**
 {EXPORT_MARKER}
 For this queued {purpose} replaces every previous save, delivery and response instruction. No Library save or persistent links. Never publish. Companion alone writes the Review PSD and JSON.
-1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
+{scene}1. Reopen the finished layered PSD. Verify the visible original SC_EDITION_PLAQUE smart object and editable SC_EDITION_NUMBER aligned inside it. Preserve creative review notes separately.
 2. Use the actual saved PSD stem for both files. Write [Title].psd and [Title].upload.json with morning_design_job_id="{_output_key(job)}", upload_intent="new_product", null Dropbox identity fields and psd_sha256 computed with hashlib.sha256 on the final PSD bytes (lowercase hex). Preserve the requested product metadata. Verify the JSON matches this job.
 3. ZIP exactly these two unchanged files at archive root using Python zipfile ZIP_DEFLATED. Name the archive {_output_key(job)}.zip. Verify both members by reading them back.
 4. Using the connected Dropbox upload tool, create only the ZIP in this existing export inbox
@@ -470,6 +551,9 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                     except Exception:
                         pass  # Restart only the same descriptor after process/session loss.
                 if not current:
+                    # Only report a restart if a lost session had acknowledged bytes.
+                    if state.get('offset', 0) > 0:
+                        state['restarted'] = True
                     current = UPLOAD_MANAGER.start(access_token=provider.token,
                         root_path=provider.context['root_path'], current_path=REVIEW,
                         relative_path=name, size=size, conflict='cancel',
@@ -499,6 +583,17 @@ def transfer(token, action, payload=None, *, chunk=b'', offset=None, final=False
                 raise ValueError('The original PSD is not yet delivered.')
             if edit:
                 from design_edit_delivery import staged_value
+                plate = payload.get('scene_background_sha256')
+                if plate is not None:
+                    from design_edit_delivery import SHARED, DRAFT
+                    fallback = _load(cur, FALLBACK + _output_key(job))
+                    if (not fallback or not fallback.get('edit') or not isinstance(plate, str)
+                            or not without_instructions(job['prompt']).rpartition(SHARED)[2].startswith(DRAFT)
+                            or not re.fullmatch('[a-f0-9]{64}', plate)
+                            or fallback.get('plate_sha256', plate) != plate
+                            or payload.get('review_status') != 'needs_attention'):
+                        raise ValueError('Invalid blocked scene receipt.')
+                    state['scene_background_sha256'] = plate
                 payload = staged_value(provider, job, payload)
             value = dict(payload, dropbox_file_id=meta['id'], dropbox_revision=meta['rev'], dropbox_path=meta['path_display'])
             details = _handoff_details(value, meta)

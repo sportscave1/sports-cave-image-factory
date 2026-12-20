@@ -1,5 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const core=require('../components/orders_prodigi_grid/grid-core.js');
+test('supplier import retry is specific and never offered as a restart',()=>{
+ const row={review:{status:'Prodigi import missing',has_error:true,can_restart:false}};
+ assert.equal(core.fulfilmentLabel(row),'× Prodigi import missing');
+ assert.equal(core.category(row),'attention');
+ row.review.has_error=false;
+ assert.equal(core.category(row),'progress');
+});
 test('only the failed product needs attention in a waiting multi-item order',()=>{
  const good={id:'good',review:{status:'Waiting for order',has_error:false,can_restart:false}};
  const bad={id:'bad',review:{status:'Needs QA',has_error:true,can_restart:true}};

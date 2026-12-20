@@ -8,7 +8,15 @@ For a photographic composition, use the existing [source approval process](DESIG
 
 Without a matching verified photo, a new design automatically uses an editable typography-only composition on a copy of the pinned collector master. The receipt records that no photo was used. No additional approval is needed for delivery. A missing or mismatched photo never authorizes a substitute or another generation attempt.
 
-For edits the host uses only the selected, revision-matched local Review copy. It can recolor a solid, opaque Background | charcoal layer without a separately staged photo. It checks the visible foreground, embedded artwork, plaque and editable number after saving. A missing or changed source, unsafe layout or failed verification stops that delivery, leaving the queue free. A failed edit is never replaced with a new typography design.
+For edits the host uses only the selected, revision-matched local Review copy. Existing numbered designs retain the solid, opaque Background | charcoal path. A missing or changed source, unsafe layout or failed verification stops that delivery, leaving the queue free. A failed edit is never replaced with a new typography design.
+
+## Unnumbered scene edits
+
+For a confirmed unpublished draft with one visible, full-canvas embedded scene, a completed image rejection can hand off an empty setting. The Design chat creates only the setting in a separate generation, uploads `<output>.background.png` into Companion Exports and reports its SHA-256 on the final blocked line. The server binds the digest to the same output and edit snapshot. A missing announced PNG waits for sync. A mismatched digest stops processing. When no setting was announced, the host uses the pinned generated studio backdrop. The ordinary completed ZIP still wins.
+
+Photoshop masks a duplicate of the original Smart Object, preserves the other visible title and signature elements and imports the plaque and editable number from a private copy of the pinned master. Both ends verify the hidden source archive, placed image hashes, title, badge and placement. The replacement process also rechecks the original revision, draft status, dimensions and profile. The proof stays flagged for review because a background cannot resolve changes to the subject.
+
+For an older held job, the operator can stage the generated setting privately under `DesignSources/scene-<output>/` using the exact Dropbox source content hash as the stem of `.background.png` and `.sha256` (lowercase SHA-256 of that PNG). An optional `.keep.json` contains a polygon of original pixel coordinates to include in the subject mask. These local assets never supply a replacement subject. Use Retry delivery on the original job after the updated server and native host are both installed. The existing browser protocol requires no extension reload for this change.
 
 ## Photoshop and Review
 
@@ -18,4 +26,4 @@ A verified local proof is retained under the local design source directory for b
 
 ## Desktop rollout
 
-Stage the design host using `scripts/install_design_host.ps1 -Stage <new-directory>` and verify it against the existing paired extension. Keep the previous host for rollback. Update only the design changes in `composer.js` and `design-delivery.js`. On split installations apply the same delivery changes to `group-design-delivery.js` without replacing the split wrappers. Use the Design Studio group's own reload control when safe. The default creative prompts and send journal are unchanged.
+Stage the design host using `scripts/install_design_host.ps1 -Stage <new-directory>` and verify it against the existing paired extension. Keep the previous host for rollback. The extension must already forward stage 5 fallback requests in the design delivery worker. The send journal is unchanged.

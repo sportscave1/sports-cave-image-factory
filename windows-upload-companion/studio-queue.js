@@ -5,6 +5,7 @@
   const key = 'mockupStudioTabV1';
   const host = 'au.com.sportscave.mockup_studio';
   let running = false;
+  globalThis.companionStudioBusy=()=>running;
   let timer;
   const bytes = value => Uint8Array.from(atob(value), ch => ch.charCodeAt(0));
   async function request(token, action, step, params={}, body) {

@@ -49,6 +49,34 @@ var SCAutoEditionsPreparation = (function () {
             throw Error("nonintegral_preparation_canvas");
         return rounded;
     }
+    function restoreGoldNumber(doc,r,box) {
+        // Use the clean texture immediately below the existing printed number.
+        // Work only in this disposable document. Copy to layer leaves the clipboard intact.
+        var units=app.preferences.rulerUnits;
+        try {
+            app.preferences.rulerUnits=Units.PIXELS;
+            doc.flatten();
+            doc.selection.select([[1260,1730],[1820,1730],[1820,1842],[1260,1842]]);
+            executeAction(charIDToTypeID("CpTL"),undefined,DialogModes.NO);
+            var field=doc.activeLayer;
+            field.name=r.plaque_layer_name;
+            field.translate(UnitValue(0,"px"),UnitValue(-116,"px"));
+            doc.selection.deselect();
+            var digits=doc.artLayers.add();
+            digits.kind=LayerKind.TEXT;
+            var t=digits.textItem, gold=new SolidColor();
+            gold.rgb.red=219;gold.rgb.green=160;gold.rgb.blue=83;
+            t.font=app.fonts.getByName("ArialNarrow").postScriptName;
+            t.size=UnitValue(25,"pt");t.tracking=255;t.horizontalScale=85;
+            t.justification=Justification.CENTER;t.color=gold;
+            t.position=[UnitValue(1540,"px"),UnitValue(1706,"px")];
+            t.contents="001 / 100";
+            digits.name=r.number_layer_name;
+            var b=box(digits);
+            digits.translate(UnitValue(Math.round(1540-(b[0]+b[2])/2),"px"),
+                             UnitValue(Math.round(1670-(b[1]+b[3])/2),"px"));
+        } finally { app.preferences.rulerUnits=units; }
+    }
     function run(r) {
         if (!r || !inside(r.stage_root, r.input) || !inside(r.output_root, r.report)
             || !r.icc_path || !inside(r.stage_root,r.icc_path)
@@ -133,12 +161,15 @@ var SCAutoEditionsPreparation = (function () {
                 throw Error("colour_conversion_requires_approval");
             var beforeOverlay = null;
             if (r.overlay) {
-                if (!inside(r.stage_root,r.overlay.path) || canvasPixels(doc.width)!==7016 ||
+                var embedded=r.overlay.side==="crichton-gold-v1";
+                if ((!embedded && !inside(r.stage_root,r.overlay.path)) || canvasPixels(doc.width)!==7016 ||
                     canvasPixels(doc.height)!==4961 || doc.resolution!==300) throw Error("invalid_print_overlay");
                 if (r.preflight_only) {
                     beforeOverlay=SCPSDInspector.inspect(doc,{smart_object_depth:0,smart_object_limit:0});
                     savePNG(doc,"before-overlay.png");
                 }
+                if (embedded) restoreGoldNumber(doc,r,box);
+                else {
                 var template=app.open(new File(r.overlay.path));
                 if (existing[String(template.id)]) throw Error("collector_template_already_open");
                 try {
@@ -157,6 +188,7 @@ var SCAutoEditionsPreparation = (function () {
                 } finally {
                     template.close(SaveOptions.DONOTSAVECHANGES);
                     app.activeDocument=doc;
+                }
                 }
             }
             layer = visibleRole(doc, r.number_layer_name, r.reviewed_roles && r.reviewed_roles.number);

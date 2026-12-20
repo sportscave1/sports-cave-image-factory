@@ -35,6 +35,7 @@
   function fulfilmentLabel(row){
     if(closedLabel(row))return closedLabel(row);
     const q=row.review||{},s=row.state||{};
+    if(['Prodigi import missing','Prodigi line missing','Prodigi lookup delayed','Artwork lookup delayed'].includes(q.status))return (q.has_error?'× ':'')+q.status;
     if(q.status==='Customer hold')return 'Customer hold';
     if(q.manual_production&&q.status==='Submitted'&&q.supplier_status==='on_hold'&&!q.customer_hold)return 'In production · manually confirmed';
     if(releaseReview(q))return 'Paused · review release'+(q.supplier_delayed?' · sync delayed':'');

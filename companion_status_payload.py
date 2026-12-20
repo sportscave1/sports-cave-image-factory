@@ -5,7 +5,7 @@ import json
 JOB_FIELDS = frozenset(('id', 'title', 'label', 'stage', 'state', 'percent', 'detail',
     'chat_url', 'updated_at', 'estimated', 'cancelled', 'can_cancel', 'can_defer', 'can_recover',
     'can_play', 'control_action', 'posting_id','can_restart'))
-UPLOAD_FIELDS = JOB_FIELDS | {'dispatch_id', 'storefront', 'restartable', 'cancellable', 'stalled'}
+UPLOAD_FIELDS = JOB_FIELDS | {'phase', 'checkpoint', 'room_ready', 'shopify_resumable', 'dispatch_id', 'storefront', 'restartable', 'cancellable', 'stalled'}
 
 
 def pick(row, fields):
@@ -13,7 +13,8 @@ def pick(row, fields):
 
 
 def payload(result):
-    value = pick(result, {'online', 'display_state', 'ads_display_state', 'checked_at'})
+    value = pick(result, {'online', 'upload_polling', 'upload_report_at', 'display_state', 'ads_display_state',
+                          'editions_display_state', 'editions_checked_at', 'checked_at'})
     value['schema_version'] = 1
     value['jobs'] = []
     for row in result.get('jobs', []):
@@ -29,7 +30,10 @@ def payload(result):
             control = result['queues'][name]
             queue = pick(control, {'online', 'enabled', 'waiting', 'display', 'unavailable','automation_enabled'})
             if 'jobs' in control:
-                queue['jobs'] = [pick(row, JOB_FIELDS) for row in control['jobs']]
+                fields = JOB_FIELDS | {'phase', 'started_at', 'last_signal', 'delivery_error'} if name == 'design' else JOB_FIELDS
+                if name == 'editions':
+                    fields = JOB_FIELDS | {'verification_retry', 'notice_at'}
+                queue['jobs'] = [pick(row, fields) for row in control['jobs']]
             value['queues'][name] = queue
     return value
 

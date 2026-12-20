@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Sports Cave Companion",
   "description": "Processes designs, uploads, Meta Ads and guarded Prodigi order preparation through the paired Edge desktop.",
-  "version": "1.7.118",
+  "version": "1.7.123",
   "action": {"default_title": "Sports Cave Companion"},
   "permissions": [
     "storage",
@@ -21,6 +21,11 @@
     "service_worker": "worker.js"
   },
   "content_scripts": [
+    {
+      "matches": ["https://dashboard.prodigi.com/sales-channels"],
+      "js": ["prodigi-channel.js"],
+      "run_at": "document_idle"
+    },
     {
       "matches": ["https://chatgpt.com/", "https://chatgpt.com/?sc_studio=*", "https://chatgpt.com/c/*", "https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2*"],
       "js": ["studio-chat.js"],

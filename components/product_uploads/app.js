@@ -38,6 +38,7 @@
   function render(){
     $('drop').hidden=manual;$('manual').textContent=manual&&enabled?'Use automatic workflow':'Use manual workflow';$('manual').disabled=!enabled||busy;
     const autoUpdate=section==='upload'&&!manual&&$('mode').value==='UPDATE';
+    $('psd-size-limit').textContent=autoUpdate?'2 GiB':'1 GiB';
     $('choose').textContent=autoUpdate?'Choose PSD to queue update':'Choose PSD';
     $('mode').disabled=busy;$('choose').disabled=busy;$('new').hidden=!row||busy;
     $('summary').hidden=manual||!row;if(row){$('filename').textContent=row.name;$('stage').textContent=row.state==='Checking design'?'Processing':row.state;

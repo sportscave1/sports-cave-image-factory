@@ -379,6 +379,19 @@ def incomplete_deliveries():
             and job['label'] == 'Delivery incomplete · needs attention']
 
 
+def _superseded_edits(jobs, progress):
+    """Show an older held attempt as history only after its exact source was replaced."""
+    applied = {}
+    for row in jobs:
+        revision = progress.get(str(row['id']), {}).get('applied_source_revision')
+        if revision and row['stage'] == 4 and row['file_path'] and row['file_rev'] != revision:
+            applied[row['file_id'], revision] = row['created_at']
+    return {row['id'] for row in jobs
+            if row['stage'] == 5 and row['section'] == 'edit' and not row['file_path']
+            and progress.get(str(row['id']), {}).get('edit_hold')
+            and applied.get((row['file_id'], row['file_rev']), row['created_at']) > row['created_at']}
+
+
 def list_jobs(day=None, *, display_only=False):
     from companion_read_connection import read_connection
     with (read_connection(connect) if display_only else connect()) as conn, conn.cursor() as cur:
@@ -407,10 +420,12 @@ def list_jobs(day=None, *, display_only=False):
         deleted = cached_deleted(jobs, posted)
     else:
         deleted = _deleted_designs(jobs, posted)
+    superseded = _superseded_edits(jobs, progress)
     return [dict(id=str(r['id']), title=r['title'],
                      label=('Completed · uploaded' if r['id'] in published
                             else 'Deleted · ready to redo' if r['id'] in deleted
                             else 'Cancelled' if r['message'].startswith(CANCELLED)
+                            else 'Superseded by a newer edit' if r['id'] in superseded
                             else 'Deferred · queue continues' if r['stage'] == 5 and not r['file_path'] and r['message'].startswith('Moved to pending by user.')
                             else 'Done' if r['file_id'] and r['file_rev'] and r['file_path']
                             and (r['message'].startswith('PSD delivered to Design Studio Review. Delivery is verified;')
@@ -421,11 +436,19 @@ def list_jobs(day=None, *, display_only=False):
                             else DELIVERED if r['stage'] == 4 and r['message'] == DELIVERED
                             else 'Uploaded · needs review' if r['stage'] == 5 and (r['file_id'] or r['file_path']) else LABELS[r['stage']]), stage=r['stage'],
                      transferring=bool(status.get('label')), percent=status.get('percent', 0),
+                     phase=status.get('phase') or {1:'opening', 2:'editing' if r['section']=='edit' else 'creating',
+                                                   3:'metadata'}.get(r['stage'], ''),
+                     started_at=status.get('started_at') or r['updated_at'].timestamp(),
+                     last_signal=status.get('last_signal'),
                      cancelled=r['message'].startswith(CANCELLED),
-                     can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path']) and not r['message'].startswith(CANCELLED),
+                     can_cancel=(r['stage'] < 4 or r['stage'] == 5 and not r['file_path'])
+                     and not r['message'].startswith(CANCELLED) and r['id'] not in superseded,
                      can_defer=1 <= r['stage'] <= 3,
-                     chat_url=r['chat_url'], detail=' · '.join(filter(None, (r['message'], status.get('detail')))), file_path=r['file_path'],
-                     can_recover=r['stage'] == 5 and not status.get('label') and eligible(r),
+                     chat_url=r['chat_url'], file_path=r['file_path'],
+                     detail='Earlier staged files retained.' if r['id'] in superseded else
+                     ' · '.join(filter(None, ('' if status.get('label') or r['message'] == 'Done' else r['message'],
+                                              status.get('detail')))),
+                     can_recover=r['stage'] == 5 and r['id'] not in superseded and not status.get('label') and eligible(r),
                      updated_at=r['updated_at'].isoformat(), created_at=r['created_at'].isoformat()) for r in jobs for status in [progress.get(str(r['id']), {})]]
 
 
@@ -732,7 +755,7 @@ async def tick_route(request):
         return failure(error)
 
 
-def control(key, user, expected, action):
+def control(key, user, expected, action, *, recovery=False):
     from product_upload_staff_queue import can_control_queues
     if not can_control_queues(user):
         raise PermissionError('An administrator must control design jobs.')
@@ -748,6 +771,10 @@ def control(key, user, expected, action):
                           and not job['message'].startswith(CANCELLED))
         if not allowed or job['updated_at'] != datetime.fromisoformat(expected):
             raise ValueError('This design changed. Refresh its status and try again.')
+        if recovery:
+            cur.execute('SELECT enabled FROM morning_design_control WHERE singleton')
+            if action != 'recover' or not (cur.fetchone() or {}).get('enabled') or job['section'] == 'edit':
+                raise ValueError('Design recovery requires an enabled original delivery.')
         if action == 'recover':
             from design_delivery_upload import RECOVERY, eligible, _load, _save
             if job['stage'] != 5 or not eligible(job):
@@ -760,7 +787,10 @@ def control(key, user, expected, action):
             name = RECOVERY + _output_key(job)
             state = _load(cur, name) or {}
             _save(cur, name, dict(revision=state.get('revision', 0)+1, due=0))
-            cur.execute("UPDATE morning_design_jobs SET updated_at=now() WHERE id=%s", (key,))
+            from design_delivery_upload import SOURCE_REQUIRED
+            cur.execute("""UPDATE morning_design_jobs SET updated_at=now(),
+                        message=CASE WHEN message=%s THEN 'Companion is rechecking the selected PSD.'
+                                     ELSE message END WHERE id=%s""", (SOURCE_REQUIRED, key))
             return dict(id=str(key), stage=5)
         message = (CANCELLED if action == 'cancel' else 'Moved to pending by user.') + (
             ' Queue continues. Saved chat and files retained; no automatic resubmission. Late verified delivery will still be checked.')

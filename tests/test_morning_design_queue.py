@@ -226,6 +226,17 @@ def test_review_edit_apply_is_idempotent_and_uses_companion_export(store,monkeyp
     assert cur.fetchone()['n']==1
 
 
+def test_only_older_held_edits_of_the_replaced_revision_are_superseded():
+    old = dict(section='edit', stage=5, id='old', file_id='id:a', file_rev='r1', file_path='', created_at=1)
+    done = dict(old, stage=4, id='done', file_rev='r2', file_path='/Review/a.psd', created_at=2)
+    progress = {'old': dict(edit_hold=True), 'done': dict(applied_source_revision='r1')}
+    assert queue._superseded_edits([old, done], progress) == {'old'}
+    for change in [dict(file_id='id:b'), dict(file_rev='r0'), dict(created_at=3), dict(section='create')]:
+        assert not queue._superseded_edits([dict(old, **change), done], progress)
+    assert not queue._superseded_edits([old, dict(done, stage=5)], progress)
+    assert not queue._superseded_edits([old, done], dict(progress, old={}))
+
+
 def test_edit_completion_requires_changed_canonical_revision_and_matching_sidecar(monkeypatch):
     from uuid import uuid4
     import product_upload_services,design_review_page,design_review_metadata

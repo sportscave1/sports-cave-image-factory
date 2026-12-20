@@ -17,6 +17,27 @@ WAITING = 'Awaiting product selection'
 ACTIVE = 'Selecting product'
 READBACK_POLICY='supplier-empty-slot-readback-v2'
 DELIVERY_RETRY_POLICY='acknowledged-product-delivery-v1'
+WINDOW_ERRORS=('No current window','Prodigi worker window unavailable.')
+WINDOW_DELAYS=(90,180,300,600,900,1800)
+
+
+def missing_window(receipt):
+    return (receipt.get('lease_required') is True and receipt.get('started') is False
+            and not receipt.get('permitted_at') and receipt.get('client_stage')=='open'
+            and receipt.get('client_error') in WINDOW_ERRORS)
+
+
+def stop_window_recovery(cur,key,value,message,reason):
+    value.update(status='Needs review',message=message)
+    prep.record_failure(value,'execution.window',message,reason)
+    browser.save(cur,key,value)
+
+
+def window_limit(cur,key,value):
+    if value.get('product_window_recoveries',0)<len(WINDOW_DELAYS):return False
+    stop_window_recovery(cur,key,value,
+        'Companion cannot open a Prodigi window. Open Edge and review this untouched draft.','RetryExhausted')
+    return True
 
 
 def business(order, target):
@@ -139,7 +160,7 @@ def permit(key,token,sha256):
         from orders_execution import require as require_execution
         require_execution(cur,key,'product',token,value)
         receipt=value['product_browser']
-        if receipt['started'] or value['status']!=ACTIVE or value.get('submission') or (value.get('signin_wait') or {}).get('state')=='waiting':
+        if receipt['started'] or missing_window(receipt) or value['status']!=ACTIVE or value.get('submission') or (value.get('signin_wait') or {}).get('state')=='waiting':
             raise ValueError('Product selection permit already used or stopped.')
         if (datetime.now(timezone.utc)-datetime.fromisoformat(receipt['claimed_at'])).total_seconds()>900:
             raise ValueError('Product selection handoff expired.')
@@ -166,6 +187,11 @@ def blank_digest(snap,order,item):
 
 
 def require_confirmed_blank(value,snap,order,item):
+    if value.get('product_window_digest'):
+        from inbox_companion import submission_guard
+        submission_guard(value)
+        if blank_digest(snap,order,item)!=value['product_window_digest']:
+            raise ValueError('The draft changed after Edge window recovery. Review the original item.')
     if value.get('product_reselection'):
         from inbox_companion import submission_guard
         submission_guard(value)
@@ -215,11 +241,18 @@ def confirmed_blank(cur,value,snap,order,item,previous):
 
 def complete(cur,key,value,stage,*,error='',recover=False):
     receipt=value['product_browser']
-    if receipt.get('verified'): return {'status':value['status']}
+    if receipt.get('verified') or missing_window(receipt): return {'status':value['status']}
     # A changed item, failed read or new finish invalidates earlier blank evidence.
     previous=receipt.pop('empty_read',{})
     receipt['client_stage']=stage
     if error:receipt['client_error']=str(error)[:240]
+    if missing_window(receipt) and value['status']==ACTIVE:
+        if not window_limit(cur,key,value):
+            delay=WINDOW_DELAYS[value.get('product_window_recoveries',0)]
+            value['product_readback_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat()
+            value['message']='Companion could not open an Edge window. Waiting to verify the untouched product before retrying.'
+            browser.save(cur,key,value)
+        return {'status':value['status']}
     try:
         provider,resolver,_,sandbox=browser.context(key)
         snap,order,item=checked(value,provider,resolver)
@@ -345,8 +378,12 @@ def recover_readbacks(user):
           AND NOT COALESCE((value->'product_browser'->>'verified')::boolean,false)
           AND NOT value ? 'submission' AND NOT value ? 'browser'
           AND NOT value ? 'write_intent'
+          AND COALESCE(value->'last_failure'->>'code','') NOT IN ('execution.window.RetryExhausted','execution.window.ChangedDraft')
           AND (COALESCE(value->'last_failure'->>'code','')<>'execution.product.RetryExhausted'
-            OR COALESCE(value->>'product_delivery_retry_policy','')<>%s)
+            OR COALESCE(value->>'product_delivery_retry_policy','')<>%s
+            OR (value->'product_browser'->>'started'='false' AND value->'product_browser'->>'client_stage'='open'
+                AND value->'product_browser'->>'client_error'='No current window'
+                AND NOT value ? 'product_window_recoveries'))
           AND NOT COALESCE((value->>'hidden')::boolean,false)
           AND (NOT value ? 'product_readback_retry_at' OR value->>'product_readback_retry_at'<=%s)
           ORDER BY updated_at LIMIT 2""",((datetime.now(timezone.utc)-timedelta(minutes=15)).isoformat(),DELIVERY_RETRY_POLICY,prep.now()))
@@ -387,7 +424,26 @@ def _recover_readback(key):
         executed=value.get('product_execution_recoveries',0)
         if value.get('product_delivery_retry_policy')!=DELIVERY_RETRY_POLICY:
             executed=count if acknowledged else 0
-        if receipt.get('lease_required') and receipt.get('started') is False and executed>=3:
+        window=expired_unused and missing_window(receipt)
+        if window:
+            # Acknowledging a job is not proof Edge could open a tab. Require
+            # the matching expired lease and the original, still-blank draft.
+            try:expired=datetime.fromisoformat(lease['lease_until'])<=datetime.now(timezone.utc)
+            except (KeyError,TypeError,ValueError):expired=False
+            if (not acknowledged or not expired or lease.get('kind')!='product' or not value.get('browser_requested')
+                    or value.get('hidden') or 'api_artwork' in value or 'reset_authorisation' in value
+                    or 'product_reselection' in value):
+                stop_window_recovery(q,key,value,
+                    'Cannot verify the original Edge handoff. Review the draft before continuing.','ChangedDraft')
+                return False
+            if window_limit(q,key,value):return False
+            attempts=value.get('product_window_recoveries',0)
+            # Older clients spent the entire budget on open errors. Restore
+            # it only when every counted attempt is accounted for.
+            history=value.get('product_browser_history',[])
+            if not attempts and executed and len(history)==executed and all(map(missing_window,history)):
+                executed=0
+        elif receipt.get('lease_required') and receipt.get('started') is False and executed>=3:
             value.update(status='Needs review',product_delivery_retry_policy=DELIVERY_RETRY_POLICY,
                 product_execution_recoveries=executed,
                 message='Product selection could not start after three verified retries. Other orders continue.')
@@ -398,23 +454,34 @@ def _recover_readback(key):
             product_readback_retry_at=(datetime.now(timezone.utc)+timedelta(seconds=min(900,30*2**min(count,5)))).isoformat())
         if receipt.get('lease_required') and receipt.get('started') is False:
             value.update(product_delivery_retry_policy=DELIVERY_RETRY_POLICY,
-                product_execution_recoveries=executed+int(acknowledged))
+                product_execution_recoveries=executed+int(acknowledged and not window))
         if receipt.get('started') is False:
             if not expired_unused and (receipt.get('client_stage')!='product-select'
                     or receipt.get('client_error')!='The blank item changed before selection.'):return False
             provider,resolver,_,_=browser.context(key)
             try:
-                _,order,item=checked(value,provider,resolver)
+                snap,order,item=checked(value,provider,resolver)
                 unchanged=(not item.get('sku') and item==receipt['blank_item']
                     and business(order,item['id'])==receipt['before'])
+                if window:
+                    require_confirmed_blank(value,snap,order,item)
+                    unchanged=unchanged and order.get('status')=='draft'
             except ValueError:unchanged=False
             if unchanged:
+                if window:
+                    value['product_window_recoveries']=attempts+1
+                    value['product_window_digest']=blank_digest(snap,order,item)
+                    value.pop('product_readback_retry_at',None)
                 # The durable permit was never issued. Retire its token only
                 # after proving the original blank, so a late request cannot
                 # select alongside a new handoff. Never replay a consumed permit.
                 value['product_browser_history']=(value.get('product_browser_history',[])+[deepcopy(receipt)])[-5:]
                 value.pop('product_browser');value.pop('last_failure',None)
                 value.update(status=WAITING,message='Unchanged blank item verified after an unavailable permit. Retrying product selection with a fresh handoff.')
+            elif window:
+                stop_window_recovery(q,key,value,
+                    'The draft or artwork changed while Edge was unavailable. Review before continuing.','ChangedDraft')
+                return False
             elif expired_unused:
                 value.update(message='Expired unused product selection changed; review this same draft before retrying.')
                 prep.record_failure(value,'product_selection.expired_unused',value['message'])

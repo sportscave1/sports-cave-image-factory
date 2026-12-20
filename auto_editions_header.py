@@ -1,9 +1,10 @@
 """Bounded, read-only companion checkpoints for the shared cached header feed."""
 import logging
+from datetime import datetime
 
 LOG = logging.getLogger(__name__)
 SQL = """WITH latest_repairs AS MATERIALIZED (
- SELECT a.product_gid,a.detail
+ SELECT a.product_gid,a.detail,a.created_at
  FROM auto_edition_onboarding_audit a
  JOIN (SELECT max(id) AS id FROM auto_edition_onboarding_audit
        WHERE event='edition_repair_request' GROUP BY product_gid) latest
@@ -18,17 +19,23 @@ SQL = """WITH latest_repairs AS MATERIALIZED (
 ), recent AS (
  SELECT q.product_gid,q.status,q.reason,q.updated_at,q.priority,q.lease_until,q.preparation_hash,
    to_jsonb(q)->'replacement'->>'stage' AS replacement_stage,
+   to_jsonb(q)->'replacement'->'previous'->>'preparation_hash' AS previous_hash,
+   to_jsonb(q)->'replacement'->>'manual_required'='true' AS replacement_manual,
    to_jsonb(q)->'reset_cancellation'->>'stage' AS cancellation_stage,
    r.detail->>'state' AS repair_state,
-   r.detail AS repair_detail,
+   r.detail AS repair_detail,r.created_at AS repair_created,
    r.detail->>'jpg_preparation_hash' AS jpg_preparation_hash
  FROM auto_edition_onboarding q LEFT JOIN latest_repairs r USING(product_gid)
  ORDER BY CASE WHEN status='Preparing' OR to_jsonb(q)->'replacement'->>'stage'='Preparing' THEN 0
+   WHEN status='Blocked' AND q.reason='Technical verification pending.' AND q.priority>0
+     AND EXISTS (SELECT 1 FROM auto_edition_technical_checks tc WHERE tc.product_gid=q.product_gid
+       AND tc.preparation_hash=q.preparation_hash AND tc.checkpoint_at=q.updated_at
+       AND tc.state IN ('Pending','Processing')) THEN 0
    WHEN status='Awaiting preparation' AND priority>0 OR to_jsonb(q)->'replacement'->>'stage' IN ('Queued','Discovering')
      OR r.detail->>'state'
        IN ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing') THEN 1 ELSE 2 END,
    CASE WHEN status='Awaiting preparation' THEN priority END DESC,
-   updated_at DESC,product_gid
+   GREATEST(q.updated_at,r.created_at) DESC,product_gid
  LIMIT 10
 )
 SELECT summary.waiting,
@@ -43,20 +50,56 @@ SELECT summary.waiting,
    (SELECT floor(extract(epoch FROM now()-a.created_at)/60)::int
     FROM auto_edition_onboarding_audit a WHERE a.product_gid=recent.product_gid AND a.event='claimed'
     ORDER BY a.id DESC LIMIT 1) END AS elapsed_minutes,
- (SELECT t.state FROM auto_edition_technical_checks t WHERE t.product_gid=recent.product_gid
-    AND t.preparation_hash=recent.preparation_hash AND t.checkpoint_at=recent.updated_at) AS technical_state,
+ t.state AS technical_state,
+ (to_jsonb(t)->>'attempts')::int AS verification_attempts,
+ to_jsonb(t)->>'updated_at' AS verification_updated,
  (SELECT product_title FROM edition_products p
    WHERE p.shopify_product_gid=recent.product_gid LIMIT 1) AS title,
  recent.lease_until>now() AS lease_valid
- FROM summary LEFT JOIN recent ON true"""
+ FROM summary LEFT JOIN recent ON true
+ LEFT JOIN auto_edition_technical_checks t ON t.product_gid=recent.product_gid
+   AND t.preparation_hash=recent.preparation_hash AND t.checkpoint_at=recent.updated_at"""
 
 
-def snapshot(connect):
+def _verification_after_repair(row):
+    """Only the exact hash/checkpoint check can displace an older PSD diagnosis."""
+    detail = row.get('repair_detail') or {}
+    if (row.get('technical_state') not in ('Pending', 'Processing')
+            or not row.get('preparation_hash') or row['priority'] <= 0 or row['paused']
+            or row.get('replacement_stage') not in (None, 'Complete')
+            or row.get('replacement_manual') or _current_jpg_hold(row)):
+        return False
+    try:
+        changed = datetime.fromisoformat(detail.get('changed_at'))
+        return changed.tzinfo is not None and changed < row['updated_at']
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _current_jpg_hold(row):
+    """Only retire a JPG warning proven to refer to the replaced package."""
+    detail = row.get('repair_detail') or {}
+    if not detail.get('jpg_blocked'):
+        return False
+    previous = detail.get('jpg_preparation_hash')
+    return not (row.get('replacement_stage') == 'Complete' and previous
+                and row.get('preparation_hash') and previous != row['preparation_hash']
+                and row.get('previous_hash') == previous)
+
+
+def snapshot(connect, *, recovery_ids=None):
     from companion_read_connection import read_connection
     from auto_editions_repair import superseded_by_ready
     try:
         with read_connection(connect) as conn, conn.cursor() as cur:
-            cur.execute(SQL)
+            if recovery_ids is None:
+                cur.execute(SQL)
+            else:
+                # Keep unresolved incidents visible even after the top ten move on.
+                sql = SQL.replace("ORDER BY CASE WHEN status=", "ORDER BY (q.product_gid=ANY(%s::text[])) DESC, CASE WHEN status=")
+                sql = sql.replace('t.state AS technical_state,', '''t.state AS technical_state,
+                    CASE WHEN t.state='Failed' THEN left(to_jsonb(t)->>'reason',500) END AS technical_reason,''')
+                cur.execute(sql.replace("LIMIT 10", "LIMIT 80"), (recovery_ids,))
             rows = cur.fetchall()
         first = rows[0]
         jobs = []
@@ -64,7 +107,12 @@ def snapshot(connect):
             if not row.get('product_gid'):
                 continue
             status = row['status']
+            retry = 0
+            notice_at = row['updated_at'].isoformat()
             repair_state=row.get('repair_state')
+            verifying = status == 'Blocked' and row.get('reason') == 'Technical verification pending.'
+            if verifying and repair_state == 'Needs help' and _verification_after_repair(row):
+                repair_state = None
             if superseded_by_ready(dict(status=status,preparation_hash=row.get('preparation_hash'),
                     checkpoint_at=row.get('updated_at')),row.get('repair_detail')):
                 repair_state=None
@@ -83,8 +131,13 @@ def snapshot(connect):
                         label+=f' · {minutes} min elapsed'
                 if not row.get('lease_valid'):
                     label = 'Recovering · preparation lease expired'
-            elif status=='Blocked' and row.get('reason')=='Technical verification pending.' and row.get('technical_state')!='Failed' and row.get('repair_state')!='Needs help':
+            elif verifying and row.get('technical_state') != 'Failed' and repair_state != 'Needs help':
                 state,label='running','Verifying preparation'
+                attempts = row.get('verification_attempts') or 0
+                if row.get('technical_state') == 'Pending' and attempts:
+                    retry, label = attempts, 'Cloud verification · retry scheduled'
+                elif row.get('technical_state') == 'Processing' and attempts > 1:
+                    retry, label = attempts - 1, 'Retrying cloud verification'
             elif status=='Cloud Ready' and repair_state in ('Queued','Diagnosing','Waiting','Codex queued','Codex repairing'):
                 state='waiting'
                 label='Generating order JPGs' if row.get('preparation_hash') and row.get('jpg_preparation_hash')==row['preparation_hash'] else 'Preparation ready · order JPGs queued'
@@ -95,6 +148,10 @@ def snapshot(connect):
                     'Codex queued':'Queued for Companion repair','Codex repairing':'Companion repairing PSD'}[repair]
             elif repair_state=='Needs help':
                 state,label='failed','Repair needs attention'
+                detail = row.get('repair_detail') or {}
+                notice_at = detail.get('changed_at') or notice_at
+                if status == 'Cloud Ready' and detail.get('jpg_blocked'):
+                    label = 'PSD verified · order JPG needs review'
             elif row.get('replacement_stage') == 'Discovering':
                 state, label = 'pending', 'Checking replacement source'
             elif row.get('replacement_stage') == 'Failed':
@@ -105,10 +162,42 @@ def snapshot(connect):
                 state, label = 'complete', 'Cloud Ready'
             elif status == 'Awaiting preparation':
                 state, label = 'pending', 'Deferred'
+            elif verifying and row.get('technical_state') == 'Failed':
+                state, label = 'failed', 'Cloud verification failed'
+                notice_at = row.get('verification_updated') or notice_at
             else:
                 state, label = 'failed', 'Preparation needs attention'
             jobs.append(dict(id=row['product_gid'],title=row.get('title') or 'Edition artwork',
                 state=state,label=label,updated_at=row['updated_at'].isoformat(),percent=100 if state=='complete' else 0,estimated=False))
+            if retry:
+                jobs[-1]['verification_retry'] = retry
+            if state == 'failed':
+                jobs[-1]['notice_at'] = notice_at
+            if recovery_ids is not None:
+                # A failed check leaves the original import reason on the queue.
+                reason = row.get('reason') or ''
+                if verifying and row.get('technical_state') == 'Failed':
+                    reason = 'Technical verification failed.' if state == 'failed' else ''
+                if state == 'failed':
+                    detail = row.get('repair_detail') or {}
+                    reasons = [reason, row.get('technical_reason')]
+                    if verifying and row.get('technical_state')=='Failed':
+                        from auto_editions_technical import UNAVAILABLE, LOCK_FAILURE
+                        if (repair_state=='Needs help' and row.get('technical_reason') in (UNAVAILABLE, LOCK_FAILURE)
+                                and row.get('verification_attempts')==3 and row.get('verification_updated')
+                                and detail.get('changed_at') and not detail.get('technical_retry_hash')
+                                and not row.get('replacement_manual') and not detail.get('jpg_blocked')):
+                            jobs[-1].update(technical_at=row['verification_updated'],repair_at=detail['changed_at'])
+                            jobs[-1]['label']='Cloud verification needs attention'
+                    if repair_state == 'Needs help':
+                        reasons.append(detail.get('message'))
+                        if isinstance(detail.get('jpg_blocked'), dict):
+                            reasons.extend(list(detail['jpg_blocked'].values())[:2])
+                        if row.get('repair_created'):
+                            jobs[-1]['observed_failure'] = max(row['updated_at'], row['repair_created']).isoformat()
+                    reason = ' '.join(str(r)[:500] for r in reasons if r)
+                jobs[-1].update(detail=reason, repair=repair_state,
+                                manual=_current_jpg_hold(row))
         return dict(enabled=not first['paused'],online=bool(first['online']),waiting=first['waiting'],jobs=jobs)
     except Exception:
         # Do not take down the other companions or publish database error text.

@@ -54,6 +54,18 @@ def test_polling_preserves_leases_and_backoff_and_restart_reclaims_expired_work(
     assert read(kind)['next_at']==retry
 
 
+def test_release_wakes_only_idle_preparation_and_leaves_receipts_alone(scheduled):
+    with prep.connect() as c,c.cursor() as q:
+        q.execute("""UPDATE app_settings SET value=jsonb_set(value,'{next_at}',to_jsonb(now()+interval '2 minutes'))""")
+    assert jobs.wake_preparation(prep.connect)
+    task=jobs.claim()
+    assert task['value']['kind']=='prepare'
+    assert not jobs.wake_preparation(prep.connect)
+    assert jobs.finish(task,TimeoutError())
+    assert not jobs.wake_preparation(prep.connect)
+    assert read('prepare')['state']=='retry'
+
+
 def test_disabled_queue_does_not_claim_persisted_tasks(scheduled,monkeypatch):
     monkeypatch.setattr(prep,'enabled',lambda:False)
     assert jobs.claim() is None

@@ -17,7 +17,9 @@ $python = (Get-Command python -CommandType Application | Select-Object -First 1)
 if ($LASTEXITCODE) { throw 'Check local Python and psd-tools.' }
 $Stage = (New-Item -ItemType Directory -Path $Stage).FullName
 New-Item -ItemType Directory -Path "$Stage\scripts\photoshop" | Out-Null
-foreach ($file in @('design_blocked_photo.py','scripts\photoshop\blocked_design.jsx',
+foreach ($file in @('design_scene.py','scripts\photoshop\design_scene.jsx','scripts\photoshop\studio_background.png',
+    'design_blocked_photo.py','scripts\photoshop\blocked_design.jsx',
+    'design_layered_review.py','scripts\photoshop\layered_review.jsx',
     'auto_editions_psd_repair.py','design_protected_contract.py','design_protected_native.py','design_protected_photo.py',
     'design_protected_handoff.py','design_protected_source.py','product_upload_lifecycle.py','product_upload_intake.py',
     'product_upload_dropbox.py','psd_directory.py','scripts\photoshop_dispatch.py','scripts\design_processor.py',

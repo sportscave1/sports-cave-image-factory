@@ -12,9 +12,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 import prodigi_preparation as queue
 
-def _record_runtime_version(value):
+def _record_runtime_version(value,build=''):
     from orders_runtime import record_version
-    try:record_version(value)
+    try:record_version(value,build) if build else record_version(value)
     except Exception:pass  # Telemetry failure never changes a handoff outcome.
 
 
@@ -91,7 +91,7 @@ def _kick_durable_recovery(actor,headers,idle):
     return kick()
 
 
-def desktop(token,*,slots=None):
+def desktop(token,*,slots=None,update=None):
     import product_upload_staff_queue as pairing
     import os_accounts
     from companion_poll_transaction import connection
@@ -99,9 +99,13 @@ def desktop(token,*,slots=None):
     with connection(queue.connect,slots=limiter) as conn, conn.cursor() as cur:
         # Authenticate through MVCC; another worker's long transaction must not
         # make Orders wait for the shared desktop heartbeat row lock.
-        cur.execute('''SELECT actor_id FROM product_upload_desktop
-            WHERE singleton AND token_hash=%s''', (pairing.digest(token),))
+        extra = '' if update is None else """,(SELECT value FROM app_settings
+            WHERE key='orders_edge_update:v1' AND updated_at>now()-interval '55 seconds') AS offer"""
+        cur.execute('SELECT actor_id'+extra+' FROM product_upload_desktop WHERE singleton AND token_hash=%s',
+                    (pairing.digest(token),))
         row = cur.fetchone()
+        if row and update is not None and row.get('offer'):
+            update.update(row['offer'])
     if not row:
         raise PermissionError('Pair this desktop in Companion control first.')
     user = os_accounts.DEFAULT_STORE.get_user(row['actor_id'])
@@ -185,8 +189,12 @@ async def tick(request):
         if not queue.enabled():
             return JSONResponse({'enabled': False, 'job': None}, headers=HEADERS)
         stage='authentication'
-        actor=await run_in_threadpool(desktop, auth[7:])
+        from companion_update import valid
         runtime_version=request.headers.get('x-sports-cave-orders-version','')
+        build=request.headers.get('x-sports-cave-companion-build','')
+        update={}
+        if not valid(build) or build.split('+')[0]!=runtime_version:build=''
+        actor=await run_in_threadpool(desktop, auth[7:], **({'update':update} if build else {}))
         fast_poll=_fast_poll(runtime_version)
         capabilities={key:request.headers.get(key,'') for key in (
             'x-sports-cave-orders-upload-recovery','x-sports-cave-orders-empty-editor',
@@ -213,7 +221,8 @@ async def tick(request):
             browser = await ready_handoff(request,merge_supported)
         from starlette.background import BackgroundTasks
         background=BackgroundTasks()
-        if runtime_version:background.add_task(_record_runtime_version,runtime_version)
+        if runtime_version:
+            background.add_task(_record_runtime_version,runtime_version,*([build] if build else []))
         from orders_runtime import record_poll
         kind='idle' if browser is None else browser.get('kind','artwork')
         if kind.startswith('merge'):kind='merge'
@@ -222,9 +231,21 @@ async def tick(request):
             background.add_task(_kick_durable_recovery if request.headers.get('x-sports-cave-orders-lease')=='1' else _kick_recovery,
                                 actor,capabilities,browser is None)
         elif browser is not None:background.add_task(_prepare_waiting_orders)
-        return JSONResponse({'enabled': queue.enabled(), 'job':
+        refresh = None
+        if (browser is None and fast_poll and request.headers.get('x-sports-cave-orders-channel-sync')=='1'
+                and request.headers.get('x-sports-cave-orders-signin-waiting')!='1'):
+            from orders_channel_sync import claim
+            try:
+                refresh = await run_in_threadpool(claim)
+            except Exception as exc:
+                __import__('logging').warning('Channel refresh deferred kind=%s',type(exc).__name__)
+        if (build and update.get('current')==build and browser is None and not refresh
+                and request.headers.get('x-sports-cave-orders-signin-waiting')!='1'):
+            offer={'companion_update':update}
+        else:offer={}
+        return JSONResponse({'enabled': queue.enabled(), **offer, 'job':
             {'allocation_id': value['allocation_id'], 'status': value['status']} if value else None,
-            'browser': browser}, headers=HEADERS,background=background)
+            'browser': browser, **({'channel_refresh':refresh} if refresh else {})}, headers=HEADERS,background=background)
     except Exception as error:
         import logging
         logging.getLogger(__name__).warning('Orders poll retry stage=%s kind=%s',stage,type(error).__name__)

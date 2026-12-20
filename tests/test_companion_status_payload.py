@@ -71,8 +71,9 @@ def test_no_queues_are_added_to_staff_projection():
     assert 'queues' not in payload(dict(jobs=[], online=False, display_state='loading', checked_at=None))
 
 
-def test_ads_ready_while_other_header_reads_block(monkeypatch):
+def test_ads_and_editions_ready_while_other_header_reads_block(monkeypatch):
     from threading import Event
+    import auto_editions_header
     import companion_header
     import product_upload_staff_queue as queue
     from display_snapshot import Snapshots
@@ -80,13 +81,20 @@ def test_ads_ready_while_other_header_reads_block(monkeypatch):
 
     user = dict(id='fixture', role='admin')
     shared, ads = Snapshots(workers=1), Snapshots(workers=1)
+    editions = Snapshots(workers=1)
+    monkeypatch.setattr(queue, '_EDITION_DISPLAYS', editions)
+    monkeypatch.setattr(auto_editions_header, 'snapshot', lambda connect: dict(enabled=True, jobs=[dict(state='running',label='Preparing')]))
     release = Event()
     calls = []
     monkeypatch.setattr(queue, '_HEADER_DISPLAYS', shared)
     monkeypatch.setattr(queue, '_AD_DISPLAYS', ads)
     monkeypatch.setattr(queue, 'can_control_queues', lambda u: u['role'] == 'admin')
     monkeypatch.setattr(queue, 'list_jobs', lambda *a, **kw: release.wait(5) and dict(jobs=[]))
-    monkeypatch.setattr(queue, 'header_queue_status', lambda *, include_ads: {} if not include_ads else None)
+    def other_queues(*, include_ads, edition_context):
+        assert not include_ads
+        assert edition_context()['jobs'][0]['label'] == 'Preparing'
+        return {}
+    monkeypatch.setattr(queue, 'header_queue_status', other_queues)
     def read_ads():
         calls.append(True)
         return dict(enabled=True, jobs=[dict(state='complete', label='Paused for review')])
@@ -94,7 +102,10 @@ def test_ads_ready_while_other_header_reads_block(monkeypatch):
     try:
         queue._header_display(user)
         assert ads.wait(user_scope(user), 2)
+        assert editions.wait(user_scope(user), 2)
         result = payload(queue._header_display(user))
+        assert result['editions_display_state'] == 'ready' and result['editions_checked_at']
+        assert result['queues']['editions']['jobs'][0]['state'] == 'running'
         assert result['display_state'] == 'loading'
         assert result['ads_display_state'] == 'ready'
         assert result['queues']['ads']['jobs'][0]['state'] == 'complete'
@@ -103,8 +114,10 @@ def test_ads_ready_while_other_header_reads_block(monkeypatch):
         assert payload(queue._header_display(user))['queues'] == result['queues']
         staff = queue._header_display(dict(user, role='staff'))
         assert 'queues' not in staff and 'ads_display_state' not in staff
+        assert 'editions_display_state' not in staff and 'editions_checked_at' not in staff
         assert len(calls) == 1
     finally:
         release.set()
         shared.close()
         ads.close()
+        editions.close()

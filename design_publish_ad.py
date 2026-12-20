@@ -178,14 +178,14 @@ def _check_receipts(cur, values):
             value['posting_id'] = identity
 
 
-def dashboard(job_id=None):
+def dashboard(job_id=None, *, recovery_ids=None):
     from companion_read_connection import read_connection
     with read_connection(connect) as conn, conn.cursor() as cur:
         enabled = _enabled(cur)
         cur.execute("""SELECT updated_at > now()-interval '95 seconds' AS online
                        FROM app_settings WHERE key=%s""", (HEARTBEAT_KEY,))
         status = cur.fetchone()
-        cur.execute("""SELECT a.value - 'prompt' - 'result' AS value,
+        sql = """SELECT a.value - 'prompt' - 'result' AS value,
             a.value->'result'->'include_catalogue' AS include_catalogue, a.updated_at,
             (SELECT value->>'action' FROM app_settings WHERE key='ads_job_control:' || (a.value->>'upload')) AS control,
             COALESCE(j.title, a.value->'result'->>'product_name') AS title,
@@ -198,7 +198,12 @@ def dashboard(job_id=None):
                 WHEN 'preparing' THEN 0 WHEN 'opening' THEN 0 WHEN 'generating' THEN 0 WHEN 'posting' THEN 0
                 WHEN 'waiting' THEN 1 ELSE 2 END,
                 CASE WHEN a.value->>'stage'='waiting' THEN a.updated_at END,
-                a.updated_at DESC, a.key LIMIT 100""", (PREFIX, PREFIX + '%', job_id, PREFIX + job_id if job_id else None))
+                a.updated_at DESC, a.key LIMIT 100"""
+        args = (PREFIX, PREFIX + '%', job_id, PREFIX + job_id if job_id else None)
+        if recovery_ids:
+            sql = sql.replace('ORDER BY CASE', 'ORDER BY (a.key=ANY(%s::text[])) DESC, CASE')
+            args += ([PREFIX + key for key in recovery_ids],)
+        cur.execute(sql, args)
         rows = cur.fetchall()
         for row in rows:
             if row['include_catalogue']:
@@ -222,6 +227,19 @@ def dashboard(job_id=None):
                 entry['label'] = 'Ready for the ad queue' if enabled else 'Ready · queue paused'
             elif value['stage'] == 'waiting' and row['upload_stage'] == 7:
                 entry['label'] = 'Product upload needs attention'
+            if recovery_ids is not None:
+                retry = value.get('auto_recovery') or {}
+                issue = value.get('last_cover_issue') or {}
+                index = value.get('cover_index')
+                if (value['stage'] == 'generating' and type(index) is int and index in range(4)
+                        and type(issue.get('first_seen')) in (int, float)
+                        and issue.get('index') == index and issue.get('state') in ('attention','uncertain','sending')
+                        and value.get('cover_alert') == f'Needs attention - message {index+1}/4 stalled'):
+                    entry['cover_issue'] = dict(state=issue['state'], since=issue['first_seen'],
+                        draft=bool(issue.get('draft_before_send')), message=index+1, cause=issue.get('cause'))
+                entry.update(attempts=retry.get('attempts', 0), due=retry.get('next_at', 0),
+                             blocked=bool(value.get('draft_blocked') or value.get('blocked_collection')),
+                             checkpoint=value.get('cover_index'), dependency=row['upload_stage'] != 6)
             jobs.append(entry)
         # A reconciled receipt must yield the header to genuinely pending work.
         jobs.sort(key=lambda item: {'waiting': 1, 'complete': 2, 'failed': 2, 'cancelled': 2}.get(item['stage'], 0))
@@ -635,6 +653,10 @@ def _step(key, value, job, event, age):
                     if diagnostic.get('index') != index or diagnostic.get('state') != proof['state']:
                         diagnostic = dict(index=index, state=proof['state'], first_seen=time.time())
                     diagnostic['draft_before_send'] = blocked
+                    if proof.get('cause') in ('send_disabled', 'permit_declined', 'attachment', 'destination', 'before_permit'):
+                        diagnostic.setdefault('cause', proof['cause'])
+                    if proof.get('inspected') is True:
+                        diagnostic['inspected'] = True
                     value['last_cover_issue'] = diagnostic
                     age_seconds = proof.get('age')
                     stalled = (time.time()-diagnostic['first_seen'] >= 180 or
@@ -649,6 +671,15 @@ def _step(key, value, job, event, age):
                 if time.time() - value['last_chat_activity_at'] > 3600 and not event.get('generating'):
                     raise ValueError(f"Ad message {index+1}/4 could not be confirmed. Check the saved chat before resuming.")
                 status = dict(version=2, index=index)
+                if (isinstance(proof, dict) and proof.get('prepared_check') is True
+                        and proof.get('state') == 'attention' and not value.get('draft_blocked')
+                        and value.get('cover_alert') and event.get('finished') is True
+                        and event.get('generating') is False and event.get('state') == 'submitted'
+                        and index in (1, 2, 3) and not value.get('posting_id') and not value.get('studio_covers')):
+                    from recovery_companion import ad_check
+                    check = ad_check(connect, value)
+                    if check:
+                        status['prepared_check'] = check
                 reply = dict(id=value['upload'], stage='generating', cover_stage=status)
                 if value.get('studio_covers'):
                     status['placed'] = list(value['studio_covers'])

@@ -17,6 +17,8 @@ def test_two_designs_rotate_in_one_card_without_changing_other_panels():
                    queues=dict(upload=dict(enabled=True,waiting=0,display=True),
                        design=dict(enabled=True,waiting=3,jobs=designs),
                        ads=dict(enabled=True,online=True,waiting=0,jobs=[dict(id='ad',title='Current ad',state='running',label='Posting',percent=80)])))
+    payload['queues']['orders'] = dict(enabled=True, online=True, waiting=0, jobs=[
+        dict(id='1', state='running', label='Checking dashboard QA', title='#TEST1', percent=75)])
     html = source.replace('__SPORTS_CAVE_TOP_BAR_CONFIG__',json.dumps(config))
     errors = []
     with sync_playwright() as p:
@@ -38,6 +40,30 @@ def test_two_designs_rotate_in_one_card_without_changing_other_panels():
             stage = page.locator('#sc-os-design-stage')
             expect(title).to_have_text('First design')
             expect(stage).to_contain_text('2 working · 1/2')
+            expect(page.locator('#sc-os-orders-meter')).to_have_attribute('value','75')
+            expect(page.locator('#sc-os-orders-stage')).to_have_text('Checking dashboard QA')
+            order = payload['queues']['orders']['jobs'][0]
+            notices = page.locator('#sc-upload-notices .sc-upload-notice')
+            expect(notices).to_have_count(0)
+            payload['queues']['orders'].update(unavailable=True,jobs=[])
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(page.locator('#sc-os-orders-stage')).to_have_text('Checking dashboard QA · Status delayed')
+            expect(page.locator('#sc-os-orders-meter')).to_have_attribute('value','75')
+            payload['queues']['orders'].update(unavailable=False,jobs=[order])
+            order.update(state='failed', label='Needs review', detail='Checking QA', updated_at='t1')
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(notices).to_have_count(1)
+            expect(notices).to_contain_text('Orders · #TEST1 · Needs review · Checking QA')
+            order.update(updated_at='t2')
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(notices).to_have_count(1)
+            order.update(state='running', label='Submitting', detail='', percent=85)
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(page.locator('#sc-os-orders-meter')).to_have_attribute('value','85')
+            expect(notices.filter(has_text='Needs review')).to_have_count(0)
+            order.update(state='complete', label='Submitted', percent=100)
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(notices.filter(has_text='Orders · #TEST1 · Submitted')).to_have_count(1)
             page.locator('#sc-os-design-status > summary').click()
             expect(page.locator('#sc-os-design-list strong')).to_have_text(['First design','Second design'])
             page.clock.run_for(5100)
@@ -66,6 +92,57 @@ def test_two_designs_rotate_in_one_card_without_changing_other_panels():
             expect(page.locator('#sc-os-ads-title')).to_have_text('Current ad')
             expect(page.locator('#sc-os-staff-upload-title')).to_have_text('Current upload')
             assert not errors
+        finally:
+            browser.close()
+
+
+def test_design_progress_survives_reload_without_replaying_history():
+    import time
+    source = (Path(__file__).resolve().parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
+    config = dict(appName='Sports Cave OS', filesEnabled=True, uploadScope='progress-fixture',
+                  staffUploadProgress=True, currentRouteKey='dashboard', revision='progress-fixture',
+                  searchIndex=[], navigationRouteLabels={}, navigationRouteKeys={})
+    job = dict(id='new', title='Same title', state='running', phase='editing', label='Editing PSD',
+               started_at=time.time()-129, last_signal=time.time(), percent=0, estimated=True)
+    past = dict(id='old', title='Same title', state='complete', label='Done', percent=100)
+    payload = dict(online=True, jobs=[], display_state='ready', checked_at=time.time(), queues=dict(
+        design=dict(enabled=True, waiting=0, jobs=[job, past]), upload=dict(enabled=True, waiting=0, display=True)))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel=os.environ.get('STATUS_TEST_BROWSER_CHANNEL', 'msedge') or None, headless=True)
+        try:
+            page = browser.new_page(viewport={'width':1440, 'height':800})
+            def respond(route):
+                if route.request.url == 'http://fixture.test/':
+                    route.fulfill(body=source.replace('__SPORTS_CAVE_TOP_BAR_CONFIG__', json.dumps(config)), content_type='text/html')
+                elif route.request.url.split('?')[0].endswith('/status'):
+                    route.fulfill(json=payload)
+                else:
+                    route.fulfill(json={})
+            page.route('**/*', respond)
+            page.goto('http://fixture.test/')
+            stage = page.locator('#sc-os-design-stage')
+            clock = page.locator('#sc-os-design-clock')
+            meter = page.locator('#sc-os-design-meter')
+            notices = page.locator('#sc-upload-notices .sc-upload-notice')
+            expect(stage).to_have_text('Editing PSD')
+            expect(clock).to_contain_text('2m')
+            expect(clock).to_be_visible()
+            expect(meter).to_have_attribute('aria-valuetext','Editing PSD')
+            assert meter.get_attribute('value') is None
+            expect(notices).to_have_count(0)
+            job.update(phase='upload', label='Uploading PSD · 63%', percent=63, estimated=False)
+            page.evaluate("document.dispatchEvent(new CustomEvent('sc-design-edit-queued'))")
+            expect(meter).to_have_attribute('value','63')
+            expect(notices).to_have_count(1)
+            expect(notices).to_contain_text('PSD upload started')
+            job.update(state='complete', phase='', label='Done', percent=100)
+            page.reload()
+            expect(stage).to_have_text('Done')
+            expect(notices).to_have_count(1)
+            expect(notices).to_contain_text('Delivered to Review')
+            page.reload()
+            expect(stage).to_have_text('Done')
+            expect(notices).to_have_count(0)
         finally:
             browser.close()
 

@@ -23,6 +23,14 @@ October 10 consolidated deployment is a one-release exception only. After that
 release, local-only mode remains in force; future releases require fresh explicit
 authorization.
 
+### Recovery & Fix standing exception (18 December 2026)
+
+The owner explicitly authorised this companion to release tested, isolated
+incident fixes for Designs, Uploads, Ads and Auto Editions. Only the signed
+Recovery & Fix workflow may use this exception, through its scoped release
+controller and fresh job/revision checks. This does not authorise unrelated
+releases, new services, approval overrides, or new customer actions.
+
 ## Developer Studio task isolation
 
 - Before editing, verify git rev-parse --show-toplevel, git branch --show-current

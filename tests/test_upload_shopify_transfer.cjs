@@ -23,6 +23,10 @@ function fixture({loseAck=false,cancelled=false,ready=true,wrongTab=false,badFil
       get:async()=>({id:10,url:wrongTab?'https://chatgpt.com/':chat}),
       sendMessage:async(tab,message)=>{
         if(message.type==='project:shopify-ready')return {ready};
+        if(message.type==='project:empty-room'){
+          assert.equal(message.op,'check');assert.equal(message.marker,resumed.shopify_resume.previous_marker);
+          return {state:ready?'bound':'review'};
+        }
         if(message.type==='project:room-state')return {owned,responded:owned};
         assert.equal(message.type,'project:send');assert.equal(tab,10);
         const approved=await context.permit({id:message.id},{frameId:0,tab:{id:10},url:chat});
@@ -50,6 +54,20 @@ function fixture({loseAck=false,cancelled=false,ready=true,wrongTab=false,badFil
   context.importScripts('worker.js');
   return {context,records,sent,opened,requests,setOwned(value){owned=value;}};
 }
+
+test('explicit recovered finish checks the original plate and cannot repeat Send',async()=>{
+  for(const ready of [false,true]){
+    const f=fixture({ready}),job=copy(resumed);
+    Object.assign(job.shopify_resume,{empty_finish:true,text_only:true});
+    await f.context.continueShopifyRecovery(job,null);
+    await f.context.continueShopifyRecovery(job,null);
+    assert.equal(f.sent.length,ready?1:0);
+    if(ready){
+      assert.equal(f.sent[0].stage.emptyFinish,true);
+      assert.equal(f.sent[0].shopifyFiles,undefined);
+    }
+  }
+});
 
 test('Shopify-only recovery uses the exact saved chat and bytes, persists no bytes, submits once',async()=>{
   const f=fixture();

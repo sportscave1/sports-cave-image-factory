@@ -14,6 +14,7 @@ importScripts('upload-shopify.js');
 importScripts('design-delivery.js');
 importScripts('design-queue.js');
 importScripts('ad-queue.js');
+importScripts('companion-update.js');
 importScripts('orders-queue.js');
 importScripts('orders-progress.js');
 importScripts('orders-execution.js');

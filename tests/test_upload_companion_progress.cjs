@@ -15,6 +15,50 @@ function progress(text, generating = false, project = '6a387a17627081918e1700ec2
   listener({type:'project:progress'}, {id:'test'}, value=>result=value);
   return result;
 }
+test('visible Shopify question pauses an active response and clears without changing the message',()=>{
+  let listener,visible=true;
+  const prompt={innerText:'Question\nShopify requires confirmation before changing multiple records. May I update this gallery?',
+    querySelectorAll:()=>['Skip','Send'].map(innerText=>({innerText,getClientRects:()=>[{}]}))};
+  const group={parentElement:prompt,querySelector:()=>({}),getClientRects:()=>visible?[{}]:[]};
+  const document={querySelector:()=>({}),querySelectorAll:q=>q==='[role="radiogroup"]'?[group]:[]};
+  vm.runInNewContext(source,{document,location:{href:'https://chatgpt.com/g/g-p-6a387a17627081918e1700ec2783a12b/c/01234567-0123-0123-0123-0123456789ab'},
+    chrome:{runtime:{id:'test',onMessage:{addListener(fn){listener=fn;}}}}});
+  const read=()=>{let result;listener({type:'project:progress'},{id:'test'},v=>result=v);return result;};
+  const paused=read();
+  assert.ok(paused.approvalPending && !paused.generating && !paused.blocked && !paused.finished);
+  assert.ok(!JSON.stringify(paused).includes('gallery'));
+  visible=false;
+  assert.ok(!read().approvalPending && read().generating);
+  visible=true;prompt.innerText='Question\nConfirm this unrelated change';
+  assert.ok(!read().approvalPending);
+});
+test('Shopify target mismatch waits for confirmation without leaking details or retrying',()=>{
+  const text='Needs attention — Shopify product mismatch.\nShopify remains unchanged.\n\n'+
+    'Please confirm whether this refresh intentionally replaces Example or provide the correct product ID.\nCompanion handoff pending.';
+  const result=progress(text);
+  assert.equal(result.approvalPending,true);
+  assert.ok(!result.finished && !result.blocked && !JSON.stringify(result).includes('Example'));
+  assert.ok(!progress(text,true).approvalPending);
+  for(const example of [text+'\nCompanion handoff verified.', text+'\nSC_UPLOAD_BLOCKED: SHOPIFY',
+      text.replaceAll('Shopify','File'), 'Shopify product mismatch resolved.', 'Shopify saved.\nPlease confirm receipt.'])
+    assert.ok(!progress(example).approvalPending,example);
+});
+test('Shopify confirmation without a marker is a pause, never a send or failure',()=>{
+  const reply='Awaiting Shopify confirmation for Stephen Crichton Canterbury Bulldogs Wall Art.\n'+
+    'All eight Dropbox WebPs are verified. The 16 variant reassignments and Companion handoff remain pending approval.';
+  assert.equal(progress(reply).approvalPending,true);
+  assert.equal(progress(reply).blocked,false);
+  assert.equal(progress('Shopify requires confirmation for changes across multiple records.').approvalPending,true);
+  assert.equal(progress('SC_UPLOAD_BLOCKED: APPROVAL').approvalPending,true);
+  assert.ok(!progress(reply,true).approvalPending);
+  for (const project of ['6a6bd98cd6f081918788b544dcdecfc2','6a1e449948e881919c1e345006d63654'])
+    assert.ok(!progress(reply,false,project).approvalPending);
+  for (const text of ['Shopify update complete. Companion handoff verified.',
+      'Previously awaiting Shopify confirmation. Approval received.',
+      'Shopify product images are ready.','Awaiting confirmation for a design.',
+      reply+'\nSC_UPLOAD_BLOCKED: SHOPIFY'])
+    assert.ok(!progress(text).approvalPending,text);
+});
 test('recognizes observed pending publication moderation response without marker',()=>{
   const result=progress('Silver & Soul is pending publication. The image tool returned moderation_blocked for Office and Living Room. Publication and the Upload Companion handoff remain pending.');
   assert.equal(result.blocked,true);

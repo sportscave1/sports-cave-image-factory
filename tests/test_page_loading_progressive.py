@@ -149,6 +149,52 @@ def test_orders_completed_future_rechecks_scope_after_result(change):
     apply.assert_not_called()
 
 
+
+@pytest.mark.parametrize('second_timeout',[True,False])
+def test_orders_first_timeout_retries_once_then_finishes(second_timeout):
+    first=Future()
+    state=order_state(first)
+    state[orders.LOAD_REQUEST_KEY]='synthetic'
+    failure=TimeoutError('synthetic timeout')
+    failure.diagnostic=dict(category='request_timeout',operation='orders.page.identities')
+    first.set_exception(failure)
+    second=Future()
+    if second_timeout:
+        second.set_exception(failure)
+    else:
+        second.set_result(dict(rows=[]))
+    with patch.object(orders,'st',SimpleNamespace(session_state=state)), \
+            patch.object(orders._ORDERS_LOAD_EXECUTOR,'submit',return_value=second) as submit, \
+            patch.object(orders,'_apply_snapshot_payload') as apply:
+        assert orders._wait_for_snapshot_load()==('error' if second_timeout else 'ready')
+        assert bool(state[orders.LOAD_ERROR_KEY])==second_timeout
+        assert submit.call_count==1 and submit.call_args.kwargs['search']=='synthetic'
+        assert apply.call_count==int(not second_timeout)
+
+
+def test_identical_initial_loads_share_only_inflight_work():
+    import orders_feed as feed
+    ready=Event()
+    joined=Event()
+    class JoinedFuture(Future):
+        def result(self,*a,**kw):
+            joined.set()
+            return super().result(*a,**kw)
+    def build(*args,**kwargs):
+        ready.set()
+        assert joined.wait(3)
+        return dict(rows=[])
+    with patch.object(feed,'_read_page_window',side_effect=build) as read, \
+            patch.object(feed,'Future',JoinedFuture),ThreadPoolExecutor(2) as pool:
+        first=pool.submit(feed.page_window,USER,'',purpose='initial')
+        assert ready.wait(3)
+        second=pool.submit(feed.page_window,USER,'',purpose='initial')
+        a,b=first.result(5),second.result(5)
+        assert a==b and a['rows'] is not b['rows'] and read.call_count==1
+        feed.page_window(USER,'',purpose='initial')
+        assert read.call_count==2
+
+
 def test_orders_wait_keeps_original_deadline_and_error_path():
     future=Future()
     state=order_state(future)

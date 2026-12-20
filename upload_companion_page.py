@@ -11,7 +11,7 @@ def extension_package():
     with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as bundle:
         for filename in ('studio-chat.js', 'studio-queue.js'):
             bundle.write(source / filename, filename)
-        for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'upload-stages.js', 'upload-shopify.js', 'design-queue.js', 'design-delivery.js', 'design-artifacts.js', 'design-library.js', 'design-download.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'orders-queue.js', 'orders-progress.js', 'orders-execution.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
+        for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'upload-stages.js', 'upload-shopify.js', 'design-queue.js', 'design-delivery.js', 'design-artifacts.js', 'design-library.js', 'design-download.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'companion-update.js', 'prodigi-channel.js', 'orders-queue.js', 'orders-progress.js', 'orders-execution.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
             bundle.write(source / filename, filename)
     return archive.getvalue()
 
@@ -31,7 +31,7 @@ def _summary(jobs, *, designs, paused=False):
     waiting = sum(j['stage'] == 0 for j in jobs)
     saved = sum(bool(j.get('file_path')) if designs else j['stage'] == 6 for j in jobs)
     attention = sum(j['stage'] == (5 if designs else 7) and not j.get('file_path') and not j.get('cancelled') and not j.get('transferring') for j in jobs)
-    cards = [('Running', active, 'One active job', 'blue'),
+    cards = [('Running', active, 'In progress' if active else 'No active jobs', 'blue'),
              ('Waiting', waiting, 'Paused · press Play' if paused else 'Starts automatically', 'gold'),
              ('Completed' if designs else 'Published', saved, 'Verified output', 'green'),
              ('Needs attention', attention, 'Does not block the queue', 'amber')]
@@ -42,20 +42,11 @@ def _summary(jobs, *, designs, paused=False):
         for label, number, hint, tone in cards) + '</div>')
 
 
-def estimated_progress(job):
-    """Stage/time estimate only; never represents verified artwork completion."""
-    from datetime import datetime, timezone
-    stage = job['stage']
-    if stage == 1:
-        return 5, 'Opening ChatGPT'
-    if stage == 3:
-        return 95, 'PSD uploaded · verifying handoff'
-    try:
-        elapsed = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(job['updated_at'])).total_seconds() / 60)
-    except (KeyError, ValueError, TypeError):
-        return 10, 'Generating · completion time varies'
-    percent = 10  # Generation has no measurable completion percentage.
-    return percent, f'{int(elapsed)} min elapsed · waiting for verified output'
+def design_stage(job):
+    return {'opening': 'Opening ChatGPT', 'creating': 'Creating artwork', 'editing': 'Editing PSD',
+            'checking': 'Chat finished · checking files', 'handoff': 'Companion · checking files',
+            'metadata': 'PSD uploaded · verifying JSON', 'confirming': 'Confirming Review'}.get(
+                job.get('phase'), job['label'])
 
 
 def _jobs(jobs, *, designs, paused=False, user=None):
@@ -113,13 +104,20 @@ def _jobs(jobs, *, designs, paused=False, user=None):
         _markup(f'<div class="cq-empty">{message}</div>')
     for job in active:
         with st.container(border=True):
-            _markup(f'<div class="cq-job"><h4>{_html(job["title"])}</h4><span class="cq-badge blue">{_html(job["label"])}</span></div>')
-            percent, text = estimated_progress(job) if designs else (job['percent'], job['label'])
-            if designs and job.get('transferring'):
-                st.progress(job['percent'] / 100, text=job['label'])
+            _markup(f'<div class="cq-job"><h4>{_html(job["title"])}</h4><span class="cq-badge blue">{_html(design_stage(job) if designs else job["label"])}</span></div>')
+            if designs:
+                import time
+                elapsed = max(0, int(time.time() - job['started_at']))
+                text = f"{elapsed // 60}m {elapsed % 60:02d}s elapsed"
+                if job.get('last_signal'):
+                    text += f" · Last report {max(0, int(time.time() - job['last_signal']))}s ago"
+                if job.get('phase') in ('upload', 'reupload'):
+                    st.progress(job['percent'] / 100, text=text)
+                else:
+                    st.caption(text)
             else:
-                st.progress(percent / 100, text=f'{"Estimated " if designs else "Stage progress "}{percent}% · {text}')
-            if job.get('updated_at'):
+                st.progress(job['percent'] / 100, text=f"Stage progress {job['percent']}% · {job['label']}")
+            if not designs and job.get('updated_at'):
                 st.caption('Latest checkpoint: ' + str(job['updated_at']))
             if job.get('detail'):
                 st.caption(job['detail'])

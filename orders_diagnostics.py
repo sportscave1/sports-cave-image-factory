@@ -1,0 +1,244 @@
+"""Bounded, read-only Orders diagnostics. Never send order content to Codex."""
+import re
+
+from companion_read_connection import read_connection
+from orders_progress import MILESTONES, production_review
+
+# The recovery controller accepts only these fixed descriptions. A receipt is
+# evidence of a failed step, never a permit to replay a supplier operation.
+STAGES = {
+    'certificate_after_submission': 'Certificate upload',
+    'request': 'Preparing artwork', 'supplier_match': 'Matching supplier item',
+    'dashboard_qa': 'Checking dashboard QA', 'api.artwork': 'Uploading API artwork',
+    'browser': 'Browser upload', 'submit': 'Submission', 'qa': 'Checking QA',
+    'certificate': 'Certificate', 'upload': 'Artwork upload', 'jpg': 'Numbered JPG',
+    'browser_upload': 'Browser upload', 'product_browser': 'Selecting product',
+    'submission': 'Submission', 'document_browser': 'Document upload',
+}
+SIGNALS = {
+    'mapping or dropbox revision changed': 'Dropbox revision changed',
+    'conflicting retained layout': 'Conflicting retained layout',
+    'cloud verification unavailable': 'Cloud verification unavailable',
+    'database contention interrupted': 'Verification database lock conflict',
+    'registry lock': 'Studio registry lock denied',
+    'original bytes are settling': 'Supplier original pending',
+    'repeatedly differs from the archived jpg': 'Supplier original mismatch',
+    'preparationblocked': 'Preparation blocked',
+    'verificationerror': 'Verification failed',
+    'source_changed': 'Source changed', 'asset_invalid': 'Invalid artwork asset',
+    'worker_unavailable': 'Worker unavailable', 'connectionerror': 'Connection error',
+    'originalmismatch': 'Supplier original mismatch', 'missingjpg': 'Missing JPG',
+    'readunavailable': 'Supplier read unavailable',
+    'supplier saved bytes are settling': 'Saved artwork pending',
+    'lease expired': 'Lease expired', 'sign in': 'Sign-in required',
+    'required product': 'Product selection required', 'address': 'Address check',
+    'shipping': 'Shipping check', 'certificate': 'Certificate check',
+    'colour profile': 'Colour profile check', 'resolution': 'Image resolution check',
+    'payment': 'Payment check', 'packing slip': 'Packing slip check',
+    'supplier artwork': 'Supplier artwork check', 'slot': 'Artwork slot check',
+    'timeout': 'Timeout', 'timed out': 'Timeout',
+}
+
+
+# Only fixed repair checkpoints and outcomes cross the desktop boundary.
+PSD_STEPS = {
+    'Queued': 'Repaired PSD · JPG queued',
+    'Generating': 'Regenerating numbered JPG',
+    'Verifying': 'Checking saved artwork',
+    'Retry': 'Retrying artwork checks',
+}
+PSD_FAILURES = {
+    'source': 'PSD identity or approval changed',
+    'jpg': 'Numbered JPG generation blocked',
+    'snapshot': 'Numbered JPG or order details changed',
+    'supplier': 'Supplier draft or saved artwork differs',
+    'quality': 'Print quality check failed',
+    'read': 'Artwork read retries exhausted',
+    'timeout': 'Numbered JPG generation timed out',
+}
+
+
+def recovery_step(status, failure, recovery):
+    if (status == 'Needs review' and failure and isinstance(recovery, dict)
+            and recovery.get('failure_at') == failure.get('at')
+            and failure.get('stage') == 'dashboard_qa'):
+        return PSD_STEPS.get(recovery.get('state')), PSD_FAILURES.get(recovery.get('reason'))
+    return None, None
+
+
+def evidence(message):
+    text = str(message or '')[:1600].lower()
+    return list(dict.fromkeys(label for phrase, label in SIGNALS.items() if phrase in text))
+
+
+def dashboard_qa_signal(message):
+    # The companion can suffix the product row with a supplier item ID.
+    # Match only the recorded failure, never forward its text or that ID.
+    if re.match(r'^QA product-row(?:-[A-Za-z0-9-]{1,100})?: ', message):
+        return 'Product row check'
+    if message.startswith('QA open: '):
+        return 'Dashboard page check'
+    if message.startswith('QA inserts: '):
+        return 'Saved inserts check'
+    if message.startswith('QA tax-declaration: ') or message in (
+            'The sales-tax-collected declaration was not confirmed; recheck this draft.',
+            'Prodigi has not saved the sales-tax-collected declaration yet; recheck this draft.'):
+        return 'Tax declaration check'
+    if message in ('Dashboard QA evidence is incomplete.', 'The exact item-only QA evidence is incomplete.',
+                   'Every grouped item needs its own quality and product evidence.'):
+        return 'Incomplete dashboard QA evidence'
+    if message == 'Grouped QA item IDs differ from the pinned order.':
+        return 'Grouped item identity check'
+    return None
+
+
+def feed(connect, tracked, *, editions=None):
+    """Only recent failures and the exact prior watches, including closures."""
+    from prodigi_preparation import enabled
+    from orders_import_status import checkpoint
+    ids = [str(i) for i in tracked if str(i).isascii() and str(i).isdigit()][:32]
+    with read_connection(connect) as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT DISTINCT ON (unit) * FROM (
+              SELECT value->>'allocation_id' AS unit, value->>'status' AS status,
+                value->'preflight_retry' AS lookup,
+                value->>'channel_refresh' AS refresh,
+                CASE WHEN value ? 'preflight_retry' THEN
+                    md5(jsonb_build_array(key,value->'fingerprint',value#>'{stage_timing,entered_at}',
+                        value->'order_id',value->'item_id',value->'initial_artwork_permission')::text) END AS lookup_id,
+                CASE WHEN value->>'status'='Queued' AND value ? 'preflight_retry'
+                     THEN left(value->>'message', 220) END AS lookup_message,
+                value#>>'{last_failure,at}' AS failure_at, value->'psd_recovery' AS repair,
+                CASE WHEN value#>>'{last_failure,stage}'='dashboard_qa'
+                     THEN left(value#>>'{last_failure,message}',240) END AS qa_failure,
+                CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
+                     ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
+                left(concat_ws(' ',value#>>'{last_failure,code}',value->>'error_code',value->>'message',
+                      value#>>'{last_failure,message}'),1600) AS diagnostic,
+                CASE WHEN key LIKE 'prodigi_prepare:%%' THEN 2
+                     WHEN key LIKE 'prodigi_prepare_failure:%%' THEN 1 ELSE 0 END AS precedence,
+                value#>>'{api_artwork,phase}'='verified' AS verified,
+                value#>>'{submission,supplier_status}' AS supplier,
+                value#>'{submission,confirmed}'='true'::jsonb AS confirmed,
+                CASE WHEN value#>'{supplier_sync,artwork_issue,active}'='true'::jsonb
+                     THEN left(value#>>'{supplier_sync,artwork_issue,kind}',64) END AS issue_kind,
+                value#>>'{signin_wait,state}'='waiting' AS signin
+              FROM app_settings
+              WHERE (key LIKE 'prodigi_prepare%%' OR key LIKE 'orders_auto_jpg:%%')
+                AND (key='prodigi_prepare:'||(value->>'allocation_id')
+                 OR (key='orders_auto_jpg:'||(value->>'allocation_id')
+                     AND value->>'status' IN ('Repair','Needs review','Repairing','Retrying','Blocked','Needs attention','Needs PSD Repair','PSD repair','Failed','Generating','Queued','Ready')
+                     AND NOT EXISTS (SELECT 1 FROM app_settings prior
+                       WHERE prior.key='prodigi_prepare:'||(app_settings.value->>'allocation_id')))
+                 OR (key='prodigi_prepare_failure:'||(value->>'allocation_id')
+                     AND value->>'active'='true'))
+                AND value->>'allocation_id' ~ '^[1-9][0-9]{0,18}$'
+                AND COALESCE(value->>'hidden','false')<>'true'
+                AND (value->>'allocation_id'=ANY(%s::text[])
+                     OR (updated_at>now()-interval '1 day'
+                         AND (value->>'status' NOT IN ('Complete','Submitted','Cancelled','Refunded','Ready')
+                              OR value#>>'{submission,supplier_status}'='failed')))
+              ORDER BY (value->>'allocation_id'=ANY(%s::text[])) DESC,updated_at DESC LIMIT 120
+            ) recent ORDER BY unit,precedence DESC,updated_at DESC
+        """, (ids, ids))
+        rows = cur.fetchall()
+        # Reuse the same edition checkpoints the signed poll already fetched.
+        # An intake receipt can keep saying Repairing after its worker stopped.
+        by_product = {j['id']: j for j in (editions or {}).get('jobs', [])}
+        linked = {}
+        intake = [r['unit'] for r in rows if r['status'] == 'Repairing' or
+                  r['stage'] == 'request' and 'preparationblocked' in r['diagnostic'].lower()]
+        intake = [i for i in intake if int(i) <= 2**63-1]
+        if intake and editions is not None and not editions.get('unavailable'):
+            cur.execute('SELECT id::text AS unit,shopify_product_gid AS pid FROM edition_orders '
+                        'WHERE id=ANY(%s::bigint[])', (intake,))
+            linked = {r['unit']: by_product.get(r['pid']) for r in cur.fetchall()}
+    jobs = []
+    for row in rows:
+        status = row['status']
+        step, problem = recovery_step(status, dict(stage=row['stage'], at=row['failure_at']), row['repair'])
+        edition = linked.get(row['unit'])
+        lookup = checkpoint(dict(status=status, preflight_retry=row['lookup'], message=row['lookup_message']))
+        if row['signin']:
+            state = 'review'
+        elif lookup:
+            state = 'failed' if lookup['failed'] else 'running'
+            step = lookup['label']
+        elif row['unit'] in linked and not editions.get('enabled', True):
+            state = 'review'
+        elif edition and edition['state'] in ('running','waiting','complete'):
+            state = 'running'
+            step = {'running':'Preparing PSD','waiting':'PSD repair queued',
+                    'complete':'PSD verified - waiting for JPG'}[edition['state']]
+        elif status == 'Repairing' and row['unit'] in linked:
+            state = 'failed'
+        elif step and row['supplier'] != 'failed':
+            state = 'running'
+        elif status == 'Certificate pending' and row['stage'] == 'certificate_after_submission':
+            state = 'failed'
+        elif row['supplier'] == 'failed' or status in ('Needs QA', 'Needs review', 'Repair', 'Submission uncertain', 'Failed',
+                                                    'Blocked', 'Needs attention', 'Needs PSD Repair', 'PSD repair'):
+            state = 'failed'
+        elif status in ('API artwork waiting','API artwork uploading','Browser uploading',
+                        'Checking dashboard QA','Checking QA','Submitting','Certificate pending',
+                        'Generating','Selecting product','Uploading','Repairing','Retrying',
+                        'Queued','Awaiting dashboard QA','Preparing JPG','Awaiting browser upload',
+                        'Awaiting product selection','Awaiting production image','Awaiting API original attachment'):
+            state = 'running'
+        elif status in ('Cancelled','Refunded'):
+            state = 'cancelled'
+        elif row['unit'] not in ids:
+            continue
+        elif status in ('Submitted', 'Complete', 'Ready'):
+            state = 'complete'
+        else:
+            # A resumed job is neither failed nor verified complete.
+            state = 'review'
+        signals = evidence(row['diagnostic']) if state == 'failed' else []
+        if lookup:
+            signals = [lookup['label'], 'Automatic retry scheduled', 'No supplier write started']
+            if row.get('refresh') == 'dispatched':
+                signals.append('Native channel refresh requested. Do not create a replacement.')
+        elif status == 'Queued' and row['stage'] == 'jpg':
+            step = 'Numbered JPG queued'
+        if state == 'failed' and status in ('Repairing','Needs PSD Repair','PSD repair'):
+            signals.append('PSD repair needs attention')
+            if edition:
+                signals.extend(s for s in evidence(edition.get('detail')) if s not in signals)
+        if problem and state == 'failed':
+            signals.append(problem)
+        if row['supplier'] == 'failed':
+            signals.append('Supplier reported failure')
+        percent = 30 if lookup else 15 if step == 'Numbered JPG queued' else 0
+        failure_stage = STAGES.get(row['stage'], 'Order checks')
+        if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA'):
+            percent = MILESTONES[status]
+        elif state == 'failed' and not row['stage'] and not lookup:
+            # Status sync mentions a retained certificate in the production
+            # warning. Use the active guard instead of guessing from that text.
+            review = production_review(status, row['supplier'], row.get('issue_kind'),
+                                       row.get('confirmed'), row['verified'])
+            if review:
+                label, percent = review
+                failure_stage = 'Supplier production check'
+                signals = [label] + [s for s in signals if s != 'Certificate check']
+        elif state == 'failed' and status == 'Needs review' and row['stage'] == 'dashboard_qa':
+            guard = dashboard_qa_signal(row.get('qa_failure') or '')
+            if guard:
+                signals.append(guard)
+            # Active QA is no longer running. Keep only its verified prerequisite.
+            if row['verified'] and row['supplier'] != 'failed':
+                percent = MILESTONES['Awaiting dashboard QA']
+        if state == 'failed' and not signals:
+            signals.append('Order check failed')
+        if row['verified']:
+            signals.append('Supplier original verified')
+        if status == 'Submission uncertain':
+            signals.append('Submission uncertain')
+        jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' or lookup else
+                         'PSD recovery' if problem else failure_stage,
+                         percent=percent,
+                         attempts=lookup['count'] if lookup else 0,
+                         dispatch_id=row['lookup_id'] if lookup else None,
+                         updated_at=row['updated_at'].isoformat(), order_evidence=signals))
+    return dict(enabled=enabled(), online=True, jobs=jobs)

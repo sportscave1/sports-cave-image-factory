@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from threading import BoundedSemaphore
 from copy import deepcopy
 from product_upload_live_refresh import queue_revision
+from product_upload_staff_mapping import SoldOutReview
 
 LABELS = ('Waiting for desktop companion', 'Preparing the original PSD', 'Generating mockups',
           'Saving WebPs to Dropbox', 'Opening the ChatGPT project',
@@ -25,6 +26,8 @@ _UPLOAD_POLL_SLOTS = BoundedSemaphore(1)
 STALL_MINUTES = 30
 CANCELLED = 'Cancelled by user.'
 MAPPING_RESUME = 'Verified publication · waiting to resume PSD mapping'
+ROOM_READY = 'Living Room recovered · 8/8 WebPs verified · ready to resume Shopify'
+APPROVAL_WAIT = 'Approval needed · open See chat to review the Shopify changes. This upload will keep checking automatically.'
 CHAT_KEY = 'staff_upload_chat:'
 CANCEL_KEY = 'staff_upload_cancel:'
 CHAT_URL = re.compile(r'https://chatgpt\.com/g/g-p-6a387a17627081918e1700ec2783a12b(?:-sc-mockups-uploads)?/c/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
@@ -178,7 +181,8 @@ def list_jobs(actor=None, *, display_only=False):
                 stopped = cur.fetchone()
                 if stopped:
                     row.update(stopped)
-        jobs = [public(row) for row in rows]
+        project = display_job if display_only else public
+        jobs = [project(row) for row in rows]
         _add_chat_links(cur, jobs)
         if jobs:
             cur.execute('SELECT value FROM app_settings WHERE key=ANY(%s)',
@@ -202,7 +206,8 @@ def list_jobs(actor=None, *, display_only=False):
             job['label'] = ('Queue paused' if not enabled else
                             'Queued · waiting for upload slot' if polling else
                             'Upload connection retrying automatically' if online else LABELS[0])
-    return dict(jobs=jobs, online=online, upload_polling=polling)
+    return dict(jobs=jobs, online=online, upload_polling=polling,
+                upload_report_at=upload_poll['updated_at'].timestamp() if upload_poll else None)
 
 
 def public(row):
@@ -220,16 +225,111 @@ def public(row):
             label = 'Verifying the existing product gallery'
     cancelled = stage == 7 and row['message'].startswith(CANCELLED)
     stalled = 1 <= stage <= 5 and row['updated_at'] < datetime.now(timezone.utc) - timedelta(minutes=10)
-    if cancelled:
+    detail = row['message']
+    checkpoint = None
+    placement = False
+    if stage == 5:
+        from product_upload_room_stages import LABELS as rooms
+        for number, room in enumerate(rooms, 1):
+            placement = detail == f'{room} · Companion preparing empty frame and Photoshop placement'
+            if placement or detail == f'ChatGPT · {room} · one room at a time':
+                checkpoint = number
+                break
+        if detail.startswith(('Three rooms generated ·', 'Three rooms saved ·')):
+            checkpoint = 4
+    if stage == 5 and row['message'] == APPROVAL_WAIT:
+        label, stalled = 'Approval needed · see chat', False
+    elif stage == 7 and detail == ROOM_READY:
+        label, percent = '8/8 images verified · ready for Shopify', 95
+    elif stage == 7 and detail == SoldOutReview.message:
+        label, percent = 'Sold out · review PSD mapping', 96
+    elif cancelled:
         label = 'Cancelled'
+    elif stage == 5 and ('manual review' in detail.lower() or 'Check Companion for empty frame' in detail):
+        label, stalled = 'Needs review · check Companion', False
+    elif stalled and placement:
+        label = f'Needs attention · {room} stalled'
+        detail = (f'Room {checkpoint}/3 · No verified empty-frame placement for at least 10 minutes. '
+                  'Check the existing chat and Photoshop receipt. Do not resend.')
     elif stalled:
-        label = 'Waiting for verified progress · check conversation' if stage == 5 else 'Taking longer · check companion'
+        label = ('Needs attention · Waiting for verified progress' if stage == 5
+                 else 'Needs attention · upload stalled')
     return dict(id=str(row['id']), dispatch_id=str(row.get('dispatch_id') or row['id']), title=row['title'], stage=stage, label=label,
                 chat_url=chat_url(row.get('chat_url')),
-                percent=percent, detail=row['message'], storefront=row['storefront'],
+                percent=percent, detail=detail, storefront=row['storefront'],
+                checkpoint=checkpoint, placement_stalled=stalled and placement,
+                room_ready=stage == 7 and detail == ROOM_READY,
+                manual=label == 'Needs review · check Companion' or (stage == 7 and detail in (ROOM_READY, SoldOutReview.message)),
                 updated_at=row['updated_at'].isoformat(), restartable=stage == 7,
                 cancellable=stage != 6 and not cancelled, cancelled=cancelled, stalled=stalled,
                 shopify_resumable=bool(stage == 7 and row.get('intake_id') and 'SHOPIFY' in row['message'].upper()))
+
+
+def display_job(row):
+    """Describe the durable upload checkpoint without changing worker or recovery decisions."""
+    job = public(row)
+    stage, detail = job['stage'], job['detail']
+    phase = ('queued', 'prepare', 'generate', 'save', 'handoff', 'verify', 'complete', 'error')[stage]
+    label = job['label']
+    if job['cancelled']:
+        phase = 'cancelled'
+    elif detail == APPROVAL_WAIT and stage == 5:
+        phase = 'approval'
+    elif job['manual']:
+        phase = 'review'
+    elif job['stalled']:
+        phase = 'stalled'
+    elif stage in (1, 2, 3):
+        # Ready marks the end of one local operation, never the entire upload.
+        count = re.search(r' · (\d+) of (\d+)$', detail)
+        if detail == 'Ready' or detail.startswith('Ready · '):
+            label = {1: 'PSD ready · awaiting mockups', 2: 'Mockups ready · awaiting save',
+                     3: 'Dropbox save complete · preparing handoff'}[stage]
+        elif count:
+            label = f"{label} · {count[1]}/{count[2]}"
+        elif detail == 'Waiting to start':
+            label = {1: 'PSD preparation queued', 2: 'Mockups queued', 3: 'Dropbox save queued'}[stage]
+        elif detail.startswith(('Retrying PSD', 'Waiting for renderer', 'Waiting for source preparation')):
+            label = detail
+    elif stage == 4 and detail.startswith('ChatGPT handoff unconfirmed'):
+        phase, label = 'review', 'Handoff unconfirmed · check chat'
+    elif stage == 5:
+        if detail.startswith('Could not verify publication'):
+            phase, label = 'retry', 'Verification failed · retrying'
+        elif detail.startswith('The current room prompt needs attention'):
+            phase, label = 'review', 'Room handoff · check chat'
+        elif detail.startswith('Waiting for the returned room image'):
+            phase, label = 'room', 'Waiting for room image'
+        elif detail.startswith('Waiting for the current room'):
+            phase, label = 'save', 'Waiting for room save'
+        elif detail.startswith('Photoshop placement verified'):
+            phase, label = 'placement', 'Placement verified · next frame'
+        elif job['storefront'] or detail.startswith('Resuming verified publication'):
+            phase, label = 'mapping', 'Mapping original PSD'
+            if detail.startswith('Shopify published · waiting for Edition Ops'):
+                phase, label = 'sync', 'Shopify live · syncing Edition Ops'
+            elif detail.startswith('Shopify published · waiting for the complete Dropbox'):
+                phase, label = 'files', 'Shopify live · checking WebPs'
+            elif detail and not detail.startswith(('Shopify published · companion is mapping', 'Resuming verified publication')):
+                phase, label = 'retry', 'PSD mapping · retrying'
+        elif job['checkpoint'] in (1, 2, 3):
+            from product_upload_room_stages import LABELS as rooms
+            n = job['checkpoint']
+            placing = 'Companion preparing empty frame' in detail
+            phase = 'placement' if placing else 'room'
+            label = f"{n}/3 {rooms[n-1]} · " + ('Companion placement' if placing else 'ChatGPT')
+        elif job['checkpoint'] == 4:
+            phase, label = 'shopify', '3/3 rooms · Shopify handoff'
+        elif detail.startswith('ChatGPT resumed'):
+            label = 'Verifying Shopify upload'
+        elif label == LABELS[5]:
+            label = 'ChatGPT accepted · awaiting checkpoint'
+    elif stage == 7:
+        if detail.startswith('ChatGPT reported an upload failure:'):
+            label = 'ChatGPT stopped · ' + detail.split(':', 1)[1].strip()[:42]
+        elif 'Shopify' in detail:
+            label = 'Shopify · needs attention'
+    return dict(job, label=label, phase=phase)
 
 
 def cancel(key, user, expected, attempt=None, *, _deleting=False):
@@ -352,7 +452,7 @@ def delivery(row):
     return dict(row, id=row.get('dispatch_id') or row['id']) if row else None
 
 
-def restart(key, user, expected):
+def restart(key, user, expected, *, recovery=False):
     """Resume a reconciled handoff or mapping conflict; otherwise restart preparation."""
     key = UUID(str(key))
     if not isinstance(expected, str) or not expected:
@@ -370,6 +470,8 @@ def restart(key, user, expected):
         raise PermissionError('This upload is unavailable to this account.')
     if before['stage'] != 7 or before['updated_at'] != datetime.fromisoformat(expected):
         raise ValueError('This upload changed or is no longer failed. Refresh its status.')
+    if before['message'] == ROOM_READY:
+        raise ValueError('All eight files are saved. Use Resume Shopify to keep these rooms.')
     reconciled = None
     if before['message'] in ('ChatGPT reported an upload failure: DROPBOX',
                              'ChatGPT reported an upload failure: SHOPIFY',
@@ -397,11 +499,15 @@ def restart(key, user, expected):
             raise PermissionError('This upload is unavailable to this account.')
         if job['stage'] != 7 or job['updated_at'] != datetime.fromisoformat(expected):
             raise ValueError('This upload changed or is no longer failed. Refresh its status.')
+        if recovery and (not administrator or not _enabled(cur) or job['message'].startswith(CANCELLED)
+                         or cancellation_requested(cur, job.get('dispatch_id') or key)):
+            raise ValueError('Recovery stopped by an operator.')
         if reconciled and (not intake or job['intake_id'] != before['intake_id']
                            or job['worker_actor'] != before['worker_actor']
                            or job.get('dispatch_id') != before.get('dispatch_id')):
             raise ValueError('The upload assignment changed during recovery. Refresh its status.')
-        if intake and (reconciled or job['message'].startswith('Destination conflict:')):
+        sold_out_review = job['message'] == SoldOutReview.message
+        if intake and (reconciled or sold_out_review or job['message'].startswith('Destination conflict:')):
             data = dict(intake['data'])
             saved = data.get('staff_mapping') or {}
             dispatch = str(job.get('dispatch_id') or job['id'])
@@ -423,6 +529,10 @@ def restart(key, user, expected):
                 cur.execute('''UPDATE product_upload_staff_jobs SET stage=0,message=%s,updated_at=now()
                     WHERE id=%s RETURNING *''', (MAPPING_RESUME, key))
                 return public(cur.fetchone())
+        if sold_out_review:
+            raise ValueError('The verified PSD package changed. Review Edition Ops before continuing.')
+        if recovery:
+            raise ValueError('A verified same-package resume is required.')
         result = public(_reset_attempt(cur, job, intake))
     _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
     return result
@@ -430,6 +540,10 @@ def restart(key, user, expected):
 
 def _reset_attempt(cur, job, intake):
     """Retire the delivery token; retain product identity and audit receipts."""
+    # Design Review can enqueue the same PSD again without going through
+    # restart(). Never retire a verified package from that second entry point.
+    if job['stage'] == 7 and job['message'] == ROOM_READY:
+        raise ValueError('All eight files are saved. Use Resume Shopify in Uploads to keep the recovered rooms.')
     attempt = uuid4()
     if intake:
         data = dict(intake['data'])
@@ -513,7 +627,7 @@ def desktop_online():
     return bool(row and row['online'])
 
 
-def header_queue_status(*, include_ads=True):
+def header_queue_status(*, include_ads=True, edition_context=None):
     from companion_header import enrich_queues
     with connect() as conn, conn.cursor() as cur:
         cur.execute('''SELECT
@@ -523,13 +637,18 @@ def header_queue_status(*, include_ads=True):
                 AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)) AS upload_waiting,
             (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CANCEL_KEY, CONTROL_KEY))
         row = cur.fetchone()
-    from auto_editions_header import snapshot
+    if edition_context is None:
+        from auto_editions_header import snapshot
+        editions = snapshot(connect)
+    else:
+        editions = edition_context()
     queues = {
-        'editions': snapshot(connect),
-        'orders': __import__('orders_companion_header').snapshot(connect),
+        'orders': __import__('orders_companion_header').snapshot(connect, editions=editions),
         'design': dict(waiting=row['design_waiting'], enabled=bool(row['design_enabled'])),
         'upload': dict(waiting=row['upload_waiting'], enabled=row['upload_enabled'] is not False),
     }
+    if edition_context is None:
+        queues['editions'] = editions
     return enrich_queues(queues) if include_ads else enrich_queues(queues, include_ads=False)
 
 
@@ -596,9 +715,13 @@ def advance(key, actor, stage, message='', *, intake=None, storefront='', allowe
             WHERE COALESCE(dispatch_id,id)=%s AND worker_actor=%s AND stage BETWEEN 1 AND 5 AND stage<=%s
             AND (stage<>%s OR message<>%s OR storefront<>%s OR (intake_id IS NULL AND %s::uuid IS NOT NULL))
             AND (%s::smallint[] IS NULL OR stage=ANY(%s::smallint[]))
-            AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)''',
+            AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)
+            RETURNING id''',
             (stage, message[:1600], storefront, intake, key, actor, stage, stage, message[:1600], storefront, intake,
              allowed, allowed, CANCEL_KEY))
+        changed = cur.fetchone() is not None
+    if changed:
+        _HEADER_DISPLAYS.invalidate_matching(lambda _: True)
 
 
 def verify(job):
@@ -623,6 +746,9 @@ def verify(job):
             advance(job['id'], job['worker_actor'], 5, message, storefront=storefront, allowed=[5])
         try:
             storefront = run(connect, job, intake, progress)
+        except SoldOutReview as error:
+            advance(job['id'], job['worker_actor'], 7, str(error), storefront=error.storefront, allowed=[5])
+            return
         except (ValueError, PermissionError) as error:
             advance(job['id'], job['worker_actor'], 7, str(error), storefront=job['storefront'], allowed=[5])
             return
@@ -663,9 +789,10 @@ from display_snapshot import Snapshots
 _HEADER_DISPLAYS = Snapshots(workers=2, ttl=2, retry=3, max_age=120, limit=32, byte_limit=8_000_000)
 
 
-# Keep the ad checkpoint independent of the sequential upload, design,
-# orders and editions reads. No database work on the request thread.
+# Keep these checkpoints independent of the sequential upload, design
+# and orders reads. No database work on the request thread.
 _AD_DISPLAYS = Snapshots(workers=1, ttl=4, retry=3, max_age=120, limit=16)
+_EDITION_DISPLAYS = Snapshots(workers=1, ttl=3, retry=3, max_age=60, limit=16)
 
 
 def _header_read(name, loader, *args, **kwargs):
@@ -681,19 +808,29 @@ def _header_read(name, loader, *args, **kwargs):
 def _header_display(user):
     from workspace_display_cache import user_scope
     admin = can_control_queues(user)
+    scope = user_scope(user)
+    def read_editions():
+        from auto_editions_header import snapshot as edition_status
+        return _EDITION_DISPLAYS.read(scope, lambda: _header_read('editions', edition_status, connect))
     def load():
         result = _header_read('uploads', list_jobs, None if admin else user['id'], display_only=True)
         if admin:
-            result['queues'] = _header_read('other_queues', header_queue_status, include_ads=False)
+            # Give Orders the same fresh PSD progress without serialising a second database read.
+            result['queues'] = _header_read('other_queues', header_queue_status, include_ads=False,
+                                            edition_context=lambda: read_editions()['value'])
         return result
-    scope = user_scope(user)
     if admin:
         from companion_header import ads_status
+        editions = read_editions()
         ads = _AD_DISPLAYS.read(scope, lambda: _header_read('ads', ads_status))
     snapshot = _HEADER_DISPLAYS.read((scope, admin), load)
     result = {**(snapshot['value'] or {}), 'display_state': snapshot['state'],
               'checked_at': snapshot['checked_at']}
     if admin:
+        result['editions_display_state'] = editions['state']
+        result['editions_checked_at'] = editions['checked_at']
+        if editions['value'] is not None:
+            result.setdefault('queues', {})['editions'] = editions['value']
         result['ads_display_state'] = ads['state']
         if ads['value'] is not None:
             result.setdefault('queues', {})['ads'] = ads['value']
@@ -715,7 +852,7 @@ def requested_status(user, key):
         cur.execute("SELECT seen_at > now()-interval '95 seconds' AS online FROM product_upload_desktop WHERE singleton")
         device = cur.fetchone()
         enabled = _enabled(cur)
-        job = public(row)
+        job = display_job(row)
         _add_chat_links(cur, [job])
     return dict(job=job, online=bool(device and device['online']), enabled=enabled)
 
@@ -817,6 +954,9 @@ async def pair_route(request):
 
 
 def tick(token, event):
+    if event.get('control') in ('room-offer', 'room-prepare', 'room-receipt'):
+        from product_upload_room_resume import recover
+        return recover(token, event)
     if event.get('control') == 'cancel':
         return _cancel_checkpoint(token, event.get('id'))
     job = desktop_tick(token, room_recovery=event.get('room_recovery') == 1)
@@ -901,6 +1041,20 @@ def tick(token, event):
                        and not observation_only and event.get('state') in ('failed', 'blocked'))
     if recovery and event.get('shopify_resume') != recovery['id']:
         browser_failure = False  # The earlier response cannot fail an explicitly resumed transfer.
+    elif (current['stage'] == 5 and str(key) == event.get('id') and not current.get('storefront')
+          and room_status and room_status.get('finish_submitted') and not room_status.get('hold')
+          and room_status['index'] == 3 and chat_url(event.get('chat_url'))):
+        # Keep the provider verification above authoritative. An approval cannot
+        # complete, restart or fail the job, even if an older client sent a blocker.
+        legacy_approval = event.get('state') == 'blocked' and event.get('reason') in (
+            'ChatGPT reported an upload failure: APPROVAL',
+            'ChatGPT paused for an approval. Open the upload conversation to review the requested action.')
+        if legacy_approval or (event.get('state') == 'submitted' and event.get('approval_pending') is True):
+            browser_failure = False
+            if current['message'] != APPROVAL_WAIT:
+                advance(key, actor, 5, APPROVAL_WAIT, allowed=[5])
+        elif current['message'] == APPROVAL_WAIT and event.get('approval_pending') is False:
+            advance(key, actor, 5, 'ChatGPT resumed · verifying the Shopify upload', allowed=[5])
     if browser_failure and current['stage'] == 5 and current.get('intake_id'):
         with connect() as conn, conn.cursor() as cur:
             cur.execute('SELECT data FROM product_upload_intakes WHERE id=%s', (current['intake_id'],))

@@ -364,8 +364,9 @@ def test_invalid_or_oversized_review_psds_never_start_writes(files, size):
     provider.api.delete_path_recoverable.assert_not_called()
 
 
-@pytest.mark.parametrize('changed_target,paired', [(False, False), (True, False), (False, True)])
-def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json(files, monkeypatch, changed_target, paired):
+@pytest.mark.parametrize('changed_target,paired,repair', [(False, False, False), (True, False, False),
+                                                        (False, True, False), (False, True, True)])
+def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json(files, monkeypatch, changed_target, paired, repair):
     import json
     provider, original, trial, staged, current, _ = files
     old = dict(design_title='Old Title', design_story='Original story', sport='Basketball',
@@ -409,7 +410,21 @@ def test_single_result_handoff_preserves_product_binding_and_cleans_staging_json
             apply(provider, original, '', staged['path_display'], companion=companion)
         provider.api.upload_revision.assert_not_called()
         revised['psd_sha256'] = hashlib.sha256(b'staged'*12).hexdigest()
+    if repair:
+        from design_review_replace import ArtworkStructureError
+        def fix(source, input_path, output_path):
+            assert input_path.read_bytes() == b'staged'*12
+            output_path.write_bytes(b'repaired'*12)
+            return file_hash(output_path)
+        monkeypatch.setattr('design_edit_repair.repair_labels', fix)
+        inspect = Mock(side_effect=[ArtworkStructureError('missing role'), None])
+        monkeypatch.setattr('design_review_replace._inspect', inspect)
     final, _, warnings = apply(provider, original, '', staged['path_display'], companion=companion)
+    if repair:
+        assert inspect.call_count == 2
+        assert companion['label_repair']['source_hash'] == staged['content_hash']
+        assert final['content_hash'] == companion['label_repair']['content_hash'] != staged['content_hash']
+        assert old['psd_sha256'] == hashlib.sha256(b'repaired'*12).hexdigest()
     assert not warnings
     assert old['design_title'] == revised['design_title'] and old['design_story'] == 'Revised story'
     assert old['existing_shopify_product_id'] == '123' and old['morning_design_job_id'] == 'original-job'
@@ -502,6 +517,54 @@ def test_legacy_layer_mapping_is_bound_to_the_selected_revision_before_writes(fi
         apply(provider, original, '', staged['path_display'])
     provider.api.copy_path.assert_not_called()
     provider.api.upload_revision.assert_not_called()
+
+
+@pytest.mark.parametrize('grouped', [True, False])
+def test_described_companion_layers_require_intact_pixel_master(grouped):
+    from PIL import Image
+    from psd_tools import PSDImage
+    from design_review_replace import _described_pixel_edit, _pixel_master
+
+    def master():
+        doc = PSDImage.new('RGB', (16, 16))
+        doc.create_pixel_layer(Image.new('RGB', (8, 8)), 'ORIGINAL EDITABLE ARTWORK').visible = False
+        doc.create_pixel_layer(Image.new('RGB', doc.size), 'Generation 1 | match')
+        doc.create_pixel_layer(Image.new('RGB', doc.size), 'FINAL POLISHED ARTWORK | border')
+        return doc
+
+    expected = _pixel_master(master())
+    doc = master()
+    original = list(doc)
+    if grouped:
+        source = doc.create_group(original, name='ORIGINAL REVIEW SOURCE')
+        doc.create_pixel_layer(Image.new('RGB', (8, 8)), 'ORIGINAL EDITABLE ARTWORK | footer').visible = False
+        base = doc.create_pixel_layer(Image.new('RGB', doc.size), 'Locked artwork')
+        final = doc.create_pixel_layer(Image.new('RGB', (6, 2)), 'FINAL POLISHED ARTWORK | correction')
+    else:
+        source = doc.create_pixel_layer(Image.new('RGB', doc.size), 'ORIGINAL REVIEW SOURCE')
+        final = original[-1]
+    source.visible = False
+    assert _described_pixel_edit(doc, expected)
+    assert not _described_pixel_edit(doc, ())
+    source.visible = True
+    assert not _described_pixel_edit(doc, expected)
+    source.visible = False
+    final.visible = False
+    assert not _described_pixel_edit(doc, expected)
+    final.visible = True
+    if grouped:
+        base.visible = False
+        assert not _described_pixel_edit(doc, expected)
+        base.visible = True
+        final.name = 'FINAL POLISHED ARTWORK | '
+        assert not _described_pixel_edit(doc, expected)
+        final.name = 'FINAL POLISHED ARTWORK | correction'
+    assert _described_pixel_edit(doc, expected)
+    duplicate = doc.create_pixel_layer(Image.new('RGB', doc.size), 'FINAL POLISHED ARTWORK')
+    assert not _described_pixel_edit(doc, expected)
+    doc.remove(duplicate)
+    original[1]._channels[0].data = b'changed'
+    assert not _described_pixel_edit(doc, expected)
 
 
 def test_draft_archive_requires_every_original_layer_and_embedded_object(monkeypatch):

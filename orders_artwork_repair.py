@@ -20,7 +20,9 @@ def projection(row):
     active = eligible and detail.get('state') in ACTIVE
     repairable = eligible and not active and (failed or detail.get('state') == 'Needs help' and bool(detail.get('jpg_blocked')))
     message = detail.get('message') if active or detail.get('state') == 'Needs help' else ''
-    cause = public_message(row.get('technical_reason') or row.get('reason'))
+    blocked = detail.get('jpg_blocked')
+    unit_error = blocked.get(str(row['id'])) if repairable and isinstance(blocked, dict) else None
+    cause = public_message(unit_error or row.get('technical_reason') or row.get('reason'))
     return dict(product_gid=row['product_gid'], allocation_id=int(row['id']), active=bool(active),
                 repairable=bool(repairable), state=detail.get('state'),
                 message=public_message(message) or cause, cause=cause,

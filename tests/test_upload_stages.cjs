@@ -43,7 +43,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
         if(message.type==='project:ready')return {ready:true};
         if(message.type==='project:room-state' && message.marker!==protocol.stages[0].marker)
           assert.equal(message.chatUrl,chat,'Later stages carry the bound conversation when the first turn is hidden');
-        if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,editorClear:!context.hasDraft,generating,
+        if(message.type==='project:room-state')return {owned:!foreign,sent:true,chat_url:chat,preparedSupport:true,editorClear:!context.hasDraft,generating,
           roomFailure:context.roomFailure,unavailable, image:complete || rejected,complete:complete && message.marker===protocol.stages[lastIndex].marker};
         if(message.type==='project:send'){
           inPermit=Boolean(message.continuation);
@@ -325,6 +325,22 @@ test('v2 sends exactly three individual generation turns followed by one text-on
   f.foreign(true);assert.equal(await f.context.observeUploadStage(local),null);
   f.foreign(false);
   assert.deepEqual(copy(await f.context.observeUploadStage(local)),{id:protocol.stages[3].id,index:3,submitted:true});
+  const events=[];
+  f.records.staffQueueCredential='paired';
+  const original=f.context.chrome.tabs.sendMessage;
+  f.context.chrome.tabs.sendMessage=async(tab,m)=>m.type==='project:progress' ?
+    {chat_url:chat,finished:true,approvalPending:true} : original(tab,m);
+  f.context.fetch=async(_,opts)=>{
+    events.push(JSON.parse(opts.body));
+    return {ok:true,json:async()=>({job:{id:job,stage:5,room_stage:{index:3,version:2}}})};
+  };
+  await f.context.staffQueueTick();
+  assert.equal(events[0].approval_pending,true);
+  assert.equal(events[0].state,'submitted');
+  f.foreign(true);
+  await f.context.staffQueueTick();
+  assert.equal(events[1].approval_pending,undefined);
+  assert.equal(f.sent.length,4);
 });
 
 test('recover only a confirmed pre-permit draft failure in the same chat',async()=>{
@@ -683,4 +699,26 @@ test('verified reference failure retries once on the same completed room before 
   f.records[key].state='attention';f.records['upload:'+id]=failure;
   f.advanceTime(31000);await run();
   assert.equal(f.sent.length,2);
+});
+
+test('signed Ads inspection reuses only a failed pre-permit turn in its exact saved chat once',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent}=f;
+  records.publishAdJob.chat_url=f.chat;
+  const local={...records.publishAdJob,chatTab:10,adJob:job};
+  f.setComplete();await context.observeUploadStage(local);
+  const journal=records['uploadStages:'+receipt];
+  Object.assign(journal,{index:1,state:'attention'});
+  const id=journal.protocol.stages[1].id;
+  const failed=records['upload:'+id]={state:'failed',reason:'Waiting for enabled Send button.'};
+  context.hasDraft=true;f.foreign(true);
+  assert.equal((await context.observeUploadStage(local)).prepared_check,true);
+  const check=(prepared_check)=>context.continueUploadStages(local,{version:2,index:1,prepared_check});
+  await check(job);f.foreign(false);await check();
+  for(const state of ['uncertain','sending','submitted']){
+    failed.state=state;await check(job);
+  }
+  assert.equal(sent.length,1);
+  failed.state='failed';await check(job);await check(job);
+  assert.equal(sent.length,2);assert.equal(sent[1].id,id);assert.equal(sent[1].preparedCheck,true);
+  assert.equal(records['uploadStages:'+receipt].checkedIncident,job);
 });

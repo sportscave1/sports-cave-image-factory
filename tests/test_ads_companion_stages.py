@@ -284,3 +284,26 @@ def test_blocked_draft_reports_exact_stage_and_clears_on_progress(monkeypatch):
     proof.update(index=2, id=stages.stage_id(value['upload'], 2), image=True, complete=True)
     assert poll(url)['cover_stage']['index'] == 3
     assert not value.get('cover_alert') and not value.get('draft_blocked')
+
+
+def test_prepared_check_requires_stalled_prepermit_proof(monkeypatch):
+    import recovery_companion
+    monkeypatch.setattr(ads, 'write', lambda *_: None)
+    monkeypatch.setattr(recovery_companion, 'ad_check', lambda *_: 'inspection')
+    url = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
+    value = dict(fixture(), stage='generating', chat_url=url, cover_index=1,
+                 last_chat_activity_at=ads.time.time())
+    proof = dict(index=1, id=stages.stage_id(value['upload'], 1), state='attention',
+                 prepared_check=True, age=180, complete=False)
+    def poll(**changes):
+        event = dict(state='submitted', chat_url=url, finished=True, generating=False,
+                     cover_stage=dict(proof, **changes))
+        return ads._step('fixture', value, {'stage': 6}, event, 0)['cover_stage'].get('prepared_check')
+    assert not poll(age=179)
+    assert not poll(id='f'*64)
+    assert not poll(blocked='draft_before_send')
+    assert not poll(state='uncertain')
+    assert not poll(prepared_check=False)
+    assert poll() == 'inspection'
+    value['posting_id'] = str(uuid4())
+    assert not poll()

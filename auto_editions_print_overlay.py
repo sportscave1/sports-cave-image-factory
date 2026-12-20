@@ -14,8 +14,29 @@ PLAQUE = 'SC_EDITION_PLAQUE'
 MARK = re.compile(r'edition|plaque|collector|number|badge|seal\b|serial|matting|#\s*\d|\d\s*(?:/|of)\s*\d|^\s*0\d\d\s*$', re.I)
 
 
-def corner(inspection, total, source):
+# This reviewed revision contains a rasterised gold 001 / 100 between two rules.
+EMBEDDED = 'crichton-gold-v1'
+CRICHTON = dict(product_gid='gid://shopify/Product/8757728444723',
+                file_id='id:u1tYiAa2O-AAAAAAAAD5dA', revision='01662dcc3fa61b4000000036d367e13',
+                content_hash='7429ac728f5891512084476a5d52af8efb036c2f14069c11d20becd516d00dc0')
+
+
+def embedded_allowed(source,total,policy):
+    return (source==CRICHTON and total==100 and policy is not None
+            and policy.get('pixels_converted') is False and policy.get('icc_sha256')==
+            '2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e')
+
+
+def corner(inspection, total, source, policy=None):
     doc = inspection.get('document', {})
+    if embedded_allowed(source,total,policy):
+        if ([doc.get(k) for k in ('width_px','height_px','resolution','mode','bits_per_channel')]==
+                [7016,4961,300,'DocumentMode.RGB','BitsPerChannelType.EIGHT']
+                and doc.get('profile_state') in ('untagged','tagged')
+                and [r.get('text') for r in inspection.get('layers',[])
+                     if r.get('visible') and r.get('kind')=='text']==['CRICHTON']):
+            return EMBEDDED
+        return None
     if (total != 100 or resolution(source) or not inspection.get('layers') or
             (inspection.get('complete') is False and not inspection.get('warnings')) or
             [doc.get(k) for k in ('width_px','height_px','resolution','profile','mode','bits_per_channel')] !=
@@ -47,7 +68,7 @@ def automatic_roles(inspection, total, source, policy):
     try:
         return detect(inspection,total,colour_policy=policy,source=source), None
     except NeedsRepair:
-        side = corner(inspection,total,source)
+        side = corner(inspection,total,source,policy)
         if not side:
             raise
         return dict(number_layer=NUMBER,plaque_layer=PLAQUE,source_dimensions=[7016,4961]), side
@@ -84,7 +105,11 @@ def prepare_base(root, stage, side, icc):
         rgb=a.convert('RGB')
         diff=ImageChops.difference(rgb,b.convert('RGB')).getbbox()
         x=5516 if side=='right' else 300
-        if not diff or not (x<=diff[0]<diff[2]<=x+1200 and 4200<=diff[1]<diff[3]<=4610):
+        if side==EMBEDDED:
+            if (not diff or not (1260<=diff[0]<diff[2]<=1820 and 1614<=diff[1]<diff[3]<=1726)
+                    or rgb.crop((1260,1730,1820,1842)).convert('L').getextrema()[1]>80):
+                raise NeedsRepair('Embedded number or background no longer matches the reviewed field.')
+        elif not diff or not (x<=diff[0]<diff[2]<=x+1200 and 4200<=diff[1]<diff[3]<=4610):
             raise NeedsRepair('Print overlay changed pixels outside the collector area.')
         rgb.save(stage/'print-base.png',icc_profile=icc,dpi=(300,300))
     if a.mode=='RGBA':

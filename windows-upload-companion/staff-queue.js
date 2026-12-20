@@ -253,6 +253,17 @@ async function staffQueueTick() {
     if(roomCheckpoint)event.room_stage=roomCheckpoint;
     else if(observing&&local?.shopifyResume&&progress?.shopifyStageSubmitted)
       event.room_stage={id:local.shopifyResume,index:3,submitted:true};
+    // A pause is not a failed send. Keep verifying this attempt even when
+    // a manual reply makes the stage marker cease to be the latest user turn.
+    if (progress?.approvalPending && event.room_stage?.index===3 && event.room_stage.submitted &&
+        !progress.generating && uploadChat.test(progress.chat_url||'') &&
+        (!local.chatUrl || progress.chat_url===local.chatUrl)) {
+      event.approval_pending=true;
+      event.state='submitted';
+      delete event.reason;
+    } else if (observing && progress?.generating && progress.chat_url && progress.chat_url===local.chatUrl) {
+      event.approval_pending=false;
+    }
     phase = 'transport';
     const response = await fetch(osOrigin + '/api/staff-product-uploads/tick', {
       method:'POST', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},

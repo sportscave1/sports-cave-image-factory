@@ -44,6 +44,62 @@ def test_temporary_tick_failure_is_retryable_and_logs_only_the_error_category(mo
     assert 'synthetic private provider detail' not in caplog.text + response.text
 
 
+@pytest.mark.parametrize('stage,detail,phase,label', [
+    (2, 'Generating mockups · 2 of 5', 'generate', '2/5'),
+    (2, 'Ready', 'generate', 'awaiting save'),
+    (3, 'Ready · 5 of 5', 'save', 'Dropbox save complete'),
+    (4, 'ChatGPT handoff unconfirmed · check the existing conversation', 'review', 'unconfirmed'),
+    (5, 'ChatGPT · Office · one room at a time', 'room', '2/3 Office'),
+    (5, 'Living Room · Companion preparing empty frame and Photoshop placement', 'placement', '3/3 Living Room'),
+    (5, 'Could not verify publication or PSD mapping.', 'retry', 'retrying'),
+    (5, 'Room held for manual review.', 'review', 'Needs review'),
+    (5, queue.APPROVAL_WAIT, 'approval', 'Approval needed'),
+    (7, 'ChatGPT reported an upload failure: MODERATION', 'error', 'MODERATION'),
+    (7, queue.ROOM_READY, 'review', '8/8'),
+    (6, 'Original PSD mapped', 'complete', 'Published and PSD mapped'),
+])
+def test_display_checkpoint_preserves_action_identity(stage, detail, phase, label):
+    from datetime import datetime, timezone
+    from companion_status_payload import payload
+    row = dict(id=uuid4(), dispatch_id=uuid4(), title='Art', stage=stage, message=detail,
+               updated_at=datetime.now(timezone.utc), storefront='')
+    status = payload(dict(jobs=[queue.display_job(row)], upload_polling=True, upload_report_at=123))
+    job = status['jobs'][0]
+    assert job['phase'] == phase and label in job['label']
+    assert job['dispatch_id'] == str(row['dispatch_id']) and job['updated_at'] == row['updated_at'].isoformat()
+    assert status['upload_report_at'] == 123 and status['upload_polling']
+    if phase in ('room','placement'):
+        assert 'publication' not in job['label'] and job['checkpoint'] in (2,3)
+    if detail == queue.ROOM_READY:
+        assert job['room_ready']
+
+
+def test_upload_status_distinguishes_live_publication_from_final_mapping():
+    from datetime import datetime, timezone
+    from companion_status_payload import payload
+    row = dict(id=uuid4(), intake_id=uuid4(), stage=5, title='Art', updated_at=datetime.now(timezone.utc),
+               storefront='https://example.org/product')
+    for detail, phase in [('Shopify published · waiting for Edition Ops sync', 'sync'),
+                          ('Shopify published · waiting for the complete Dropbox WebP package', 'files'),
+                          ('Shopify published · companion is mapping the original PSD', 'mapping'),
+                          ('Companion mapping needs attention. Retrying the saved PSD.', 'retry')]:
+        job = queue.display_job(dict(row, message=detail))
+        assert job['phase'] == phase and job['stage'] == 5 and job['percent'] < 100
+    ready = queue.display_job(dict(row, stage=7, message=queue.ROOM_READY, storefront=''))
+    assert payload(dict(jobs=[ready]))['jobs'][0]['shopify_resumable']
+
+
+def test_invalidation_only_for_changed_upload_receipts(store, monkeypatch):
+    key = submit('owner')
+    queue.tick(queue.pair({'id':'desktop'}), {})
+    changed = []
+    monkeypatch.setattr(queue._HEADER_DISPLAYS, 'invalidate_matching', lambda predicate: changed.append(True))
+    for stage, message in [(2,'Generating'), (2,'Generating'), (7,'Renderer stopped'), (2,'Late')]:
+        queue.advance(key, 'desktop', stage, message)
+    assert changed == [True, True]
+    assert queue.requested_status({'id':'owner'}, key)['job']['phase'] == 'error'
+
+
 def test_chat_links_are_private_attempt_bound_and_do_not_fake_progress(store, monkeypatch):
     key = submit('owner')
     token = queue.pair({'id':'desktop'})
@@ -124,7 +180,10 @@ def test_cancelled_waiting_receipt_is_excluded_from_header_counts_before_cleanup
     import companion_header, auto_editions_header, orders_companion_header
     monkeypatch.setattr(companion_header, 'enrich_queues', lambda value: value)
     monkeypatch.setattr(auto_editions_header, 'snapshot', lambda *a: {})
-    monkeypatch.setattr(orders_companion_header, 'snapshot', lambda *a: {})
+    def order_snapshot(connect, *, editions):
+        assert editions == {}
+        return {}
+    monkeypatch.setattr(orders_companion_header, 'snapshot', order_snapshot)
     first, second = submit('owner','A'), submit('owner','B')
     token = queue.pair({'id':'desktop'})
     with store() as conn, conn.cursor() as cur:
@@ -572,6 +631,41 @@ def test_verification_failure_is_visible_and_does_not_extend_timeout(store, monk
     monkeypatch.setattr(queue, 'verify', lambda job: queue.advance(job['id'], 'desktop', 6))
     assert queue.tick(token, {'id':str(key), 'state':'blocked', 'reason':'late error'}) == {}
     assert queue.list_jobs('staff')['jobs'][0]['stage'] == 6
+
+
+def test_shopify_approval_stays_on_same_attempt_until_verified(store, monkeypatch):
+    key = submit('staff')
+    token = queue.pair({'id': 'desktop'})
+    queue.tick(token, {})
+    queue.advance(key, 'desktop', 5, 'Three rooms generated · processing')
+    monkeypatch.setattr('product_upload_room_stages.checkpoint',
+                        lambda *_: dict(index=3, version=2, finish_submitted=True))
+    monkeypatch.setattr('product_upload_shopify_transfer.recovery_status', lambda *_: None)
+    checked = []
+    monkeypatch.setattr(queue, 'verify', lambda job: checked.append(str(job['id'])))
+    event = dict(id=str(key), state='submitted', approval_pending=True, chat_url=CHAT)
+    def status():
+        return queue.list_jobs('staff')['jobs'][0]
+    queue.tick(token, dict(event, id=str(uuid4())))
+    assert status()['label'].startswith('Three rooms generated')
+    assert queue.tick(token, event)['job']['stage'] == 5
+    wait = status()
+    assert wait['chat_url'] == CHAT and not wait['restartable']
+    assert wait['label'] == 'Approval needed · see chat'
+    queue.tick(token, event)
+    assert status()['updated_at'] == wait['updated_at']
+    with store() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE product_upload_staff_jobs SET updated_at=now()-interval '31 minutes' WHERE id=%s", (key,))
+    queue.tick(token, {})
+    assert status()['label'] == wait['label'] and not status()['stalled']
+    queue.tick(token, dict(event, approval_pending=False))
+    assert 'resumed' in status()['detail']
+    legacy = dict(id=str(key), state='blocked', reason='ChatGPT reported an upload failure: APPROVAL', chat_url=CHAT)
+    queue.tick(token, legacy)
+    assert status()['label'] == wait['label'] and checked == [str(key)] * 6
+    monkeypatch.setattr(queue, 'verify', lambda job: queue.advance(job['id'], 'desktop', 6))
+    queue.tick(token, event)
+    assert status()['stage'] == 6 and status()['dispatch_id'] == str(key)
 
 
 def test_uncertain_handoff_releases_slot_without_republishing_or_losing_source(store):

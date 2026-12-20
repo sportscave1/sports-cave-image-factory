@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "outcome": {"type": "string", "enum": ["blocked", "resume", "patch"]},
+    "message": {"type": "string"},
+    "retry": {"type": "boolean"},
+    "reload": {"type": "boolean"}
+  },
+  "required": ["outcome", "message", "retry", "reload"]
+}

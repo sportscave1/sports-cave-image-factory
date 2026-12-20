@@ -1,5 +1,22 @@
 // Included inside the Product Upload composer so the same ownership checks apply.
 const emptyRoomDrafts=new WeakMap();
+// One in-page read may outlive a message deadline or a lost reply. Never
+// persist image bytes or reuse them for a different chat, turn or source.
+let emptyRoomRead;
+async function readEmptyRoomImage(url){
+  const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(25000)});
+  if(!response.ok)return;
+  const blob=await response.blob();
+  if(!blob.size || blob.size>14*1024**2)return {state:'review'};
+  const bytes=await new Promise((ok,fail)=>{
+    const reader=new FileReader();
+    reader.onload=()=>ok(reader.result.split(',')[1]);
+    reader.onerror=fail;
+    reader.readAsDataURL(blob);
+  });
+  return {state:'image',bytes};
+}
+
 async function emptyRoomPage(m) {
   if (ad || design || busy || cancelled || location.href!==m.chatUrl ||
       !conversation.test(location.href) || !/^SC_UPLOAD_STAGE: [a-f0-9]{64}$/.test(m.marker)) return;
@@ -22,18 +39,27 @@ async function emptyRoomPage(m) {
     const url=new URL(urls[0]);
     if(!(url.origin===location.origin && ['https:','blob:'].includes(url.protocol)) &&
        !(url.protocol==='https:' && url.hostname.endsWith('.oaiusercontent.com')))return;
-    const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(6500)});
-    if(!response.ok)return;
-    const blob=await response.blob();
-    if(!blob.size || blob.size>14*1024**2)return {state:'review'};
-    const bytes=await new Promise((ok,fail)=>{
-      const reader=new FileReader();
-      reader.onload=()=>ok(reader.result.split(',')[1]);
-      reader.onerror=fail;
-      reader.readAsDataURL(blob);
-    });
-    if(images(inspect(m.marker))[0]===urls[0])return {state:'image',bytes};
-    return;
+    let read=emptyRoomRead;
+    if(!read || read.chat!==m.chatUrl || read.marker!==m.marker || read.reserved!==m.reserved ||
+       read.turn!==state.userBody || read.src!==urls[0]){
+      read=emptyRoomRead={chat:m.chatUrl,marker:m.marker,reserved:m.reserved,turn:state.userBody,src:urls[0],
+        result:readEmptyRoomImage(url).catch(()=>null)};
+      setTimeout(()=>{if(emptyRoomRead===read)emptyRoomRead=null;},30000);
+    }
+    // Reply before companionMessage's 8s deadline, leaving a slow read
+    // available to the next ordinary observation of this reserved turn.
+    let timer;
+    const pending=new Promise(resolve=>{timer=setTimeout(()=>resolve({state:'working'}),6500);});
+    const result=await Promise.race([read.result,pending]);
+    clearTimeout(timer);
+    if(emptyRoomRead!==read)return;
+    const current=inspect(m.marker), latest=images(current);
+    if(!result || busy || cancelled || location.href!==m.chatUrl ||
+       current.userBody!==read.turn || latest.length!==1 || latest[0]!==read.src){
+      emptyRoomRead=null;
+      return;
+    }
+    return result;
   }
   if(!['prepare','send'].includes(m.op) || !m.prompt?.startsWith(m.marker+'\n'))return;
   // A long visual brief can become a pasted-text file. Bind its actual

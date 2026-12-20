@@ -10,6 +10,10 @@ from product_upload_dropbox import REVIEW, approved, within, validate_structure
 from product_upload_intake import MAX_BYTES
 
 
+class ArtworkStructureError(ValueError):
+    """A controlled layer diagnostic safe to display in the delivery queue."""
+
+
 def _same(actual, expected, keys=('id', 'rev', 'path_display', 'content_hash')):
     return bool(actual and all(actual.get(key) == expected.get(key) for key in keys))
 
@@ -160,7 +164,52 @@ def _complete_draft_archive(document, expected):
                     and layer.bbox == (0, 0, document.width, document.height) for layer in finals[0]))
 
 
-def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False, confirmed_draft=False):
+def _pixel_master(layers):
+    """Create exports can have anonymous pixel layers (all IDs -1). Pin bytes in order."""
+    from hashlib import sha256
+    layers = list(layers)
+    if (any(layer.kind != 'pixel' for layer in layers)
+            or sum(layer.name == 'ORIGINAL EDITABLE ARTWORK' and not layer.is_visible()
+                   for layer in layers) != 1):
+        return ()
+    return tuple((sha256(layer._record.tobytes()).digest(), sha256(layer._channels.tobytes()).digest())
+                 for layer in layers)
+
+
+def _described_pixel_edit(document, expected):
+    """Verify a labelled correction over a full-size base against the exact Create master."""
+    if not expected:
+        return False
+    sources = [layer for layer in document if layer.name == 'ORIGINAL REVIEW SOURCE']
+    if len(sources) != 1 or sources[0].is_visible():
+        return False
+    source = sources[0]
+    canvas = (0, 0, document.width, document.height)
+    if source.is_group():
+        originals = source
+    else:
+        # Earlier exports kept the editable stack in place with a hidden full-canvas copy.
+        if source.kind != 'pixel' or not source.has_pixels() or source.bbox != canvas:
+            return False
+        originals = list(document)[:len(expected)]
+    if _pixel_master(originals) != expected:
+        return False
+
+    for role, visible in (('ORIGINAL EDITABLE ARTWORK', False), ('FINAL POLISHED ARTWORK', True)):
+        prefix = role + ' | '
+        matches = [layer for layer in document if layer.name == role or layer.name.startswith(prefix)]
+        if len(matches) != 1:
+            return False
+        layer = matches[0]
+        if (layer.kind != 'pixel' or not layer.has_pixels() or layer.is_visible() != visible
+                or (layer.name != role and not layer.name[len(prefix):].strip())):
+            return False
+    return any(layer.kind == 'pixel' and layer.is_visible() and layer.has_pixels()
+               and layer.bbox == canvas for layer in document)
+
+
+def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=False, confirmed_draft=False,
+             scene_background=None):
     from auto_editions_colour_source import inspect_psd
     from psd_tools import PSDImage
 
@@ -170,6 +219,16 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
     for field in ('width', 'height', 'icc', 'mode', 'depth'):
         if first[field] != final[field]:
             raise ValueError('Staging dimensions, colour profile or pixel format differ from the original.')
+
+    if scene_background is not None:
+        if not companion_edit or not confirmed_draft or collector_layers:
+            raise ValueError('Only an unnumbered, confirmed draft can receive a new collector pair.')
+        from design_scene import scene_source, verify_scene
+        import gc
+        expected = scene_source(PSDImage.open(original))
+        gc.collect()
+        verify_scene(PSDImage.open(staged), expected, scene_background)
+        return
 
     def collector(path):
         document = PSDImage.open(path)
@@ -213,9 +272,11 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
                 # Unsupported embedded data cannot prove this optional archive.
                 # The ordinary named layers and retouch checks still apply.
                 archive = ()
-        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects, archive
+        pixels = _pixel_master(layer for layer in doc if layer is not plaque and layer is not number) if companion_edit else ()
+        return number.text, number.layer_id, plaque.kind, plaque.layer_id, objects, archive, pixels
 
-    original_text, original_number_id, original_plaque_kind, original_plaque_id, original_objects, archive = original_collector()
+    (original_text, original_number_id, original_plaque_kind, original_plaque_id,
+     original_objects, archive, pixels) = original_collector()
     # psd-tools layers reference their parent document; release cycles before
     # loading another master, especially for large layered Review files.
     import gc
@@ -227,6 +288,11 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
     if not (plaque.left <= number.left < number.right <= plaque.right
             and plaque.top <= number.top < number.bottom <= plaque.bottom):
         raise ValueError('The editable edition number must be aligned inside the plaque.')
+    if pixels and any(layer.name.startswith(('ORIGINAL EDITABLE ARTWORK | ', 'FINAL POLISHED ARTWORK | '))
+                      for layer in document):
+        if not _described_pixel_edit(document, pixels):
+            raise ArtworkStructureError('Check the preserved source layers, hidden editable artwork and visible final artwork.')
+        return
     for name, visible in (('ORIGINAL REVIEW SOURCE', False),
                           ('ORIGINAL EDITABLE ARTWORK', False),
                           ('FINAL POLISHED ARTWORK', True)):
@@ -235,7 +301,7 @@ def _inspect(original, trial, staged, *, collector_layers=None, companion_edit=F
                 and (_retouch_reference(document, original_objects) or _complete_draft_archive(document, archive))):
             continue
         if len(matches) != 1 or matches[0].is_visible() != visible:
-            raise ValueError(f'The staged PSD must contain one {name} layer or group with the required visibility.')
+            raise ArtworkStructureError(f'The staged PSD must contain one {"visible" if visible else "hidden"} {name} layer or group.')
 
 
 def apply(provider, original, trial_path, staged_path, *, title='', review_notes='', title_guard=nullcontext, companion=None):
@@ -324,9 +390,36 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
                     digest.update(block)
             if digest.hexdigest() != edit_receipt.get('psd_sha256'):
                 raise ValueError('Companion PSD digest does not match the staged JSON.')
-        if companion and collector_layers is None:
-            _inspect(*files, companion_edit=True, confirmed_draft=(
-                companion.get('confirmed_draft') is True and record[0].get('upload_intent') == 'new_product'))
+        expected_copy = staged
+        if companion and companion.get('scene_background_sha256'):
+            if collector_layers or edit_receipt.get('review_status') != 'needs_attention':
+                raise ValueError('Scene proofs require review.')
+            _inspect(*files, companion_edit=True, scene_background=companion['scene_background_sha256'],
+                     confirmed_draft=companion.get('confirmed_draft') is True and
+                     record[0].get('upload_intent') == 'new_product')
+        elif companion and collector_layers is None:
+            draft = companion.get('confirmed_draft') is True and record[0].get('upload_intent') == 'new_product'
+            try:
+                _inspect(*files, companion_edit=True, confirmed_draft=draft)
+            except ArtworkStructureError as error:
+                if draft:
+                    raise
+                # The downloaded pair has already passed revision, identity, target and digest checks.
+                # Keep the Dropbox staging receipt unchanged. Repair a separate local copy once.
+                from design_edit_repair import repair_labels
+                repaired = Path(directory) / 'verified-labels.psd'
+                try:
+                    digest = repair_labels(files[0], files[2], repaired)
+                except Exception:
+                    logging.getLogger(__name__).exception('Could not prove a lossless layer repair')
+                    raise error
+                if not digest:
+                    raise
+                _inspect(files[0], repaired, repaired, companion_edit=True)
+                expected_copy = dict(content_hash=file_hash(repaired, dropbox=True), size=repaired.stat().st_size)
+                edit_receipt['psd_sha256'] = digest
+                companion['label_repair'] = dict(source_hash=staged['content_hash'], sha256=digest, **expected_copy)
+                files[2] = repaired
         else:
             _inspect(*files, **({'collector_layers': collector_layers} if collector_layers is not None else {}))
         if not _same(provider.metadata_if_present(original['id']), original):
@@ -344,7 +437,7 @@ def apply(provider, original, trial_path, staged_path, *, title='', review_notes
         if not _same(current, final) or not _same(final, original, ('id', 'path_display')):
             raise ValueError('Replacement identity could not be confirmed. The backup, trial and staged file were retained.')
         try:
-            if not _same(final, staged, ('content_hash', 'size')):
+            if not _same(final, expected_copy, ('content_hash', 'size')):
                 raise ValueError('The canonical copy does not match staging.')
             _verify_saved(provider, final)
         except Exception as error:

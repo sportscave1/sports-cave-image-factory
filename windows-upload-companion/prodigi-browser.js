@@ -40,6 +40,23 @@ function prodigiSignInRequired() {
   return Object.assign(Error('Prodigi sign-in expired. Sign into Prodigi in Edge, then recheck this same order to resume. No supplier action was repeated.'),
     {code:'PRODIGI_SIGNIN_REQUIRED',prodigiStage:'signin'});
 }
+async function prodigiOpenTab(url,active) {
+  try{return await chrome.tabs.create({url,active});}
+  catch(error){
+    // A background Edge worker can be alive without a current browser window.
+    // Create just the pinned page, never adopt a tab from a different window.
+    if(!/^No current window\.?$/i.test(error.message||'')||!chrome.windows?.create)throw error;
+    let created;
+    try{created=await chrome.windows.create({url,type:'normal',focused:false,incognito:false});}
+    catch{throw Error('Prodigi worker window unavailable.');}
+    const tab=created?.tabs?.[0];
+    if(!Number.isInteger(created?.id)||created.id<0||created.incognito||created.tabs?.length!==1||
+       !Number.isInteger(tab?.id)||tab.id<0||tab.windowId!==created.id||tab.incognito||
+       !prodigiOrderAddress(tab.pendingUrl||tab.url,url))
+      throw Error('Could not verify the new Prodigi worker tab.');
+    return tab;
+  }
+}
 async function prodigiWorkerTab(plan,replaceStale=false,expectedTabId,preserveNavigated=false) {
   // Reuse only tabs this worker created. Never navigate or claim a user's tab.
   const saved=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
@@ -53,7 +70,7 @@ async function prodigiWorkerTab(plan,replaceStale=false,expectedTabId,preserveNa
     } catch(error) {if(replaceStale||error.code==='PRODIGI_SIGNIN_REQUIRED')throw error;}
   }
   if(replaceStale&&!Number.isInteger(id))throw Error('The owned worker tab is unavailable for fresh-page recovery.');
-  const tab=await chrome.tabs.create({url:plan.order_url,active:replaceStale});
+  const tab=await prodigiOpenTab(plan.order_url,replaceStale);
   const latest=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
   if(replaceStale&&latest[plan.order_url]!==expectedTabId)
     throw Error('The worker order tab ownership changed while opening recovery.');

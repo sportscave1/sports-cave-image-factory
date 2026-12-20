@@ -14,7 +14,7 @@ def stopped(job):
     return bool(row and row['value'].get('action') in ('cancel','delete'))
 
 
-def action(user, job, operation):
+def action(user, job, operation, *, recovery_at=None):
     from product_upload_staff_queue import can_control_queues
     if not can_control_queues(user):
         raise PermissionError('A companion administrator must control Ads jobs.')
@@ -23,13 +23,25 @@ def action(user, job, operation):
     job=str(UUID(job))
     with ads.connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT 1 FROM product_upload_desktop WHERE singleton FOR UPDATE')
-        cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (ads.PREFIX+job,))
+        if recovery_at:
+            cur.execute('SELECT value,updated_at FROM app_settings WHERE key=%s FOR UPDATE', (ads.PREFIX+job,))
+        else:
+            cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (ads.PREFIX+job,))
         row=cur.fetchone()
         if not row: raise ValueError('Ad job not found.')
         value=row['value']
+        updated=row.get('updated_at')
         cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (PREFIX+job,))
         prior=cur.fetchone()
         prior=(prior or {}).get('value', {}).get('action')
+        if recovery_at:
+            from datetime import datetime
+            from ads_auto_recovery import POLICY_BLOCK
+            if (operation != 'play' or prior or updated != datetime.fromisoformat(recovery_at)
+                    or value['stage'] != 'failed' or not ads._enabled(cur) or value.get('blocked_collection')
+                    or POLICY_BLOCK.search(str(value.get('detail'))) or not (value.get('posting_id')
+                    or value.get('folder') and ads.CHAT.fullmatch(value.get('chat_url') or ''))):
+                raise ValueError('An unchanged saved ad checkpoint is required.')
         if prior=='delete':
             if operation=='play':
                 raise ValueError('This ad was removed from the queue. Add it again to create a new job.')
@@ -70,7 +82,8 @@ def action(user, job, operation):
             value.pop('chat_finished_at', None)
             cur.execute('UPDATE app_settings SET value=%s::jsonb,updated_at=now() WHERE key=%s',(json.dumps(value),ads.PREFIX+job))
             cur.execute('DELETE FROM app_settings WHERE key=%s',(PREFIX+job,))
-            cur.execute("INSERT INTO app_settings(key,value) VALUES(%s,'true') ON CONFLICT(key) DO UPDATE SET value='true',updated_at=now()",(ads.CONTROL_KEY,))
+            if not recovery_at:
+                cur.execute("INSERT INTO app_settings(key,value) VALUES(%s,'true') ON CONFLICT(key) DO UPDATE SET value='true',updated_at=now()",(ads.CONTROL_KEY,))
         elif operation=='delete' or value['stage']!='complete':
             # A cancel cannot undo a Meta operation already accepted. Retain its receipt.
             cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()',

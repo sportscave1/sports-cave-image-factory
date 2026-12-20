@@ -439,7 +439,28 @@
         (/^SC_ROOM_GENERATED: [a-f0-9]{64}$/.test(complete||'')&&image)) && hasLine(body,complete),
       image,responded:replies.length>0,chat_url:location.href,userBody:user.body};
   }
-  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles}) {
+  // A stalled pre-permit Ads turn may already have a prepared composer. Do
+  // not paste over it. Match the exact frozen assignment, the stage-specific
+  // pasted brief preview and the reference, then use the normal Send boundary.
+  function preparedAd(editor, form, stage, prompt, reference) {
+    if(!editor || !form || !ad || ![1,2,3].includes(stage?.index) ||
+        !prompt.startsWith(stage.marker+'\n') || adPickerOpen() ||
+        Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+          .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden'))return false;
+    const original=referenceControl(form,reference);
+    if(reference && (!original || !matchesWebP((original.getAttribute('aria-label')||'')
+      .replace(/^Remove (?:file |image )?/, '').trim(),reference.name)))return false;
+    const files=attachments(form).filter(f=>f!==original);
+    if(!files.length)return exactText(editor,prompt);
+    if(files.length!==1 || files[0].getAttribute('aria-label')!==pastedText)return false;
+    const assignment=prompt.split('\n')[1];
+    if(!assignment?.startsWith('Companion message '+(stage.index+1)+'/4.') || assignment.length>900)return false;
+    const visible=stage.marker+'\nRead the attached brief. '+assignment;
+    const preview=Array.from(form.querySelectorAll('button')).filter(button=>
+      (button.getAttribute('aria-label')||button.innerText||'').trim().startsWith(stage.marker));
+    return preview.length===1 && (exactText(editor,visible)||exactText(editor,visible.replace('\n','\n\n')));
+  }
+  async function send({id, prompt, freshUpload=false, reference, continuation=false, chatUrl, stage,shopifyFiles,preparedCheck=false}) {
     if(shopifyFiles&&(design||ad||!continuation||stage?.index!==3||reference))return {sent:false};
     const shopifyStage=!design&&continuation&&stage?.index===3;
     const controls=form=>shopifyStage?shopifyAttachments(form):attachments(form);
@@ -456,6 +477,51 @@
     try {
       let node = await waitFor(() => destination() && input(), 7500);
       let form = formFor(node);
+      if(preparedCheck) {
+        if(!ad || !continuation || !stage || id!==stage.id || !node || !form || !destination())return {sent:false};
+        // A reload can restore only our two-line marker and discard *both*
+        // files. The marker is fully reproducible from the frozen journal.
+        // Never clear a partial attachment set, an edited draft or user text.
+        const assignment=prompt.split('\n')[1];
+        const stub=stage.marker+'\nRead the attached brief. '+assignment;
+        const orphan=()=>!cancelled && destination() && input()===node && formFor(node)===form &&
+          !controls(form).length && !adPickerOpen() &&
+          !Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+            .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden') &&
+          [1,2].includes(stage.index) && reference && stage.marker==='SC_AD_STAGE: '+id &&
+          /^[a-f0-9]{64}$/.test(id) && prompt.startsWith(stage.marker+'\n') &&
+          assignment?.startsWith('Companion message '+(stage.index+1)+'/4.') && assignment.length<=900 &&
+          [stub,stub.replace('\n','\n\n')].includes(literalText(node).replace(/\r\n?/g,'\n').replace(/\n+$/,''));
+        if(orphan()){
+          node.focus();
+          if(document.activeElement!==node || !orphan())return {sent:false};
+          const range=document.createRange();
+          range.selectNodeContents(node);
+          const selection=window.getSelection();
+          selection.removeAllRanges();selection.addRange(range);
+          if(!orphan())return {sent:false};
+          document.execCommand('insertText',false,'');
+          if(!await waitFor(()=>destination() && input() && !hasDraft(input()) &&
+              !controls(formFor(input())).length,1500))return {sent:false};
+          node=input();form=formFor(node);
+        }
+        if(hasDraft(node) || controls(form).length) {
+          const ready=()=>{
+            const editor=input(), current=formFor(editor), button=sendButton(current);
+            return !cancelled && destination() && button?.isConnected && !button.disabled &&
+              button.getAttribute('aria-disabled')!=='true' &&
+              preparedAd(editor,current,stage,prompt,reference) && button;
+          };
+          if(!await waitFor(ready,15000))return {sent:false,reason:'Prepared Ads draft could not be verified.'};
+          const permission=await chrome.runtime.sendMessage({type:'project:permit',id});
+          const button=permission?.ok && ready();
+          if(!button)return {sent:false};
+          button.click();
+          return {sent:Boolean(await waitFor(()=>submittedPrompt(prompt,true,reference,stage,null,chatUrl),30000))};
+        }
+        // A refreshed page may have dropped the draft. In a proven empty
+        // composer the usual verified-file upload and permit checks still apply.
+      }
       if (!node || !form || !destination() || controls(form).length) return {sent:false,
         reason:'ChatGPT is not a new empty project chat; existing messages or attachments were left untouched.'};
       if (continuation ? hasDraft(node) : !await preserveRestoredDraft(id,node,form,freshUpload)) return {sent:false,
@@ -559,14 +625,40 @@
     const alert = !generating && [...document.querySelectorAll('[role="alert"]')].find(node =>
       node.getClientRects?.().length && /something went wrong|network error|failed to|unable to|error generating|conversation not found|try again/i.test(node.innerText || ''));
     const alertText = alert?.innerText || '';
+    // A live question keeps the Stop button mounted. Only the visible question
+    // controls count, never an old message, a quoted prompt or a selected answer.
+    const question = !design && !ad && [...document.querySelectorAll('[role="radiogroup"]')].some(group => {
+      if (!group.getClientRects?.().length || !group.querySelector?.('[role="radio"]')) return false;
+      let box = group.parentElement;
+      for (let depth=0; box && depth<5; depth++, box=box.parentElement) {
+        if (box.matches?.('main,body,[data-message-author-role]')) break;
+        const value = (box.innerText || '').trim();
+        if (value.length>4096) break;
+        if (!/^Question\s+/i.test(value) || !/\bShopify\b/i.test(value) ||
+            !/\b(?:confirmation|approval|approve|confirm|may I)\b/i.test(value)) continue;
+        const actions = [...box.querySelectorAll('button')].filter(b=>b.getClientRects().length)
+          .map(b=>b.innerText.trim());
+        if (actions.includes('Skip') && actions.includes('Send')) return true;
+      }
+      return false;
+    });
     // Re-read the live DOM and visible alerts on every observation. Only the
     // unchanged text analysis/hash is reused, never a generation or ownership read.
     const memo = projectProgress.memo;
-    if (memo && memo.text === text && memo.generating === generating &&
+    if (memo && memo.question === question && memo.text === text && memo.generating === generating &&
         memo.alertText === alertText && memo.href === location.href) return {...memo.result};
     projectProgress.memo = null;
     const clean = text.replace(/[*`]/g, '');
     const marker = !generating && clean.match(ad ? /(?:^|\n)\s*SC_AD_BLOCKED:\s*([^\n]+)/ : design ? /(?:^|\n)\s*SC_DESIGN_BLOCKED:\s*([^\n]+)/ : /(?:^|\n)\s*SC_UPLOAD_BLOCKED:\s*([A-Z_]+)/);
+    // A Shopify approval can be a plain-language reply without a status line.
+    // Never infer consent or expose the contents of the conversation to the queue.
+    const targetQuestion = /\b(?:product|listing|title|product ID) mismatch\b|\b(?:correct|different) product ID\b/i.test(clean) &&
+      /(?:^|\n)\s*(?:please confirm|can you confirm|could you confirm|confirm whether)\b/i.test(clean);
+    const approvalPending = !design && !ad && !generating && (marker
+      ? marker[1] === 'APPROVAL'
+      : /\bShopify\b/i.test(clean) &&
+        (targetQuestion || /(?:^|\n)\s*(?:awaiting|waiting for|needs?|requires?) (?:your |Shopify )?(?:confirmation|approval)\b|\bShopify requires (?:your )?(?:confirmation|approval)\b|\bremain(?:s)? pending (?:your )?(?:approval|confirmation)\b/i.test(clean)) &&
+        !/\b(?:approval|confirmation) (?:was |has been )?(?:received|granted|resolved)|\bhandoff (?:is )?(?:verified|complete)\b/i.test(clean));
     // A completed response can report a tool rejection without emitting our
     // status marker. Preserve that concrete blocker instead of an idle timeout.
     const moderationBlocked = !design && !ad && !generating &&
@@ -590,13 +682,22 @@
     for (let i = 0; i < text.length; i++) activity = ((activity << 5) - activity + text.charCodeAt(i)) | 0;
     const result = {blocked:Boolean(reason), reason:reason.slice(0,1600), generating,
       finished:!generating && Boolean(text.trim()), activity:String(activity), chat_url:location.href};
+    if (approvalPending && (!reason || marker)) {
+      result.approvalPending = true;
+      result.finished = false;
+    }
+    if (question && !reason) {
+      result.approvalPending = true;
+      result.generating = false;
+      result.finished = false;
+    }
     if(design && !generating) {
       const files=clean.match(/(?:^|\n)\s*SC_DESIGN_FILES:\s*([a-f0-9-]{36})\s*$/);
       if(files)result.files_ready=files[1];
     }
     // At most one response, bounded independently of conversation history.
     if (text.length <= 1024 * 1024 && alertText.length <= 1600)
-      projectProgress.memo = {text, generating, alertText, href:location.href, result};
+      projectProgress.memo = {text, generating, question, alertText, href:location.href, result};
     return {...result};
   }
   function watchDesignResponse() {
@@ -650,7 +751,8 @@
     const timer = setInterval(() => {
       if (!conversation.test(location.href)) return;
       const status = projectProgress().reason.match(/ChatGPT reported an upload failure: ([A-Z_]+)/);
-      if (!status) return;
+      // Approval is reversible. Only a fresh observation should report it.
+      if (!status || status[1] === 'APPROVAL') return;
       stop();
       void chrome.runtime.sendMessage({type:'project:blocked', code:status[1]}).catch(() => {});
     }, 3500);
@@ -713,6 +815,7 @@
               .some(dialog=>dialog.getClientRects().length && getComputedStyle(dialog).visibility!=='hidden'));
         };
         state.editorClear=clear();
+        state.preparedSupport=!busy && !cancelled;
       }
       const {userBody,...safe}=state;
       reply(safe);

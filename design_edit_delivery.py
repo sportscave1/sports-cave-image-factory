@@ -19,7 +19,9 @@ def brief(comments, source):
             + json.dumps(original, ensure_ascii=False) +
             '\nPreserve the original plaque and editable number layer IDs. Rename those layers in the copy '
             'to SC_EDITION_PLAQUE and SC_EDITION_NUMBER if needed. Keep the pre-edit artwork in a hidden '
-            'top-level ORIGINAL REVIEW SOURCE without duplicating the plaque or number.')
+            'top-level ORIGINAL REVIEW SOURCE without duplicating the plaque or number. '
+            'Use exact top-level names for the hidden ORIGINAL EDITABLE ARTWORK and visible '
+            'FINAL POLISHED ARTWORK layer or group. Put descriptions on child layers only.')
 
 
 def desktop_job(job):
@@ -189,7 +191,7 @@ def finish(job):
     from morning_design_queue import connect
     from design_delivery_upload import PREFIX, _load, _save, checkpoint, eligible
     from design_review_metadata import read_handoff_record
-    from design_review_replace import apply
+    from design_review_replace import ArtworkStructureError, apply
     from product_upload_services import Dropbox
     import time
     with connect() as conn, conn.cursor() as cur:
@@ -214,8 +216,13 @@ def finish(job):
                     before = read_handoff_record(provider, original)
                     if not before or before[0] != draft:
                         raise ValueError('Review metadata changed after draft confirmation.')
-                final, _, warnings = apply(provider, original, '', state['path'],
-                                           companion=dict(state, confirmed_draft=bool(draft)))
+                request = dict(state, confirmed_draft=bool(draft))
+                final, _, warnings = apply(provider, original, '', state['path'], companion=request)
+                repair = request.get('label_repair')
+                if repair and repair['source_hash'] == state['content_hash']:
+                    state.update(label_repair=repair, content_hash=repair['content_hash'],
+                                 size=repair['size'], offset=repair['size'])
+                    warnings.append('Companion repaired and verified the artwork layer names.')
             else:
                 # A restart after Dropbox committed must never repeat the write.
                 final, warnings = original, ['Check temporary files after interrupted replacement.']
@@ -225,17 +232,25 @@ def finish(job):
                     or final['content_hash'] != state['content_hash']
                     or record[0].get('review_edit_job_id') != str(current['id'])
                     or record[0].get('review_edit_source_id') != current['file_id']
-                    or record[0].get('review_edit_source_revision') != current['file_rev']):
+                    or record[0].get('review_edit_source_revision') != current['file_rev']
+                    or state.get('label_repair') and record[0].get('psd_sha256') != state['label_repair']['sha256']):
                 raise ValueError('Canonical edit verification pending.')
-        except Exception:
+        except Exception as error:
             logging.getLogger(__name__).exception('Companion edit replacement needs review')
             state['edit_hold'] = True
             _save(cur, key, state)
+            reason = str(error) if isinstance(error, ArtworkStructureError) else (
+                'Check the selected revision and staged files in Design Studio Editing.')
             cur.execute("""UPDATE morning_design_jobs SET stage=5,message=%s,updated_at=now() WHERE id=%s""",
-                        ('Edit saved. Check the selected revision and staged files in Design Studio Editing.', current['id']))
+                        ('Review delivery failed. Staged edit retained. ' + reason, current['id']))
             return
-        state.update(metadata=final, receipt=record[1], path=final['path_display'])
+        state.update(metadata=final, receipt=record[1], path=final['path_display'],
+                     applied_source_revision=current['file_rev'])
         _save(cur, key, state)
+        if record[0].get('review_status') == 'needs_attention' and not state.get('scene_background_sha256'):
+            warnings.insert(0, 'Saved to Review. Check the artwork notes before publishing.')
+        if state.get('scene_background_sha256'):
+            warnings.insert(0, 'Background placed. Original subject and uniform retained. Check outstanding edits in Review.')
         cur.execute("""UPDATE morning_design_jobs SET stage=4,file_rev=%s,file_path=%s,message=%s,
                        updated_at=now() WHERE id=%s""",
                     (final['rev'], final['path_display'], ' '.join(warnings) or 'Done', current['id']))

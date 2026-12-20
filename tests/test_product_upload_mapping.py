@@ -398,7 +398,7 @@ def test_explicit_replacement_workflow_remains_available_after_mapping(env):
     service,key,meta,p=setup(env)
     assert service.map(key,ADMIN)['state']=='Mapped'
     before=read_edition(env[0].connect,PID)
-    replacement=dict(env[2].files[meta['id']],id='id:replacement',rev='new-revision')
+    replacement=dict(env[2].files[meta['id']],id='id:replacement',rev='a0b1c2d3')
     service.mappings.attach(PID,replacement,ADMIN,expected_file_id=meta['id'],confirm_replace=True,confirm_mismatch=True)
     assert service.mappings.read_one(PID)['dropbox_file_id']=='id:replacement'
     assert read_edition(env[0].connect,PID)==before
