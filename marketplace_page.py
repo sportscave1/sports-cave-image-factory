@@ -66,9 +66,12 @@ def render_listings(st, store, rows, user):
     if not filtered:
         st.info('No items here yet. Seller submissions arrive from the website.')
         return
+    by_id = {}
+    for row in filtered:
+        by_id.setdefault(row['id'], row)
     selected = st.selectbox('Item', [r['id'] for r in filtered],
-        format_func=lambda key: next(f'{r["title"]} · {money(r["price_cents"])}' for r in filtered if r['id'] == key))
-    row = next(r for r in filtered if r['id'] == selected)
+        format_func=lambda key: f'{by_id[key]["title"]} · {money(by_id[key]["price_cents"])}')
+    row = by_id[selected]
     try:
         row = store.review_listing(selected)
     except Exception:
