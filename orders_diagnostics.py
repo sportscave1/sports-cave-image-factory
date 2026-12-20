@@ -122,6 +122,9 @@ def feed(connect, tracked, *, editions=None):
                 value#>'{submission,confirmed}'='true'::jsonb AS confirmed,
                 CASE WHEN value#>'{supplier_sync,artwork_issue,active}'='true'::jsonb
                      THEN left(value#>>'{supplier_sync,artwork_issue,kind}',64) END AS issue_kind,
+                left(value#>>'{supplier_sync,artwork_issue,hold_reason}',24) AS hold_reason,
+                value#>>'{submission,artwork_checkpoint,retrieval}'='pending' AS image_pending,
+                value#>>'{submission,billing_checkpoint,state}'='unknown' AS billing_unknown,
                 value#>>'{signin_wait,state}'='waiting' AS signin
               FROM app_settings
               WHERE (key LIKE 'prodigi_prepare%%' OR key LIKE 'orders_auto_jpg:%%')
@@ -222,6 +225,16 @@ def feed(connect, tracked, *, editions=None):
                 label, percent = review
                 failure_stage = 'Supplier production check'
                 signals = [label] + [s for s in signals if s != 'Certificate check']
+                from prodigi_download_guard import HOLD_REASONS
+                reason = row.get('hold_reason')
+                if (row['supplier'] == 'on_hold' and row.get('issue_kind') == 'supplier_reported_issue'
+                        and not row.get('confirmed') and reason in HOLD_REASONS):
+                    failure_stage = 'Supplier submission check'
+                    signals = [HOLD_REASONS[reason][1], 'Submission attempted. Do not resubmit.']
+                    if row.get('image_pending'):
+                        signals.append('Supplier image download pending')
+                    if row.get('billing_unknown'):
+                        signals.append('Billing unconfirmed')
         elif state == 'failed' and status == 'Needs review' and row['stage'] == 'dashboard_qa':
             guard = dashboard_qa_signal(row.get('qa_failure') or '')
             if guard:

@@ -51,6 +51,12 @@ def snapshot(connect, *, editions=None):
             ), stats AS (SELECT count(*) FILTER(WHERE value->>'upload_retry_pending'='true' OR value->>'status' IN
               ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Merge preparing')) AS waiting FROM units)
             SELECT recent.value,recent.updated_at,recent.product_gid,recent.order_name,stats.waiting,
+              CASE WHEN recent.value#>>'{supplier_sync,artwork_issue,hold_reason}' IS NOT NULL THEN
+                (SELECT jsonb_build_object('status',w->>'status','stage',w#>>'{sent,stage}',
+                     'signal',left(w#>>'{sent,evidence,0}',120),'finished',w ? 'finished')
+                 FROM (SELECT value->'watches'->('orders:'||(recent.value->>'allocation_id')) AS w
+                       FROM app_settings WHERE key='recovery_fix:v1') recovery)
+              END AS diagnosis,
               artwork.value->>'order_reference' AS artwork_ref,artwork.value->>'title' AS artwork_title,
               (SELECT h.value->>'label' FROM app_settings h WHERE h.key LIKE 'numbered_hold:%%'
                 AND h.value->>'phase' IN ('ready','claimed','started')
@@ -116,6 +122,20 @@ def snapshot(connect, *, editions=None):
                 detail='Sign into Prodigi in Edge. Waiting orders resume automatically after sign-in.' if signin else detail,
                 crossed_out=closed,updated_at=str(row['updated_at']),percent=100 if state=='complete' else 0,estimated=False))
             apply_progress(jobs[-1], row, editions_by_id.get(row.get('product_gid')), signin or recovering)
+            if jobs[-1]['state'] == 'failed' and status == 'Needs review' and receipt.get('supplier_status') == 'on_hold':
+                from prodigi_download_guard import HOLD_REASONS
+                issue = (v.get('supplier_sync') or {}).get('artwork_issue') or {}
+                reason = issue.get('hold_reason')
+                diagnosis = row.get('diagnosis') or {}
+                if (issue.get('active') and issue.get('kind') == 'supplier_reported_issue'
+                        and isinstance(reason, str) and reason in HOLD_REASONS
+                        and diagnosis.get('stage') == 'Supplier submission check'
+                        and diagnosis.get('signal') == HOLD_REASONS[reason][1]):
+                    if diagnosis.get('status') == 'Diagnosing':
+                        jobs[-1]['label'] += ' · Diagnosing'
+                    elif diagnosis.get('status') == 'Needs human review' and diagnosis.get('finished'):
+                        jobs[-1]['label'] += ' · Review needed'
+                        jobs[-1]['detail'] = 'Codex diagnosis finished. ' + jobs[-1]['detail']
             if state == 'failed' and jobs[-1]['state'] == 'waiting' and not (signin or recovering):
                 repair_waiting += 1
         return dict(enabled=prep.enabled(),automation_enabled=bool(rows and rows[0]['automatic']),online=bool(rows and rows[0]['online']),waiting=rows[0]['waiting'] + repair_waiting if rows else 0,jobs=jobs)

@@ -106,7 +106,8 @@ def batch_status(ids,*,summary=False,read_connection=None):
                    'document_write_intent',CASE WHEN coalesce(value->'document_write_intent','null') NOT IN ('null','{}','false') THEN true ELSE null END,
                    'supplier_sync',jsonb_build_object('delayed',value#>'{supplier_sync,delayed}',
                      'artwork_issue',jsonb_build_object('active',value#>'{supplier_sync,artwork_issue,active}',
-                       'kind',value#>'{supplier_sync,artwork_issue,kind}')),
+                       'kind',value#>'{supplier_sync,artwork_issue,kind}',
+                       'hold_reason',left(value#>>'{supplier_sync,artwork_issue,hold_reason}',24))),
                    'external_certificate',jsonb_build_object('state',value#>'{external_certificate,state}'),
                    'upload_recovery',jsonb_build_object('retry_at',value#>'{upload_recovery,retry_at}'))"""
             from prodigi_dashboard_qa import CHECKS
