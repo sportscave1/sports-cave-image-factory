@@ -205,6 +205,7 @@ def browser():
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True,timeout=30000,args=[
                 '--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--disable-partial-raster',
+                '--num-raster-threads=1',
                 '--disable-skia-runtime-opts','--disable-lcd-text','--font-render-hinting=none',
                 '--num-raster-threads=1','--force-color-profile=srgb'])
             def ready(page, name):
