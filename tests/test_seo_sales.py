@@ -96,3 +96,42 @@ def test_retry_after_lost_response(database, monkeypatch):
     assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
     with pytest.raises(blog.Review):
         shop.verify(rows[0],dict(saved[0],isPublished=True))
+
+
+def test_upload_reuses_file_and_passes_filename_query_to_transport(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    job = dict(id='1'*32, copy=COPY)
+    name = 'sc-journal-' + job['id'] + '.webp'
+    uploaded, files = [], []
+    image = BytesIO()
+    Image.new('RGB', (1254, 1254), 'black').save(image, 'PNG')
+
+    def request(document, variables, timeout):
+        if document == shop.FILE:
+            assert variables == {'query': 'filename:' + name}
+            return {'files': {'nodes': files}}, 'test'
+        if document == shop.shop.STAGED_UPLOADS_CREATE_MUTATION:
+            assert variables['input'][0]['filename'] == name
+            target = dict(url='https://example.invalid', resourceUrl='test-file', parameters=[])
+            return dict(stagedUploadsCreate=dict(stagedTargets=[target], userErrors=[])), 'test'
+        assert document == shop.shop.FILE_CREATE_MUTATION
+        entry, = variables['files']
+        assert entry['originalSource'] == 'test-file'
+        assert entry['duplicateResolutionMode'] == 'RAISE_ERROR'
+        files.append(dict(id='gid://shopify/MediaImage/1'))
+        return dict(fileCreate=dict(files=files, userErrors=[])), 'test'
+
+    def transfer(url, data, files, timeout):
+        filename, stream, mime = files['file']
+        assert filename == name and mime == 'image/webp'
+        with Image.open(stream) as saved:
+            assert saved.format == 'WEBP' and saved.size == (1254, 1254)
+        uploaded.append(filename)
+        return None
+
+    monkeypatch.setattr(shop.shop, 'graphql_request', request)
+    monkeypatch.setattr(shop.shop.requests, 'post', transfer)
+    for _ in range(2):
+        assert shop.upload(job, image.getvalue()) == 'gid://shopify/MediaImage/1'
+    assert uploaded == [name]

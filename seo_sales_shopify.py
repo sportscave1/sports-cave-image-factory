@@ -35,8 +35,8 @@ CREATE = """mutation SaveDraft($article:ArticleCreateInput!){
 }"""
 
 
-def gql(query, **variables):
-    return shop.graphql_request(query, variables, timeout=18)[0]
+def gql(document, **variables):
+    return shop.graphql_request(document, variables, timeout=18)[0]
 
 
 def check():
