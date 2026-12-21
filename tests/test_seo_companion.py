@@ -29,6 +29,8 @@ class Crawler:
         status, text = self.pages.get(url, (404, ''))
         return CrawlResponse(status, {'content-type': 'text/html'}, text, url)
 
+    fetch_step = fetch_page
+
 
 def pages():
     return {
@@ -206,11 +208,14 @@ def test_permission_checked_before_any_network_work(storage, monkeypatch):
 
 def test_audit_runs_to_saved_result_on_existing_worker(storage, monkeypatch):
     jobs.configure(OWNER, True)
+    import seo_broken_links as links
+    monkeypatch.setattr(links, 'saved_redirects', lambda: iter([]))
     monkeypatch.setattr(audit, 'PublicCrawler', lambda *_args, **_kwargs: Crawler(pages()))
     assert jobs.process_one()
     saved = jobs.snapshot()['jobs'][0]
     assert saved['stage'] == 'ready_for_review'
     assert len(saved['result']['links']) == 2
+    assert any(row['url'] == TARGET for row in read(links.REPORT_KEY)['rows'])
 
 
 def test_next_daily_publication_queues_work_atomically(storage, monkeypatch):

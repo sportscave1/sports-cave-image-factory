@@ -31,7 +31,7 @@ class SEONavigationTests(unittest.TestCase):
         self.assertEqual(parent["route"], seo.SEO_OVERVIEW_ROUTE)
         self.assertEqual(parent["label"], "SEO")
         self.assertTrue(parent["worker_assignable"])
-        self.assertEqual(len(seo_navigation.SEO_MENU_ROUTES), 8)
+        self.assertEqual(len(seo_navigation.SEO_MENU_ROUTES), 9)
         self.assertEqual(seo_navigation.SEO_ROUTES.count(seo.SEO_BLOG_ROUTE), 1)
         self.assertEqual(
             seo.SEO_ROUTES[:7],

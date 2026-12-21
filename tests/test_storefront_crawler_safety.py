@@ -377,7 +377,7 @@ class StorefrontIsolationTests(unittest.TestCase):
             seo_growth_intelligence.seo_live_analytics,
             "PostgresSEOLiveAnalyticsReader",
             HealthReader,
-        ), patch.object(technical, "run_background_audit") as audit:
+        ), patch.object(technical, "run_background_audit") as audit, patch("seo_companion_audit.audit") as companion:
             result = seo_growth_intelligence.run_daily_analytics_refresh(
                 store=Store(),
                 import_store=object(),
@@ -385,8 +385,9 @@ class StorefrontIsolationTests(unittest.TestCase):
                 connection_store=object(),
                 fresh_gsc_refresher=lambda: {"status": "preliminary", "written": 1},
             )
-        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result, {"status": "disabled", "reason": "direct_google_reporting"})
         audit.assert_not_called()
+        companion.assert_not_called()
 
     def test_gsc_refresh_calls_only_search_console_api(self):
         calls = []

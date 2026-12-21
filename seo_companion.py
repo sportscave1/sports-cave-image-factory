@@ -106,7 +106,7 @@ def claim():
         return job
 
 
-def _checkpoint(job, *, progress=None, result=None, error=None):
+def _checkpoint(job, *, progress=None, result=None, error=None, report=None):
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (PREFIX + job['id'],))
         row = cur.fetchone()
@@ -117,6 +117,11 @@ def _checkpoint(job, *, progress=None, result=None, error=None):
             current['progress'] = progress
         if result is not None:
             current.update(result=result, finished_at=now(), stage='ready_for_review')
+            if report is not None:
+                from seo_broken_links import REPORT_KEY, INVENTORY_KEY
+                _put(cur, REPORT_KEY, report.snapshot())
+                if report.inventory_complete:
+                    _put(cur, INVENTORY_KEY, report.inventory())
         if error is not None:
             current.update(error=error, stage='retrying' if current['attempts'] < 3 else 'needs_attention')
         _put(cur, PREFIX + job['id'], current)
@@ -131,12 +136,19 @@ def process_one(stop=None):
         if not permitted(user) or str(user.get('session_version') or 1) != job['session_version']:
             raise PermissionError('Companion owner access changed; renew daily SEO permission.')
         import requests
-        from seo_companion_audit import PublicCrawler, audit, MAX_REQUESTS
+        from seo_companion_audit import PublicCrawler, audit, REPORT_MAP_LIMIT, REPORT_URL_LIMIT
+        from seo_broken_links import INVENTORY_KEY, LinkReport, saved_redirects
+        report = LinkReport()
+        report.redirects(saved_redirects())
+        if not report.inventory_complete:
+            with connect() as conn, conn.cursor() as cur:
+                report.fallback(_setting(cur, INVENTORY_KEY))
         with requests.Session() as session:
-            crawler = PublicCrawler(session, request_limit=MAX_REQUESTS, timeout=10, max_attempts=1)
-            result = audit(job, crawler=crawler, progress=lambda value: _checkpoint(job, progress=value),
+            budget = REPORT_URL_LIMIT + REPORT_MAP_LIMIT + 20  # robots, priority URLs and retries
+            crawler = PublicCrawler(session, request_limit=budget, timeout=10, max_attempts=1)
+            result = audit(job, crawler=crawler, report=report, progress=lambda value: _checkpoint(job, progress=value),
                            stopped=lambda: bool(stop and stop.is_set()))
-        _checkpoint(job, result=result)
+        _checkpoint(job, result=result, report=report)
         LOG.info('seo_companion_review_ready date=%s pages=%s links=%s gaps=%s', job['date'],
                  len(result['pages']), len(result['links']), len(result['gaps']))
     except Exception as error:

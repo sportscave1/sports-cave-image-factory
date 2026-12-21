@@ -194,6 +194,9 @@ def render(user, store, reports, navigate, *, route):
         title.html(f'<div class="seo-section-title" role="heading" aria-level="1">{escape(label)}</div>')
         with back:
             overview.go(navigate, nav.SEO_OVERVIEW_ROUTE, 'SEO Overview', icon=':material/arrow_back:')
+        if route == nav.SEO_BROKEN_LINKS_ROUTE:
+            from seo_broken_links_ui import render_report
+            return render_report()
         if route == nav.SEO_CRAWL_ROUTE:
             return audit(user)
         if route == nav.SEO_TECHNICAL_ROUTE:

@@ -7,13 +7,18 @@ import time
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
-from seo_technical_audit import StorefrontCrawler, RequestBudgetExceeded, audit_html
+from requests import Timeout
+
+from seo_technical_audit import CrawlResponse, StorefrontCrawler, RequestBudgetExceeded, audit_html, normalize_url
 
 ORIGIN = 'https://www.sportscaveshop.com'
 AGENT = 'SportsCaveSEOCompanion'
 MAX_PAGES = 200
 MAX_REQUESTS = 240
 MAX_SECONDS = 600
+REPORT_URL_LIMIT = 2_500
+REPORT_MAP_LIMIT = 100
+REPORT_SECONDS = 3_600
 
 
 def public_url(value, base=ORIGIN):
@@ -26,9 +31,11 @@ def public_url(value, base=ORIGIN):
     if not valid:
         raise ValueError('Only public Sports Cave HTTPS URLs are allowed.')
     path = parsed.path or '/'
-    safety_path = posixpath.normpath(unquote(unquote(path)).replace('\\', '/'))
+    safety_path = posixpath.normpath('/' + unquote(unquote(path)).replace('\\', '/').lstrip('/'))
+    safety_path = re.sub(r'^/[a-z]{2}(?:-[a-z]{2})?(?=/)', '', safety_path.lower())
     if any(safety_path == prefix or safety_path.startswith(prefix + '/') for prefix in
-           ('/admin', '/account', '/cart', '/checkout', '/checkouts', '/apps', '/search', '/password')):
+           ('/admin', '/account', '/cart', '/checkout', '/checkouts', '/apps', '/search', '/password',
+            '/orders', '/discount', '/wallets', '/challenge', '/services', '/admin-api')):
         raise ValueError('Private and transactional storefront paths are excluded.')
     return urlunsplit(('https', 'www.sportscaveshop.com', path, parsed.query, ''))
 
@@ -65,7 +72,7 @@ class Links(HTMLParser):
                 self.links.append(self.current)
             self.current = {'href': attrs.get('href', ''), 'anchor': ''}
         elif tag == 'img' and self.current:
-            self.current['anchor'] += ' ' + attrs.get('alt', '')
+            self.current['anchor'] += ' ' + (attrs.get('alt') or '')
 
     def handle_data(self, data):
         if self.current:
@@ -131,11 +138,46 @@ class PublicCrawler(StorefrontCrawler):
     def _request_once(self, method, url, **kwargs):
         if method not in ('GET', 'HEAD'):
             raise ValueError('SEO Companion is read-only.')
-        return super()._request_once(method, public_url(url), **kwargs)
+        url = public_url(url)
+        if getattr(self, 'robots', None) and not self.robots.can_fetch(AGENT, url):
+            raise ValueError('Excluded by robots.txt')
+        return super()._request_once(method, url, **kwargs)
+
+    def fetch_step(self, url):
+        """Let the shared audit queue visit each redirect hop just once."""
+        # Daily priorities may already have fetched an unredirected page for its technical audit.
+        key = normalize_url(url)
+        cached = self._page_cache.get(key)
+        if cached and normalize_url(cached.url) == key:
+            return cached
+        response = self._request_once('GET', url, stream=True)
+        if response.status_code == 429:
+            retry = response.headers.get('Retry-After', '')
+            delay = int(retry) if retry.isdigit() and len(retry) <= 6 else 15
+            response.close()
+            if delay > 120:
+                raise RequestBudgetExceeded('Storefront asked for an extended pause.')
+            self.sleeper(max(5, delay))
+            response = self._request_once('GET', url, stream=True)
+        try:
+            headers = dict(response.headers)
+            mime = response.headers.get('Content-Type', 'text/html').lower()
+            text = ''
+            if response.status_code == 200 and 'html' in mime:
+                body = bytearray()
+                for chunk in response.iter_content(65536):
+                    body.extend(chunk)
+                    if len(body) > 4_000_000:
+                        break
+                text = body.decode('utf-8', 'replace')
+            self.stats['pages_fetched'] += 1
+            return CrawlResponse(response.status_code, headers, text, url)
+        finally:
+            response.close()
 
 
 def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
-          clock=time.monotonic, max_pages=MAX_PAGES, max_seconds=MAX_SECONDS):
+          clock=time.monotonic, max_pages=None, max_seconds=None, report=None):
     """Never infer absence beyond the checked HTML scope; never write to Shopify."""
     started = clock()
     targets = list(dict.fromkeys(public_url(url) for url in job.get('targets', [])))[:3]
@@ -150,10 +192,38 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
         raise RuntimeError('robots.txt could not be verified; crawl was not started.')
     else:
         robots = Robots(response.text.splitlines())
-    queue = deque([ORIGIN + '/', ORIGIN + '/collections', ORIGIN + '/collections/v8-supercars-wall-art'])
+    crawler.robots = robots
+    queue, discovered = deque(), set()
+
+    def enqueue(url, *, priority=False):
+        if url and url not in discovered:
+            discovered.add(url)
+            if report is not None and url in report.checks:
+                return
+            if priority:
+                queue.appendleft(url)
+            else:
+                queue.append(url)
+
+    if report is not None:
+        max_maps = REPORT_MAP_LIMIT
+        max_pages = REPORT_URL_LIMIT if max_pages is None else min(max_pages, REPORT_URL_LIMIT)
+        max_seconds = REPORT_SECONDS if max_seconds is None else min(max_seconds, REPORT_SECONDS)
+        enqueue(report.discover('/', 'Storefront'))
+        for path in ('/collections', '/collections/v8-supercars-wall-art'):
+            enqueue(report.discover(path, 'Companion starting page'))
+        for url in report.sources:
+            enqueue(url)
+    else:
+        max_maps = 10
+        max_pages = MAX_PAGES if max_pages is None else max_pages
+        max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
+        for path in ('/', '/collections', '/collections/v8-supercars-wall-art'):
+            enqueue(ORIGIN + path)
+
     maps = deque([ORIGIN + '/sitemap.xml'])
-    visited_maps, discovered = set(), set(queue)
-    while maps and len(visited_maps) < 10:
+    visited_maps = set()
+    while maps and len(visited_maps) < max_maps:
         if stopped():
             raise InterruptedError('Companion stopped; audit can be retried.')
         url = maps.popleft()
@@ -161,29 +231,42 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             continue
         visited_maps.add(url)
         try:
+            if not robots.can_fetch(AGENT, url):
+                raise ValueError('Sitemap excluded')
             fetched = crawler.fetch_page(url)
             if fetched.status_code != 200 or len(fetched.text) > 10_000_000:
                 raise ValueError('Sitemap unavailable or too large')
             xml = ET.fromstring(fetched.text)
-            # Shopify embeds image:loc below image:image. Only entry-level loc
-            # elements identify sitemap files or storefront pages.
+            kind = xml.tag.rsplit('}', 1)[-1]
+            if kind not in ('sitemapindex', 'urlset'):
+                raise ValueError('Invalid sitemap')
+            if report is not None:
+                report.maps += 1
+            # Only direct loc / language alternate children, never nested image:loc.
             for node in (child for entry in xml for child in entry):
-                if node.tag.rsplit('}', 1)[-1] != 'loc' or not node.text:
+                tag = node.tag.rsplit('}', 1)[-1]
+                alternate = report is not None and tag == 'link' and node.get('rel') == 'alternate'
+                value = node.get('href') if alternate else node.text if tag == 'loc' else None
+                if not value:
                     continue
-                candidate = public_url(node.text)
-                if xml.tag.rsplit('}', 1)[-1] == 'sitemapindex':
-                    # Product inventory is unnecessary for an inbound editorial-link audit.
-                    if '/sitemap_products_' not in candidate:
-                        maps.append(candidate)
-                elif source_url(candidate) and candidate not in discovered:
-                    queue.append(candidate)
-                    discovered.add(candidate)
-        except (ValueError, ET.ParseError, OSError, RuntimeError) as error:
+                try:
+                    candidate = public_url(value, url)
+                    if kind == 'sitemapindex':
+                        if report is not None or '/sitemap_products_' not in candidate:
+                            maps.append(candidate)
+                    elif report is not None:
+                        if not candidate.endswith('/agents.md'):
+                            enqueue(report.discover(candidate, url))
+                    elif source_url(candidate):
+                        enqueue(candidate)
+                except ValueError:
+                    result['gaps'].append('Excluded sitemap entry in ' + url)
+        except (ValueError, ET.ParseError, OSError, RuntimeError):
             result['gaps'].append('Sitemap could not be read: ' + url)
         finally:
-            crawler._page_cache.pop(url, None)
+            crawler._page_cache.pop(normalize_url(url), None)
     if maps:
-        result['gaps'].append('Sitemap discovery reached its ten-file limit.')
+        result['gaps'].append('Sitemap discovery reached its file limit.')
     progress({'stage': 'auditing', 'sources_discovered': len(discovered), 'pages_checked': 0})
     for target in targets:
         if stopped():
@@ -203,6 +286,7 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             result['gaps'].append('Target could not be checked: ' + target + ' (' + type(error).__name__ + ')')
     target_keys = {page_key(url): url for url in targets}
     seen, link_ids = set(), set()
+    last_progress = clock()
     while queue and len(result['pages']) < max_pages and clock() - started < max_seconds:
         if stopped():
             raise InterruptedError('Companion stopped.')
@@ -211,14 +295,22 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             continue
         seen.add(url)
         if not robots.can_fetch(AGENT, url):
-            result['gaps'].append('robots.txt excluded source: ' + url)
+            if report is not None:
+                report.record(url, reason='Blocked by robots.txt')
+            else:
+                result['gaps'].append('robots.txt excluded source: ' + url)
             continue
         try:
-            response = crawler.fetch_page(url)
+            if report is None:
+                response = crawler.fetch_page(url)
+            else:
+                response = crawler.fetch_step(url)
+                enqueue(report.response(url, response), priority=True)
             final = public_url(response.url)
             result['pages'].append({'url': url, 'status': response.status_code, 'final_url': final})
             if response.status_code != 200:
-                result['gaps'].append('Source returned HTTP ' + str(response.status_code) + ': ' + url)
+                if report is None:
+                    result['gaps'].append('Source returned HTTP ' + str(response.status_code) + ': ' + url)
                 continue
             if len(response.text) > 2_000_000:
                 result['gaps'].append('HTML was truncated at two million characters: ' + url)
@@ -226,38 +318,53 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             parser.feed(response.text[:2_000_000])
             for link in parser.links:
                 try:
+                    if not link['href'] or link['href'].startswith('#'):
+                        continue
                     destination = public_url(link['href'], final)
+                    if report is not None:
+                        enqueue(report.discover(destination, final), priority=True)
+                    elif len(discovered) < 2000:
+                        enqueue(source_url(destination))
                 except ValueError:
                     continue
-                source = source_url(destination)
-                if source and source not in discovered and len(discovered) < 2000:
-                    discovered.add(source)
-                    queue.append(source)
                 key = (url, destination, link['anchor'])
                 if page_key(destination) in target_keys and key not in link_ids:
                     link_ids.add(key)
                     if len(result['links']) < 500:
                         result['links'].append({'source_url': url, 'anchor': link['anchor'],
                                                 'href': link['href'][:1200], 'target_url': destination})
-            if len(result['pages']) % 5 == 0:
-                progress({'stage': 'auditing', 'pages_checked': len(result['pages']),
-                          'sources_discovered': len(discovered), 'matching_links': len(result['links'])})
-        except RequestBudgetExceeded:
+        except RequestBudgetExceeded as error:
             queue.appendleft(url)
-            result['gaps'].append('Storefront request budget reached.')
+            result['gaps'].append(str(error) or 'Storefront request budget reached.')
             break
         except Exception as error:
-            result['gaps'].append('Source could not be checked: ' + url + ' (' + type(error).__name__ + ')')
+            if report is not None and url not in report.checks:
+                report.record(url, reason='Timeout' if isinstance(error, (Timeout, TimeoutError)) else 'Request failed')
+            else:
+                result['gaps'].append('Source could not be checked: ' + url + ' (' + type(error).__name__ + ')')
         finally:
-            crawler._page_cache.pop(url, None)
+            crawler._page_cache.pop(normalize_url(url), None)
+            if len(seen) % 10 == 0 or clock() - last_progress > 120:
+                last_progress = clock()
+                progress({'stage': 'auditing', 'pages_checked': len(result['pages']),
+                          'sources_discovered': len(discovered), 'matching_links': len(result['links'])})
     result['remaining_sources'] = len(queue)
     result['sources_discovered'] = len(discovered)
+    if report is not None:
+        result['gaps'].extend(sorted(report.gaps))
+        report.gaps.update(result['gaps'])
+        if any(not check[0] or check[0] >= 400 for check in report.checks.values()):
+            result['gaps'].append('Some pages were unavailable. See Broken Links for individual checks.')
     result['coverage_complete'] = not queue and not result['gaps']
     if queue:
         result['gaps'].append('Crawl stopped at the page, request or time limit; remaining sources are not checked.')
-    if len(discovered) >= 2000 or len(result['links']) >= 500:
+    if (report is None and len(discovered) >= 2000) or len(result['links']) >= 500:
         result['gaps'].append('Discovery or link-evidence storage limit reached; results are partial.')
         result['coverage_complete'] = False
+    if report is not None:
+        if queue:
+            report.gaps.add('Crawl stopped at the page, request or time limit.')
+        result['scope'] = 'Public storefront sitemaps, products, collections, pages, blogs and HTML navigation.'
     result['gaps'] = list(dict.fromkeys(result['gaps']))[:250]
     result['requests'] = crawler.stats['total_storefront_requests']
     result['duration_seconds'] = round(clock() - started, 1)

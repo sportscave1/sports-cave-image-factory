@@ -38,3 +38,25 @@ An absence of observed links applies only to checked public server-rendered HTML
 JavaScript-only links, private content, product recommendation panels on other
 product pages, external backlinks, inventory and AU checkout are outside scope.
 An absent retired page is not automatically redirected to an unrelated category.
+
+## SEO → Broken Links
+
+The existing Companion job also collects link evidence while visiting public
+pages. The same queue handles product, collection, page, blog, article and
+localised sitemaps, HTML anchors and redirect hops. It reads Shopify
+[urlRedirects](https://shopify.dev/docs/api/admin-graphql/2026-04/queries/urlRedirects)
+with the existing Admin client and read_online_store_navigation access. When
+the inventory cannot be read, the report discloses the gap and can recheck
+the last saved paths and targets. Private paths are excluded.
+
+The full report allows up to 100 sitemap files, 2,500 unique public page URLs,
+2,620 requests and one hour. The same session, robots rules and one-second
+minimum request interval apply. The worker retries a rate-limited page once
+after a pause. Incomplete coverage and unresolved checks remain visible.
+A recorded cycle or missing Location is a redirect failure. Off-site redirects,
+timeouts, blocked requests and server errors remain unverified.
+
+The job lease protects publication of the latest report and last complete
+redirect inventory in the existing app_settings table. The submenu reads only
+seo_broken_links. Source lists expand in the browser. Opening the report never
+queues work or reads Shopify. The existing queue opt-in and schedule are unchanged.
