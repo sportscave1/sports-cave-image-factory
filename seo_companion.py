@@ -118,8 +118,8 @@ def _checkpoint(job, *, progress=None, result=None, error=None, report=None):
         if result is not None:
             current.update(result=result, finished_at=now(), stage='ready_for_review')
             if report is not None:
-                from seo_broken_links import REPORT_KEY, INVENTORY_KEY
-                _put(cur, REPORT_KEY, report.snapshot())
+                from seo_broken_links import REPORT_KEY, INVENTORY_KEY, pack_report
+                _put(cur, REPORT_KEY, pack_report(report.snapshot()))
                 if report.inventory_complete:
                     _put(cur, INVENTORY_KEY, report.inventory())
         if error is not None:

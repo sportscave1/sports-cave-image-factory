@@ -183,3 +183,43 @@ def test_lease_change_cannot_replace_saved_report(monkeypatch):
     with pytest.raises(InterruptedError):
         seo_companion._checkpoint({'id': 'today', 'lease': 'old'}, result={}, report=links.LinkReport())
     assert cur.execute.call_count == 1 and 'SELECT' in cur.execute.call_args.args[0]
+
+
+def test_saved_report_round_trip_reuses_repeated_sources(monkeypatch):
+    snapshot, _ = run()
+    packed = links.pack_report(snapshot)
+    assert len(packed['source_urls']) == len(set(packed['source_urls']))
+    assert all(isinstance(i, int) for row in packed['rows'] for i in row['sources'])
+    monkeypatch.setattr('supabase_backend.get_app_setting', lambda *a, **kw: json.loads(json.dumps(packed)))
+    assert links.read_report() == snapshot
+
+
+def test_repeated_limits_defer_collections_and_continue_other_sections():
+    data = pages()
+    report = links.LinkReport()
+    for path in ('/collections', '/collections/v8-supercars-wall-art', '/en-gb/collections/b', '/collections/c'):
+        report.discover(path, 'Storefront')
+        data[ORIGIN + path] = (429, '')
+    crawler = Crawler(data)
+    audit.audit({**job(), 'targets': []}, crawler=crawler, report=report)
+    assert ORIGIN + '/collections/c' not in crawler.visited
+    assert ORIGIN + '/pages/editorial' in crawler.visited
+    rows = {r['url']: r for r in report.snapshot()['rows']}
+    assert rows[ORIGIN + '/collections/c']['kind'] == 'unknown'
+    assert not rows[ORIGIN + '/collections/c']['status']
+    assert any('429' in gap for gap in report.gaps)
+
+
+def test_sitemap_locales_are_not_starved_by_navigation():
+    report, crawler = fixture()
+    audit.audit({**job(), 'targets': []}, crawler=crawler, report=report)
+    assert crawler.visited.index(ORIGIN + '/en-gb/products/live') < crawler.visited.index(ORIGIN + '/blocked')
+
+
+def test_long_retry_after_halts_without_misclassifying():
+    report, crawler = fixture()
+    crawler.fetch_step = Mock(return_value=CrawlResponse(429, {'Retry-After': '600'}, '', ORIGIN + '/'))
+    audit.audit({**job(), 'targets': []}, crawler=crawler, report=report)
+    crawler.fetch_step.assert_called_once()
+    assert report.snapshot()['rows'][0]['kind'] == 'unknown'
+    assert any('extended pause' in gap for gap in report.gaps)

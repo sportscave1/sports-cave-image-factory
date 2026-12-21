@@ -61,6 +61,7 @@ class LinkReport:
         self.skipped = 0
         self.excluded_targets = set()
         self.inventory_complete = False
+        self.throttles = defaultdict(int)
 
     def discover(self, value, source, *, base=ORIGIN):
         url = identity(value, base)
@@ -113,8 +114,20 @@ class LinkReport:
     def record(self, url, status=None, reason='', destination=None):
         self.checks[url] = (status, reason, destination, now())
 
+    @staticmethod
+    def section(url):
+        path = re.sub(r'^/[a-z]{2}(?:-[a-z]{2})?/', '/', urlsplit(url).path, flags=re.I)
+        return path.split('/')[1]
+
+    def rate_limited(self, url):
+        return self.throttles[self.section(url)] >= 3
+
     def response(self, url, fetched):
         status = fetched.status_code
+        section = self.section(url)
+        self.throttles[section] = self.throttles[section] + 1 if status == 429 else 0
+        if self.rate_limited(url):
+            self.gaps.add('Paused /' + section + ' after repeated HTTP 429 responses.')
         location = fetched.headers.get('Location') or fetched.headers.get('location')
         target, reason = None, ''
         if status in REDIRECTS:
@@ -195,6 +208,22 @@ class LinkReport:
                     gaps=sorted(gaps), rows=rows)
 
 
+def pack_report(report):
+    """Store a navigation source URL only once, even when it links to many failures."""
+    index = {}
+    rows = []
+    for row in report['rows']:
+        sources = [index.setdefault(source, len(index)) for source in row['sources']]
+        rows.append({**row, 'sources': sources})
+    return {**report, 'rows': rows, 'source_urls': list(index)}
+
+
 def read_report():
     from supabase_backend import get_app_setting
-    return get_app_setting(REPORT_KEY, default={}, ensure_schema_first=False, pooled=True)
+    report = get_app_setting(REPORT_KEY, default={}, ensure_schema_first=False, pooled=True)
+    # Initial snapshots stored the strings directly.
+    if 'source_urls' in report:
+        sources = report.pop('source_urls')
+        for row in report['rows']:
+            row['sources'] = [sources[i] for i in row['sources']]
+    return report

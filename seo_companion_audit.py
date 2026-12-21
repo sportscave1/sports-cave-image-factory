@@ -16,9 +16,9 @@ AGENT = 'SportsCaveSEOCompanion'
 MAX_PAGES = 200
 MAX_REQUESTS = 240
 MAX_SECONDS = 600
-REPORT_URL_LIMIT = 2_500
+REPORT_URL_LIMIT = 3_500
 REPORT_MAP_LIMIT = 100
-REPORT_SECONDS = 3_600
+REPORT_SECONDS = 4_500
 
 
 def public_url(value, base=ORIGIN):
@@ -130,6 +130,18 @@ class Robots:
         return max(matches, default=(0, True))[1]
 
 
+def retry_delay(headers):
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+    value = str(headers.get('Retry-After') or headers.get('retry-after') or '').strip()
+    if value.isdigit():
+        return int(value[:9])
+    try:
+        return max(0, int((parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()) + 1)
+    except (ValueError, TypeError, OverflowError):
+        return 15
+
+
 class PublicCrawler(StorefrontCrawler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -152,11 +164,10 @@ class PublicCrawler(StorefrontCrawler):
             return cached
         response = self._request_once('GET', url, stream=True)
         if response.status_code == 429:
-            retry = response.headers.get('Retry-After', '')
-            delay = int(retry) if retry.isdigit() and len(retry) <= 6 else 15
+            delay = retry_delay(response.headers)
             response.close()
             if delay > 120:
-                raise RequestBudgetExceeded('Storefront asked for an extended pause.')
+                return CrawlResponse(429, dict(response.headers), '', url)
             self.sleeper(max(5, delay))
             response = self._request_once('GET', url, stream=True)
         try:
@@ -294,6 +305,9 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
         if url in seen:
             continue
         seen.add(url)
+        if report is not None and report.rate_limited(url):
+            report.record(url, reason='Deferred after rate limiting')
+            continue
         if not robots.can_fetch(AGENT, url):
             if report is not None:
                 report.record(url, reason='Blocked by robots.txt')
@@ -306,9 +320,13 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             else:
                 response = crawler.fetch_step(url)
                 enqueue(report.response(url, response), priority=True)
+
             final = public_url(response.url)
             result['pages'].append({'url': url, 'status': response.status_code, 'final_url': final})
             if response.status_code != 200:
+                if report is not None and response.status_code == 429 and retry_delay(response.headers) > 120:
+                    report.gaps.add('Storefront requested an extended pause. Remaining requests stopped.')
+                    break
                 if report is None:
                     result['gaps'].append('Source returned HTTP ' + str(response.status_code) + ': ' + url)
                 continue
@@ -322,7 +340,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                         continue
                     destination = public_url(link['href'], final)
                     if report is not None:
-                        enqueue(report.discover(destination, final), priority=True)
+                        # Append HTML discoveries behind the saved redirects and every sitemap locale.
+                        enqueue(report.discover(destination, final))
                     elif len(discovered) < 2000:
                         enqueue(source_url(destination))
                 except ValueError:

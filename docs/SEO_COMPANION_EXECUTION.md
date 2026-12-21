@@ -49,10 +49,12 @@ with the existing Admin client and read_online_store_navigation access. When
 the inventory cannot be read, the report discloses the gap and can recheck
 the last saved paths and targets. Private paths are excluded.
 
-The full report allows up to 100 sitemap files, 2,500 unique public page URLs,
-2,620 requests and one hour. The same session, robots rules and one-second
+The full report allows up to 100 sitemap files, 3,500 unique public page URLs,
+3,620 requests and 75 minutes. The same session, robots rules and one-second
 minimum request interval apply. The worker retries a rate-limited page once
-after a pause. Incomplete coverage and unresolved checks remain visible.
+after a pause. Sitemap inventory and saved paths precede HTML discoveries.
+Three consecutive rate limits in a section defer its remaining URLs. Long
+Retry-After responses stop further requests. Incomplete coverage and unresolved checks remain visible.
 A recorded cycle or missing Location is a redirect failure. Off-site redirects,
 timeouts, blocked requests and server errors remain unverified.
 
