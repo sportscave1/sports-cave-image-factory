@@ -59,6 +59,15 @@ def companion_seen(version, export_pair=False):
 RECOVERY = PREFIX + 'recovery:'
 # Legacy chats get two link checks, one request and one final recheck.
 LEGACY_CHAT_LIMIT = 4
+# Stable technical evidence only. The desktop never receives artwork or chat text.
+REVIEW_WARNINGS = {
+    'photoshop': 'Photoshop verification repeatedly blocked',
+    'host': 'Companion export reader repeatedly unavailable',
+    'network': 'Review transfer repeatedly interrupted',
+    'sync': 'Export reported but ZIP still missing',
+    'stalled': 'No Review transfer progress for five minutes',
+}
+
 REASONS = {
     'photo_required': 'Review required. No matching independently approved athlete photo. Approve the exact source for this job before Recover',
     'source_required': 'Review required. The selected PSD or its approved photo, editable background or collector layers could not be verified',
@@ -208,7 +217,9 @@ def record_attempt(cur, report):
             or (code == 'source_required' and not retry_source)
             or (legacy_chat and count >= LEGACY_CHAT_LIMIT and code in
                 ('links', 'chat', 'library_json', 'library_psd', 'viewer', 'download')))
-    _save(cur, name, dict(code=code, attempts=count, photoshop_checks=checks, network_attempts=network_attempts,
+    consecutive = previous.get('consecutive', 1) + 1 if previous.get('code') == code else 1
+    _save(cur, name, dict(code=code, attempts=count, consecutive=consecutive,
+                          photoshop_checks=checks, network_attempts=network_attempts,
                           source_checks=source_checks,
                           hold=hold, revision=report['revision']+1,
                           due=int(time.time())+delay))
@@ -290,6 +301,7 @@ def diagnostics(cur, jobs):
     keys.extend('design_queue_progress:' + str(job['id']) for job in jobs if job['stage'] == 2)
     cur.execute("""SELECT key, value->'started_at' AS started_at, value->'finished_at' AS finished_at,
         value->>'code' AS code, value->>'attempts' AS attempts,
+        value->>'photoshop_checks' AS photoshop_checks, value->>'consecutive' AS consecutive,
         value->>'hold' AS hold, value->>'edit_hold' AS edit_hold, value->>'due' AS due, value->>'offset' AS bytes,
         value->>'applied_source_revision' AS applied_source_revision,
         value->>'size' AS size, value->>'restarted' AS restarted, value->'receipt'->>'rev' AS json_rev,
@@ -299,6 +311,13 @@ def diagnostics(cur, jobs):
     rows = {r['key']: r for r in cur.fetchall()}
     details = {}
     now = datetime.now(timezone.utc)
+    # The desktop transfers one PSD at a time. A retry behind an active
+    # transfer has not missed its turn just because its due time has passed.
+    in_flight = {output for output in ids.values()
+                 if (saved := rows.get(PREFIX + output)) and not saved['json_rev']
+                 and saved['size'] and (now - saved['updated_at']).total_seconds() < 300
+                 and (not (pending := rows.get(RECOVERY + output))
+                      or saved['updated_at'] > pending['updated_at'])}
     for job in jobs:
         key = str(job['id'])
         if key not in ids:
@@ -324,6 +343,10 @@ def diagnostics(cur, jobs):
             'Image generation blocked. Companion is preparing the Photoshop proof.')
         recent = (now - (upload or job)['updated_at'].astimezone(timezone.utc)).total_seconds() < 300
         failed = state and (not upload or state['updated_at'] >= upload['updated_at'])
+        warning = None
+        checks = 0
+        blocked = active and ready and job['stage'] == 5
+        waiting_turn = bool(in_flight - {output}) and not upload
         if upload and upload['json_rev'] and upload['psd_rev']:
             parts.append(f"Verified PSD revision {upload['psd_rev']} and JSON revision {upload['json_rev']}")
             if active and recent and upload.get('edit_hold') != 'true':
@@ -343,7 +366,7 @@ def diagnostics(cur, jobs):
             label, phase = 'Companion · preparing Photoshop proof', 'photoshop'
         elif active and ready and recent and (not state or state['code'] == 'sync'):
             phase = 'handoff'
-            label = 'Ready for Review' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
+            label = 'Artwork exported · verifying files' if job['message'].startswith('Ready') else 'Artwork saved · checking delivery'
         elif active and failed and state['code'] in REASONS:
             if state['code'] == 'source_required' and state['hold'] != 'true':
                 label = 'Companion · rechecking PSD'
@@ -352,7 +375,16 @@ def diagnostics(cur, jobs):
                 if state['code'] == 'network' and upload and int(upload['size'] or 0):
                     prior = int(upload['bytes'] or 0) * 100 // int(upload['size'])
                     reason = f'Transfer interrupted at {prior}%'
-                parts.append(f"{reason} (attempt {state['attempts']})")
+                checks = int(state.get('photoshop_checks') or 0) if state['code'] == 'photoshop' else int(state.get('consecutive') or 0)
+                if state['code'] == 'photoshop' and checks:
+                    parts.append(f'{reason} (check {checks} of 6)')
+                else:
+                    parts.append(f"{reason} (attempt {state['attempts']})")
+                if blocked and state['code'] in ('photoshop', 'host', 'network') and checks >= 3:
+                    if not upload or (now - upload['updated_at']).total_seconds() >= 300:
+                        warning = state['code']
+                if blocked and state['code'] == 'sync' and not recent and not upload and not waiting_turn:
+                    warning = 'sync'
             if state['hold'] == 'true':
                 parts.append('Automatic retries paused for inspection')
             else:
@@ -361,8 +393,22 @@ def diagnostics(cur, jobs):
                     label = 'Photoshop verification · retry scheduled' if due > now else 'Awaiting Photoshop retry'
                 elif state['code'] == 'network' and upload and (now - due).total_seconds() < 90:
                     label = 'PSD transfer · retry scheduled' if due > now else 'Awaiting transfer retry'
-                parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
+                if blocked and waiting_turn and due <= now and state['code'] in ('photoshop', 'sync', 'host', 'network'):
+                    label = 'Waiting for current PSD transfer'
+                    phase = 'handoff_queue'
+                    warning = None
+                else:
+                    if warning:
+                        label = REVIEW_WARNINGS[warning] + (' · retry scheduled' if due > now else ' · retry due')
+                    parts.append('Next check from ' + due.strftime('%d %b %H:%M UTC'))
         elif active and upload and not recent:
+            parts.append('No transfer progress for five minutes')
+            if blocked:
+                warning = 'stalled'
+        elif blocked and waiting_turn:
+            label, phase = 'Waiting for current PSD transfer', 'handoff_queue'
+        elif blocked and not recent:
+            warning = 'stalled'
             parts.append('No transfer progress for five minutes')
         if times:
             if 'done' in times:
@@ -374,6 +420,8 @@ def diagnostics(cur, jobs):
             phase = phase or 'retry'
         details[key] = dict(label=label, percent=percent, detail=' · '.join(filter(None, parts)),
                             phase=phase, last_signal=signal, started_at=times.get('claimed'))
+        if warning:
+            details[key].update(review_warning=warning, checks=checks)
         if upload and upload['json_rev'] and upload['psd_rev'] and job.get('section') == 'edit':
             details[key].update(edit_hold=upload.get('edit_hold') == 'true',
                                 applied_source_revision=upload.get('applied_source_revision'))

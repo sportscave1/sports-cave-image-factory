@@ -136,8 +136,20 @@ def review_export(output, root, inspect=inspect_review):
             if isinstance(error, ValueError) and str(error).startswith("Unverified Review plaque: "):
                 reason = str(error)
             try:
-                (HOME / ("review-" + output + ".log")).write_text(
-                    json.dumps(dict(failed_at=time.time(), reason=reason)), encoding="utf8")
+                # A busy retry must not erase the original diagnostic.
+                log = HOME / ("review-" + output + ".log")
+                entry = dict(failed_at=time.time(), reason=reason)
+                if reason == "ProcessorBusy" and log.is_file() and log.stat().st_size <= 2048:
+                    try:
+                        previous = json.loads(log.read_text(encoding="utf8"))
+                        cause = previous.get("previous_failure", previous)
+                        if isinstance(cause, dict) and cause.get("reason") in (
+                                "PhotoshopActivationUnavailable", "PhotoshopMethodUnavailable",
+                                "OSError", "RuntimeError", "TimeoutError"):
+                            entry["previous_failure"] = dict(reason=cause["reason"], failed_at=cause.get("failed_at"))
+                    except (ValueError, AttributeError):
+                        pass
+                log.write_text(json.dumps(entry), encoding="utf8")
             except OSError:
                 pass
             return None, {"failure": "photoshop"}

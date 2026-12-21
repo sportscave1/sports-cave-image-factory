@@ -287,7 +287,7 @@ def test_handoff_frees_generation_slot_and_holds_mismatched_originals(store):
     event=dict(id=first['id'],state='submitted',finished=True,generating=False,chat_url=chat,files_ready=first['id'])
     result=queue.tick(token,[event])
     assert result['jobs'][0]['id']!=first['id']
-    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Ready for Review'
+    assert next(j for j in queue.list_jobs(display_only=True) if j['id']==first['id'])['label']=='Artwork exported · verifying files'
     original=result['delivery_jobs'][0]
     assert original['stage']==5 and original['output']==first['id']
     report=dict(id=first['id'],output=first['id'],revision=0,code='identity')
@@ -543,6 +543,15 @@ def test_fresh_export_no_accept_waits_for_both_review_revisions(setup, store, tm
             review_export(output, tmp_path)
     write(review)
     assert review_export(output, tmp_path, lambda _: 1/0)[1]["failure"] == "photoshop"
+    from scripts.design_processor import ProcessorBusy
+    from scripts.photoshop_dispatch import PhotoshopActivationUnavailable
+    def fail(error):
+        raise error
+    for error in [PhotoshopActivationUnavailable(), ProcessorBusy(), ProcessorBusy()]:
+        assert review_export(output, tmp_path, lambda _: fail(error))[1]["failure"] == "photoshop"
+    diagnostic = json.loads((tmp_path / f"review-{output}.log").read_text())
+    assert diagnostic["reason"] == "ProcessorBusy"
+    assert diagnostic["previous_failure"]["reason"] == "PhotoshopActivationUnavailable"
     content, result = review_export(output, tmp_path, lambda _: "verified|28|001 / 100")
     assert content == raw and result["descriptor"] == descriptor
     monkeypatch.setattr(design_review_page, "_folder_entries", lambda provider, folder:
@@ -696,6 +705,14 @@ def test_export_photoshop_retry_budget_is_separate_from_sync(setup):
         delivery.record_attempt(cur, dict(id=key, output=key, revision=revision, code=code))
         state = delivery._load(cur, delivery.RECOVERY + key)
         assert state['hold'] == (revision == 13)
+        cur.execute('SELECT * FROM morning_design_jobs WHERE id=%s', (key,))
+        status = delivery.diagnostics(cur, [cur.fetchone()])[str(key)]
+        if revision < 10:
+            assert not status.get('review_warning')
+        else:
+            assert status['review_warning'] == 'photoshop'
+            assert status['checks'] == revision - 7
+            assert f'check {revision-7} of 6' in status['detail']
         if revision == 8:
             assert 28 <= state['due'] - delivery.time.time() <= 31
             assert queue.list_jobs(display_only=True)[0]['label'] == 'Photoshop verification · retry scheduled'
@@ -881,3 +898,48 @@ def test_legacy_edit_restores_only_byte_identical_mapped_review_copy(setup):
     assert value['review_edit_source_revision'] == 'before' and value['review_edit_job_id'] == job['id']
     assert len(saved) == 3 and review+'/JSON/Legacy.upload.json' in saved
     assert saved[live['path_display']]['meta'] == live
+
+def test_one_active_transfer_does_not_turn_waiting_design_into_a_failure(store):
+    from uuid import uuid4
+    from datetime import datetime, timezone, timedelta
+    cur, _ = store
+    first, second = str(uuid4()), str(uuid4())
+    earlier = datetime.now(timezone.utc)-timedelta(minutes=10)
+    jobs = [dict(id=key, stage=5, section='manual', message='Ready for Review.',
+                 updated_at=earlier, prompt='', file_path='') for key in (first, second)]
+    delivery._save(cur, delivery.PREFIX+first, dict(size=10000,offset=3500))
+    delivery._save(cur, delivery.RECOVERY+second, dict(
+        code='photoshop', photoshop_checks=4, attempts=6, hold=False, due=1))
+    progress = delivery.diagnostics(cur,jobs)
+    assert progress[first]['percent']==35
+    assert progress[second]['label']=='Waiting for current PSD transfer'
+    assert 'review_warning' not in progress[second]
+    cur.execute("UPDATE app_settings SET updated_at=now()-interval '6 minutes' WHERE key=%s",
+                (delivery.PREFIX+first,))
+    progress = delivery.diagnostics(cur,jobs)
+    assert progress[first]['review_warning']=='stalled'
+    assert progress[second]['review_warning']=='photoshop'
+    assert 'retry due' in progress[second]['label']
+    delivery._save(cur, delivery.RECOVERY+second, dict(
+        code='photoshop', photoshop_checks=6, attempts=8, hold=True, due=1))
+    progress = delivery.diagnostics(cur,jobs)
+    assert not progress[second]['label'] and 'paused' in progress[second]['detail']
+
+
+@pytest.mark.parametrize('code', ['host','network','sync'])
+def test_only_repeated_or_overdue_export_warnings_reach_repair(setup, code):
+    from datetime import datetime, timezone, timedelta
+    cur, job, *_ = setup
+    key = job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, prompt=%s, message='Ready for Review.',
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s RETURNING *""",(delivery.EXPORT_MARKER,key))
+    row=cur.fetchone()
+    for n in range(3):
+        delivery.record_attempt(cur,dict(id=key,output=key,revision=n,code=code))
+        diag=delivery.diagnostics(cur,[row])[key]
+        if n<2 or code=='sync':
+            assert 'review_warning' not in diag
+    row['updated_at']=datetime.now(timezone.utc)-timedelta(minutes=6)
+    assert delivery.diagnostics(cur,[row])[key]['review_warning']==code
+    assert 'review_warning' not in delivery.diagnostics(cur,[dict(row,stage=2)])[key]

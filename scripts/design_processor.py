@@ -5,6 +5,8 @@ from pathlib import Path
 import secrets
 import time
 
+from scripts.photoshop_dispatch import PhotoshopActivationUnavailable, PhotoshopMethodUnavailable
+
 
 class ProcessorBusy(TimeoutError):
     pass
@@ -27,12 +29,19 @@ def guarded_dispatch(call, folder, wait=0):
         json.dump(dict(owner=owner, pid=os.getpid(), created_at=time.time()), handle)
         handle.flush()
         os.fsync(handle.fileno())
-    # JSX returns ordinary verification failures after closing its private copy.
-    # Never unlock on a lost response, uncertain cleanup or changed ownership.
-    result = call()
-    if json.loads(lock.read_text(encoding="utf8")).get("owner") != owner:
-        raise RuntimeError("Photoshop processor owner changed")
-    lock.unlink()
+    def release_owned():
+        if json.loads(lock.read_text(encoding="utf8")).get("owner") != owner:
+            raise RuntimeError("Photoshop processor owner changed")
+        lock.unlink()
+
+    # Only these typed failures prove Invoke never ran. Lost responses,
+    # exceptions during JSX execution and uncertain cleanup retain the lock.
+    try:
+        result = call()
+    except (PhotoshopActivationUnavailable, PhotoshopMethodUnavailable):
+        release_owned()
+        raise
+    release_owned()
     return result
 
 

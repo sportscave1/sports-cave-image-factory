@@ -209,6 +209,7 @@ def tick(connect, body, stamp, now):
                 and w['latest']['id'] == w['sent']['id']
                 and w['latest']['dispatch'] == w['sent']['dispatch']
                 and w['latest']['stage'] == w['sent']['stage']
+                and w['latest'].get('review_warning') == w['sent'].get('review_warning')
                 and w['latest']['state'] == w['sent']['state']
                 and (w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
                      or w['lane'] == 'ads' and enriched_ad_issue(w['sent'], w['latest']))
@@ -240,6 +241,10 @@ def tick(connect, body, stamp, now):
                                        and w['latest']['posting'] == w['sent']['posting']
                                        and w['latest']['attempts'] == w['sent']['attempts']
                                        and w['latest']['recoverable'] == w['sent']['recoverable'])
+            if w['sent'].get('review_warning'):
+                # Diagnosis may run during the automatic retry budget. The
+                # transfer owner alone controls retries, holds and files.
+                release_allowed = False
             if w['lane'] == 'orders':
                 release_allowed = bool(same and w.get('order_release') and revision
                                        and w['latest']['state'] == 'failed')
@@ -254,7 +259,9 @@ def tick(connect, body, stamp, now):
                     and issue.get('state') == 'attention' and not issue.get('draft')
                     and w['sent']['recoverable'] and w['sent']['step'] in (1, 2, 3)):
                 w.update(permit=True, retry='Checking the original unsent Ads draft in Edge')
-            if w['lane'] == 'orders':
+            if w['sent'].get('review_warning'):
+                w.update(status='Needs attention', retry='Original delivery retained. No duplicate retry requested.')
+            elif w['lane'] == 'orders':
                 if ok and w.get('order_release') and w['commit'] and same:
                     wake_orders = 'Automatic retry scheduled' in w['latest']['evidence']
                     w.update(status='Verifying', retry='Live repair verified. Waiting for the next order checkpoint.')

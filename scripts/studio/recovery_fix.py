@@ -205,6 +205,34 @@ def placement_evidence(sent):
     return evidence
 
 
+def review_observation(sent):
+    """A recent, exact-attempt diagnostic. Never pass arbitrary host text to Codex."""
+    from datetime import datetime
+    try:
+        output = sent.get('dispatch') or sent['id']
+        if str(uuid.UUID(output)) != output:
+            return {}
+        path = HOME.parent / 'DesignSources' / ('review-' + output + '.log')
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2048:
+            return {}
+        record = json.loads(path.read_text(encoding='utf8'))
+        cutoff = max(datetime.fromisoformat(sent['updated']).timestamp() - 5, time.time() - 1800)
+        def fixed(entry):
+            if isinstance(entry,dict) and cutoff <= float(entry['failed_at']) <= time.time()+5:
+                if entry.get('reason') in ('ProcessorBusy','PhotoshopActivationUnavailable',
+                                            'PhotoshopMethodUnavailable','TimeoutError','RuntimeError','OSError'):
+                    return entry['reason']
+                if str(entry.get('reason','')).startswith('Unverified Review plaque: '):
+                    return 'Review inspection rejected'
+        reason = fixed(record)
+        if reason:
+            previous = fixed(record.get('previous_failure'))
+            return dict(last_check=reason, **(dict(previous_check=previous) if previous else {}))
+    except (ValueError, OSError, KeyError, AttributeError, TypeError, OverflowError):
+        pass
+    return {}
+
+
 def diagnose(folder, watch, binary, root, task):
     lane = watch['lane']
     instructions = ''
@@ -217,6 +245,17 @@ restart guards and whether a full restart would discard room progress. Report wh
 missing and the safest way to preserve progress. This is diagnostic only. No retry, release,
 resend, publication or reload. Return blocked with retry and reload both false.
 """
+    if lane == 'design' and watch.get('sent', {}).get('review_warning'):
+        watch = dict(watch, local_review=review_observation(watch['sent']))
+        instructions = '''Diagnose this repeated Review warning. The design reported an export.
+Check design_delivery_upload.py and the desktop delivery path. A Photoshop check can be
+waiting for a shared processor, a failed open or a badge validation failure. Do not infer
+a particular cause without evidence. The original transfer owns its retry budget.
+ProcessorBusy means the shared processor lock was occupied at the check. This alone cannot
+prove an abandoned lock. Report the failed step and safest verification. Return blocked with
+retry and reload false.
+Never unlock a processor, re-send a design or reset its transfer.
+'''
     if lane == 'ads' and watch.get('sent', {}).get('cover_issue'):
         instructions = """This is a staged Ads handoff. Diagnose the reported checkpoint in the assigned
 checkout first. Inspect design_publish_ad.py, recovery_companion.ad_check and upload-stages.js.
@@ -764,6 +803,9 @@ def investigate(folder, watch, binary):
             with (root/PROBE).open('x', encoding='utf8') as source:
                 source.write(PROBE_SOURCE)
         answer = diagnose(folder, watch, binary, root, task)
+        if lane == 'design' and watch.get('sent', {}).get('review_warning'):
+            require(answer['outcome'] == 'blocked' and not answer.get('retry') and not answer.get('reload'),
+                    'Review warning is diagnostic only')
         if lane == 'exercise' and answer['outcome'] != 'blocked':
             require(answer['outcome'] == 'patch' and answer.get('reload') is True
                     and answer.get('retry') is False, 'Self-test must repair without a real queue retry')

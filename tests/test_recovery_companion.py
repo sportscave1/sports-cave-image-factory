@@ -423,3 +423,61 @@ def test_design_source_diagnosis_is_private_and_no_other_backoff_changes():
     assert not signals.candidate(state,NOW)
     signals.observe(state, {'design':feed(failed)}, NOW+1)
     assert signals.candidate(state,NOW+1)['reason'] == 'Failed'
+
+def test_review_warning_survives_countdown_once_and_closes_on_progress(store, monkeypatch):
+    queue, sql = store
+    sql.execute("CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz DEFAULT now())")
+    warning = job('running', 'design', stage=5, review_warning='photoshop', attempts=3,
+                  detail='Next check from 05:08', dispatch_id=KEY, can_recover=True)
+    monkeypatch.setattr(server,'snapshot',lambda *_:{'design':feed(warning),'upload':feed(),'ads':feed(),'editions':feed()})
+    monkeypatch.setattr(server,'placement_idle',lambda *_:False)
+    monkeypatch.setattr(server,'resume',lambda *_:pytest.fail('should never reset a delivery on a warning'))
+    def tick(t, **body):
+        return server.tick(queue.connect,body,NOW+t,NOW+t)
+    opened=tick(1,ready=True)
+    watch=opened['dispatch']
+    assert 'Photoshop verification' in watch['reason']
+    assert not watch['sent']['recoverable'] and not opened['idle']
+    assert opened['lanes']['design']=='Needs attention'
+    warning.update(attempts=4,terms=['photoshop','retry scheduled'])
+    check=tick(21,check=watch['incident'])
+    assert check['allowed'] and not check['release_allowed']
+    tick(22,result=dict(incident=watch['incident'],ok=True,retry=True))
+    assert not tick(25,ready=True)['dispatch']
+    warning.clear()
+    warning.update(job('running','design',stage=5,dispatch_id=KEY,percent=30))
+    assert tick(26,ready=True)['incidents']==0
+    warning.update(job('failed','design',stage=5,dispatch_id=KEY,review_warning='stalled'))
+    assert tick(27,ready=True)['dispatch']['incident'] != watch['incident']
+    warning['state']='complete'
+    assert tick(28,ready=True)['incidents']==0
+
+
+def test_review_warnings_exclude_private_text_and_holds():
+    assert 'review_warning' not in job('running','design',stage=5,review_warning='private title')
+    for state in ['cancelled','pending','complete','review']:
+        assert 'review_warning' not in job(state,'design',stage=5,review_warning='photoshop')
+    assert 'review_warning' not in job('running','design',stage=5,review_warning='photoshop',edit_hold=True)
+    assert 'review_warning' not in job('running','upload',stage=5,review_warning='network')
+
+def test_review_observation_only_uses_recent_bound_safe_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent,'HOME',tmp_path/'RecoveryFix')
+    directory=tmp_path/'DesignSources'
+    directory.mkdir()
+    receipt=str(uuid4())
+    path=directory/('review-'+receipt+'.log')
+    now=time.time()
+    sent=dict(id=KEY,dispatch=receipt,updated=datetime.fromtimestamp(now-60,timezone.utc).isoformat())
+    def save(reason,failed_at=now):
+        path.write_text(json.dumps(dict(failed_at=failed_at, reason=reason, private='never pass',
+            previous_failure=dict(reason='PhotoshopMethodUnavailable',failed_at=now-30))))
+    save('ProcessorBusy')
+    assert agent.review_observation(sent)==dict(last_check='ProcessorBusy',previous_check='PhotoshopMethodUnavailable')
+    assert not agent.review_observation(dict(sent,dispatch=None))
+    assert not agent.review_observation(dict(sent,dispatch='../'+receipt))
+    save('ProcessorBusy',now-90)
+    assert not agent.review_observation(sent)
+    save('Never pass this text')
+    assert not agent.review_observation(sent)
+    save('Unverified Review plaque: private reason')
+    assert agent.review_observation(sent)['last_check']=='Review inspection rejected'

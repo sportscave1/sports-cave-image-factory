@@ -39,8 +39,11 @@ def checkpoint(lane, job):
                'Failed to fetch', 'Missing source ICC', 'Recovered existing conversation',
                'review metadata', 'Queue paused', 'Waiting for Meta catalogue', 'waiting for live publication')
     evidence = [m for m in markers if m.lower() in text]
+    warning = None
     if lane == 'design':
-        from design_delivery_upload import PHOTO_UNAVAILABLE
+        from design_delivery_upload import PHOTO_UNAVAILABLE, REVIEW_WARNINGS
+        if job.get('stage') == 5 and job.get('review_warning') in REVIEW_WARNINGS:
+            warning = REVIEW_WARNINGS[job['review_warning']]
         evidence.extend(m for m in (DESIGN_TIMEOUT, 'Waiting for the job ZIP', PHOTO_UNAVAILABLE)
                         if m.lower() in text)
     if lane == 'orders':
@@ -81,10 +84,15 @@ def checkpoint(lane, job):
         state = 'review' if state not in ('complete', 'pending', 'cancelled') else state
     if state not in ('complete', 'cancelled', 'pending') and (HUMAN.intersection(terms) or job.get('manual')):
         state = 'review'
+    if state not in ('running', 'failed'):
+        warning = None
+    if warning:
+        evidence.append(warning)
     if state == 'waiting' and job.get('dependency'):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state,
+                **(dict(review_warning=warning) if warning else {}),
                 **(dict(technical_at=job['technical_at'],repair_at=job['repair_at'])
                    if lane=='editions' and job.get('technical_at') else {}), observed_failure=job.get('observed_failure'), stage=job.get('stage', state), cover_issue=issue,
                 room_ready=room_ready,
@@ -93,7 +101,7 @@ def checkpoint(lane, job):
                 staged_edit_hold=bool(lane == 'design' and job.get('edit_hold') and job.get('stage') == 5),
                 updated=job['updated_at'], evidence=evidence, terms=terms, error=bool(ERROR.intersection(terms) or job.get('blocked')),
                 percent=job.get('percent', 0), step=job.get('checkpoint'), attempts=job.get('attempts') or 0,
-                due=job.get('due') or 0, recoverable=state != 'review' and bool(job.get('can_recover') or job.get('resumable')),
+                due=job.get('due') or 0, recoverable=state != 'review' and not warning and bool(job.get('can_recover') or job.get('resumable')),
                 posting=bool(job.get('posting_id')), dispatch=job.get('dispatch_id'))
 
 
@@ -144,6 +152,8 @@ def desktop(connect, lane, ids):
                                  detail=message + ' ' + transfer.get('detail', ''), label=transfer.get('label') or designs.LABELS[stage],
                                  dispatch_id=(row['display_output'] if re.fullmatch(
                                      r'[a-f0-9-]{36}', row.get('display_output') or '') else None),
+                                 review_warning=transfer.get('review_warning'),
+                                 attempts=transfer.get('checks', 0),
                                  percent=transfer.get('percent', 0),
                                  edit_hold=row['section'] == 'edit' and transfer.get('edit_hold'),
                                  can_recover=stage == 5 and row['section'] != 'edit' and delivery.eligible(row)))
@@ -228,6 +238,16 @@ def observe(state, feeds, now):
                     summary = 'Images ready · Shopify pending'
                 watches.pop(key, None)
                 continue
+            # Keep a single diagnosis across changing retry clocks. Retire it
+            # on actual progress, a different failure, or an operator retry.
+            if lane == 'design' and watch and watch.get('incident'):
+                original = watch.get('original') or {}
+                if (original.get('review_warning') or job.get('review_warning')) and (
+                        original.get('review_warning') != job.get('review_warning')
+                        or original.get('updated') != job['updated']):
+                    history.insert(0, dict(watch, status='Review checkpoint changed', closed=now))
+                    watches.pop(key)
+                    watch = None
             if current == 'review' and feed['enabled'] and (watch or
                     datetime.fromisoformat(job.get('observed_failure') or job['updated']).timestamp() >= state['started'] - 600):
                 summary = 'Needs human review'
@@ -280,7 +300,10 @@ def observe(state, feeds, now):
                                             eligible=False, held=False, online=feed['online'], waiting=len(waiting))
             elapsed = now - watch['since']
             reason = None
-            if job.get('placement_stalled'):
+            if job.get('review_warning'):
+                reason = job['review_warning']
+                summary = 'Needs attention'
+            elif job.get('placement_stalled'):
                 reason = f"Room {job['step']}/3 placement stalled"
                 summary = 'Needs attention'
             elif job.get('cover_issue'):

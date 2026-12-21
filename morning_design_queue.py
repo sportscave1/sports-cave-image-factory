@@ -450,7 +450,8 @@ def list_jobs(day=None, *, display_only=False):
                      can_defer=1 <= r['stage'] <= 3,
                      chat_url=r['chat_url'], file_path=r['file_path'],
                      detail='Earlier staged files retained.' if r['id'] in superseded else
-                     ' · '.join(filter(None, ('' if status.get('label') or r['message'] == 'Done' else r['message'],
+                     ' · '.join(filter(None, ('' if status.get('label') or r['message'] == 'Done'
+                                                  or r['message'].startswith('Ready for Review.') and status.get('detail') else r['message'],
                                               status.get('detail')))),
                      can_recover=r['stage'] == 5 and r['id'] not in superseded and not status.get('label') and eligible(r),
                      updated_at=r['updated_at'].isoformat(), created_at=r['created_at'].isoformat()) for r in jobs for status in [progress.get(str(r['id']), {})]]
