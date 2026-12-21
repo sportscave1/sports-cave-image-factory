@@ -47,8 +47,16 @@ def render_blog(user, store):
     if pending:
         st.session_state[VIEW] = "Blog projects"
         st.session_state[blog.STATE_PREFIX + "project"] = pending
-    section = st.radio("Blog", ("Ideas", "Blog projects"), horizontal=True, key=VIEW,
+    review = st.query_params.get("review", "")
+    if review and not pending and st.session_state.get("seo-blog-linked-review") != review:
+        st.session_state["seo-blog-linked-review"] = review
+        st.session_state[VIEW] = "Article review"
+    section = st.radio("Blog", ("Ideas", "Blog projects", "Article review"), horizontal=True, key=VIEW,
                        label_visibility="collapsed")
+    if section == "Article review":
+        from seo_blog_review import render_review
+        render_review(user, store, review)
+        return
     if section == "Blog projects":
         if model.local_mode():
             from seo_phase1_ui import load_analytics_state
