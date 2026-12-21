@@ -2,7 +2,7 @@
 import re
 
 from companion_read_connection import read_connection
-from orders_progress import MILESTONES, production_review
+from orders_progress import MILESTONES, production_review, selection_read
 
 # The recovery controller accepts only these fixed descriptions. A receipt is
 # evidence of a failed step, never a permit to replay a supplier operation.
@@ -164,6 +164,10 @@ def feed(connect, tracked, *, editions=None):
                 CASE WHEN value#>>'{last_failure,stage}'='supplier_match' AND NOT (value ? 'submission')
                      THEN left(value#>>'{last_failure,message}',240) END AS match_failure,
                 value#>>'{stage_durations,-1,stage}'='Queued' AND NOT (value ? 'submission') AS was_queued,
+                CASE WHEN value#>>'{last_failure,error_type}'='ReadUnavailable'
+                     AND NOT (value ? 'submission') AND NOT (value ? 'write_intent')
+                     THEN value#>>'{stage_durations,-1,stage}' END AS selection_previous,
+                value ? 'product_browser' AS product_claimed,
                 value->>'message'=%s AND NOT (value ? 'write_intent') AS allocation_conflict,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
@@ -271,10 +275,18 @@ def feed(connect, tracked, *, editions=None):
         queued = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
                   and row.get('was_queued') and not row['supplier'] and not row['verified']
                   and queued_guard(row['stage'], row.get('allocation_conflict')))
-        if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA'):
+        selection = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
+                     and not row['supplier'] and not row['verified']
+                     and selection_read(row['stage'], row.get('selection_previous'), row.get('product_claimed')))
+        if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA',
+                                             'Awaiting product selection', 'Selecting product'):
             percent = MILESTONES[status]
         elif state == 'running' and row.get('precedence') == 2 and status in ('Preparing JPG', 'Queued'):
             percent = MILESTONES[status]
+        elif selection:
+            failure_stage, percent = selection
+            if 'Supplier read unavailable' not in signals:
+                signals.insert(0, 'Supplier read unavailable')
         elif queued:
             failure_stage, guard = queued
             if not signals:

@@ -21,6 +21,16 @@ PRODUCTION_ISSUES = {
 }
 
 
+def selection_read(stage, previous, claimed):
+    """Only a matching transition and receipt distinguish the two supplier reads."""
+    if stage == 'product_selection' and previous == 'Awaiting product selection' and claimed is False:
+        return 'Product selection check', MILESTONES[previous]
+    if (isinstance(stage, str) and stage.startswith('product_selection.')
+            and previous == 'Selecting product' and claimed is True):
+        return 'Product selection readback', MILESTONES[previous]
+    return None
+
+
 def production_review(status, supplier, kind, confirmed, verified):
     """A production issue can follow verification without a last_failure record."""
     if status != 'Needs review' or supplier not in (
@@ -103,9 +113,18 @@ def apply_progress(job, row, edition, held):
         labels = evidence(value.get('message')) or evidence(failure.get('code'))
         stage = STAGES.get(failure.get('stage'), 'Order checks')
         durations = value.get('stage_durations')
-        was_queued = (isinstance(durations, list) and durations and isinstance(durations[-1], dict)
-                      and durations[-1].get('stage') == 'Queued')
-        if status == 'Needs review' and failure.get('stage') == 'supplier_match':
+        previous = (durations[-1].get('stage') if isinstance(durations, list) and durations
+                    and isinstance(durations[-1], dict) else None)
+        was_queued = previous == 'Queued'
+        selection = (status == 'Needs review' and failure.get('error_type') == 'ReadUnavailable'
+                     and 'submission' not in value and 'write_intent' not in value
+                     and (value.get('api_artwork') or {}).get('phase') != 'verified'
+                     and selection_read(failure.get('stage'), previous, 'product_browser' in value))
+        if selection:
+            stage, job['percent'] = selection
+            if 'Supplier read unavailable' not in labels:
+                labels.insert(0, 'Supplier read unavailable')
+        elif status == 'Needs review' and failure.get('stage') == 'supplier_match':
             guard = supplier_match_signal(failure.get('message'))
             if guard and guard not in labels:
                 labels.insert(0, guard)
