@@ -71,6 +71,43 @@ def evidence(message):
     return list(dict.fromkeys(label for phrase, label in SIGNALS.items() if phrase in text))
 
 
+# Match the saved guard only. Discovery can reject zero or multiple candidates
+# with the same message; neither proves that an import is pending.
+MATCH_GUARDS = {
+    'The API could not prove one existing Shopify-imported order. Open Fulfilment for manual matching; no order was created.':
+        'No unique supplier order match',
+    'The API could not prove one item for this Shopify line. No artwork was attached.':
+        'No unique supplier line match',
+    'The Prodigi order lookup is incomplete or ambiguous.': 'Incomplete or ambiguous supplier lookup',
+    'Prodigi returned an unsupported order response.': 'Unsupported supplier order response',
+    'A verified Prodigi order/item ID is required.': 'Invalid supplier order or item ID',
+    'Prodigi returned a different order during matching.': 'Supplier order changed during matching',
+    'Prodigi returned a different order ID.': 'Supplier order ID mismatch',
+    'The Prodigi order reference does not exactly match the saved Shopify order.': 'Supplier order reference mismatch',
+    'The exact Prodigi item is missing or ambiguous.': 'No unique supplier item match',
+    'Numbered artwork requires one separately identifiable item per copy.': 'Numbered item quantity check',
+    'Prodigi does not expose the exact Shopify line reference. Manual item review is required.':
+        'Supplier line reference mismatch',
+    'Multiple items share this line reference; the numbered unit cannot be proved.': 'Duplicate line reference',
+    'The Prodigi SKU does not match the Fulfilment reference size/product.': 'Supplier SKU mismatch',
+    'The Prodigi frame colour does not match the Fulfilment reference.': 'Supplier frame colour mismatch',
+    'Multiple print areas require manual preservation; no artwork was replaced.': 'Supplier print area check',
+    'An unselected product with existing artwork requires manual preservation.': 'Existing artwork on unselected product',
+    'Allocation, artwork or Fulfilment mapping changed. Manual reconciliation is required.': 'Preparation source changed',
+}
+
+
+def supplier_match_signal(message):
+    if not isinstance(message, str):
+        return None
+    if message.startswith('Artwork requires an unpaid editable draft or pause window with no production history. '
+                          'Supplier status: '):
+        return 'Supplier draft is not editable'
+    if message.startswith('No Prodigi product is selected on this item. Select the existing Fulfilment reference '):
+        return 'Product selection required'
+    return MATCH_GUARDS.get(message)
+
+
 def dashboard_qa_signal(message):
     # The companion can suffix the product row with a supplier item ID.
     # Match only the recorded failure, never forward its text or that ID.
@@ -111,6 +148,9 @@ def feed(connect, tracked, *, editions=None):
                 value#>>'{last_failure,at}' AS failure_at, value->'psd_recovery' AS repair,
                 CASE WHEN value#>>'{last_failure,stage}'='dashboard_qa'
                      THEN left(value#>>'{last_failure,message}',240) END AS qa_failure,
+                CASE WHEN value#>>'{last_failure,stage}'='supplier_match' AND NOT (value ? 'submission')
+                     THEN left(value#>>'{last_failure,message}',240) END AS match_failure,
+                value#>>'{stage_durations,-1,stage}'='Queued' AND NOT (value ? 'submission') AS was_queued,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
                 left(concat_ws(' ',value#>>'{last_failure,code}',value->>'error_code',value->>'message',
@@ -216,6 +256,15 @@ def feed(connect, tracked, *, editions=None):
         failure_stage = STAGES.get(row['stage'], 'Order checks')
         if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA'):
             percent = MILESTONES[status]
+        elif state == 'running' and row.get('precedence') == 2 and status in ('Preparing JPG', 'Queued'):
+            percent = MILESTONES[status]
+        elif (state == 'failed' and status == 'Needs review' and row['stage'] == 'supplier_match'
+              and row['supplier'] != 'failed'):
+            guard = supplier_match_signal(row.get('match_failure'))
+            if guard and guard not in signals:
+                signals.insert(0, guard)
+            if row.get('was_queued'):
+                percent = MILESTONES['Queued']
         elif state == 'failed' and not row['stage'] and not lookup:
             # Status sync mentions a retained certificate in the production
             # warning. Use the active guard instead of guessing from that text.

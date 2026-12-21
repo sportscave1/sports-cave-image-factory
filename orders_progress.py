@@ -99,9 +99,17 @@ def apply_progress(job, row, edition, held):
         return
 
     if job['state'] == 'failed' and not value.get('submission'):
-        from orders_diagnostics import STAGES, evidence
+        from orders_diagnostics import STAGES, evidence, supplier_match_signal
         labels = evidence(value.get('message')) or evidence(failure.get('code'))
         stage = STAGES.get(failure.get('stage'), 'Order checks')
+        if status == 'Needs review' and failure.get('stage') == 'supplier_match':
+            guard = supplier_match_signal(failure.get('message'))
+            if guard and guard not in labels:
+                labels.insert(0, guard)
+            durations = value.get('stage_durations')
+            if (isinstance(durations, list) and durations and isinstance(durations[-1], dict)
+                    and durations[-1].get('stage') == 'Queued'):
+                job['percent'] = MILESTONES['Queued']
         job['detail'] = ' · '.join([stage, *labels])
         if (value.get('api_artwork') or {}).get('phase') == 'verified':
             # Retain the last confirmed milestone when a later QA check fails.
