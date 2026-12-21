@@ -53,7 +53,7 @@
       const form=node?.closest('form');
       const files=form?.querySelectorAll('button[aria-label^="Remove "],button[data-testid*="attachment"]');
       return owner===m.marker && location.pathname==='/' && node.isConnected && files?.length===1 &&
-        files[0]===attachment && !busy() && !select(userSelector+', [data-message-author-role="assistant"]');
+        journalAttachment(files[0]) && !busy() && !select(userSelector+', [data-message-author-role="assistant"]');
     }
     if(!ad)return emptyChat(m.marker,node);
     const form=node?.closest('form');
@@ -133,7 +133,27 @@
     return {state:'image', bytes};
   }
   // Only standalone journal tabs can consume this adapter. Project tabs keep their own bindings.
-  let attachment, attaching=false;
+  let attachment, attaching=false, attachmentEdited=false;
+  function journalAttachment(control){
+    if(!attachment || attachmentEdited)return false;
+    if(control===attachment)return true;
+    // ChatGPT replaces the temporary upload control with the completed file card.
+    // Only accept that replacement in an untouched composer with our exact thumbnail.
+    if(attachment.isConnected || control.getAttribute('aria-label')!=='Remove sports-cave-black-frame.webp')
+      return false;
+    const preview=control.parentElement?.querySelector('img[alt="sports-cave-black-frame.webp"]');
+    return Boolean(preview?.complete && preview.naturalWidth);
+  }
+  function guardJournalUpload(){
+    const changed=e=>{
+      if(!e.isTrusted)return;
+      if(e.type==='paste' && !e.clipboardData?.files?.length)return;
+      if(e.type==='change' && !e.target.matches?.('input[type="file"]'))return;
+      if(e.type==='click' && !e.target.closest?.('button[aria-label^="Remove "],button[data-testid*="attachment"]'))return;
+      attachmentEdited=true;
+    };
+    for(const name of ['paste','drop','change','click'])document.addEventListener(name,changed,true);
+  }
   async function journal(m) {
     if(m.op==='collect'){
       if(m.marker.endsWith('_hero'))return collect(m);
@@ -162,6 +182,7 @@
           !emptyChat(m.marker,node) || draft(node))return {state:'blocked'};
       const data=new DataTransfer();
       data.items.add(new File([bytes],ref.name,{type:'image/webp'}));
+      guardJournalUpload();
       node.focus();
       node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
       for(let n=0;n<60 && !attachment;n++){

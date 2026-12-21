@@ -24,6 +24,22 @@ def test_journal_turns():
         data=b'test'
         if stage=='hero':assert call('prepare')['state']=='reference'
         assert call('prepare',dict(name='sports-cave-black-frame.webp',data=base64.b64encode(data).decode(),size=len(data),sha256=hashlib.sha256(data).hexdigest()))['state']=='prepared'
+        if stage=='hero':
+            p.evaluate('''() => {
+              const old = document.querySelector('button[aria-label="Remove image"]');
+              old.setAttribute('aria-label','Remove different.webp');
+              old.replaceWith(old.cloneNode());
+            }''')
+            assert call('prepare')['state']=='waiting'
+            p.evaluate('''() => {
+              document.querySelector('button[aria-label="Remove different.webp"]').setAttribute('aria-label','Remove sports-cave-black-frame.webp');
+              const img = new Image();
+              img.alt='sports-cave-black-frame.webp';
+              img.src='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+              document.querySelector('form').append(img);
+              return img.decode();
+            }''')
+            assert call('prepare')['state']=='prepared'
         assert call('send')['state']=='clicked'
         assert call('send')['state']=='waiting' and p.evaluate('window.sent')==1
         if stage=='copy':
