@@ -19,9 +19,11 @@ REPORT_HTML_BYTES = 8_000_000
 MAX_PAGES = 200
 MAX_REQUESTS = 240
 MAX_SECONDS = 600
-REPORT_URL_LIMIT = 3_500
+# The same product can be linked from many distinct collection URLs in each market.
+# Check each of those routes. They can fail independently of the canonical product.
+REPORT_URL_LIMIT = 6_000
 REPORT_MAP_LIMIT = 100
-REPORT_SECONDS = 4_500
+REPORT_SECONDS = 5_400
 
 
 def public_url(value, base=ORIGIN):

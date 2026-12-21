@@ -49,12 +49,25 @@ with the existing Admin client and read_online_store_navigation access. When
 the inventory cannot be read, the report discloses the gap and can recheck
 the last saved paths and targets. Private paths are excluded.
 
-The full report allows up to 100 sitemap files, 3,500 unique public page URLs,
-3,620 requests and 75 minutes. The same session, robots rules and one-second
-minimum request interval apply. The worker retries a rate-limited page once
-after a pause. Sitemap inventory and saved paths precede HTML discoveries.
-Three consecutive rate limits in a section defer its remaining URLs. Long
-Retry-After responses stop further requests. Incomplete coverage and unresolved checks remain visible.
+The full report allows up to 100 sitemap files, 6,000 unique public page URLs,
+6,120 requests and 90 minutes. Each localized collection/product path is checked
+independently. The worker uses one session and observes robots rules. It waits at
+least one second between unsigned requests or half a second when authorized by
+Shopify. HTTP 429 triggers a store-wide pause respecting Retry-After, up to three
+retries and slower subsequent requests. A persistent limit or a requested pause
+over two minutes stops further requests. Browser verification challenges defer
+the affected section for a later pass. Incomplete coverage and unresolved checks
+remain visible. An optional recheck list seeds earlier unverified URLs into the
+same queue. The worker discovers sitemap and saved paths before parsing HTML.
+
+For signed audits use Shopify Admin > Online Store > Preferences > Crawler access.
+Create a signature for www.sportscaveshop.com. Set SEO_CRAWLER_AUTH privately on
+the existing SEO worker to a JSON object with the Signature and Signature-Input
+strings from Shopify. Use a JSON encoder to preserve embedded quotation marks.
+The crawler adds Shopify's fixed Signature-Agent on the approved origin only.
+Replace the secret before the Shopify expiry and deploy the worker to apply it.
+An invalid or expired configuration preserves the last saved report. Never put
+the values in source, logs or a job. See [Shopify crawler access](https://help.shopify.com/en/manual/promoting-marketing/seo/crawling-your-store).
 A recorded cycle or missing Location is a redirect failure. Off-site redirects,
 timeouts, blocked requests and server errors remain unverified.
 

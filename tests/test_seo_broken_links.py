@@ -307,3 +307,16 @@ def test_transient_failures_resume_in_same_queue_and_discover_new_links():
     assert report.checks[ORIGIN + '/collections'][0] == 200
     assert report.checks[ORIGIN + '/pages/editorial'][0] == 200
     assert not pending
+
+
+def test_collection_product_paths_beyond_old_limit_remain_distinct_and_bounded():
+    report = links.LinkReport()
+    for i in range(audit.REPORT_URL_LIMIT):
+        url = report.discover(f'/collections/c{i // 500}/products/item-{i % 500}', 'Collection')
+        assert url
+        report.record(url, 404 if i == 3501 else 200)
+    assert not report.discover('/products/extra', 'Overflow')
+    result = report.snapshot()
+    assert result['pages'] == audit.REPORT_URL_LIMIT
+    assert [r['url'] for r in result['rows']] == [ORIGIN + '/collections/c7/products/item-1']
+    assert any('Discovery limit' in gap for gap in result['gaps'])
