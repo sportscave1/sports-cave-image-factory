@@ -140,8 +140,9 @@
       const turns=users();
       if(!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) || turns.length!==1 ||
           !clean(turns[0]?.textContent).startsWith(m.marker+' ') || busy())return {state:'waiting'};
-      const answers=all('[data-message-author-role="assistant"]');
-      const answer=answers.at(-1);
+      const headings=all('h4[data-conversation-role="assistant"]');
+      const answer=headings.length ? headings.at(-1).nextElementSibling :
+        all('[data-message-author-role="assistant"]').at(-1);
       if(!answer || !(turns[0].compareDocumentPosition(answer)&Node.DOCUMENT_POSITION_FOLLOWING))
         return {state:'working'};
       const text=(answer.querySelector('pre code') || answer).innerText.trim();

@@ -47,7 +47,9 @@
         await request('hero',step,Uint8Array.from(atob(result.bytes),c=>c.charCodeAt(0)));
       }else if(step.step==='copy' && result?.state==='copy'){
         await request('copy',step,result.text);
-      }else if(result?.state==='blocked' || (!result && Date.now()-tab.opened>180000)){
+      // A loaded page can temporarily lose its listener when the extension updates.
+      // The server deadline still bounds this step. Never re-send a permitted turn.
+      }else if(result?.state==='blocked' || (!result && !await chrome.tabs.get(tab.id).catch(()=>null))){
         await request('fail',step);
       }
     }catch{ /* Paired-device alarm resumes from the server receipt. */ }

@@ -49,6 +49,7 @@ def test_retry_after_lost_response(database, monkeypatch):
     queue.change(user,idea=row())
     poll = lambda:queue.tick(token,dict(action='poll'))
     assert poll()['active']
+    assert queue.dashboard(user)[0]['access'] == 'Shopify ready'
     for step,data in [('copy',json.dumps(COPY).encode()),('hero',b'image')]:
         current = poll()
         assert current['step']==step

@@ -218,6 +218,8 @@ def tick(token, event, data=b''):
     with locked() as (cur, state):
         if _setting(cur, PREFIX+job['id']).get('lease') != lease:
             raise ValueError
+        if step == 'prepare' and job['step'] == 'copy':
+            state.update(access='Shopify ready', checked=time.time())
         job.update(lease='', until=0)
         put(cur, state, job)
     return response
