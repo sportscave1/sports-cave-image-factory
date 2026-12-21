@@ -71,12 +71,17 @@ def table(rows):
         <th style="width:14%">Last checked</th></tr></thead><tbody>""" + ''.join(body) + '</tbody></table></div>'
 
 
+@st.cache_data(ttl=30, max_entries=1, show_spinner=False)
+def _latest():
+    return read_report()
+
+
 def render_report():
     if local_mode():
         st.info('Saved link checks are unavailable offline.')
         return
     try:
-        report = read_report()
+        report = _latest()
     except Exception:
         st.warning('Could not load the saved link report. Try again later.')
         return
@@ -110,6 +115,9 @@ def render_report():
     if visible:
         st.caption(f'{len(visible):,} URLs on www.sportscaveshop.com · Expand a source count for the full list. '
                    'Redirects show the destination status. All times are in Sydney time.')
+        if len(visible) > 25:
+            from seo_page import _paginated_rows
+            visible = _paginated_rows(visible, key='seo-broken-links')
         st.html(table(visible))
     else:
         st.info('No URLs match this view.')

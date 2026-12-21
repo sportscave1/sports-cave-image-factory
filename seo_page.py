@@ -535,7 +535,10 @@ def _cached_default_growth_pipeline_status():
 
 def invalidate_seo_overview_summary_cache():
     from google_direct_reporting import REPORTS
+    import seo_fast
     REPORTS.clear()
+    seo_fast.INDEX.invalidate('seo')
+    seo_fast.DASHBOARD.expire()
     _cached_default_shopify_health.clear()
     _cached_default_google_connection.clear()
     _cached_default_phase4_health.clear()
@@ -3869,9 +3872,7 @@ def _render_search_landing_pages(*, phase4_store=None, reporting_reader=None):
     _table(rows, empty="No Search Console page rows were returned.", height=520)
 
 
-def _render_seo_health(user, *, google_store=None, import_store=None, phase4_store=None, reporting_reader=None, growth_store=None):
-    _header(seo_nav.SEO_HEALTH_ROUTE)
-    reader = reporting_reader or DirectSEOLiveReader(phase4_store)
+def _audit_tables(reader, *, background=False):
     try:
         rows = reader._query_all(
             "technical",
@@ -3888,8 +3889,9 @@ def _render_seo_health(user, *, google_store=None, import_store=None, phase4_sto
             (google_seo.GOOGLE_SEO_WORKSPACE_KEY,),
         )
     except Exception:
+        if background:
+            raise
         rows = []
-    _table(rows, empty="No saved technical URL findings are available yet.", height=480)
     try:
         audit_runs = reader._query_all(
             "technical_runs",
@@ -3906,7 +3908,26 @@ def _render_seo_health(user, *, google_store=None, import_store=None, phase4_sto
             (google_seo.GOOGLE_SEO_WORKSPACE_KEY,),
         )
     except Exception:
+        if background:
+            raise
         audit_runs = []
+    if background and getattr(reader, 'read_errors', {}):
+        raise RuntimeError('Saved audit tables unavailable')
+    return rows, audit_runs
+
+
+def _render_seo_health(user, *, google_store=None, import_store=None, phase4_store=None, reporting_reader=None, growth_store=None, background=False):
+    _header(seo_nav.SEO_HEALTH_ROUTE)
+    reader = reporting_reader or DirectSEOLiveReader(phase4_store)
+    if background:
+        import seo_fast
+        tables = seo_fast.panel('crawl', lambda: _audit_tables(reader, background=True))
+        if tables is None:
+            return
+    else:
+        tables = _audit_tables(reader)
+    rows, audit_runs = tables
+    _table(rows, empty="No saved technical URL findings are available yet.", height=480)
     with st.expander("Recent background audit runs", expanded=False):
         _table(
             audit_runs,
@@ -3946,7 +3967,10 @@ def _render_seo_health(user, *, google_store=None, import_store=None, phase4_sto
                 )
                 st.success("Background recheck queued.")
         import urllib.parse
-        connection = (google_store or google_seo.default_store()).get_connection()
+        if background:
+            connection = (seo_fast.display_index() or {}).get('connection', {})
+        else:
+            connection = (google_store or google_seo.default_store()).get_connection()
         resource = str(connection.get("gsc_site_url") or "")
         inspection_url = (
             "https://search.google.com/search-console/inspect?resource_id="

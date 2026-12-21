@@ -105,7 +105,27 @@ def load_analytics_state(store):
         return None
 
 
-def analytics(user, store, reports, initial=None):
+def analytics(user, store, reports, initial=None, *, background=False):
+    from google_direct_reporting import GoogleReports
+    if background and isinstance(reports, GoogleReports) and not model.local_mode():
+        import seo_fast
+        from workspace_display_cache import user_scope
+        context = seo_fast.display_index()
+        if context is None:
+            st.caption('Opening the saved search report…')
+            return
+        reports = reports.for_request(context['connection'])
+        reads = seo_fast.ReportReads(st.session_state, user_scope(user), reports.cache.generation)
+        try:
+            _analytics(user, store, reports, initial, reads=reads)
+        finally:
+            reads.watch()
+    else:
+        _analytics(user, store, reports, initial)
+
+
+def _analytics(user, store, reports, initial, *, reads=None):
+    read = reads.fetch if reads else fetch
     # Analytics-only users retain GA4 access, without gaining GSC or editing SEO records.
     seo_access = os_accounts.can_access_page(user, nav.SEO_OVERVIEW_ROUTE)
     cols = st.columns([1, 1, 1, 1, 1.2, .8], gap="small", vertical_alignment="bottom")
@@ -123,13 +143,17 @@ def analytics(user, store, reports, initial=None):
             from google_direct_reporting import GoogleReports
             if isinstance(reports, GoogleReports):
                 reports = reports.for_request(connection)
-                parallel = True
+                parallel = reads is None
         except Exception:
             st.warning('Connection diagnostics are unavailable. Saved Plan and Review work remains available.')
             return
     identity=tuple(str(connection.get(k) or '') for k in ('id','gsc_site_url','ga4_property_id','connected_at','updated_at'))
     if refresh:
         reports.cache.clear()
+        if reads:
+            import seo_fast
+            seo_fast.DASHBOARD.expire()
+            reads.generation = reports.cache.generation
     contract = model.ga4_contract(scope)
     property_id = connection.get('ga4_property_id')
     if parallel and seo_access and property_id and days_label != 'Custom':
@@ -139,7 +163,7 @@ def analytics(user, store, reports, initial=None):
     through=None
     if reports is not None and seo_access:
         today=model.datetime.now(model.ZoneInfo('America/Los_Angeles')).date()
-        watermark=fetch(('GSC final data',identity),lambda:reports.gsc(today-timedelta(days=10),today,('date',),{'search_type':'web'}))
+        watermark=read(('GSC final data',identity,str(today)),lambda:reports.gsc(today-timedelta(days=10),today,('date',),{'search_type':'web'}))
         through=max((r.get('date','') for r in watermark or []),default='') or None
     start, end = model.period(int(days_label.split()[0]) if days_label != 'Custom' else 28,through=through)
     if days_label == 'Custom':
@@ -185,10 +209,10 @@ def analytics(user, store, reports, initial=None):
         return key, lambda: reports.ga4(property_id, contract, a, b, filters=ga_filters)
 
     def gsc(dimensions, old=False):
-        return fetch(*gsc_request(dimensions, old))
+        return read(*gsc_request(dimensions, old))
 
     def ga(contract, old=False):
-        return fetch(*ga_request(contract, old))
+        return read(*ga_request(contract, old))
 
     metric_cards = st.container()
     metric = st.selectbox('Chart metric', ('GSC clicks','GSC impressions','GA4 sessions','GA4 purchases','GA4 attributed purchase revenue') if seo_access else ('GA4 sessions','GA4 purchases','GA4 attributed purchase revenue'))
@@ -219,7 +243,7 @@ def analytics(user, store, reports, initial=None):
         if name not in requests:
             return None
         key, callback = requests[name]
-        return fetch(key, pending[name].result if name in pending else callback)
+        return read(key, pending[name].result if name in pending else callback)
 
     totals = model.gsc_totals(load('gsc_total') or []) if seo_access else {}
     previous = model.gsc_totals(load('gsc_previous') or []) if seo_access and comparing else {}
@@ -233,7 +257,8 @@ def analytics(user, store, reports, initial=None):
     with metric_cards:
         for col, (label, value, old) in zip(st.columns(len(metrics)), metrics):
             value, old = model.number(value), model.number(old)
-            col.metric(label, 'Unavailable' if value is None else f'{value:,.2f}', delta=f'{(value-old)/old:.1%}' if value is not None and old else None,help=label+' · '+scope if label.startswith('GA4') else label)
+            missing = '…' if reads and (reads.waiting or reads.busy) else 'Unavailable'
+            col.metric(label, missing if value is None else f'{value:,.2f}', delta=f'{(value-old)/old:.1%}' if value is not None and old else None,help=label+' · '+scope if label.startswith('GA4') else label)
     if parallel:
         for name in detail_reads:
             if name in requests:
@@ -287,7 +312,7 @@ def analytics(user, store, reports, initial=None):
         from dataclasses import replace
         if view == 'Realtime':
             st.caption('Realtime covers the last 30 minutes, all channels. Date range, comparison and traffic scope above do not apply.')
-            rows = report_rows(fetch(('GA4 realtime',identity), lambda: reports.ga4(connection.get('ga4_property_id'), contract, start, end)))
+            rows = report_rows(read(('GA4 realtime',identity), lambda: reports.ga4(connection.get('ga4_property_id'), contract, start, end)))
         else:
             contract = replace(contract, filters=model.ga4_contract(scope).filters)
             rows = report_rows(ga(contract))
@@ -322,6 +347,8 @@ def analytics(user, store, reports, initial=None):
                 rows=filter_rows(rows, search)
                 st.caption('GA4 landing pages: sessions >0 and recorded purchase events =0, in the selected traffic scope. Missing purchase values are excluded.')
         st.caption('Signals: at least 100 impressions and CTR <2%; approaching page one: average position 11–20. Signals require review and do not prove a title problem.')
+    if not rows and reads and (reads.waiting or reads.busy):
+        return
     displayed = table(rows, key='seo-active-export')
     if displayed and seo_access and view in ('Pages','Queries'):
         selected = st.selectbox('Inspect row', range(len(displayed)), format_func=lambda i: str(displayed[i].get('query') or displayed[i].get('page') or displayed[i].get('landingPagePlusQueryString') or i),
@@ -333,7 +360,7 @@ def analytics(user, store, reports, initial=None):
                 if row.get('query'): extra.append({'dimension':'query','operator':'equals','expression':row['query']})
                 if row.get('page'): extra.append({'dimension':'page','operator':'equals','expression':row['page']})
                 dims=('date',) if row.get('query') else ('query',)
-                details=fetch(('GSC details',signature,json.dumps(extra)),lambda:reports.gsc(start,end,dims,{**gfilters,'extra_filters':extra}))
+                details=read(('GSC details',signature,json.dumps(extra)),lambda:reports.gsc(start,end,dims,{**gfilters,'extra_filters':extra}))
                 table(details or [],key='seo-details-export')
         task_action(row, {**context,'search':search,'opportunity_filter':opportunity_filter}, store, user)
 
@@ -456,9 +483,9 @@ def review(user,state,store,initial=None):
                 model.review_decision(state,draft,decision,user); save(store,state,user); st.rerun()
 
 
-def history(user,state):
+def history(user,state, *, loaded=False):
     events=list(state['workspace_events'])
-    if not model.local_mode():
+    if not loaded and not model.local_mode():
         import supabase_backend
         existing,errors=model.read_saved_events(supabase_backend,actor_id=user.get('id') or '',admin=os_accounts.is_admin(user))
         events.extend(existing)
@@ -576,7 +603,8 @@ def render(user,route,*,store=None,navigate=None,google_store=None,reporting_rea
             compact_styles()
             with st.container(key="website-compact"):
                 st.subheader("Analytics")
-                analytics(user, store, reports, initial)
+                analytics(user, store, reports, initial, background=route in (
+                    nav.SEO_KEYWORDS_ROUTE, nav.SEO_LANDING_PAGES_ROUTE, nav.SEO_MAPPING_ROUTE))
                 if route == anav.WEBSITE_OVERVIEW_ROUTE:
                     tool_summaries(user)
                     recommendation_panel()

@@ -39,17 +39,13 @@ BACKLINKS = [
 ]
 
 
-@st.cache_data(ttl=30, show_spinner=False)
-def _latest():
-    return report.latest()
-
-
 def edition():
     if not model.local_mode():
-        try:
-            return _latest()
-        except Exception:
-            st.warning('The saved daily report is unavailable. Other tools remain open.')
+        import seo_fast
+        context = seo_fast.display_index()
+        if context is None:
+            return None
+        return context['edition']
     return {}
 
 
@@ -89,6 +85,9 @@ def opportunity(row, saved, user, store, index):
 def queue(user, store):
     saved = edition()
     st.subheader('Search opportunity queue')
+    if saved is None:
+        st.caption('Loading the saved review…')
+        return
     if not saved:
         st.info('Awaiting the next daily search review.')
         return
@@ -105,12 +104,15 @@ def queue(user, store):
 
 
 def tracking(reports):
-    saved = edition()
-    try:
-        connection = reports.connection() if reports else {}
-    except Exception:
-        connection = {}
-        st.warning('Connection settings could not be read.')
+    if model.local_mode():
+        connection, saved = reports.connection() if reports else {}, {}
+    else:
+        import seo_fast
+        context = seo_fast.display_index()
+        if context is None:
+            st.caption('Loading saved tracking details…')
+            return
+        connection, saved = context['connection'], context['edition']
     st.caption('Selected properties identify the data sources. The latest daily review lists any gaps in coverage.')
     checklist([('Search Console', (connection or {}).get('gsc_site_url') or 'No property available'),
                ('GA4', (connection or {}).get('ga4_property_id') or 'No property available')])
@@ -132,7 +134,7 @@ def tracking(reports):
 def reports_page(user, store, reports, navigate):
     tab = view(['Daily report', 'Search analytics', 'Crawl tables', 'Companion results', 'Strategy'], 'reports')
     if tab == 'Search analytics':
-        ui.analytics(user, store, reports)
+        ui.analytics(user, store, reports, background=True)
     elif tab == 'Crawl tables':
         audit(user)
     elif tab == 'Companion results':
@@ -149,7 +151,10 @@ def reports_page(user, store, reports, navigate):
         st.write(report.STRATEGY)
     else:
         saved = edition()
-        st.html(report.compact_html(saved, sydney_date()))
+        if saved is None:
+            st.caption('Loading the saved daily report…')
+        else:
+            st.html(report.compact_html(saved, sydney_date()))
         if saved:
             st.subheader('Next action')
             st.write(saved['next_action'])
@@ -166,19 +171,23 @@ def audit(user):
         st.info('Saved crawl results are unavailable offline.')
     else:
         import seo_page
-        seo_page._render_seo_health(user)
+        seo_page._render_seo_health(user, background=True)
 
 
 def backlinks_summary(store):
     try:
-        rows = (store.outreach_summary() if hasattr(store, 'outreach_summary')
-                else workspace.active_records(store.load(), 'outreach_records'))
+        if hasattr(store, 'outreach_summary'):
+            import seo_fast
+            rows = seo_fast.panel('outreach', store.outreach_summary)
+        else:
+            rows = workspace.active_records(store.load(), 'outreach_records')
     except workspace.SEOStoreError as error:
         st.warning(str(error))
     else:
-        for col, status, name in zip(st.columns(3), ('Qualified', 'Outreach Draft', 'Live'),
-                                     ('Qualified prospects', 'Draft pitches', 'Live backlinks')):
-            col.metric(name, sum(r.get('status') == status for r in rows))
+        if rows is not None:
+            for col, status, name in zip(st.columns(3), ('Qualified', 'Outreach Draft', 'Live'),
+                                         ('Qualified prospects', 'Draft pitches', 'Live backlinks')):
+                col.metric(name, sum(r.get('status') == status for r in rows))
     checklist(BACKLINKS)
 
 
@@ -186,7 +195,22 @@ def render(user, store, reports, navigate, *, route):
     import seo_page
     st.html(Path(__file__).with_name('seo_overview.css'))
     if route == nav.SEO_OVERVIEW_ROUTE:
-        overview.render(user, store, reports, navigate, edition())
+        if model.local_mode():
+            overview.render(user, store, reports, navigate, edition())
+        else:
+            import seo_fast
+            if hasattr(store, 'outreach_summary'):
+                seo_fast.PANELS.read('outreach', store.outreach_summary)
+            context = seo_fast.display_index()
+            if context is None:
+                st.html('<div class="seo-section-title">SEO Overview</div>')
+                st.caption('Opening saved figures…')
+                links(navigate, nav.SEO_TECHNICAL_ROUTE, nav.SEO_CONTENT_ROUTE, nav.SEO_LINKS_ROUTE)
+                links(navigate, nav.SEO_RESEARCH_ROUTE, nav.SEO_TRACKING_ROUTE, nav.SEO_REPORT_CENTER_ROUTE)
+                links(navigate, nav.SEO_BLOG_ROUTE, nav.SEO_BROKEN_LINKS_ROUTE, nav.SEO_CRAWL_ROUTE)
+                links(navigate, nav.SEO_PLAN_ROUTE, nav.SEO_REVIEW_ROUTE, nav.SEO_HISTORY_ROUTE)
+            else:
+                overview.render(user, store, reports, navigate, context['edition'], context=context)
         return
     with st.container(key='seo-section'):
         title, back = st.columns([4, 1], vertical_alignment='center')
@@ -245,6 +269,13 @@ def render(user, store, reports, navigate, *, route):
         elif route == nav.SEO_REPORT_CENTER_ROUTE:
             return reports_page(user, store, reports, navigate)
 
+        if route == nav.SEO_HISTORY_ROUTE and not model.local_mode():
+            import seo_fast
+            from workspace_display_cache import user_scope
+            bundle = seo_fast.panel(('history', user_scope(user)), lambda: _history_data(user, store))
+            if bundle is not None:
+                _history(user, *bundle)
+            return
         state = ui.load_analytics_state(store)
         if state is None:
             return
@@ -270,17 +301,31 @@ def render(user, store, reports, navigate, *, route):
             seo_page._render_internal_linking(store, state, user)
 
 
-def _history(user, state):
-    if not model.local_mode():
-        from supabase_backend import connect
-        try:
-            with connect() as conn, conn.cursor() as cur:
-                cur.execute('SELECT value FROM app_settings WHERE key LIKE %s ORDER BY key DESC LIMIT 30',
-                            (report.HISTORY + '%',))
-                editions = [row['value'] for row in cur.fetchall()]
-            for edition in editions:
-                with st.expander(edition['date'] + ' · ' + edition['summary'][:100]):
-                    st.json(edition)
-        except Exception:
-            st.warning('Report archive unavailable; saved activity is shown below.')
-    ui.history(user, state)
+def _history_data(user, store):
+    import supabase_backend as db
+    from types import SimpleNamespace
+    state = store.load()
+    events, errors = model.read_saved_events(SimpleNamespace(connect=db.read_connection),
+                                             actor_id=user.get('id') or '', admin=os_accounts.is_admin(user))
+    editions = []
+    try:
+        with db.read_connection() as conn, conn.cursor() as cur:
+            cur.execute('SELECT value FROM app_settings WHERE key LIKE %s ORDER BY key DESC LIMIT 30',
+                        (report.HISTORY + '%',))
+            editions = [row['value'] for row in cur.fetchall()]
+    except Exception:
+        errors.append('Report archive')
+    return ({'workspace_events': state['workspace_events'] + events,
+             'plan_items': [dict(id=r['id'], admin_only=True) for r in state['plan_items'] if r.get('admin_only')]},
+            editions, errors)
+
+
+def _history(user, state, editions=(), errors=()):
+    for i, item in enumerate(editions):
+        archive = st.expander(item['date'] + ' · ' + item['summary'][:100],
+                              key=f"seo-archive-{item['date']}-{i}", on_change='rerun')
+        if archive.open:
+            archive.json(item)
+    if errors:
+        st.caption('Unavailable history sources include ' + ', '.join(errors) + '.')
+    ui.history(user, state, loaded=True)

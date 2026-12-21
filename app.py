@@ -13927,6 +13927,14 @@ def main():
         f"PERF route_resolution duration_ms={(time.perf_counter() - route_started) * 1000:.2f} "
         f"route={current_page}"
     )
+    if ((os.getenv('RENDER_SERVICE_ID') or os.getenv('RENDER'))
+            and (os.getenv('SEO_PHASE1_MODE') or 'shared') == 'shared'
+            and os_accounts.can_access_page(current_os_user(), seo_nav.SEO_OVERVIEW_ROUTE)):
+        try:
+            import seo_fast
+            seo_fast.index()
+        except Exception as error:
+            logging.warning('SEO prefetch unavailable type=%s', type(error).__name__)
     if current_page == "Dashboard" and os_accounts.can_access_page(current_os_user(), "Dashboard"):
         try:
             import home_fast

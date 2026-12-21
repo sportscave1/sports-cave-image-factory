@@ -48,20 +48,17 @@ def filters(url, market, query=''):
     return search, landing
 
 
-def snapshot(reports, url, market, days, query=''):
+def read_google(reports, url, market, days, query=''):
+    """Compute a compact display result, with no Streamlit calls on worker threads."""
     from google_direct_reporting import GoogleReports
-    from seo_phase1_ui import _OVERVIEW_READS, fetch
+    from seo_phase1_ui import _OVERVIEW_READS
 
     start, end = model.period(days)
     prior = start - timedelta(days=days)
     data = dict(start=str(start), end=str(end), market=market, url=url, days=days, query=query)
     if reports is None:
         return data
-    try:
-        connection = reports.connection() or {}
-    except Exception:
-        st.warning('Google settings could not be read. Open Tracking health to check the connection.')
-        return data
+    connection = reports.connection() or {}
     prop = connection.get('ga4_property_id')
     search, landing = filters(url, market, query)
     parallel = isinstance(reports, GoogleReports)
@@ -76,8 +73,12 @@ def snapshot(reports, url, market, days, query=''):
     # A single dated search result covers both periods. GA4 returns one totals row.
     if parallel:
         requests = {k: _OVERVIEW_READS.submit(fn).result for k, fn in requests.items()}
-    key = (GoogleReports.identity(connection), url, market, start, end, query)
-    results = {k: fetch((k, 'seo-overview', *key), fn) for k, fn in requests.items()}
+    results = {}
+    for source, fn in requests.items():
+        try:
+            results[source] = fn()
+        except Exception:
+            data.setdefault('errors', []).append(source)
     rows = results.get('Search Console') or []
     for label, first in [('current', start), ('previous', prior)]:
         dates = [str(first + timedelta(days=i)) for i in range(days)]
@@ -89,10 +90,19 @@ def snapshot(reports, url, market, days, query=''):
     ga = results.get('GA4') or {}
     quality = ga.get('quality_status') or (ga.get('quality') or {}).get('status')
     if ga.get('rows') and quality != 'Unavailable' and ga.get('complete', True):
-        data.update(ga['rows'][0]['metrics'])
+        for field in ('sessions', 'ecommercePurchases', 'purchaseRevenue'):
+            data[field] = ga['rows'][0]['metrics'].get(field)
         data['currency'] = ga.get('currency') or ga.get('metadata', {}).get('currency') or connection.get('ga4_property_currency')
         if quality == 'Qualified':
-            st.caption('GA4 flagged sampling, privacy thresholds or grouped results for this period.')
+            data['qualified'] = True
+    return data
+
+
+def snapshot(reports, url, market, days, query=''):
+    """Synchronous adapter for offline fixtures and injected development reports."""
+    data = read_google(reports, url, market, days, query)
+    for source in data.get('errors', []):
+        st.warning(f'{source} is unavailable for this request.')
     return data
 
 
@@ -146,10 +156,12 @@ def metric_icon(path):
     return graphic('0 0 24 24', f'<path d="{path}" stroke="#835c09" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.55"/>')
 
 
-def performance(data):
+def performance(data, status=''):
     cards = ''.join(f'''<div>{metric_icon(path)}
         <div>{label}<strong>{escape(formatted(data, key))}</strong></div></div>''' for label, key, path in METRICS)
     notes = []
+    if data.get('qualified'):
+        notes.append('GA4 flagged sampling, privacy thresholds or grouped results.')
     if 'clicks' not in data:
         notes.append('Search Console has no current data.')
     elif 'previous' not in data:
@@ -159,13 +171,14 @@ def performance(data):
     scope = f"“{escape(data['query'])}”" if data.get('query') else 'all searches'
     st.html(f'''<div class="seo-kpis">{cards}</div><div class="seo-note">Search Console counts clicks for {scope}.
         GA4 measures organic visits, orders and revenue by landing page. Orders cannot be assigned to individual queries.
-        <b>{' '.join(notes)}</b></div>{trend(data)}''')
+        <b>{' '.join(notes)}</b></div>{trend(data)}
+        <div class="seo-freshness" role="status">{escape(status)}</div>''')
 
 
 def go(navigate, route, label, **kwargs):
-    if st.button(label, key='seo-go-' + nav.SEO_PAGE_KEYS[route], width='stretch', **kwargs) and navigate:
-        navigate(route)
-        st.rerun()
+    # Route in the widget callback so the next run goes straight to the destination.
+    st.button(label, key='seo-go-' + nav.SEO_PAGE_KEYS[route], width='stretch',
+              on_click=navigate, args=(route,) if navigate else None, **kwargs)
 
 
 def selection(edition):
@@ -216,14 +229,14 @@ def baseline(data, page, user, store):
         if state is not None:
             _, added = model.create_task(state, title=f"Baseline · {page} · {data['market']} · {data['end']}",
                 target=data['url'], query=data['query'], work_type='Other', intent=f"baseline-{data['market']}-{data['days']}-{data['end']}",
-                evidence={k: v for k, v in data.items() if k not in ('current', 'previous')},
+                evidence={k: v for k, v in data.items() if k not in ('current', 'previous', 'identity')},
                 context={'review_days': [14, 28]}, actor=user)
             if added:
                 save(store, state, user)
             st.success('Baseline saved to your SEO plan.' if added else 'This baseline is already in your plan.')
 
 
-def render(user, store, reports, navigate, edition):
+def render(user, store, reports, navigate, edition, *, context=None):
     with st.container(key='seo-home', gap=None):
         with st.container(key='seo-head'):
             title, health, report = st.columns([4, 1.4, .72], vertical_alignment='center')
@@ -236,7 +249,6 @@ def render(user, store, reports, navigate, edition):
                 go(navigate, nav.SEO_REPORT_CENTER_ROUTE, 'Reports', icon=':material/bar_chart:', type='primary')
         page, market, days, query = selection(edition)
         metrics = st.empty()
-        metrics.html('<div class="seo-plot seo-missing">Loading search and landing page data…</div>')
         st.html('<div class="seo-act">Where to act</div>')
         with st.container(key='seo-actions', gap=None):
             st.html('<div class="seo-header"><b>Page</b><b>What changed</b><b>Next action</b></div>')
@@ -255,13 +267,46 @@ def render(user, store, reports, navigate, edition):
                 with col:
                     go(navigate, route, f'**{route}**  \n{subtitle}', icon=f':material/{icon}:')
         with st.container(key='seo-links'):
-            for col, route in zip(st.columns(5), [nav.SEO_RESEARCH_ROUTE, nav.SEO_CRAWL_ROUTE,
-                                                 nav.SEO_PLAN_ROUTE, nav.SEO_REVIEW_ROUTE, nav.SEO_HISTORY_ROUTE]):
+            routes = (nav.SEO_RESEARCH_ROUTE, nav.SEO_BLOG_ROUTE, nav.SEO_BROKEN_LINKS_ROUTE,
+                      nav.SEO_CRAWL_ROUTE, nav.SEO_PLAN_ROUTE, nav.SEO_REVIEW_ROUTE, nav.SEO_HISTORY_ROUTE)
+            for col, route in zip(st.columns(len(routes)), routes):
                 with col:
                     go(navigate, route, nav.SEO_NAV_LABELS[route], type='tertiary')
-        data = snapshot(reports, COLLECTIONS[page], market, days, query)
+        status = ''
+        if context is None:
+            data = snapshot(reports, COLLECTIONS[page], market, days, query)
+        else:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            import seo_fast
+            def latest():
+                return seo_fast.dashboard(reports, context['connection'], COLLECTIONS[page], market, days, query)
+            result = latest()
+            data = result['data']
+            if result['pending']:
+                def changed():
+                    new = latest()
+                    return not new['pending'] or (data is None and new['data'] is not None)
+                seo_fast.poll_until(changed)
+            else:
+                def expired():
+                    current = seo_fast.index()['value']
+                    if not current or current != context:
+                        return True
+                    new = latest()
+                    return new['pending'] or new['data'] != data
+                seo_fast.poll_until(expired, interval=60)
+            if not data:
+                metrics.info(result['note'] or 'Preparing the first report for this selection in the background…')
+                detail.html('<div>Awaiting data</div>')
+                return
+            if data.get('checked'):
+                stamp = datetime.fromisoformat(data['checked']).astimezone(ZoneInfo('Australia/Sydney'))
+                status = f"Through {data['end']} · Checked {stamp:%d %b %H:%M} Sydney"
+            progress = 'Refreshing in background…' if result['pending'] else result['note']
+            status = ' · '.join(filter(None, (status, progress)))
         with metrics.container():
-            performance(data)
+            performance(data, status)
         detail.html(f"<div>{formatted(data, 'impressions')} impressions · {formatted(data, 'clicks')} clicks</div>")
         if review:
             baseline(data, page, user, store)

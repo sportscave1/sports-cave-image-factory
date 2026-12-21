@@ -66,8 +66,12 @@ def render_blog(user, store):
         if model.local_mode():
             batch = store.load().get("settings", {}).get("weekly_blog_ideas")
         else:
-            from seo_blog_ideas import current
-            batch = current()
+            import seo_fast
+            context = seo_fast.display_index()
+            if context is None:
+                st.caption("Opening saved blog ideas…")
+                return
+            batch = context['ideas']
     except Exception:
         st.warning("Weekly ideas couldn’t be loaded. Your Blog projects are still available.")
         return

@@ -81,16 +81,21 @@ class SharedSEOStore(workspace.PostgresSEOStore):
         self._schema_ready=True
 
     def load(self):
-        self.ensure_schema()
-        with self._backend().connect() as conn:
-            saved=conn.execute('SELECT payload FROM seo_workspace_state WHERE workspace_key=%s',(workspace.SEO_WORKSPACE_KEY,)).fetchone()
+        backend = self._backend()
+        read = getattr(backend, 'read_connection', backend.connect)
+        try:
+            with read() as conn:
+                saved=conn.execute('SELECT payload FROM seo_workspace_state WHERE workspace_key=%s',(workspace.SEO_WORKSPACE_KEY,)).fetchone()
+            self._schema_ready = True
+        except Exception as exc:
+            raise workspace.SEOStoreError('Saved SEO work could not be loaded. Please retry.') from exc
         state=workspace.normalise_state((saved or {}).get('payload') or {})
         self.raw_base=deepcopy(state)
         sources={}
         self.source_errors=[]
         for kind,table in SOURCES.items():
             try:
-                with self._backend().connect() as conn:
+                with read() as conn:
                     records=conn.execute(f'SELECT * FROM {table} WHERE workspace_key=%s ORDER BY updated_at DESC LIMIT 1000',(workspace.SEO_WORKSPACE_KEY,)).fetchall()
                 sources[kind]=workspace._json_safe(records)
             except Exception:self.source_errors.append(kind)
@@ -101,7 +106,8 @@ class SharedSEOStore(workspace.PostgresSEOStore):
     def outreach_summary(self):
         """Only the backlink overview needs this slice of the workspace."""
         try:
-            with self._backend().connect() as conn:
+            backend = self._backend()
+            with getattr(backend, 'read_connection', backend.connect)() as conn:
                 row = conn.execute(
                     "SELECT payload->'outreach_records' AS records FROM seo_workspace_state WHERE workspace_key=%s",
                     (workspace.SEO_WORKSPACE_KEY,),
@@ -163,6 +169,10 @@ class SharedSEOStore(workspace.PostgresSEOStore):
                             draft['workflow_status']=row['status']
                             draft['updated_at']=workspace.utc_now()
                 cur.execute("INSERT INTO seo_workspace_state(workspace_key,schema_version,payload,updated_by,updated_at) VALUES(%s,%s,%s::jsonb,%s,now()) ON CONFLICT(workspace_key) DO UPDATE SET payload=EXCLUDED.payload,updated_by=EXCLUDED.updated_by,updated_at=now()",(workspace.SEO_WORKSPACE_KEY,workspace.SEO_SCHEMA_VERSION,json.dumps(merged),actor_id))
+            import seo_fast
+            seo_fast.PANELS.invalidate_matching(lambda key: isinstance(key, tuple) and key[0] == 'history')
+            if merged.get('outreach_records') != self.base.get('outreach_records'):
+                seo_fast.PANELS.invalidate('outreach')
             self.base=deepcopy(merged);self.raw_base=deepcopy(merged)
             self._cached_state=deepcopy(merged)
             return merged
