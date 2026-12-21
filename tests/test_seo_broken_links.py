@@ -194,20 +194,25 @@ def test_saved_report_round_trip_reuses_repeated_sources(monkeypatch):
     assert links.read_report() == snapshot
 
 
-def test_repeated_limits_defer_collections_and_continue_other_sections():
+def test_challenge_defers_siblings_but_retries_after_other_work():
     data = pages()
     report = links.LinkReport()
     for path in ('/collections', '/collections/v8-supercars-wall-art', '/en-gb/collections/b', '/collections/c'):
         report.discover(path, 'Storefront')
-        data[ORIGIN + path] = (429, '')
+        data[ORIGIN + path] = (200, '')
     crawler = Crawler(data)
-    audit.audit({**job(), 'targets': []}, crawler=crawler, report=report)
-    assert ORIGIN + '/collections/c' not in crawler.visited
-    assert ORIGIN + '/pages/editorial' in crawler.visited
-    rows = {r['url']: r for r in report.snapshot()['rows']}
-    assert rows[ORIGIN + '/collections/c']['kind'] == 'unknown'
-    assert not rows[ORIGIN + '/collections/c']['status']
-    assert any('429' in gap for gap in report.gaps)
+    fetch = crawler.fetch_step
+    def challenge_once(url):
+        if url == ORIGIN + '/collections' and url not in crawler.visited:
+            crawler.visited.append(url)
+            return CrawlResponse(429, {'cf-mitigated': 'challenge'}, '', url)
+        return fetch(url)
+    crawler.fetch_step = challenge_once
+    audit.audit({**job(), 'targets': []}, crawler=crawler, report=report,
+                clock=lambda: 200 if ORIGIN + '/pages/editorial' in crawler.visited else 0)
+    assert crawler.visited.count(ORIGIN + '/collections') == 2
+    assert crawler.visited.index(ORIGIN + '/collections/c') > crawler.visited.index(ORIGIN + '/pages/editorial')
+    assert not any('/collections' in row['url'] for row in report.snapshot()['rows'])
 
 
 def test_sitemap_locales_are_not_starved_by_navigation():
@@ -223,3 +228,82 @@ def test_long_retry_after_halts_without_misclassifying():
     crawler.fetch_step.assert_called_once()
     assert report.snapshot()['rows'][0]['kind'] == 'unknown'
     assert any('extended pause' in gap for gap in report.gaps)
+
+
+def test_crawler_auth_is_pinned_and_never_saved(monkeypatch):
+    auth = {'Signature': 'test-only', 'Signature-Input': 'test;expires=4102444800'}
+    monkeypatch.setenv('SEO_CRAWLER_AUTH', json.dumps(auth))
+    session = Mock(headers={})
+    session.request.return_value = Mock(status_code=301, headers={'Location': 'https://example.org/'})
+    client = audit.PublicCrawler(session)
+    report = links.LinkReport()
+    url = report.discover('/abc', 'test')
+    assert not report.response(url, client.fetch_step(url))
+    assert session.request.call_args.kwargs['headers'] == {**auth, 'Signature-Agent': '"https://shopify.com"'}
+    assert 'Signature' not in session.headers and 'test-only' not in json.dumps(report.snapshot())
+    for path in ('https://example.org/', '/en-gb/checkout'):
+        with pytest.raises(ValueError):
+            client.fetch_step(path)
+    assert session.request.call_count == 1
+    for invalid in ('invalid', '{}', json.dumps({**auth, 'Signature-Input': 'test;expires=1'}),
+                    json.dumps({**auth, 'Signature': 'test-only\r\nX: bad'})):
+        monkeypatch.setenv('SEO_CRAWLER_AUTH', invalid)
+        with pytest.raises(ValueError, match='crawler access'):
+            audit.PublicCrawler(session)
+
+
+def test_429_on_sitemap_and_product_respects_cooldown_without_technical_client_retry():
+    session = Mock(headers={})
+    limited = Mock(status_code=429, headers={'Retry-After': '60'})
+    ok = Mock(status_code=200, headers={}, text='ok', url=ORIGIN + '/sitemap.xml', iter_content=lambda size: [b'ok'])
+    session.request.side_effect = [limited, ok, limited, limited, ok]
+    elapsed = [0]
+    def sleep(seconds):
+        elapsed[0] += seconds
+    c = audit.PublicCrawler(session, clock=lambda: elapsed[0], sleeper=sleep)
+    assert c.fetch_page(ORIGIN + '/sitemap.xml').status_code == 200
+    assert c.fetch_step(ORIGIN + '/products/test').status_code == 200
+    assert elapsed[0] >= 180 and c.stats['rate_limits'] == 3
+    assert c.request_interval_seconds > 1
+    assert c.stats['total_storefront_requests'] == 5
+
+
+def test_previous_unknowns_checked_once_and_blocked_pages_stay_visible():
+    data = pages()
+    data[ORIGIN + '/products/previous'] = (200, '<a href="/pages/new">New</a>')
+    crawler = Crawler(data)
+    report = links.LinkReport()
+    base = crawler.fetch_step
+    def blocked(url):
+        if url.endswith('/collections'):
+            return CrawlResponse(200, {'Cf-Mitigated': 'challenge'}, 'verify', url)
+        return base(url)
+    crawler.fetch_step = blocked
+    audit.audit({**job(), 'targets': [], 'recheck': ['/products/previous'] * 2 + ['/checkout']},
+                crawler=crawler, report=report)
+    rows = {row['url']: row for row in report.snapshot()['rows']}
+    assert crawler.visited.count(ORIGIN + '/products/previous') == 1
+    assert rows[ORIGIN + '/pages/new']['status'] == 404
+    assert rows[ORIGIN + '/collections']['kind'] == 'unknown'
+    assert rows[ORIGIN + '/collections/v8-supercars-wall-art']['status'] is None
+    assert ORIGIN + '/checkout' not in crawler.visited
+
+
+def test_transient_failures_resume_in_same_queue_and_discover_new_links():
+    data = pages()
+    client = Crawler(data)
+    fetch = client.fetch_step
+    pending = {ORIGIN + '/collections', ORIGIN + '/pages/editorial'}
+    def transient(url):
+        if url in pending:
+            pending.remove(url)
+            if url.endswith('editorial'):
+                raise requests.Timeout
+            return CrawlResponse(503, {}, '', url)
+        return fetch(url)
+    client.fetch_step = transient
+    report = links.LinkReport()
+    audit.audit({**job(), 'targets': []}, crawler=client, report=report)
+    assert report.checks[ORIGIN + '/collections'][0] == 200
+    assert report.checks[ORIGIN + '/pages/editorial'][0] == 200
+    assert not pending

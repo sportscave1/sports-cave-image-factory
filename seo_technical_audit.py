@@ -143,6 +143,8 @@ class _InjectedRequestSession:
 class StorefrontCrawler:
     """One cookie-preserving, rate-limited and request-budgeted audit client."""
 
+    retry_status_codes = RETRY_STATUS_CODES
+
     def __init__(
         self,
         session,
@@ -187,7 +189,7 @@ class StorefrontCrawler:
                 now_value = self.clock()
         self._last_request_at = now_value
 
-    def _request_once(self, method, url, *, stream=False):
+    def _request_once(self, method, url, *, stream=False, headers=None):
         method = str(method or "GET").upper()
         last_error = None
         for attempt in range(self.max_attempts):
@@ -203,6 +205,7 @@ class StorefrontCrawler:
                     timeout=self.timeout,
                     allow_redirects=False,
                     stream=stream,
+                    **({"headers": headers} if headers else {}),
                 )
             except Exception as error:
                 last_error = error
@@ -211,7 +214,7 @@ class StorefrontCrawler:
                     raise
                 continue
             status_code = int(getattr(response, "status_code", 0) or 0)
-            if status_code in RETRY_STATUS_CODES and attempt + 1 < self.max_attempts:
+            if status_code in self.retry_status_codes and attempt + 1 < self.max_attempts:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()

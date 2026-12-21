@@ -6,7 +6,7 @@ import logging
 import uuid
 
 import os_accounts
-from seo_companion_audit import public_url
+from seo_companion_audit import CrawlerAccessError, public_url
 
 SETTINGS = 'seo_companion_settings'
 PREFIX = 'seo_companion_job:'
@@ -155,6 +155,8 @@ def process_one(stop=None):
         # Never leak response bodies, connection details or credentials into results.
         message = ('Companion permission changed. Re-enable daily SEO after access is restored.'
                    if isinstance(error, PermissionError) else 'Audit interrupted or unavailable (' + type(error).__name__ + ').')
+        if isinstance(error, CrawlerAccessError):
+            message = 'Replace expired or invalid Shopify crawler access on the SEO worker. Last saved report retained.'
         try:
             _checkpoint(job, error=message)
         except InterruptedError:

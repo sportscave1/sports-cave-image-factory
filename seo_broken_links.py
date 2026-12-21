@@ -61,7 +61,6 @@ class LinkReport:
         self.skipped = 0
         self.excluded_targets = set()
         self.inventory_complete = False
-        self.throttles = defaultdict(int)
 
     def discover(self, value, source, *, base=ORIGIN):
         url = identity(value, base)
@@ -114,20 +113,8 @@ class LinkReport:
     def record(self, url, status=None, reason='', destination=None):
         self.checks[url] = (status, reason, destination, now())
 
-    @staticmethod
-    def section(url):
-        path = re.sub(r'^/[a-z]{2}(?:-[a-z]{2})?/', '/', urlsplit(url).path, flags=re.I)
-        return path.split('/')[1]
-
-    def rate_limited(self, url):
-        return self.throttles[self.section(url)] >= 3
-
     def response(self, url, fetched):
         status = fetched.status_code
-        section = self.section(url)
-        self.throttles[section] = self.throttles[section] + 1 if status == 429 else 0
-        if self.rate_limited(url):
-            self.gaps.add('Paused /' + section + ' after repeated HTTP 429 responses.')
         location = fetched.headers.get('Location') or fetched.headers.get('location')
         target, reason = None, ''
         if status in REDIRECTS:
@@ -159,6 +146,8 @@ class LinkReport:
                 return 'unknown', None, 'Not checked', '', checked
             status, reason, target, stamp = self.checks[url]
             checked = max(checked, stamp)
+            if reason == 'Storefront verification challenge':
+                return 'unknown', status, reason, url if url != start else '', checked
             if target:
                 url = target
                 continue
@@ -182,10 +171,8 @@ class LinkReport:
         if self.skipped:
             gaps.add(f'Excluded private or app redirect paths ({self.skipped:,}). Public targets remain in scope.')
         for url in sorted(self.sources):
-            if url not in self.checks:
-                continue
             finding = self._trace(url)
-            if url in self.saved:
+            if url in self.saved and url in self.checks:
                 configured = self._trace(url, configured=True)
                 if configured and (not finding or configured[0] == 'redirect' and finding[0] != 'redirect'):
                     kind, status, reason, final, stamp = configured

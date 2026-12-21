@@ -1,6 +1,8 @@
 """Read-only, bounded public-storefront audits for the SEO Companion queue."""
 from collections import deque
 from html.parser import HTMLParser
+import json
+import os
 import posixpath
 import re
 import time
@@ -13,6 +15,7 @@ from seo_technical_audit import CrawlResponse, StorefrontCrawler, RequestBudgetE
 
 ORIGIN = 'https://www.sportscaveshop.com'
 AGENT = 'SportsCaveSEOCompanion'
+REPORT_HTML_BYTES = 8_000_000
 MAX_PAGES = 200
 MAX_REQUESTS = 240
 MAX_SECONDS = 600
@@ -142,9 +145,52 @@ def retry_delay(headers):
         return 15
 
 
+def challenged(headers):
+    return (headers.get('cf-mitigated') or headers.get('Cf-Mitigated') or '').lower() == 'challenge'
+
+
+def section(url):
+    path = re.sub(r'^/[a-z]{2}(?:-[a-z]{2})?/', '/', urlsplit(url).path, flags=re.I)
+    return path.split('/')[1]
+
+
+class CrawlerAccessError(ValueError):
+    """Safe diagnostic for the worker. Never include raw credentials."""
+
+
+def crawler_headers():
+    """Shopify Web Bot Auth for the primary storefront only, never part of audit output."""
+    raw = os.environ.get('SEO_CRAWLER_AUTH')
+    if not raw:
+        return {}
+    try:
+        values = json.loads(raw)
+        headers = {name: values[name] for name in ('Signature', 'Signature-Input')}
+        if not all(isinstance(v, str) and v.strip() == v and v and v.isascii()
+                   and v.isprintable() and len(v) <= 4096 for v in headers.values()):
+            raise ValueError
+        expiry = re.search(r';\s*expires=(\d+)', headers['Signature-Input'])
+        if expiry and int(expiry[1]) <= time.time():
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise CrawlerAccessError('Invalid or expired Shopify crawler access. Replace SEO_CRAWLER_AUTH.') from None
+    return {**headers, 'Signature-Agent': '"https://shopify.com"'}
+
+
 class PublicCrawler(StorefrontCrawler):
+    # The technical client retries 429 immediately. Handle it here across every resource instead.
+    retry_status_codes = StorefrontCrawler.retry_status_codes - {429}
+
     def __init__(self, *args, **kwargs):
+        self._auth = crawler_headers()
+        if self._auth:
+            kwargs.setdefault('request_interval_seconds', 0.5)
         super().__init__(*args, **kwargs)
+        self._base_interval = self.request_interval_seconds
+        self._clear_requests = 0
+        self._paused = False
+        self.stats['rate_limits'] = 0
+        self.stats['challenges'] = 0
         self.session.headers['User-Agent'] = AGENT + '/1.0 (Sports Cave public link audit)'
 
     def _request_once(self, method, url, **kwargs):
@@ -153,7 +199,38 @@ class PublicCrawler(StorefrontCrawler):
         url = public_url(url)
         if getattr(self, 'robots', None) and not self.robots.can_fetch(AGENT, url):
             raise ValueError('Excluded by robots.txt')
-        return super()._request_once(method, url, **kwargs)
+        # Only send these headers after public_url has pinned the origin, never on the session.
+        if self._paused:
+            raise RequestBudgetExceeded('Storefront rate limit persisted. Check Shopify crawler access.')
+        for attempt in range(4):
+            response = super()._request_once(method, url, headers=self._auth, **kwargs)
+            if challenged(response.headers):
+                # A browser verification page isn't a page result or a transient load spike.
+                self.stats['challenges'] += 1
+                if response.status_code == 429:
+                    self.stats['rate_limits'] += 1
+                if response.headers.get('Retry-After') or response.headers.get('retry-after'):
+                    delay = retry_delay(response.headers)
+                    if delay > 120:
+                        self._paused = True
+                    else:
+                        self.sleeper(delay)
+                return response
+            if response.status_code != 429:
+                self._clear_requests += 1
+                if self._clear_requests >= 30:
+                    self.request_interval_seconds = max(self._base_interval, self.request_interval_seconds * 0.8)
+                    self._clear_requests = 0
+                return response
+            self.stats['rate_limits'] += 1
+            self._clear_requests = 0
+            delay = max(5 * 2**attempt, retry_delay(response.headers))
+            self.request_interval_seconds = max(self._base_interval, min(8, self.request_interval_seconds * 2))
+            if attempt == 3 or delay > 120 or self.stats['total_storefront_requests'] >= self.request_limit:
+                self._paused = True
+                return response
+            response.close()
+            self.sleeper(delay)
 
     def fetch_step(self, url):
         """Let the shared audit queue visit each redirect hop just once."""
@@ -163,13 +240,6 @@ class PublicCrawler(StorefrontCrawler):
         if cached and normalize_url(cached.url) == key:
             return cached
         response = self._request_once('GET', url, stream=True)
-        if response.status_code == 429:
-            delay = retry_delay(response.headers)
-            response.close()
-            if delay > 120:
-                return CrawlResponse(429, dict(response.headers), '', url)
-            self.sleeper(max(5, delay))
-            response = self._request_once('GET', url, stream=True)
         try:
             headers = dict(response.headers)
             mime = response.headers.get('Content-Type', 'text/html').lower()
@@ -178,7 +248,7 @@ class PublicCrawler(StorefrontCrawler):
                 body = bytearray()
                 for chunk in response.iter_content(65536):
                     body.extend(chunk)
-                    if len(body) > 4_000_000:
+                    if len(body) > REPORT_HTML_BYTES:
                         break
                 text = body.decode('utf-8', 'replace')
             self.stats['pages_fetched'] += 1
@@ -196,6 +266,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
               'targets': [], 'pages': [], 'links': [], 'proposals': [], 'gaps': [],
               'coverage_complete': False, 'storefront_changes': 0, 'report_date': job['date']}
     response = crawler.fetch_page(ORIGIN + '/robots.txt')
+    if challenged(response.headers):
+        raise RuntimeError('Storefront verification prevented reading robots.txt.')
     if response.status_code == 404:
         robots = Robots([])
         result['gaps'].append('robots.txt returned 404; no published rules were available.')
@@ -225,6 +297,11 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             enqueue(report.discover(path, 'Companion starting page'))
         for url in report.sources:
             enqueue(url)
+        for url in job.get('recheck', [])[:REPORT_URL_LIMIT]:
+            try:
+                enqueue(report.discover(url, 'Previously unverified URL'))
+            except ValueError:
+                report.gaps.add('Excluded a previous URL outside public scope.')
     else:
         max_maps = 10
         max_pages = MAX_PAGES if max_pages is None else max_pages
@@ -297,17 +374,27 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             result['gaps'].append('Target could not be checked: ' + target + ' (' + type(error).__name__ + ')')
     target_keys = {page_key(url): url for url in targets}
     seen, link_ids = set(), set()
+    blocked_until = {}
+    deferred = deque()
+    retrying = False
     last_progress = clock()
-    while queue and len(result['pages']) < max_pages and clock() - started < max_seconds:
+    while (queue or deferred) and len(result['pages']) < max_pages and clock() - started < max_seconds:
         if stopped():
             raise InterruptedError('Companion stopped.')
+        if not queue:
+            queue, deferred = deferred, deque()
+            retrying = True
         url = queue.popleft()
         if url in seen:
             continue
-        seen.add(url)
-        if report is not None and report.rate_limited(url):
-            report.record(url, reason='Deferred after rate limiting')
+        if blocked_until and clock() < blocked_until.get(section(url), 0):
+            if retrying:
+                if url not in report.checks:
+                    report.record(url, reason='Deferred after storefront challenge')
+            else:
+                deferred.append(url)
             continue
+        seen.add(url)
         if not robots.can_fetch(AGENT, url):
             if report is not None:
                 report.record(url, reason='Blocked by robots.txt')
@@ -318,22 +405,42 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             if report is None:
                 response = crawler.fetch_page(url)
             else:
-                response = crawler.fetch_step(url)
+                try:
+                    response = crawler.fetch_step(url)
+                except (Timeout, TimeoutError, ConnectionError):
+                    if retrying:
+                        raise
+                    seen.remove(url)
+                    deferred.append(url)
+                    continue
+                if challenged(response.headers):
+                    report.record(url, response.status_code, 'Storefront verification challenge')
+                    blocked_until[section(url)] = clock() + 180
+                    if not retrying:
+                        seen.remove(url)
+                        deferred.append(url)
+                    continue
+                if response.status_code in (502, 503, 504) and not retrying and not (
+                        response.headers.get('Retry-After') or response.headers.get('retry-after')):
+                    seen.remove(url)
+                    deferred.append(url)
+                    continue
                 enqueue(report.response(url, response), priority=True)
 
             final = public_url(response.url)
             result['pages'].append({'url': url, 'status': response.status_code, 'final_url': final})
             if response.status_code != 200:
-                if report is not None and response.status_code == 429 and retry_delay(response.headers) > 120:
-                    report.gaps.add('Storefront requested an extended pause. Remaining requests stopped.')
+                if report is not None and response.status_code == 429:
+                    report.gaps.add('HTTP 429 requires an extended pause. Check Shopify crawler access.')
                     break
                 if report is None:
                     result['gaps'].append('Source returned HTTP ' + str(response.status_code) + ': ' + url)
                 continue
-            if len(response.text) > 2_000_000:
-                result['gaps'].append('HTML was truncated at two million characters: ' + url)
+            limit = REPORT_HTML_BYTES if report is not None else 2_000_000
+            if len(response.text) > limit or len(response.text.encode('utf-8')) > limit:
+                result['gaps'].append('HTML exceeded the page size limit: ' + url)
             parser = Links()
-            parser.feed(response.text[:2_000_000])
+            parser.feed(response.text[:limit])
             for link in parser.links:
                 try:
                     if not link['href'] or link['href'].startswith('#'):
@@ -366,7 +473,10 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             if len(seen) % 10 == 0 or clock() - last_progress > 120:
                 last_progress = clock()
                 progress({'stage': 'auditing', 'pages_checked': len(result['pages']),
-                          'sources_discovered': len(discovered), 'matching_links': len(result['links'])})
+                          'sources_discovered': len(discovered), 'matching_links': len(result['links']),
+                          'rate_limits': crawler.stats.get('rate_limits', 0),
+                          'challenges': crawler.stats.get('challenges', 0)})
+    queue.extend(deferred)
     result['remaining_sources'] = len(queue)
     result['sources_discovered'] = len(discovered)
     if report is not None:
@@ -386,6 +496,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
         result['scope'] = 'Public storefront sitemaps, products, collections, pages, blogs and HTML navigation.'
     result['gaps'] = list(dict.fromkeys(result['gaps']))[:250]
     result['requests'] = crawler.stats['total_storefront_requests']
+    result['rate_limits'] = crawler.stats.get('rate_limits', 0)
+    result['challenges'] = crawler.stats.get('challenges', 0)
     result['duration_seconds'] = round(clock() - started, 1)
     result['proposals'] = proposals(result)
     result['limitations'] = 'No JavaScript-only links, private content, external backlinks, Shopify admin inventory, AU checkout availability or permanent-retirement decision was verified. No storefront write or outreach was performed.'
