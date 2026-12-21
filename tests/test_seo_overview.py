@@ -13,6 +13,22 @@ import os_accounts
 CRICKET = overview.COLLECTIONS['Cricket collection']
 
 
+def test_daily_priority_is_scoped_to_a_market_and_page_and_never_filters_ga4():
+    edition = {'opportunities': [
+        {'url': CRICKET, 'market': 'US', 'query': 'cricket prints'},
+        {'url': CRICKET + '/', 'market': 'AU', 'query': 'cricket posters'},
+        {'url': CRICKET, 'market': 'AU', 'query': 'cricket gifts'},
+    ]}
+    priorities = overview.priority_queries(edition, 'Australia')
+    assert priorities == {'Cricket collection': 'cricket posters'}
+    assert not overview.priority_queries(edition, 'All markets')
+    gsc, landing = overview.filters(CRICKET, 'Australia', priorities['Cricket collection'])
+    assert gsc['extra_filters'][-1] == {'dimension': 'query', 'operator': 'equals', 'expression': 'cricket posters'}
+    all_gsc, all_landing = overview.filters(CRICKET, 'Australia')
+    assert len(all_gsc['extra_filters']) == 1
+    assert landing == all_landing
+
+
 def test_collection_filters_allow_locales_and_parameters_only_on_the_selected_page():
     gsc, ga = overview.filters(CRICKET, 'Australia')
     assert gsc['market'] == 'Australia'

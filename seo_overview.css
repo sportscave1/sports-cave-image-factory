@@ -21,6 +21,7 @@
 .st-key-seo-home .st-key-seo-filters [data-testid=stSelectboxIcon] {margin-inline:6px}
 .st-key-seo-home :is(.st-key-seo-filters,.st-key-seo-head) [data-testid=stIconMaterial] {font-size:21px!important}
 .st-key-seo-home .st-key-seo-filter-market [data-testid=stIconEmoji] {font-size:19px}
+.st-key-seo-filter-market [role=group]:has(input[value="Australia"]) [data-testid=stSelectboxIcon] {width:24px;min-width:24px}
 /* Windows renders flag emoji as pairs of letters. */
 .st-key-seo-filter-market [role=group]:has(input[value="Australia"]) [data-testid=stIconEmoji] {
  display:inline-block;width:24px;height:16px;border-radius:2px;font-size:0!important;

@@ -24,7 +24,17 @@ METRICS = (
 )
 
 
-def filters(url, market):
+def priority_queries(edition, market):
+    """The first matching daily recommendation sets the search scope for each page."""
+    queries = {}
+    for row in edition.get('opportunities', []):
+        if row['market'] == MARKETS[market]:
+            queries.setdefault(urlsplit(row['url']).path.rstrip('/'), row['query'])
+    return {page: queries[urlsplit(url).path] for page, url in COLLECTIONS.items()
+            if url and urlsplit(url).path in queries}
+
+
+def filters(url, market, query=''):
     search = {'market': market, 'search_type': 'web'}
     landing = model.filters_for_ga4(market, 'All devices')
     if url:
@@ -32,17 +42,19 @@ def filters(url, market):
         path = r'(/[a-z]{2}(-[a-z]{2})?)?' + re.escape(urlsplit(url).path) + r'/?([?].*)?'
         search['extra_filters'] = [{'dimension': 'page', 'operator': 'includingRegex',
                                     'expression': r'^https://(www\.)?sportscaveshop\.com' + path + '$'}]
+        if query:
+            search['extra_filters'].append({'dimension': 'query', 'operator': 'equals', 'expression': query})
         landing += (('landingPagePlusQueryString', 'FULL_REGEXP', path),)
     return search, landing
 
 
-def snapshot(reports, url, market, days):
+def snapshot(reports, url, market, days, query=''):
     from google_direct_reporting import GoogleReports
     from seo_phase1_ui import _OVERVIEW_READS, fetch
 
     start, end = model.period(days)
     prior = start - timedelta(days=days)
-    data = dict(start=str(start), end=str(end), market=market, url=url, days=days)
+    data = dict(start=str(start), end=str(end), market=market, url=url, days=days, query=query)
     if reports is None:
         return data
     try:
@@ -51,7 +63,7 @@ def snapshot(reports, url, market, days):
         st.warning('Google settings could not be read. Open Tracking health to check the connection.')
         return data
     prop = connection.get('ga4_property_id')
-    search, landing = filters(url, market)
+    search, landing = filters(url, market, query)
     parallel = isinstance(reports, GoogleReports)
     if parallel:
         reports = reports.for_request(connection)
@@ -64,7 +76,7 @@ def snapshot(reports, url, market, days):
     # A single dated search result covers both periods. GA4 returns one totals row.
     if parallel:
         requests = {k: _OVERVIEW_READS.submit(fn).result for k, fn in requests.items()}
-    key = (GoogleReports.identity(connection), url, market, start, end)
+    key = (GoogleReports.identity(connection), url, market, start, end, query)
     results = {k: fetch((k, 'seo-overview', *key), fn) for k, fn in requests.items()}
     rows = results.get('Search Console') or []
     for label, first in [('current', start), ('previous', prior)]:
@@ -144,8 +156,9 @@ def performance(data):
         notes.append('No previous Search Console series.')
     if 'sessions' not in data:
         notes.append('GA4 has no landing data for this selection.')
-    st.html(f'''<div class="seo-kpis">{cards}</div><div class="seo-note">Search Console counts Google search clicks.
-        GA4 counts Google organic visits, orders and revenue by landing page. Orders cannot be assigned to individual queries.
+    scope = f"“{escape(data['query'])}”" if data.get('query') else 'all searches'
+    st.html(f'''<div class="seo-kpis">{cards}</div><div class="seo-note">Search Console counts clicks for {scope}.
+        GA4 measures organic visits, orders and revenue by landing page. Orders cannot be assigned to individual queries.
         <b>{' '.join(notes)}</b></div>{trend(data)}''')
 
 
@@ -155,7 +168,7 @@ def go(navigate, route, label, **kwargs):
         st.rerun()
 
 
-def selection():
+def selection(edition):
     with st.container(key='seo-filters'):
         target, country, period = st.columns([3.7, 1, 1.12])
         options = {'Market': tuple(MARKETS), 'Period': (28, 7, 14, 90),
@@ -164,7 +177,8 @@ def selection():
 
         def choose(col, label, fmt, icon):
             values = options[label]
-            value = col.selectbox(label, values, index=values.index(saved.get(label, values[0])),
+            selected = saved.get(label)
+            value = col.selectbox(label, values, index=values.index(selected) if selected in values else 0,
                                   format_func=fmt, icon=icon, key='seo-filter-' + label.lower(),
                                   label_visibility='collapsed')
             saved[label] = value
@@ -174,8 +188,12 @@ def selection():
                         'United Kingdom': '🇬🇧'}.get(st.session_state.get('seo-filter-market', saved.get('Market', 'Australia')),
                                                     ':material/public:'))
         days = choose(period, 'Period', lambda d: f'Last {d} days', ':material/calendar_today:')
+        queries = priority_queries(edition, market)
+        suffix = ' · All searches'
+        options['Page'] = tuple(option for page in options['Page']
+                                for option in ((page, page + suffix) if page in queries else (page,)))
         page = choose(target, 'Page', lambda p: f'{MARKETS[market]} · {p}', ':material/layers:')
-    return page, market, days
+    return page.removesuffix(suffix), market, days, queries.get(page, '')
 
 
 @st.dialog('Review baseline')
@@ -185,6 +203,9 @@ def baseline(data, page, user, store):
     if data['url']:
         st.link_button('Open collection', data['url'])
     st.caption(f"{data['market']} · {data['start']} – {data['end']}")
+    if data['query']:
+        st.text(f"Search Console query · {data['query']}")
+        st.caption('GA4 totals cover the full collection for this market.')
     for label, key, _ in METRICS:
         st.write(f'{label} · **{formatted(data, key)}**')
     st.write('Review one approved change after 14 and 28 days. Compare clicks and organic orders against this baseline.')
@@ -194,7 +215,7 @@ def baseline(data, page, user, store):
         state = load_analytics_state(store)
         if state is not None:
             _, added = model.create_task(state, title=f"Baseline · {page} · {data['market']} · {data['end']}",
-                target=data['url'], work_type='Other', intent=f"baseline-{data['market']}-{data['days']}-{data['end']}",
+                target=data['url'], query=data['query'], work_type='Other', intent=f"baseline-{data['market']}-{data['days']}-{data['end']}",
                 evidence={k: v for k, v in data.items() if k not in ('current', 'previous')},
                 context={'review_days': [14, 28]}, actor=user)
             if added:
@@ -213,7 +234,7 @@ def render(user, store, reports, navigate, edition):
                 go(navigate, nav.SEO_TRACKING_ROUTE, 'Tracking health' + badge, icon=':material/layers:')
             with report:
                 go(navigate, nav.SEO_REPORT_CENTER_ROUTE, 'Reports', icon=':material/bar_chart:', type='primary')
-        page, market, days = selection()
+        page, market, days, query = selection(edition)
         metrics = st.empty()
         metrics.html('<div class="seo-plot seo-missing">Loading search and landing page data…</div>')
         st.html('<div class="seo-act">Where to act</div>')
@@ -238,7 +259,7 @@ def render(user, store, reports, navigate, edition):
                                                  nav.SEO_PLAN_ROUTE, nav.SEO_REVIEW_ROUTE, nav.SEO_HISTORY_ROUTE]):
                 with col:
                     go(navigate, route, nav.SEO_NAV_LABELS[route], type='tertiary')
-        data = snapshot(reports, COLLECTIONS[page], market, days)
+        data = snapshot(reports, COLLECTIONS[page], market, days, query)
         with metrics.container():
             performance(data)
         detail.html(f"<div>{formatted(data, 'impressions')} impressions · {formatted(data, 'clicks')} clicks</div>")

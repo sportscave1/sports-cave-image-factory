@@ -117,4 +117,19 @@ class Phase1UITests(unittest.TestCase):
         self.select(app, 'Workspace', nav.SEO_LINKS_ROUTE)
         self.assertEqual([m.label for m in app.metric], ['Qualified prospects', 'Draft pitches', 'Live backlinks'])
 
+    def test_daily_query_and_all_searches_can_be_switched(self):
+        from seo_overview import COLLECTIONS
+        saved = {'opportunities': [{'market': 'AU', 'query': 'cricket posters',
+                                    'url': COLLECTIONS['Cricket collection']}]}
+        with patch('seo_daily_ui.edition', return_value=saved):
+            app = self.app()
+            self.assertFalse(app.exception)
+            self.assertTrue(any('cricket posters' in item.proto.body for item in app.html))
+            self.select(app, 'Page', 'Cricket collection · All searches')
+            self.assertTrue(any('clicks for all searches' in item.proto.body for item in app.html))
+            self.select(app, 'Market', 'United Kingdom')
+            self.assertEqual(app.selectbox(key='seo-filter-page').value, 'Cricket collection')
+            self.select(app, 'Market', 'Australia')
+            self.assertTrue(any('cricket posters' in item.proto.body for item in app.html))
+
 if __name__=='__main__':unittest.main()
