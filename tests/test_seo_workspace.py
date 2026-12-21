@@ -31,7 +31,7 @@ class SEONavigationTests(unittest.TestCase):
         self.assertEqual(parent["route"], seo.SEO_OVERVIEW_ROUTE)
         self.assertEqual(parent["label"], "SEO")
         self.assertTrue(parent["worker_assignable"])
-        self.assertEqual(len(seo_navigation.SEO_MENU_ROUTES), 4)
+        self.assertEqual(len(seo_navigation.SEO_MENU_ROUTES), 7)
         self.assertEqual(
             seo.SEO_ROUTES[:7],
             (
@@ -75,7 +75,7 @@ class SEONavigationTests(unittest.TestCase):
         self.assertNotIn("def _sidebar_section_label", source)
         self.assertNotIn("sc-sidebar-section-label", source)
         self.assertLess(
-            source.index('for route in ("Product Uploads", "Design Studio"):'),
+            source.index('for route in ("Product Uploads", "Design Studio", "Prompts", "Marketplace"):'),
             source.index('if any(route in allowed_routes for route in seo_nav.SEO_MENU_ROUTES):'),
         )
         self.assertLess(

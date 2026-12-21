@@ -3960,16 +3960,19 @@ def _render_seo_health(user, *, google_store=None, import_store=None, phase4_sto
             use_container_width=True,
         )
     if os_accounts.is_admin(user):
-        with st.expander("Administrator connection and recovery tools", expanded=False):
-            _render_data_connections_admin(
-                user,
-                google_store=google_store,
-                import_store=import_store,
-                phase4_store=phase4_store,
-                reporting_reader=reporting_reader,
-                growth_store=growth_store,
-                embedded=True,
-            )
+        panel = st.expander("Administrator connection and recovery tools", expanded=False,
+                            key="seo-audit-connections", on_change="rerun")
+        if panel.open:
+            with panel:
+                _render_data_connections_admin(
+                    user,
+                    google_store=google_store,
+                    import_store=import_store,
+                    phase4_store=phase4_store,
+                    reporting_reader=reporting_reader,
+                    growth_store=growth_store,
+                    embedded=True,
+                )
 
 
 def _json_object(value, default):

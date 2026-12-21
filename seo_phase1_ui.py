@@ -555,7 +555,9 @@ def render(user,route,*,store=None,navigate=None,google_store=None,reporting_rea
             st.session_state['seo-phase1-search-context']=signature
     store=store or model.store_for_workspace(user)
     # Local mode never discovers database credentials or launches a production integration.
-    if reports is None and not model.local_mode():
+    if reports is None and not model.local_mode() and destination in (
+        nav.SEO_ANALYTICS_ROUTE, nav.SEO_OVERVIEW_ROUTE, nav.SEO_TRACKING_ROUTE, nav.SEO_REPORT_CENTER_ROUTE
+    ):
         from google_direct_reporting import GoogleReports
         reports=GoogleReports(connection_store=google_store)
     import streamlit.components.v1 as components
@@ -576,11 +578,8 @@ def render(user,route,*,store=None,navigate=None,google_store=None,reporting_rea
                     tool_summaries(user)
                     recommendation_panel()
         else:
-            state = load_analytics_state(store) if os_accounts.can_access_page(user, nav.SEO_OVERVIEW_ROUTE) else workspace.default_state()
-            if state is None:
-                return
             import seo_daily_ui
-            seo_daily_ui.render(user, state, store, reports, navigate, legacy_route=route)
+            seo_daily_ui.render(user, store, reports, navigate, route=route)
     except Exception:
         status='error'
         raise

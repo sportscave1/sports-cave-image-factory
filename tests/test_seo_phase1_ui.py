@@ -13,12 +13,14 @@ class Phase1UITests(unittest.TestCase):
         # bool widget state so child button reruns keep their section open.
         from streamlit.testing.v1 import element_tree
         from streamlit.proto.WidgetStates_pb2 import WidgetState
-        original = element_tree.get_widget_state
-        def state(node):
-            if isinstance(node, element_tree.Expander) and node.proto.id:
-                return WidgetState(id=node.proto.id, bool_value=bool(node.proto.expanded))
-            return original(node)
-        self.expanders = patch.object(element_tree, 'get_widget_state', side_effect=state)
+        original = element_tree.ElementTree.get_widget_states
+        def states(tree):
+            result = original(tree)
+            for node in tree.expander:
+                if node.proto.id:
+                    result.widgets.append(WidgetState(id=node.proto.id, bool_value=bool(node.proto.expanded)))
+            return result
+        self.expanders = patch.object(element_tree.ElementTree, 'get_widget_states', states)
         self.expanders.start()
         self.temp=tempfile.TemporaryDirectory()
         self.env=patch.dict('os.environ',{'SEO_PHASE1_FIXTURE_DIR':self.temp.name,'SEO_PHASE1_MODE':'local'})
@@ -53,7 +55,7 @@ class Phase1UITests(unittest.TestCase):
         self.click(app,'Save review decision')
         self.select(app,'Workspace',nav.SEO_HISTORY_ROUTE)
         self.assertTrue(any('Review decision' in x.label for x in app.expander))
-        self.select(app,'Workspace',nav.SEO_OVERVIEW_ROUTE)
+        self.select(app,'Workspace',nav.SEO_RESEARCH_ROUTE)
         self.click(app,'Evaluate loaded search opportunities')
         self.assertTrue(any('Scan completed' in x.value for x in app.success))
     def test_all_views_and_partial_failure_keep_working_source(self):
@@ -89,14 +91,30 @@ class Phase1UITests(unittest.TestCase):
 
     def test_opening_plan_closes_analytics_before_reusing_mapping_editor(self):
         app = self.app()
-        next(x for x in app.expander if x.label == 'Search evidence and analytics').proto.expanded = True
-        app.run()
+        self.select(app, 'Workspace', nav.SEO_ANALYTICS_ROUTE)
         self.select(app, 'View', 'Mappings')
-        next(x for x in app.expander if x.label == 'SEO plan and tools').proto.expanded = True
-        app.run()
+        self.select(app, 'Workspace', nav.SEO_PLAN_ROUTE)
         self.assertFalse(app.exception)
         self.assertFalse(any(x.label == 'View' for x in app.selectbox))
         self.select(app, 'Tool', 'Keyword mappings')
         self.assertFalse(app.exception)
+
+    def test_lightweight_home_and_section_filters(self):
+        with patch('seo_workspace.LocalSEOStore.load', side_effect=AssertionError('Unexpected workspace read')):
+            app = self.app()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state['fixture-ga4-dimensions'], [()])
+            self.select(app, 'Market', 'United States')
+            self.select(app, 'Page', 'Darts collection')
+            self.select(app, 'Period', 7)
+            for route in nav.SEO_MENU_ROUTES:
+                if route != nav.SEO_LINKS_ROUTE:
+                    self.select(app, 'Workspace', route)
+            self.select(app, 'Workspace', nav.SEO_OVERVIEW_ROUTE)
+            self.assertEqual(app.selectbox(key='seo-filter-page').value, 'Darts collection')
+            self.assertEqual(app.selectbox(key='seo-filter-period').value, 7)
+            self.assertEqual(app.selectbox(key='seo-filter-market').value, 'United States')
+        self.select(app, 'Workspace', nav.SEO_LINKS_ROUTE)
+        self.assertEqual([m.label for m in app.metric], ['Qualified prospects', 'Draft pitches', 'Live backlinks'])
 
 if __name__=='__main__':unittest.main()

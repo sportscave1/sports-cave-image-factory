@@ -98,6 +98,18 @@ class SharedSEOStore(workspace.PostgresSEOStore):
         self.base=deepcopy(state)
         return state
 
+    def outreach_summary(self):
+        """Only the backlink overview needs this slice of the workspace."""
+        try:
+            with self._backend().connect() as conn:
+                row = conn.execute(
+                    "SELECT payload->'outreach_records' AS records FROM seo_workspace_state WHERE workspace_key=%s",
+                    (workspace.SEO_WORKSPACE_KEY,),
+                ).fetchone()
+            return [r for r in (row or {}).get('records') or [] if not r.get('archived_at')]
+        except Exception as exc:
+            raise workspace.SEOStoreError('Saved outreach records are temporarily unavailable.') from exc
+
     def _sync_legacy(self, cur, before, row):
         ref=row.get('source_ref','')
         if ':' not in ref:return

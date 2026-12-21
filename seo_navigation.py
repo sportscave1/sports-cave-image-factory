@@ -75,12 +75,32 @@ SEO_ANALYTICS_ROUTE = "SEO Analytics"
 SEO_PLAN_ROUTE = "SEO Plan"
 SEO_REVIEW_ROUTE = "SEO Review"
 SEO_HISTORY_ROUTE = "SEO History"
-SEO_MENU_ROUTES = (SEO_OVERVIEW_ROUTE, SEO_PLAN_ROUTE, SEO_REVIEW_ROUTE, SEO_HISTORY_ROUTE)
-SEO_ROUTES = (*SEO_ROUTES, SEO_ANALYTICS_ROUTE, *SEO_MENU_ROUTES[1:])
-SEO_NAV_LABELS.update(dict(zip(SEO_MENU_ROUTES, ("Worker", "Plan", "Review", "History"))))
-SEO_NAV_LABELS[SEO_ANALYTICS_ROUTE] = "Analytics"
-SEO_PAGE_KEYS.update({SEO_ANALYTICS_ROUTE: "seo_analytics_workspace", SEO_PLAN_ROUTE: "seo_plan", SEO_REVIEW_ROUTE: "seo_review", SEO_HISTORY_ROUTE: "seo_history"})
+SEO_TECHNICAL_ROUTE = "Technical SEO"
+SEO_CONTENT_ROUTE = "Content SEO"
+SEO_LINKS_ROUTE = "Backlinks"
+SEO_RESEARCH_ROUTE = "SEO Research"
+SEO_TRACKING_ROUTE = "SEO Tracking Health"
+SEO_REPORT_CENTER_ROUTE = "SEO Reports"
+SEO_CRAWL_ROUTE = "SEO Crawl Tables"
 
-# A single visible destination; legacy identities remain permission checked.
-SEO_MENU_ROUTES = (SEO_OVERVIEW_ROUTE,)
-SEO_NAV_LABELS[SEO_OVERVIEW_ROUTE] = "SEO"
+# Stable, individually addressable pages under the existing SEO permission.
+SEO_MENU_ROUTES = (
+    SEO_OVERVIEW_ROUTE, SEO_TECHNICAL_ROUTE, SEO_CONTENT_ROUTE, SEO_LINKS_ROUTE,
+    SEO_RESEARCH_ROUTE, SEO_TRACKING_ROUTE, SEO_REPORT_CENTER_ROUTE,
+)
+SEO_ROUTES = (*SEO_ROUTES, SEO_ANALYTICS_ROUTE, SEO_PLAN_ROUTE, SEO_REVIEW_ROUTE,
+              SEO_HISTORY_ROUTE, *SEO_MENU_ROUTES[1:], SEO_CRAWL_ROUTE)
+SEO_NAV_LABELS.update({
+    SEO_ANALYTICS_ROUTE: "Analytics", SEO_PLAN_ROUTE: "Plan", SEO_REVIEW_ROUTE: "Review",
+    SEO_HISTORY_ROUTE: "History", SEO_TECHNICAL_ROUTE: "Technical SEO",
+    SEO_CONTENT_ROUTE: "Content SEO", SEO_LINKS_ROUTE: "Backlinks",
+    SEO_RESEARCH_ROUTE: "Research", SEO_TRACKING_ROUTE: "Tracking health",
+    SEO_REPORT_CENTER_ROUTE: "Reports", SEO_CRAWL_ROUTE: "Crawl tables",
+})
+SEO_PAGE_KEYS.update({
+    SEO_ANALYTICS_ROUTE: "seo_analytics_workspace", SEO_PLAN_ROUTE: "seo_plan",
+    SEO_REVIEW_ROUTE: "seo_review", SEO_HISTORY_ROUTE: "seo_history",
+    SEO_TECHNICAL_ROUTE: "seo_technical", SEO_CONTENT_ROUTE: "seo_content",
+    SEO_LINKS_ROUTE: "seo_backlinks", SEO_RESEARCH_ROUTE: "seo_research",
+    SEO_TRACKING_ROUTE: "seo_tracking", SEO_REPORT_CENTER_ROUTE: "seo_reports", SEO_CRAWL_ROUTE: "seo_crawl",
+})
