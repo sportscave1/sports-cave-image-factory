@@ -60,6 +60,13 @@ the affected section for a later pass. Incomplete coverage and unresolved checks
 remain visible. An optional recheck list seeds earlier unverified URLs into the
 same queue. The worker discovers sitemap and saved paths before parsing HTML.
 
+Every 200 visits, the worker saves the job's completed HTML checks, internal
+link edges and outstanding URLs under a separate lease-protected key. A retry
+within two hours reuses fully parsed HTTP 200 pages for this job. It reads
+robots and sitemaps again and rechecks redirects and unsuccessful responses.
+Completion removes the temporary checkpoint. No page bodies or request headers
+are stored in it.
+
 For signed audits use Shopify Admin > Online Store > Preferences > Crawler access.
 Create a signature for www.sportscaveshop.com. Set SEO_CRAWLER_AUTH privately on
 the existing SEO worker to a JSON object with the Signature and Signature-Input

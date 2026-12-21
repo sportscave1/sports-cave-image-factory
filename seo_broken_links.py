@@ -61,6 +61,39 @@ class LinkReport:
         self.skipped = 0
         self.excluded_targets = set()
         self.inventory_complete = False
+        self.parsed = set()
+        self.prior_links = []
+
+    def checkpoint(self, links):
+        """Save only completed HTML work, plus the frontier and compact internal edges."""
+        urls = list(self.sources)
+        index = {url: i for i, url in enumerate(urls)}
+        return {'started': self.started, 'urls': urls,
+                'ok': {str(index[u]): self.checks[u][-1] for u in self.parsed},
+                'edges': [[index[src] for src in self.sources[u] if src in self.parsed] for u in urls],
+                'links': [link for link in links if link['source_url'] in self.parsed]}
+
+    def resume(self, state):
+        """Reuse this job's parsed pages only. Recheck redirects and every uncertain response."""
+        if not state:
+            return
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(state['started'])).total_seconds()
+        if not 0 <= age <= 7200:
+            return
+        urls = state['urls']
+        if len(set(urls).union(self.sources)) > REPORT_URL_LIMIT or any(identity(url) != url for url in urls):
+            return
+        self.started = state['started']
+        for url in urls:
+            self.sources.setdefault(url, set())
+        for i, stamp in state['ok'].items():
+            url = urls[int(i)]
+            if url not in self.saved:
+                self.checks[url] = (200, '', None, stamp)
+                self.parsed.add(url)
+        for url, incoming in zip(urls, state['edges']):
+            self.sources[url].update(urls[i] for i in incoming if urls[i] in self.parsed)
+        self.prior_links = [link for link in state['links'] if link['source_url'] in self.parsed]
 
     def discover(self, value, source, *, base=ORIGIN):
         url = identity(value, base)

@@ -320,3 +320,39 @@ def test_collection_product_paths_beyond_old_limit_remain_distinct_and_bounded()
     assert result['pages'] == audit.REPORT_URL_LIMIT
     assert [r['url'] for r in result['rows']] == [ORIGIN + '/collections/c7/products/item-1']
     assert any('Discovery limit' in gap for gap in result['gaps'])
+
+
+def test_restart_reuses_parsed_html_and_keeps_edges_but_rechecks_redirects():
+    report, crawler = fixture()
+    result = audit.audit({**job(), 'targets': []}, crawler=crawler, report=report)
+    saved = json.loads(json.dumps(report.checkpoint(result['links'])))
+    restored, fresh = fixture()
+    restored.resume(saved)
+    resumed = audit.audit({**job(), 'targets': []}, crawler=fresh, report=restored)
+    assert resumed['reused_pages'] > 0
+    assert ORIGIN + '/products/live' not in fresh.visited
+    assert ORIGIN + '/old' in fresh.visited and ORIGIN + '/products/dead' in fresh.visited
+    assert ORIGIN + '/products/live' in restored.sources[ORIGIN + '/products/dead']
+    assert {r['url'] for r in restored.snapshot()['rows']} == {r['url'] for r in report.snapshot()['rows']}
+    saved['started'] = '2000-01-01T00:00:00+00:00'
+    expired = links.LinkReport()
+    expired.resume(saved)
+    assert not expired.checks
+
+
+def test_resume_checkpoint_preserves_pending_navigation():
+    report = links.LinkReport()
+    data = pages()
+    for i in range(210):
+        url = report.discover('/products/' + str(i), 'test')
+        data[url] = (200, '<a href="/products/later">more</a>')
+    history = []
+    audit.audit({**job(), 'targets': []}, crawler=Crawler(data), report=report, max_pages=201,
+                checkpoint=history.append)
+    assert len(history) == 1
+    other = links.LinkReport()
+    other.resume(history[0])
+    fresh = Crawler(data)
+    audit.audit({**job(), 'targets': []}, crawler=fresh, report=other)
+    assert ORIGIN + '/products/later' in fresh.visited
+    assert len(other.sources[ORIGIN + '/products/later']) == 210

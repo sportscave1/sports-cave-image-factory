@@ -185,8 +185,11 @@ def test_queue_recovers_latest_report_and_claims_only_once(storage):
 def test_completed_evidence_review_and_revision_guard(storage):
     jobs.configure(OWNER, True)
     claimed = jobs.claim()
+    jobs._checkpoint(claimed, resume={'urls': [TARGET]})
+    assert read(jobs.RESUME_PREFIX + claimed['id']) == {'urls': [TARGET]}
     result = audit.audit(job(), crawler=Crawler(pages()))
     jobs._checkpoint(claimed, result=result)
+    assert not read(jobs.RESUME_PREFIX + claimed['id'])
     assert jobs.snapshot()['jobs'][0]['stage'] == 'ready_for_review'
     jobs.review(OWNER, claimed['id'], '1', 'Changes requested', jobs.revision(result))
     saved = jobs.snapshot()['reviews'][0]

@@ -11,6 +11,7 @@ from seo_companion_audit import CrawlerAccessError, public_url
 SETTINGS = 'seo_companion_settings'
 PREFIX = 'seo_companion_job:'
 REVIEW_PREFIX = 'seo_companion_review:'
+RESUME_PREFIX = 'seo_link_resume:'
 LOG = logging.getLogger(__name__)
 
 
@@ -106,16 +107,20 @@ def claim():
         return job
 
 
-def _checkpoint(job, *, progress=None, result=None, error=None, report=None):
+def _checkpoint(job, *, progress=None, result=None, error=None, report=None, resume=None):
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (PREFIX + job['id'],))
         row = cur.fetchone()
         if not row or row['value'].get('lease') != job['lease']:
             raise InterruptedError('Audit lease has changed; stale output was not saved.')
         current = row['value']
+        if resume is not None:
+            _put(cur, RESUME_PREFIX + job['id'], resume)
+            return
         if progress is not None:
             current['progress'] = progress
         if result is not None:
+            cur.execute('DELETE FROM app_settings WHERE key=%s', (RESUME_PREFIX + job['id'],))
             current.update(result=result, finished_at=now(), stage='ready_for_review')
             if report is not None:
                 from seo_broken_links import REPORT_KEY, INVENTORY_KEY, pack_report
@@ -140,13 +145,17 @@ def process_one(stop=None):
         from seo_broken_links import INVENTORY_KEY, LinkReport, saved_redirects
         report = LinkReport()
         report.redirects(saved_redirects())
-        if not report.inventory_complete:
+        if not report.inventory_complete or job['attempts'] > 1:
             with connect() as conn, conn.cursor() as cur:
-                report.fallback(_setting(cur, INVENTORY_KEY))
+                if not report.inventory_complete:
+                    report.fallback(_setting(cur, INVENTORY_KEY))
+                if job['attempts'] > 1:
+                    report.resume(_setting(cur, RESUME_PREFIX + job['id']))
         with requests.Session() as session:
             budget = REPORT_URL_LIMIT + REPORT_MAP_LIMIT + 20  # robots, priority URLs and retries
             crawler = PublicCrawler(session, request_limit=budget, timeout=10, max_attempts=1)
             result = audit(job, crawler=crawler, report=report, progress=lambda value: _checkpoint(job, progress=value),
+                           checkpoint=lambda state: _checkpoint(job, resume=state),
                            stopped=lambda: bool(stop and stop.is_set()))
         _checkpoint(job, result=result, report=report)
         LOG.info('seo_companion_review_ready date=%s pages=%s links=%s gaps=%s', job['date'],

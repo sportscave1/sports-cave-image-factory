@@ -260,7 +260,7 @@ class PublicCrawler(StorefrontCrawler):
 
 
 def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
-          clock=time.monotonic, max_pages=None, max_seconds=None, report=None):
+          clock=time.monotonic, max_pages=None, max_seconds=None, report=None, checkpoint=None):
     """Never infer absence beyond the checked HTML scope; never write to Shopify."""
     started = clock()
     targets = list(dict.fromkeys(public_url(url) for url in job.get('targets', [])))[:3]
@@ -294,6 +294,14 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
         max_maps = REPORT_MAP_LIMIT
         max_pages = REPORT_URL_LIMIT if max_pages is None else min(max_pages, REPORT_URL_LIMIT)
         max_seconds = REPORT_SECONDS if max_seconds is None else min(max_seconds, REPORT_SECONDS)
+        for url in sorted(report.parsed):
+            if robots.can_fetch(AGENT, url):
+                result['pages'].append({'url': url, 'status': 200, 'final_url': url})
+            else:
+                report.parsed.remove(url)
+                report.checks.pop(url)
+        result['reused_pages'] = len(result['pages'])
+        result['links'] = [link for link in report.prior_links if link['source_url'] in report.parsed]
         enqueue(report.discover('/', 'Storefront'))
         for path in ('/collections', '/collections/v8-supercars-wall-art'):
             enqueue(report.discover(path, 'Companion starting page'))
@@ -357,7 +365,7 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             crawler._page_cache.pop(normalize_url(url), None)
     if maps:
         result['gaps'].append('Sitemap discovery reached its file limit.')
-    progress({'stage': 'auditing', 'sources_discovered': len(discovered), 'pages_checked': 0})
+    progress({'stage': 'auditing', 'sources_discovered': len(discovered), 'pages_checked': len(result['pages'])})
     for target in targets:
         if stopped():
             raise InterruptedError('Companion stopped.')
@@ -439,7 +447,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                     result['gaps'].append('Source returned HTTP ' + str(response.status_code) + ': ' + url)
                 continue
             limit = REPORT_HTML_BYTES if report is not None else 2_000_000
-            if len(response.text) > limit or len(response.text.encode('utf-8')) > limit:
+            truncated = len(response.text) > limit or len(response.text.encode('utf-8')) > limit
+            if truncated:
                 result['gaps'].append('HTML exceeded the page size limit: ' + url)
             parser = Links()
             parser.feed(response.text[:limit])
@@ -461,6 +470,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                     if len(result['links']) < 500:
                         result['links'].append({'source_url': url, 'anchor': link['anchor'],
                                                 'href': link['href'][:1200], 'target_url': destination})
+            if report is not None and not truncated:
+                report.parsed.add(url)
         except RequestBudgetExceeded as error:
             queue.appendleft(url)
             result['gaps'].append(str(error) or 'Storefront request budget reached.')
@@ -472,6 +483,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                 result['gaps'].append('Source could not be checked: ' + url + ' (' + type(error).__name__ + ')')
         finally:
             crawler._page_cache.pop(normalize_url(url), None)
+            if checkpoint and report is not None and seen and len(seen) % 200 == 0:
+                checkpoint(report.checkpoint(result['links']))
             if len(seen) % 10 == 0 or clock() - last_progress > 120:
                 last_progress = clock()
                 progress({'stage': 'auditing', 'pages_checked': len(result['pages']),
