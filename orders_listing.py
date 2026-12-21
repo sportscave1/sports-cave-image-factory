@@ -275,7 +275,7 @@ WITH orders AS MATERIALIZED (
    WHEN """+manual_production_sql('saved')+r""" THEN 'ready'
    WHEN saved->>'status'='Submitted' THEN 'ready'
    WHEN saved->>'status'='Complete' OR (complete AND coalesce(saved->>'status','') NOT IN
-     ('Needs QA','Needs review','Submission uncertain','Status unavailable')) THEN 'complete'
+     ('Needs QA','Needs review','Needs attention','Submission uncertain','Status unavailable')) THEN 'complete'
    WHEN saved->>'status' IN ('Certificate pending','Ready for manual payment')
      AND coalesce(saved#>>'{signin_wait,state}','')<>'waiting' THEN 'ready'
    WHEN saved->>'upload_retry_pending'='true' AND saved->>'status'='Needs review'
@@ -290,7 +290,7 @@ WITH orders AS MATERIALIZED (
          AND saved#>>'{last_failure,stage}'='artwork.readback' AND saved#>>'{last_failure,error_type}'='ValueError'
          AND saved#>>'{last_failure,message}'=%s)) THEN CASE WHEN complete THEN 'complete' ELSE 'progress' END
    WHEN complete AND ("""+matching_failure_sql('saved')+r""") THEN 'complete'
-   WHEN saved->>'status' IN ('Needs QA','Needs review','Submission uncertain','Status unavailable') THEN 'attention'
+   WHEN saved->>'status' IN ('Needs QA','Needs review','Needs attention','Submission uncertain','Status unavailable') THEN 'attention'
    WHEN complete THEN 'complete'
    WHEN saved->>'status'='Queued' AND jsonb_typeof(saved#>'{preflight_retry,failures}')='number'
      AND saved#>'{preflight_retry,failures}'>='4'::jsonb THEN 'attention'

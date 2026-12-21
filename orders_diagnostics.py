@@ -2,7 +2,7 @@
 import re
 
 from companion_read_connection import read_connection
-from orders_progress import MILESTONES, production_review, selection_read
+from orders_progress import MILESTONES, production_review, selection_evidence, selection_read
 
 # The recovery controller accepts only these fixed descriptions. A receipt is
 # evidence of a failed step, never a permit to replay a supplier operation.
@@ -167,6 +167,8 @@ def feed(connect, tracked, *, editions=None):
                 CASE WHEN value#>>'{last_failure,error_type}'='ReadUnavailable'
                      AND NOT (value ? 'submission') AND NOT (value ? 'write_intent')
                      THEN value#>>'{stage_durations,-1,stage}' END AS selection_previous,
+                CASE WHEN value#>>'{last_failure,stage}'='product_selection'
+                     THEN left(value#>>'{last_failure,message}',120) END AS selection_error,
                 value ? 'product_browser' AS product_claimed,
                 value->>'message'=%s AND NOT (value ? 'write_intent') AS allocation_conflict,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
@@ -188,7 +190,7 @@ def feed(connect, tracked, *, editions=None):
               WHERE (key LIKE 'prodigi_prepare%%' OR key LIKE 'orders_auto_jpg:%%')
                 AND (key='prodigi_prepare:'||(value->>'allocation_id')
                  OR (key='orders_auto_jpg:'||(value->>'allocation_id')
-                     AND value->>'status' IN ('Repair','Needs review','Repairing','Retrying','Blocked','Needs attention','Needs PSD Repair','PSD repair','Failed','Generating','Queued','Ready')
+                     AND value->>'status' IN ('Repair','Needs review','Repairing','Retrying','Blocked','Needs attention','Status unavailable','Needs PSD Repair','PSD repair','Failed','Generating','Queued','Ready')
                      AND NOT EXISTS (SELECT 1 FROM app_settings prior
                        WHERE prior.key='prodigi_prepare:'||(app_settings.value->>'allocation_id')))
                  OR (key='prodigi_prepare_failure:'||(value->>'allocation_id')
@@ -238,7 +240,7 @@ def feed(connect, tracked, *, editions=None):
         elif status == 'Certificate pending' and row['stage'] == 'certificate_after_submission':
             state = 'failed'
         elif row['supplier'] == 'failed' or status in ('Needs QA', 'Needs review', 'Repair', 'Submission uncertain', 'Failed',
-                                                    'Blocked', 'Needs attention', 'Needs PSD Repair', 'PSD repair'):
+                                                    'Blocked', 'Needs attention', 'Status unavailable', 'Needs PSD Repair', 'PSD repair'):
             state = 'failed'
         elif status in ('API artwork waiting','API artwork uploading','Browser uploading',
                         'Checking dashboard QA','Checking QA','Submitting','Certificate pending',
@@ -275,7 +277,7 @@ def feed(connect, tracked, *, editions=None):
         queued = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
                   and row.get('was_queued') and not row['supplier'] and not row['verified']
                   and queued_guard(row['stage'], row.get('allocation_conflict')))
-        selection = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
+        selection = (state == 'failed' and status in ('Needs review', 'Needs attention') and row.get('precedence') == 2
                      and not row['supplier'] and not row['verified']
                      and selection_read(row['stage'], row.get('selection_previous'), row.get('product_claimed')))
         if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA',
@@ -285,8 +287,7 @@ def feed(connect, tracked, *, editions=None):
             percent = MILESTONES[status]
         elif selection:
             failure_stage, percent = selection
-            if 'Supplier read unavailable' not in signals:
-                signals.insert(0, 'Supplier read unavailable')
+            selection_evidence(signals, failure_stage, row.get('selection_error'))
         elif queued:
             failure_stage, guard = queued
             if not signals:
@@ -325,6 +326,8 @@ def feed(connect, tracked, *, editions=None):
             # Active QA is no longer running. Keep only its verified prerequisite.
             if row['verified'] and row['supplier'] != 'failed':
                 percent = MILESTONES['Awaiting dashboard QA']
+        if state == 'failed' and status in ('Needs attention', 'Status unavailable'):
+            signals.append(status)
         if state == 'failed' and not signals:
             signals.append('Order check failed')
         if row['verified']:

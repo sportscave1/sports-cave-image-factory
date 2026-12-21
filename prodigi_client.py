@@ -24,6 +24,14 @@ class ReadUnavailable(ProdigiError):
     """A transient read failure carries no evidence of a supplier mutation."""
 
 
+def transient_read_status(message):
+    """Recognise only the adapter's fixed error, including persisted failures."""
+    for status in (500, 502, 503, 504):
+        if message == f'Prodigi returned HTTP {status}; no replacement order was created.':
+            return status
+    return None
+
+
 def identifier(value):
     value = str(value or '')
     if not re.fullmatch(r'[A-Za-z0-9-]{1,100}', value):

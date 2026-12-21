@@ -51,7 +51,8 @@ def snapshot(connect, *, editions=None):
             ), stats AS (SELECT count(*) FILTER(WHERE value->>'upload_retry_pending'='true' OR value->>'status' IN
               ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Merge preparing')) AS waiting FROM units)
             SELECT recent.value,recent.updated_at,recent.product_gid,recent.order_name,stats.waiting,
-              CASE WHEN recent.value#>>'{supplier_sync,artwork_issue,hold_reason}' IS NOT NULL THEN
+              CASE WHEN recent.value#>>'{supplier_sync,artwork_issue,hold_reason}' IS NOT NULL
+                     OR recent.value#>>'{last_failure,stage}'='product_selection' THEN
                 (SELECT jsonb_build_object('status',w->>'status','stage',w#>>'{sent,stage}',
                      'signal',left(w#>>'{sent,evidence,0}',120),'finished',w ? 'finished')
                  FROM (SELECT value->'watches'->('orders:'||(recent.value->>'allocation_id')) AS w
@@ -73,7 +74,7 @@ def snapshot(connect, *, editions=None):
                    WHEN value->>'status'='Queued' AND jsonb_typeof(value#>'{preflight_retry,failures}')='number'
                      AND value#>'{preflight_retry,failures}'>='4'::jsonb THEN 1
                    WHEN value->>'status'='Repairing' OR value#>>'{last_failure,code}'='request.PreparationBlocked' THEN 1
-                   WHEN value->>'status' IN ('Needs QA','Needs review','Repair','Submission uncertain') THEN 1
+                   WHEN value->>'status' IN ('Needs QA','Needs review','Needs attention','Status unavailable','Repair','Submission uncertain') THEN 1
                    WHEN value->>'status' IN ('Awaiting production image','Awaiting API original attachment','API artwork waiting','Waiting for order','Queued','Waiting','Preparing JPG','Awaiting product selection','Awaiting browser upload','Awaiting dashboard QA','Ready for manual payment','Submitted') THEN 2 ELSE 3 END,updated_at DESC LIMIT 10) recent ON true
             LEFT JOIN app_settings artwork ON artwork.key='orders_auto_jpg:'||(recent.value->>'allocation_id')
               AND artwork.value->>'allocation_id'=recent.value->>'allocation_id'
@@ -121,21 +122,22 @@ def snapshot(connect, *, editions=None):
                 state='waiting' if signin or recovering else state,can_restart=state=='failed' and not receipt and not signin and not recovering,label='Prodigi sign-in needed' if signin else 'Recovering artwork' if recovering else label,
                 detail='Sign into Prodigi in Edge. Waiting orders resume automatically after sign-in.' if signin else detail,
                 crossed_out=closed,updated_at=str(row['updated_at']),percent=100 if state=='complete' else 0,estimated=False))
-            apply_progress(jobs[-1], row, editions_by_id.get(row.get('product_gid')), signin or recovering)
+            matched = apply_progress(jobs[-1], row, editions_by_id.get(row.get('product_gid')), signin or recovering)
+            diagnosis = row.get('diagnosis') or {}
             if jobs[-1]['state'] == 'failed' and status == 'Needs review' and receipt.get('supplier_status') == 'on_hold':
                 from prodigi_download_guard import HOLD_REASONS
                 issue = (v.get('supplier_sync') or {}).get('artwork_issue') or {}
                 reason = issue.get('hold_reason')
-                diagnosis = row.get('diagnosis') or {}
-                if (issue.get('active') and issue.get('kind') == 'supplier_reported_issue'
-                        and isinstance(reason, str) and reason in HOLD_REASONS
-                        and diagnosis.get('stage') == 'Supplier submission check'
-                        and diagnosis.get('signal') == HOLD_REASONS[reason][1]):
-                    if diagnosis.get('status') == 'Diagnosing':
-                        jobs[-1]['label'] += ' · Diagnosing'
-                    elif diagnosis.get('status') == 'Needs human review' and diagnosis.get('finished'):
-                        jobs[-1]['label'] += ' · Review needed'
-                        jobs[-1]['detail'] = 'Codex diagnosis finished. ' + jobs[-1]['detail']
+                matched = (issue.get('active') and issue.get('kind') == 'supplier_reported_issue'
+                           and isinstance(reason, str) and reason in HOLD_REASONS
+                           and diagnosis.get('stage') == 'Supplier submission check'
+                           and diagnosis.get('signal') == HOLD_REASONS[reason][1])
+            if matched:
+                if diagnosis.get('status') == 'Diagnosing':
+                    jobs[-1]['label'] += ' · Diagnosing'
+                elif diagnosis.get('status') == 'Needs human review' and diagnosis.get('finished'):
+                    jobs[-1]['label'] += ' · Review needed'
+                    jobs[-1]['detail'] = 'Codex diagnosis finished. ' + jobs[-1]['detail']
             if jobs[-1]['state'] == 'failed' and v.get('support_ticket'):
                 from prodigi_ticket_recovery import pending as ticket_pending, notice
                 if ticket_pending(v):

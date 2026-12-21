@@ -12,7 +12,9 @@ import time
 import prodigi_browser as browser
 import prodigi_preparation as prep
 import prodigi_stage as stages
+from prodigi_client import ReadUnavailable, transient_read_status
 
+READ_DELAYS = (30, 120, 300)
 WAITING = 'Awaiting product selection'
 ACTIVE = 'Selecting product'
 READBACK_POLICY='supplier-empty-slot-readback-v2'
@@ -87,7 +89,13 @@ def checked(value, provider, resolver):
 @stages.stale_result(None)
 def claim(*,preferred_order='',lease_supported=False):
     with stages.edit(browser.LOCK) as cur:
-        cur.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20", (WAITING,preferred_order))
+        # Use a fixed cutoff so the optimistic stage can repeat the same query.
+        now = datetime.now(timezone.utc).timestamp()
+        cur.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%'
+            AND value->>'status'=%s
+            AND COALESCE(value#>'{selection_read_retry,due}','0'::jsonb)<=to_jsonb(%s::double precision)
+            ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 20""",
+            (WAITING,now,preferred_order))
         for row in cur.fetchall():
             key, value = row['key'], row['value']
             from prodigi_units import pending_root,awaiting_units
@@ -96,7 +104,22 @@ def claim(*,preferred_order='',lease_supported=False):
             try:
                 provider, resolver, _, sandbox = browser.context(key)
                 if sandbox: continue
-                snap, order, item = checked(value, provider, resolver)
+                retry = value.pop('selection_read_retry', {})
+                try:
+                    snap, order, item = checked(value, provider, resolver)
+                except ReadUnavailable as error:
+                    # No permit exists yet. Recheck the full draft on a later poll.
+                    status = transient_read_status(str(error))
+                    count = retry.get('attempts', 0)
+                    if (not status or count >= len(READ_DELAYS) or any(k in value for k in
+                            ('product_browser', 'browser', 'write_intent', 'submission', 'document_write_intent'))):
+                        raise
+                    delay = READ_DELAYS[count]
+                    value.update(selection_read_retry=dict(attempts=count + 1, due=datetime.now(timezone.utc).timestamp() + delay),
+                                 message=f'Prodigi HTTP {status} before product selection. '
+                                         f'Read retry {count + 1} of {len(READ_DELAYS)} in {delay}s.')
+                    browser.save(cur, key, value)
+                    continue
                 require_confirmed_blank(value,snap,order,item)
                 if item.get('sku') not in (None, ''):
                     value.update(status='Queued', message='Product already selected; verifying artwork preparation.')

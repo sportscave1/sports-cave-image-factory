@@ -21,6 +21,18 @@ PRODUCTION_ISSUES = {
 }
 
 
+def selection_evidence(labels, stage, message):
+    from prodigi_client import transient_read_status
+    if 'Supplier read unavailable' not in labels:
+        labels.insert(0, 'Supplier read unavailable')
+    code = transient_read_status(message)
+    if stage == 'Product selection check' and code:
+        signal = f'Prodigi HTTP {code} before product selection'
+        labels.insert(0, signal)
+        return signal
+    return None
+
+
 def selection_read(stage, previous, claimed):
     """Only a matching transition and receipt distinguish the two supplier reads."""
     if stage == 'product_selection' and previous == 'Awaiting product selection' and claimed is False:
@@ -44,6 +56,7 @@ def production_review(status, supplier, kind, confirmed, verified):
 
 
 def apply_progress(job, row, edition, held):
+    """Update the header and flag a matching product-check diagnosis, if present."""
     value = row['value']
     snapshot = value.get('snapshot') or {}
     ref = (snapshot.get('order_reference') or value.get('order_reference')
@@ -116,14 +129,16 @@ def apply_progress(job, row, edition, held):
         previous = (durations[-1].get('stage') if isinstance(durations, list) and durations
                     and isinstance(durations[-1], dict) else None)
         was_queued = previous == 'Queued'
-        selection = (status == 'Needs review' and failure.get('error_type') == 'ReadUnavailable'
+        selection = (status in ('Needs review', 'Needs attention') and failure.get('error_type') == 'ReadUnavailable'
                      and 'submission' not in value and 'write_intent' not in value
                      and (value.get('api_artwork') or {}).get('phase') != 'verified'
                      and selection_read(failure.get('stage'), previous, 'product_browser' in value))
+        matched = False
         if selection:
             stage, job['percent'] = selection
-            if 'Supplier read unavailable' not in labels:
-                labels.insert(0, 'Supplier read unavailable')
+            signal = selection_evidence(labels, stage, failure.get('message'))
+            diagnosis = row.get('diagnosis') or {}
+            matched = bool(signal and diagnosis.get('stage') == stage and diagnosis.get('signal') == signal)
         elif status == 'Needs review' and failure.get('stage') == 'supplier_match':
             guard = supplier_match_signal(failure.get('message'))
             if guard and guard not in labels:
@@ -148,7 +163,8 @@ def apply_progress(job, row, edition, held):
         if 'Dropbox revision changed' in labels:
             job.update(label='PSD revision needs review', can_restart=False,
                        detail=stage + ' · Recheck the mapped PSD before restarting QA.')
-        return
+            return
+        return matched
     if job['state'] in ('running', 'waiting'):
         job['percent'] = MILESTONES.get(status, 0)
         if status == 'Queued' and not snapshot:

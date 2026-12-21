@@ -297,6 +297,8 @@ def tick(connect, body, stamp, now):
             w.update(status='Diagnosing', sent_at=now, sent=w['latest'])
             if w['lane'] == 'orders':
                 w['order_release'] = (body.get('order_release') is True and w['latest']['state']=='failed'
+                    and w['latest']['stage'] != 'Product selection check'
+                    and 'Status unavailable' not in w['latest']['evidence']
                     and 'Submission uncertain' not in w['latest']['evidence']
                     and 'Supplier reported failure' not in w['latest']['evidence'])
             if w['lane'] == 'exercise':

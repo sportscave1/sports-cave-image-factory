@@ -229,7 +229,7 @@ def review(saved,row,jpg,*,summary=False):
     delayed=((saved or {}).get('supplier_sync') or {}).get('delayed') is True
     from orders_import_status import checkpoint
     lookup = checkpoint(saved or {}) if not customer_hold and state=='Queued' else None
-    stopped=state in ('Needs QA','Needs review','Submission uncertain','Status unavailable')
+    stopped=state in ('Needs QA','Needs review','Needs attention','Submission uncertain','Status unavailable')
     snap=(saved or {}).get('snapshot') or {}
     if re.fullmatch('[a-f0-9]{64}',str(snap.get('job_id') or '')) and snap.get('output',{}).get('sha256'):
         jpg=ORIGIN+'/api/auto-editions/file?allocation_id='+str(row['edition_order_id'])+'&job_id='+snap['job_id']+'&inline=1'
