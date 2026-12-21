@@ -32,9 +32,9 @@ def test_journal_turns():
             }''')
             assert call('prepare')['state']=='waiting'
             p.evaluate('''() => {
-              document.querySelector('button[aria-label="Remove different.webp"]').setAttribute('aria-label','Remove sports-cave-black-frame.webp');
+              document.querySelector('button[aria-label="Remove different.webp"]').setAttribute('aria-label','Remove sports-cave-black-frame(1).webp');
               const img = new Image();
-              img.alt='sports-cave-black-frame.webp';
+              img.alt='sports-cave-black-frame(1).webp';
               img.src='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
               document.querySelector('form').append(img);
               return img.decode();

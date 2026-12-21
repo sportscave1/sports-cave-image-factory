@@ -38,6 +38,11 @@ def controls(user, *, manage=False):
                         st.link_button('Review Shopify draft', job['url'], type='primary')
                     elif job['error']:
                         st.warning(job['error'])
+                        if job['step'] == 'hero' and not job.get('file'):
+                            st.caption('If ChatGPT already generated the image, keep its tab open and collect it here. Retry step starts a new image.')
+                            if st.button('Collect existing image', key='collect-'+job['id']):
+                                queue.change(user, retry=job['id'], collect_marker=job['marker'])
+                                st.rerun()
                         if st.button('Check receipt' if job.get('reserved') else 'Retry step', key='retry-'+job['id']):
                             queue.change(user, retry=job['id'])
                             st.rerun()

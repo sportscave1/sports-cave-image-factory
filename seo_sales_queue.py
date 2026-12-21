@@ -61,7 +61,7 @@ def transition(job, step):
                started=0, error='', lease='', until=0)
 
 
-def change(user, *, idea=None, retry=None, enabled=None):
+def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None):
     if not permitted(user):
         raise PermissionError
     with locked() as (cur, state):
@@ -74,7 +74,14 @@ def change(user, *, idea=None, retry=None, enabled=None):
             job = _setting(cur, PREFIX+retry)
             if not job.get('error'):
                 return
-            transition(job, job['step'])
+            if collect_marker is not None:
+                # Resume collection from the same owned tab. No additional Send permit.
+                if (job['step'] != 'hero' or job.get('file') or job['marker'] != collect_marker
+                        or job.get('reserved') or job.get('url')):
+                    raise Review('The image step has already changed. Refresh before retrying.')
+                job.update(sent=True, error='', started=0, lease='', until=0)
+            else:
+                transition(job, job['step'])
         else:
             from seo_blog_ideas import _read
             current = _read(cur).get('current') or {}

@@ -139,10 +139,11 @@
     if(control===attachment)return true;
     // ChatGPT replaces the temporary upload control with the completed file card.
     // Only accept that replacement in an untouched composer with our exact thumbnail.
-    if(attachment.isConnected || control.getAttribute('aria-label')!=='Remove sports-cave-black-frame.webp')
+    const displayed=(control.getAttribute('aria-label') || '').replace(/^Remove (?:file |image )?/, '');
+    if(attachment.isConnected || !/^sports-cave-black-frame(?: ?\((?:\d+|\d{8}-\d{6})\))?\.webp$/.test(displayed))
       return false;
-    const preview=control.parentElement?.querySelector('img[alt="sports-cave-black-frame.webp"]');
-    return Boolean(preview?.complete && preview.naturalWidth);
+    const preview=control.parentElement?.querySelector('img[alt]');
+    return Boolean(preview?.alt===displayed && preview.complete && preview.naturalWidth);
   }
   function guardJournalUpload(){
     const changed=e=>{

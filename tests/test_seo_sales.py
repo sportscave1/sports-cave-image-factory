@@ -54,7 +54,15 @@ def test_retry_after_lost_response(database, monkeypatch):
         current = poll()
         assert current['step']==step
         event = dict(id=current['id'],marker=current['marker'])
-        assert queue.tick(token,dict(event,action='permit'))['ok']
+        if step == 'hero':
+            queue.tick(token,dict(event,action='fail'))
+            with pytest.raises(blog.Review):
+                queue.change(user,retry=event['id'],collect_marker='wrong')
+            queue.change(user,retry=event['id'],collect_marker=event['marker'])
+            resumed = poll()
+            assert resumed['marker']==event['marker'] and resumed['sent']
+        else:
+            assert queue.tick(token,dict(event,action='permit'))['ok']
         with pytest.raises(ValueError):
             queue.tick(token,dict(event,action='permit'))
         assert queue.tick(token,dict(event,action=step),data)['active']
