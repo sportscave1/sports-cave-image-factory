@@ -943,3 +943,24 @@ def test_only_repeated_or_overdue_export_warnings_reach_repair(setup, code):
     row['updated_at']=datetime.now(timezone.utc)-timedelta(minutes=6)
     assert delivery.diagnostics(cur,[row])[key]['review_warning']==code
     assert 'review_warning' not in delivery.diagnostics(cur,[dict(row,stage=2)])[key]
+
+def test_daily_status_shares_transient_retry_and_repeated_warning(setup):
+    import design_delivery_health as health
+    from home_brief_calendar import HISTORY_PREFIX
+    cur,job,*_=setup
+    cur.execute('SELECT value FROM app_settings WHERE key=%s',(HISTORY_PREFIX+'2026-11-17',))
+    edition=cur.fetchone()['value']
+    delivery.companion_seen('1.7.124')
+    key=job['id']
+    cur.execute("""UPDATE morning_design_jobs SET stage=5, message='Ready for Review.',
+        chat_url='https://chatgpt.com/g/g-p-6a1e449948e881919c1e345006d63654/c/' || id::text
+        WHERE id=%s""",(key,))
+    for n in range(3):
+        delivery.record_attempt(cur,dict(id=key,output=key,revision=n,code='photoshop'))
+        result=health.status(date(2026,11,17),edition,connect=queue.connect)
+        assert not result['ready']
+        if n<2:
+            assert result['counts']['active']==1 and not result['failures']
+        else:
+            assert result['needs_attention'] and result['counts']['incomplete']==1
+            assert result['failures'][0]['reason']==delivery.REVIEW_WARNINGS['photoshop']

@@ -76,12 +76,23 @@ def status(day, edition, *, connect=None, now=None):
             cur.execute('SELECT seen_at FROM product_upload_desktop WHERE singleton')
             desktop = cur.fetchone()
             cur.execute('''SELECT j.id,j.title,j.stage,j.file_id,j.file_rev,j.file_path,j.message,j.chat_url,
-                COALESCE(t.updated_at>now()-interval '5 minutes' AND
-                    t.value->>'state' IN ('ready','uploading','complete'),false) AS delivery_transfer_active
-                FROM morning_design_jobs j LEFT JOIN app_settings t ON t.key='design_delivery_upload:' ||
-                    COALESCE(substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})'),j.id::text)
-                WHERE j.edition_date=%s AND j.section<>'edit' ''', (day,))
+                j.updated_at, j.section, substring(j.prompt from 'Queue output receipt: ([a-f0-9-]{36})') AS display_output
+                FROM morning_design_jobs j WHERE j.edition_date=%s AND j.section<>'edit' ''', (day,))
             jobs = cur.fetchall()
+            # Use the same bound retry and byte receipts as the Companion header.
+            # A reported export isn't delivery. A queued transfer isn't a failure.
+            from design_delivery_upload import diagnostics, REVIEW_WARNINGS
+            progress = diagnostics(cur, jobs)
+            for job in jobs:
+                if job['stage'] != 5 or job.get('file_path'):
+                    continue
+                status = progress.get(str(job['id']), {})
+                warning = status.get('review_warning')
+                job['delivery_transfer_active'] = bool(status.get('label') and not warning)
+                if warning:
+                    job['message'] = REVIEW_WARNINGS[warning]
+                elif not job['delivery_transfer_active'] and status.get('detail'):
+                    job['message'] = status['detail']
             cur.execute("SELECT value FROM app_settings WHERE key='design_delivery_upload:companion'")
             row = cur.fetchone()
             transfer = row['value'] if row else {}

@@ -194,7 +194,10 @@ def test_superseding_deploy_requires_unchanged_edge_and_main(tmp_path):
     assert not controller.published_placement(git,patch,git('rev-parse','HEAD'))
 
 
-def test_restart_only_continues_the_post_push_wait(tmp_path,monkeypatch):
+@pytest.mark.parametrize('installed_build', ['', '1.7.124'])
+def test_restart_only_continues_the_post_push_wait(tmp_path,monkeypatch,installed_build):
+    # This must never branch on the real desktop's installed extension.
+    monkeypatch.setattr(controller, 'edge_build', lambda: installed_build)
     cid=str(uuid4())
     here=tmp_path/cid
     here.mkdir()
@@ -239,7 +242,7 @@ def test_restart_only_continues_the_post_push_wait(tmp_path,monkeypatch):
     assert not calls and not (here/'result.json').exists()
     target.write_bytes(b'old')
     controller.resume_placement(here)
-    assert calls==['check',dict(check=cid,resume_edge=True)]
+    assert calls==([] if installed_build else ['check']) + [dict(check=cid,resume_edge=True)]
     assert (here/'recheck'/'rollback.json').exists()
     assert json.loads((here/'result.json').read_text())['ok']
 
