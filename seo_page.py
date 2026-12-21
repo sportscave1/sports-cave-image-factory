@@ -4157,6 +4157,15 @@ def _brief_from_blog_widget_state(project_id, brief):
     return seo_blog_workflow.normalize_brief(brief)
 
 
+def _blog_search_snapshot(reader, filters, use_cache=False):
+    context = _interactive_context(reader, use_cache=use_cache)
+    page = reader.query_page(filters, view="Opportunities", limit=25, context=context)
+    return {
+        "health": seo_reporting_runtime.PostgresSEOInteractiveReader._health(context),
+        "top_queries": page.get("rows") or [],
+    }
+
+
 def _render_blog_v2(state, user, *, phase4_store=None, reporting_reader=None, project_store=None):
     _header(seo.SEO_BLOG_ROUTE)
     project_store = project_store or seo_blog_workflow.PostgresBlogProjectStore()
@@ -4231,18 +4240,23 @@ def _render_blog_v2(state, user, *, phase4_store=None, reporting_reader=None, pr
         phase4_store=phase4_store,
         reporting_reader=reporting_reader,
     )
-    if reader is not None:
-        reporting_context = _interactive_context(reader, use_cache=use_cache)
-        opportunity_page = reader.query_page(
-            filters,
-            view="Opportunities",
-            limit=25,
-            context=reporting_context,
-        )
-        snapshot = {
-            "health": seo_reporting_runtime.PostgresSEOInteractiveReader._health(reporting_context),
-            "top_queries": opportunity_page.get("rows") or [],
-        }
+    if reader is not None and reporting_reader is None and phase4_store is None:
+        import seo_fast
+        from workspace_display_cache import user_scope
+        context = seo_fast.display_index()
+        if context is None:
+            return
+        connection = context['connection']
+        reader.reports = reader.reports.for_request(connection)
+        reads = seo_fast.ReportReads(st.session_state, user_scope(user), reader.reports.cache.generation)
+        key = ('Blog opportunities', reader.reports.identity(connection), json.dumps(filters, sort_keys=True, default=str))
+        snapshot = reads.fetch(key, lambda: _blog_search_snapshot(reader, filters))
+        reads.watch()
+        # Never run the prompt autosave against empty loading placeholders.
+        if snapshot is None:
+            return
+    elif reader is not None:
+        snapshot = _blog_search_snapshot(reader, filters, use_cache)
     else:
         snapshot = _load_reporting_snapshot(
             filters,

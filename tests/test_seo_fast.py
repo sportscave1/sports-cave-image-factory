@@ -131,3 +131,32 @@ def test_saved_report_survives_restart_and_older_writes(database, monkeypatch):
     fast._persist('snapshot', SAVED)
     fast._persist('snapshot', dict(SAVED, checked='2026-11-02', clicks=8))
     assert fast._saved('snapshot') == SAVED
+
+
+def test_archive_loads_headlines_without_full_reports(database, monkeypatch):
+    import seo_daily_ui
+    import supabase_backend as db
+    jobs, cur = database
+    monkeypatch.setattr(db, 'read_connection', jobs.connect)
+    cur.execute('CREATE TABLE app_settings(key text PRIMARY KEY, value jsonb)')
+    cur.execute("""INSERT INTO app_settings VALUES
+        ('seo_daily_report:2026-12-01', '{"date":"2026-12-01","summary":"Saved","full":"large"}'),
+        ('seo_daily_report:2026-12-02', '{"date":"2026-12-02","summary":"Latest"}'),
+        ('other', '{}')""")
+    rows = seo_daily_ui._archive_headings()
+    assert [r['summary'] for r in rows] == ['Latest', 'Saved']
+    assert rows[1] == dict(key='seo_daily_report:2026-12-01', day='2026-12-01', summary='Saved')
+
+
+def test_project_reads_skip_migrations_and_use_read_pool():
+    from unittest.mock import MagicMock
+    import seo_blog_workflow
+    backend = MagicMock()
+    store = seo_blog_workflow.PostgresBlogProjectStore(backend)
+    store.list_projects(owner_id='reader')
+    store.list_shopify_targets()
+    backend.connect.assert_not_called()
+    assert backend.read_connection.call_count == 2
+    cursor = backend.read_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    assert 'owner_id=%s' in cursor.execute.call_args_list[0].args[0]
+    assert all(call.args[0].strip().startswith('SELECT') for call in cursor.execute.call_args_list)

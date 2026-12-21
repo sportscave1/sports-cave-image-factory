@@ -1223,14 +1223,15 @@ class PostgresBlogProjectStore:
         self._schema_ready = True
 
     def list_projects(self, *, owner_id="", include_all=False, limit=50):
-        self.ensure_schema()
+        # Opening the editor is read-only. Schema setup belongs to deployment.
+        backend = self._backend()
         clauses = ["workspace_key=%s"]
         params = [WORKSPACE_KEY]
         if owner_id and not include_all:
             clauses.append("owner_id=%s")
             params.append(str(owner_id))
         params.append(int(limit))
-        with self._backend().connect() as connection:
+        with getattr(backend, "read_connection", backend.connect)() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     f"SELECT * FROM seo_blog_projects_v2 WHERE {' AND '.join(clauses)} "
@@ -1253,8 +1254,8 @@ class PostgresBlogProjectStore:
 
     def list_shopify_targets(self, limit=500):
         """Read the saved Shopify/canonical inventory; never call Shopify from the Blog route."""
-        self.ensure_schema()
-        with self._backend().connect() as connection:
+        backend = self._backend()
+        with getattr(backend, "read_connection", backend.connect)() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """

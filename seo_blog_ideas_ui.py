@@ -50,14 +50,24 @@ def render_blog(user, store):
     section = st.radio("Blog", ("Ideas", "Blog projects"), horizontal=True, key=VIEW,
                        label_visibility="collapsed")
     if section == "Blog projects":
-        from seo_phase1_ui import load_analytics_state
-        state = load_analytics_state(store)
-        if state is not None:
-            if model.local_mode():
+        if model.local_mode():
+            from seo_phase1_ui import load_analytics_state
+            state = load_analytics_state(store)
+            if state is not None:
                 seo_page._render_blog_v2(state, user, project_store=model.LocalBlogProjects(store),
                     reporting_reader=model.LocalResearch(st.session_state.get("seo-phase1-scan-evidence")))
-            else:
-                seo_page._render_blog_v2(state, user)
+        else:
+            import seo_workspace
+            import supabase_backend as db
+            try:
+                with db.read_connection() as conn, conn.cursor() as cur:
+                    cur.execute("SELECT payload->'target_library' AS targets FROM seo_workspace_state WHERE workspace_key=%s",
+                                (seo_workspace.SEO_WORKSPACE_KEY,))
+                    targets = (cur.fetchone() or {}).get('targets') or []
+            except Exception:
+                st.warning('Saved targets are temporarily unavailable. Please retry.')
+                return
+            seo_page._render_blog_v2({'target_library': targets}, user)
         return
 
     seo_page._header(SEO_BLOG_ROUTE, title="Blog ideas")

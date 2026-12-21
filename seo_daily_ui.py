@@ -201,6 +201,7 @@ def render(user, store, reports, navigate, *, route):
             import seo_fast
             if hasattr(store, 'outreach_summary'):
                 seo_fast.PANELS.read('outreach', store.outreach_summary)
+            seo_fast.PANELS.read('archive', _archive_headings)
             context = seo_fast.display_index()
             if context is None:
                 st.html('<div class="seo-section-title">SEO Overview</div>')
@@ -272,6 +273,8 @@ def render(user, store, reports, navigate, *, route):
         if route == nav.SEO_HISTORY_ROUTE and not model.local_mode():
             import seo_fast
             from workspace_display_cache import user_scope
+            _archive()
+            st.subheader('Activity')
             bundle = seo_fast.panel(('history', user_scope(user)), lambda: _history_data(user, store))
             if bundle is not None:
                 _history(user, *bundle)
@@ -301,31 +304,46 @@ def render(user, store, reports, navigate, *, route):
             seo_page._render_internal_linking(store, state, user)
 
 
+def _archive_headings():
+    import supabase_backend as db
+    with db.read_connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT key, value->>'date' AS day, left(value->>'summary', 100) AS summary
+            FROM app_settings WHERE starts_with(key, %s) ORDER BY key DESC LIMIT 30
+        """, (report.HISTORY,))
+        return list(cur.fetchall())
+
+
+def _archive():
+    import seo_fast
+    import supabase_backend as db
+    st.subheader('Daily reports')
+    editions = seo_fast.panel('archive', _archive_headings)
+    if editions == []:
+        st.caption('No archived editions yet.')
+    for item in editions or []:
+        key = item['key']
+        archive = st.expander(f"{item['day']} · {item['summary']}", key=key, on_change='rerun')
+        if archive.open:
+            with archive:
+                edition = seo_fast.panel(('edition', key), lambda k=key: db.get_app_setting(
+                    k, default={}, pooled=True, ensure_schema_first=False))
+                if edition is not None:
+                    st.json(edition)
+
+
 def _history_data(user, store):
     import supabase_backend as db
     from types import SimpleNamespace
     state = store.load()
     events, errors = model.read_saved_events(SimpleNamespace(connect=db.read_connection),
                                              actor_id=user.get('id') or '', admin=os_accounts.is_admin(user))
-    editions = []
-    try:
-        with db.read_connection() as conn, conn.cursor() as cur:
-            cur.execute('SELECT value FROM app_settings WHERE key LIKE %s ORDER BY key DESC LIMIT 30',
-                        (report.HISTORY + '%',))
-            editions = [row['value'] for row in cur.fetchall()]
-    except Exception:
-        errors.append('Report archive')
     return ({'workspace_events': state['workspace_events'] + events,
              'plan_items': [dict(id=r['id'], admin_only=True) for r in state['plan_items'] if r.get('admin_only')]},
-            editions, errors)
+            errors)
 
 
-def _history(user, state, editions=(), errors=()):
-    for i, item in enumerate(editions):
-        archive = st.expander(item['date'] + ' · ' + item['summary'][:100],
-                              key=f"seo-archive-{item['date']}-{i}", on_change='rerun')
-        if archive.open:
-            archive.json(item)
+def _history(user, state, errors=()):
     if errors:
         st.caption('Unavailable history sources include ' + ', '.join(errors) + '.')
     ui.history(user, state, loaded=True)
