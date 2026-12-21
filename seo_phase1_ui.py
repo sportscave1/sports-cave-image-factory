@@ -567,7 +567,10 @@ def render(user,route,*,store=None,navigate=None,google_store=None,reporting_rea
         st.markdown('<style>[data-testid="stMetricLabel"] {min-height:3rem;height:auto} [data-testid="stMetricLabel"] p {white-space:normal!important;overflow:visible!important}</style>',unsafe_allow_html=True)
     status='ready'
     try:
-        if destination == nav.SEO_ANALYTICS_ROUTE:
+        if route == nav.SEO_BLOG_ROUTE:
+            from seo_blog_ideas_ui import render_blog
+            render_blog(user, store)
+        elif destination == nav.SEO_ANALYTICS_ROUTE:
             from website_analytics import compact_styles, recommendation_panel, tool_summaries
 
             compact_styles()

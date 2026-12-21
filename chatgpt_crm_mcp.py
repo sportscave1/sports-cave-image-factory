@@ -95,7 +95,8 @@ BRIEF_TOOLS = {
     "submit_daily_home_brief": (PUBLISH_SCOPE, "dashboard", "Submit a completed Home brief",
                                "Queue today's completed Sports, Meta, SEO or Designs to Refresh edition "
                                "for publication to Sports Cave OS Home. Compatibility for Google weekly reports: "
-                               "kind=meta with edition.destination=ads_google routes only to Ads > Google, never Home.", BRIEF_SUBMIT),
+                               "kind=meta with edition.destination=ads_google routes only to Ads > Google, never Home. "
+                               "destination=seo_blog with operation context, initial or replace routes only to SEO Blog Ideas.", BRIEF_SUBMIT),
     "get_daily_home_brief_status": (PUBLISH_SCOPE, "dashboard", "Get Home brief publication status",
                                    "Read today's publication status for one Home brief.", BRIEF_STATUS),
 }
@@ -560,6 +561,14 @@ async def mcp(request):
                     summary = await run_in_threadpool(OutreachStore().submit, edition)
                 else:
                     raise ValueError("Choose history or submit for Marketplace Outreach.")
+            elif (schema is BRIEF_SUBMIT and isinstance(arguments.get("edition"), dict)
+                  and arguments["edition"].get("destination") == "seo_blog"):
+                if arguments.get("kind") != "meta":
+                    raise ValueError("Use the Blog Ideas compatibility route.")
+                if not await run_in_threadpool(_active_owner, claims, "seo_blog"):
+                    return _challenge()
+                import seo_blog_ideas
+                summary = await run_in_threadpool(seo_blog_ideas.deliver, arguments["edition"])
             elif (schema is BRIEF_SUBMIT and arguments.get("kind") == "meta"
                   and isinstance(arguments.get("edition"), dict)
                   and arguments["edition"].get("destination") == "seo"):
@@ -607,6 +616,9 @@ async def mcp(request):
                 summary = await run_in_threadpool(reader, *report_args)
                 if (name == "get_growth_analytics"
                         and await run_in_threadpool(_active_owner, claims, "seo")):
+                    # Installed catalogs only expose the original Home brief enum.
+                    if briefs.enabled():
+                        summary["seo_blog_ideas_enabled"] = True
                     from seo_daily_context import context as seo_context
                     try:
                         summary["seo_daily_context"] = await run_in_threadpool(seo_context, *report_args)

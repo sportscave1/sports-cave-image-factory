@@ -4192,6 +4192,14 @@ def _render_blog_v2(state, user, *, phase4_store=None, reporting_reader=None, pr
     key_root = f"{seo_blog_workflow.STATE_PREFIX}{selected_id}"
     brief["project_title"] = project.get("title") or brief.get("project_title") or ""
 
+    weekly = brief.get("weekly_idea")
+    if weekly:
+        st.caption(f"Companion · {weekly['date']} · {weekly['format']}")
+        st.write(weekly["question"])
+        st.caption(weekly["evidence"])
+        st.link_button(weekly["target_title"], weekly["target_url"])
+        if not brief.get("gsc_seed_query"):
+            st.info("Choose a related Search Console query to start research for this idea.")
     st.subheader("1. Choose an opportunity")
     with st.expander("Opportunity filters", expanded=False):
         filters = _reporting_filters()
@@ -4268,11 +4276,15 @@ def _render_blog_v2(state, user, *, phase4_store=None, reporting_reader=None, pr
             )
             if query_changed:
                 brief = seo_blog_workflow.prefill_from_opportunity(brief, selected_row)
-                brief["project_title"] = new_query
+                if weekly:
+                    brief.update(working_article_title=weekly["title"], fan_questions=[weekly["question"]],
+                                 target_title=weekly["target_title"], target_url=weekly["target_url"],
+                                 internal_links=[weekly["target_url"]])
+                brief["project_title"] = weekly["title"] if weekly else new_query
                 project.update(
-                    title=new_query,
+                    title=brief["project_title"],
                     primary_keyword="",
-                    target_url="",
+                    target_url=brief.get("target_url", ""),
                     prompt_2="",
                     prompt_2_hash="",
                     status="Idea",

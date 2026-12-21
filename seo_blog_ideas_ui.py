@@ -1,0 +1,102 @@
+"""The existing SEO Blog route, with a lightweight Ideas view before the project editor."""
+from datetime import date, timedelta
+import html
+import uuid
+
+import streamlit as st
+
+import os_accounts
+import seo_blog_workflow as blog
+import seo_phase1 as model
+from seo_navigation import SEO_BLOG_ROUTE
+from sports_sales_calendar import sydney_date
+
+VIEW = "seo-blog-section"
+OPEN = "seo-blog-open-project"
+
+
+def _start(user, store, idea, day):
+    import seo_page
+
+    projects = (model.LocalBlogProjects(store) if model.local_mode()
+                else blog.PostgresBlogProjectStore())
+    owned = projects.list_projects(owner_id=user["id"], include_all=os_accounts.is_admin(user))
+    for project in owned:
+        if (project.get("title") or "").casefold() == idea["title"].casefold():
+            return project["project_id"]
+    brief = blog.normalize_brief({
+        "working_article_title": idea["title"], "fan_questions": [idea["question"]],
+        "target_title": idea["target_title"], "target_url": idea["target_url"],
+        "internal_links": [idea["target_url"]], "publication_preference": "Draft",
+        "gsc_seed_query": idea["gsc_query"],
+        "weekly_idea": {**idea, "date": day},
+    })
+    created = projects.save_project({
+        "project_id": str(uuid.uuid4()), "owner_id": user["id"],
+        "owner_name": seo_page._actor_name(user), "status": "Idea", "title": idea["title"],
+        "brief": brief, "opportunity_snapshot": {"query": idea["gsc_query"]} if idea["gsc_query"] else {},
+    })
+    seo_page._blog_activity(projects, created, user, "seo_blog_brief_created", "Blog brief from weekly Ideas")
+    return created["project_id"]
+
+
+def render_blog(user, store):
+    import seo_page
+
+    pending = st.session_state.pop(OPEN, None)
+    if pending:
+        st.session_state[VIEW] = "Blog projects"
+        st.session_state[blog.STATE_PREFIX + "project"] = pending
+    section = st.radio("Blog", ("Ideas", "Blog projects"), horizontal=True, key=VIEW,
+                       label_visibility="collapsed")
+    if section == "Blog projects":
+        from seo_phase1_ui import load_analytics_state
+        state = load_analytics_state(store)
+        if state is not None:
+            if model.local_mode():
+                seo_page._render_blog_v2(state, user, project_store=model.LocalBlogProjects(store),
+                    reporting_reader=model.LocalResearch(st.session_state.get("seo-phase1-scan-evidence")))
+            else:
+                seo_page._render_blog_v2(state, user)
+        return
+
+    seo_page._header(SEO_BLOG_ROUTE, title="Blog ideas")
+    st.caption("Fridays at 3:00 am Sydney time · Up to five ideas, ranked by reader interest and fit for collectors.")
+    try:
+        if model.local_mode():
+            batch = store.load().get("settings", {}).get("weekly_blog_ideas")
+        else:
+            from seo_blog_ideas import current
+            batch = current()
+    except Exception:
+        st.warning("Weekly ideas couldn’t be loaded. Your Blog projects are still available.")
+        return
+    if not batch:
+        st.info("The first shortlist will appear here after Companion delivers it.")
+        return
+
+    day = date.fromisoformat(batch["date"])
+    st.caption(f"Week of {day.day} {day:%B %Y} · Briefs you start stay in Blog projects.")
+    if sydney_date() >= day + timedelta(days=(4 - day.weekday()) % 7 or 7):
+        st.warning("Showing the last successful review while the next shortlist is pending.")
+    for rank, idea in enumerate(batch["ideas"], 1):
+        with st.container(border=True):
+            copy, action = st.columns([4, 1], vertical_alignment="center")
+            copy.caption(f"{rank} / {idea['format'].capitalize()}")
+            copy.markdown(f"<strong>{html.escape(idea['title'])}</strong>", unsafe_allow_html=True)
+            copy.write(idea["question"])
+            copy.caption(idea["evidence"])
+            copy.link_button(idea["target_title"], idea["target_url"])
+            if action.button("Start brief", key=f"seo-idea-{day}-{rank}"):
+                try:
+                    st.session_state[OPEN] = _start(user, store, idea, day.isoformat())
+                except Exception:
+                    st.warning("Couldn’t open the brief. Check Blog projects before trying again.")
+                else:
+                    st.rerun()
+    if not batch["ideas"]:
+        st.info("No new ideas had enough evidence and an available edition or collection this week.")
+    if batch["source_gaps"]:
+        with st.expander("Source coverage"):
+            for gap in batch["source_gaps"]:
+                st.write(gap)

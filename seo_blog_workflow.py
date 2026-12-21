@@ -792,6 +792,13 @@ def build_prompt_1(
         if reference_count
         else "No saved product reference is supplied. Research the public Sports Cave storefront directly."
     )
+    weekly = brief.get("weekly_idea")
+    weekly_context = ""
+    if weekly:
+        weekly_context = (
+            "\nWEEKLY BLOG IDEA (research leads only, verify evidence and availability again)\n"
+            + json.dumps(weekly, ensure_ascii=False) + "\n"
+        )
     return f"""SPORTS CAVE SEO BLOG STRATEGY RESEARCH - PROMPT 1
 
 ROLE AND PURPOSE
@@ -806,7 +813,7 @@ SEO, fan-interest and commercially relevant content strategy.
 PROJECT ID: {project_id}
 
 SELECTED REAL GSC OPPORTUNITY
-{_evidence_lines(brief, opportunity, source_date)}
+{_evidence_lines(brief, opportunity, source_date)}{weekly_context}
 
 SPORTS CAVE STOREFRONT CONTEXT
 Public storefront: https://www.sportscaveshop.com/
