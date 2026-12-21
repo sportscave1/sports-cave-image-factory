@@ -1077,13 +1077,21 @@
       #sc-os-companion-status {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));}
     }
 
-    /* Five compact desktop cards; mobile rotates one active queue locally. */
+    /* Six compact desktop cards; mobile rotates one active queue locally. */
     #${ROOT_ID} .sc-os-topbar-brand-copy {display:none;}
     @media(min-width:1101px) {
-      #${ROOT_ID},#${ROOT_ID}.sc-has-staff-upload {grid-template-columns:54px auto auto auto minmax(0,1fr);column-gap:6px;}
-      #${ROOT_ID}.sc-has-posting,#${ROOT_ID}.sc-has-staff-upload.sc-has-posting {grid-template-columns:54px auto auto auto 150px minmax(0,1fr);}
-      #${ROOT_ID} .sc-os-topbar-brand {padding-inline:4px;}
-      #${ROOT_ID} #sc-os-companion-status {gap:6px;}
+      #${ROOT_ID},#${ROOT_ID}.sc-has-staff-upload {grid-template-columns:46px auto auto auto minmax(0,1fr);column-gap:2px;}
+      #${ROOT_ID}.sc-has-posting,#${ROOT_ID}.sc-has-staff-upload.sc-has-posting {grid-template-columns:46px auto auto auto min(10vw,140px) minmax(0,1fr);}
+      #${ROOT_ID} .sc-os-topbar-brand {padding-inline:2px;}
+      #${ROOT_ID} .sc-os-navigation {padding-inline:2px;gap:2px;}
+      #${ROOT_ID} .sc-os-topbar-actions {padding-inline:0 4px;gap:0;}
+      #${ROOT_ID} .sc-os-topbar-icon-button {width:36px;}
+      #${ROOT_ID} #sc-os-companion-status {gap:4px;padding-inline:0 6px;}
+    }
+    @media(min-width:601px) {
+      #sc-os-companion-status summary {padding-inline:4px;}
+      #sc-os-companion-status .sc-companion-name {letter-spacing:0;font-size:clamp(9px,.74vw,10px);}
+      #sc-os-editions-card {flex-grow:1.18;}
     }
     @media(max-width:600px) {
       body:has(#${ROOT_ID}.sc-has-staff-upload) {--sc-topbar-height:168px!important;}
@@ -1192,6 +1200,12 @@
         <details id="sc-os-orders-status" class="sc-companion-details">
           <summary><span class="sc-companion-name">Orders</span><span id="sc-os-orders-title" class="sc-companion-title"></span><span id="sc-os-orders-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-orders-meter" max="100" aria-label="Orders checkpoint"></progress></summary>
           <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-orders-close" type="button" aria-label="Close Orders status">×</button><div id="sc-os-orders-list"></div></div>
+        </details>
+      </div>
+      <div id="sc-os-seo-card" class="sc-companion-card" hidden>
+        <details id="sc-os-seo-status" class="sc-companion-details">
+          <summary><span class="sc-companion-name">SEO</span><span id="sc-os-seo-title" class="sc-companion-title"></span><span id="sc-os-seo-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-seo-meter" max="100" aria-label="SEO checkpoint"></progress></summary>
+          <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-seo-close" type="button" aria-label="Close SEO status">×</button><div id="sc-os-seo-list"></div></div>
         </details>
       </div>
     </div>
@@ -1311,7 +1325,7 @@
       queue, root.querySelector("#sc-os-queue-" + queue),
     ]));
     let queues = {};
-    const companionPanels = Object.fromEntries(["design", "ads", "editions", "orders"].map(name => [name, {
+    const companionPanels = Object.fromEntries(["design", "ads", "editions", "orders", "seo"].map(name => [name, {
       card:root.querySelector(`#sc-os-${name}-card`),
       panel:root.querySelector(`#sc-os-${name}-status`),
       title:root.querySelector(`#sc-os-${name}-title`),
@@ -1552,7 +1566,7 @@
     let mobileRotation=0;
     const rotateMobileQueues = (advance=false) => {
       if(doc.hidden || [...root.querySelectorAll('#sc-os-companion-status details')].some(item=>item.open))return;
-      const active=['design','upload','ads','editions','orders'].filter(name=>{
+      const active=['design','upload','ads','editions','orders','seo'].filter(name=>{
         const control=queues[name],card=root.querySelector('#sc-os-'+name+'-card');
         if(!card || card.hidden)return false;
         if(control?.unavailable || control?.waiting)return true;
@@ -1856,7 +1870,7 @@
           }else if(article._posting){article._posting.remove();article._posting=null;}
           return article;
         });
-        const queueLink=elements.queueLink || doc.createElement('a');elements.queueLink=queueLink;queueLink.href=name==='orders'?'/?page=orders':name==='editions'?'/?page=edition_ops':'/?page=upload_companion';queueLink.textContent=name==='orders'?'Open Orders':name==='editions'?'Open Edition Ops':'Open Companion Queues';
+        const queueLink=elements.queueLink || doc.createElement('a');elements.queueLink=queueLink;queueLink.href=name==='seo'?'/?page=seo_blog':name==='orders'?'/?page=orders':name==='editions'?'/?page=edition_ops':'/?page=upload_companion';queueLink.textContent=name==='seo'?'Open SEO Blog':name==='orders'?'Open Orders':name==='editions'?'Open Edition Ops':'Open Companion Queues';
         if(name==='ads'){
           const retained=new Set(jobs.slice(0,10).map(item=>item.id));
           for(const id of adRows.keys())if(!retained.has(id))adRows.delete(id);

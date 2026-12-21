@@ -1,0 +1,89 @@
+"""Synthetic paired desktop, disposable Postgres and Shopify. Never use production."""
+import json
+
+import pytest
+
+from tests.test_seo_blog_ideas import row, database  # noqa: F401
+import seo_sales_queue as queue
+import seo_sales_shopify as shop
+import seo_sales_blog as blog
+import seo_blog_ideas
+from product_upload_staff_queue import digest
+
+COPY = dict(headline='A summer to remember', room=2, tags=['cricket'], alt='Framed cricket portrait',
+            story=['Some summers stay with you. The noise of the crowd, the turn, the sudden hush.',
+                   'Give that moment a permanent home with the Shane Warne Black frame edition.'],
+            slug='the-turn', seo_title='Warne in Black', description='Choose your frame and size.')
+PRODUCT = dict(id='gid://shopify/Product/123', handle='warne', title='Shane Warne', productType='Print',
+               onlineStoreUrl='https://www.sportscaveshop.com/products/warne', tags=['Cricket'],
+               collections=dict(nodes=[dict(title='Cricket', handle='cricket')]))
+
+
+def test_handoff():
+    prompt, photos = blog.briefs(row(), PRODUCT, 'a'*32)
+    assert len(photos) == 3 and all('GLAZING:' in x and 'Resolved on-image copy' not in x for x in photos)
+    assert 'Claim your edition' in prompt and 'Warne' in prompt
+    assert blog.parse_copy(json.dumps(COPY)) == COPY
+    with pytest.raises(blog.Review):
+        blog.parse_copy(json.dumps(dict(COPY, headline='<script>bad</script>')))
+
+
+def test_retry_after_lost_response(database, monkeypatch):
+    jobs, sql = database
+    token = 'x'*43
+    user = {'id':'owner'}
+    sql.execute('CREATE TABLE app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz)')
+    sql.execute('CREATE TABLE product_upload_desktop(singleton boolean,token_hash text)')
+    sql.execute('INSERT INTO product_upload_desktop VALUES(true,%s)',(digest(token),))
+    queue._put(sql, seo_blog_ideas.KEY, dict(current=dict(ideas=[row()])))
+    monkeypatch.setattr(queue,'connect',jobs.connect)
+    monkeypatch.setattr(queue,'permitted',lambda u: u == user)
+    monkeypatch.setattr(queue.os_accounts.DEFAULT_STORE,'get_user',lambda uid:user)
+    monkeypatch.setattr(shop,'check',lambda:None)
+    monkeypatch.setattr(shop,'select',lambda idea:(PRODUCT,'test'))
+    monkeypatch.setattr(shop,'listing',lambda handle:PRODUCT)
+    monkeypatch.setattr(shop,'upload',lambda job,raw:'media')
+    with pytest.raises(PermissionError):
+        queue.tick('z'*43,dict(action='poll'))
+    queue.change(user,idea=row())
+    queue.change(user,idea=row())
+    poll = lambda:queue.tick(token,dict(action='poll'))
+    assert poll()['active']
+    for step,data in [('copy',json.dumps(COPY).encode()),('hero',b'image')]:
+        current = poll()
+        assert current['step']==step
+        event = dict(id=current['id'],marker=current['marker'])
+        assert queue.tick(token,dict(event,action='permit'))['ok']
+        with pytest.raises(ValueError):
+            queue.tick(token,dict(event,action='permit'))
+        assert queue.tick(token,dict(event,action=step),data)['active']
+    saved = []
+    indexed = []
+
+    def gql(query,**kwargs):
+        if query == shop.FIND:
+            return dict(articles=dict(nodes=indexed))
+        if query == shop.READY:
+            return dict(node=dict(fileStatus='READY', image={'url':'https://cdn.shopify.com/test.webp'}))
+        assert query == shop.CREATE
+        article = kwargs['article']
+        assert article['isPublished'] is False and 'publishDate' not in article
+        assert article['templateSuffix']=='sc-edition' and article['body'].count('<p>')==2
+        assert {m['key'] for m in article['metafields']} == {'title_tag','description_tag','edition','job'}
+        saved.append(dict(id='gid://shopify/Article/55', blog=dict(id=shop.BLOG), handle=article['handle'],
+                         templateSuffix='sc-edition', isPublished=False, receipt=dict(value=event['id']),
+                         product=dict(value=PRODUCT['id'])))
+        raise TimeoutError
+
+    monkeypatch.setattr(shop,'gql',gql)
+    poll()
+    for visible in (False, True):
+        if visible:
+            indexed.extend(saved)
+        queue.change(user,retry=event['id'])
+        poll()
+    queue.change(user,idea=row())
+    state,rows=queue.dashboard(user)
+    assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
+    with pytest.raises(blog.Review):
+        shop.verify(rows[0],dict(saved[0],isPublished=True))

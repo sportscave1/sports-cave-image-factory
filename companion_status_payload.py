@@ -24,7 +24,7 @@ def payload(result):
         value['jobs'].append(job)
     if 'queues' in result:
         value['queues'] = {}
-        for name in ('upload', 'design', 'ads', 'editions', 'orders'):
+        for name in ('upload', 'design', 'ads', 'editions', 'orders', 'seo'):
             if name not in result['queues']:
                 continue
             control = result['queues'][name]

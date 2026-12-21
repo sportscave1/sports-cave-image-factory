@@ -147,7 +147,7 @@ def test_design_progress_survives_reload_without_replaying_history():
             browser.close()
 
 
-def test_four_cards_search_overlay_and_responsive_layout(tmp_path):
+def test_six_cards_search_overlay_and_responsive_layout(tmp_path):
     source = (Path(__file__).resolve().parents[1] / 'components/sports_cave_top_bar/index.html').read_text(encoding='utf8')
     payload = dict(online=True, jobs=[dict(id='upload',title='Collector Tribute',stage=2,
         label='Generating mockups',percent=34,detail='',updated_at='fixture')], queues=dict(
@@ -158,6 +158,8 @@ def test_four_cards_search_overlay_and_responsive_layout(tmp_path):
             state='running',label='Waiting for ad copy and three covers',percent=40)])))
     payload['queues']['editions'] = dict(enabled=True,online=True,waiting=2,jobs=[dict(
         id='edition',title='Edition artwork',state='running',label='Photoshop',percent=0)])
+    for key in ('orders','seo'):
+        payload['queues'][key] = dict(enabled=True,online=True,waiting=0,jobs=[])
     config = dict(appName='Sports Cave OS',appSubtitle='Operations System',filesEnabled=True,
         uploadScope='fixture-admin',staffUploadProgress=True,currentRouteKey='ads',revision='fixture',
         searchIndex=[dict(group='Pages',title='Ads',subtitle='New Ads',route_key='ads',aliases=[],keywords=[])],
@@ -188,8 +190,9 @@ def test_four_cards_search_overlay_and_responsive_layout(tmp_path):
             page.goto('http://fixture.test/')
             expect(page.locator('#sc-os-ads-title')).to_have_text('Broadway Joe')
             expect(page.locator('#sc-os-global-search')).to_be_hidden()
-            cards = ['#sc-os-design-card','#sc-os-upload-card','#sc-os-ads-card','#sc-os-editions-card']
-            for width in (1600,1280,1024,820,600,390):
+            cards = ['#sc-os-design-card','#sc-os-upload-card','#sc-os-ads-card','#sc-os-editions-card',
+                     '#sc-os-orders-card','#sc-os-seo-card']
+            for width in (1920,1600,1280,1101,1024,820,601,600,390):
                 page.set_viewport_size({'width':width,'height':700})
                 boxes = [page.locator(selector).bounding_box() for selector in cards]
                 if width <= 600:

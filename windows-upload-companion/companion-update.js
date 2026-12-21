@@ -22,7 +22,7 @@ function companionLocalBusy(){
     (typeof inboxActive!=='undefined' && inboxActive) ||
     (typeof prodigiBrowserTransfer!=='undefined' && prodigiBrowserTransfer) ||
     (typeof ordersContinuationTimer!=='undefined' && ordersContinuationTimer!==null) ||
-    globalThis.companionStudioBusy?.());
+    globalThis.companionSeoBusy?.() || globalThis.companionStudioBusy?.());
 }
 
 // Split workers acknowledge only their own role. A failed or interrupted

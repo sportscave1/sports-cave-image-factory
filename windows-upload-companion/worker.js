@@ -23,6 +23,7 @@ importScripts('prodigi-signin.js');
 importScripts('orders-wake.js');
 importScripts('inbox-queue.js');
 importScripts('studio-queue.js');
+importScripts('seo-queue.js');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyFor = id => 'upload:' + id;
 

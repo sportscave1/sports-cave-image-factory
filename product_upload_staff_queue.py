@@ -635,6 +635,7 @@ def header_queue_status(*, include_ads=True, edition_context=None):
             (SELECT enabled FROM morning_design_control WHERE singleton) AS design_enabled,
             (SELECT count(*) FROM product_upload_staff_jobs WHERE stage=0
                 AND NOT EXISTS(SELECT 1 FROM app_settings WHERE key=%s || COALESCE(dispatch_id,id)::text)) AS upload_waiting,
+            (SELECT value FROM app_settings WHERE key='seo-sales:status') AS seo_status,
             (SELECT value FROM app_settings WHERE key=%s) AS upload_enabled''', (CANCEL_KEY, CONTROL_KEY))
         row = cur.fetchone()
     if edition_context is None:
@@ -643,6 +644,7 @@ def header_queue_status(*, include_ads=True, edition_context=None):
     else:
         editions = edition_context()
     queues = {
+        'seo': __import__('seo_sales_queue').header(row.get('seo_status')),
         'orders': __import__('orders_companion_header').snapshot(connect, editions=editions),
         'design': dict(waiting=row['design_waiting'], enabled=bool(row['design_enabled'])),
         'upload': dict(waiting=row['upload_waiting'], enabled=row['upload_enabled'] is not False),

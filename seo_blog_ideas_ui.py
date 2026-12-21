@@ -79,6 +79,9 @@ def render_blog(user, store):
         return
 
     seo_page._header(SEO_BLOG_ROUTE, title="Blog ideas")
+    if not model.local_mode():
+        import seo_sales_ui
+        seo_sales_ui.controls(user)
     st.caption("Fridays at 3:00 am Sydney time · Up to five ideas, ranked by reader interest and fit for collectors.")
     try:
         if model.local_mode():
@@ -109,6 +112,8 @@ def render_blog(user, store):
             copy.write(idea["question"])
             copy.caption(idea["evidence"])
             copy.link_button(idea["target_title"], idea["target_url"])
+            if not model.local_mode():
+                seo_sales_ui.create_button(action, user, idea)
             if action.button("Start brief", key=f"seo-idea-{day}-{rank}"):
                 try:
                     st.session_state[OPEN] = _start(user, store, idea, day.isoformat())

@@ -9,7 +9,7 @@ def extension_package():
     source = Path(__file__).parent / 'windows-upload-companion'
     archive = BytesIO()
     with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as bundle:
-        for filename in ('studio-chat.js', 'studio-queue.js'):
+        for filename in ('studio-chat.js', 'studio-queue.js', 'seo-queue.js'):
             bundle.write(source / filename, filename)
         for filename in ('manifest.json', 'message-deadline.js', 'os-bridge.js', 'queue-wake.js', 'worker.js', 'composer.js', 'staff-queue.js', 'upload-stages.js', 'upload-shopify.js', 'design-queue.js', 'design-delivery.js', 'design-artifacts.js', 'design-library.js', 'design-download.js', 'ad-queue.js', 'ad-artifacts.js', 'ad-downloads.js', 'ad-library.js', 'ad-repair.js', 'companion-update.js', 'prodigi-channel.js', 'orders-queue.js', 'orders-progress.js', 'orders-execution.js', 'orders-wake.js', 'prodigi-browser.js', 'prodigi-wait.js', 'prodigi-page.js', 'prodigi-dashboard-qa.js', 'prodigi-signin.js', 'prodigi-signin-page.js', 'inbox-queue.js', 'inbox-page.js'):
             bundle.write(source / filename, filename)
@@ -169,7 +169,7 @@ def render_page(user):
     _markup('<style>' + (Path(__file__).parent / 'components' / 'companion_queues.css').read_text(encoding='utf8') + '</style>')
     with st.container(key='companion-dashboard'):
         _markup('<div class="cq-hero"><div><div class="cq-eyebrow">SPORTS CAVE / AUTOMATION</div>'
-                '<h1>Companion control</h1><p>Designs, product uploads, Meta ads, order preparation and SEO audits.</p></div>'
+                '<h1>Companion control</h1><p>Designs, product uploads, Meta ads, order preparation, blog drafts and SEO audits.</p></div>'
                 '<div class="cq-capacity"><span>PARALLEL CAPACITY</span><strong>1 design <i>+</i> 1 upload <i>+</i> 1 ad <i>+</i> 1 order</strong>'
                 '<small>Independent queues · automatic progression</small></div></div>')
         with st.expander('This browser · companion version'):
@@ -195,6 +195,8 @@ def render_page(user):
                 dashboard()
         if seo.open:
             with seo:
+                import seo_sales_ui
+                seo_sales_ui.controls(user, manage=True)
                 from seo_companion_ui import controls
                 controls(user)
 

@@ -49,6 +49,12 @@
     return turn && clean(turn.innerText).startsWith(m.marker+' ') ? turn : null;
   }
   function allowed(m,node) {
+    if(!ad && m.type==='seo:journal' && m.marker.endsWith('_hero')) {
+      const form=node?.closest('form');
+      const files=form?.querySelectorAll('button[aria-label^="Remove "],button[data-testid*="attachment"]');
+      return owner===m.marker && location.pathname==='/' && node.isConnected && files?.length===1 &&
+        files[0]===attachment && !busy() && !select(userSelector+', [data-message-author-role="assistant"]');
+    }
     if(!ad)return emptyChat(m.marker,node);
     const form=node?.closest('form');
     return adChat.test(m.chat||'') && m.chat===location.href && stagePattern.test(m.stage||'') &&
@@ -126,7 +132,52 @@
     if(ad && (ownedTurn(m)!==turn || busy()))return {state:'waiting'};
     return {state:'image', bytes};
   }
+  // Only standalone journal tabs can consume this adapter. Project tabs keep their own bindings.
+  let attachment, attaching=false;
+  async function journal(m) {
+    if(m.op==='collect'){
+      if(m.marker.endsWith('_hero'))return collect(m);
+      const turns=users();
+      if(!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) || turns.length!==1 ||
+          !clean(turns[0]?.textContent).startsWith(m.marker+' ') || busy())return {state:'waiting'};
+      const answers=all('[data-message-author-role="assistant"]');
+      const answer=answers.at(-1);
+      if(!answer || !(turns[0].compareDocumentPosition(answer)&Node.DOCUMENT_POSITION_FOLLOWING))
+        return {state:'working'};
+      const text=(answer.querySelector('pre code') || answer).innerText.trim();
+      if(!text || text.length>10000 || !text.includes('}'))return {state:'working'};
+      return {state:'copy',text};
+    }
+    if(!['prepare','send'].includes(m.op) || !m.prompt?.startsWith(m.marker+' ') || owner!==m.marker)
+      return {state:'waiting'};
+    if(m.op==='prepare' && m.marker.endsWith('_hero') && !attachment){
+      const node=editor();
+      if(!node || !emptyChat(m.marker,node) || draft(node) || attaching)return {state:'waiting'};
+      if(!m.ref)return {state:'reference'};
+      attaching=true;
+      const ref=m.ref, bytes=Uint8Array.from(atob(ref.data),c=>c.charCodeAt(0));
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(hash!==ref.sha256 || bytes.length!==ref.size || ref.name!=='sports-cave-black-frame.webp' ||
+          !emptyChat(m.marker,node) || draft(node))return {state:'blocked'};
+      const data=new DataTransfer();
+      data.items.add(new File([bytes],ref.name,{type:'image/webp'}));
+      node.focus();
+      node.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+      for(let n=0;n<60 && !attachment;n++){
+        await sleep(250);
+        const files=editor()?.closest('form')?.querySelectorAll('button[aria-label^="Remove "],button[data-testid*="attachment"]');
+        if(files?.length===1 && /Remove (image|file|sports-cave-black-frame)/i.test(files[0].getAttribute('aria-label')))
+          attachment=files[0];
+      }
+    }
+    return compose(m);
+  }
   chrome.runtime.onMessage.addListener((m, sender, respond) => {
+    if(!ad && sender.id===chrome.runtime.id && m?.type==='seo:journal' &&
+        /^SC_SEO_[a-f0-9]{32}_(copy|hero)$/.test(m.marker)){
+      journal(m).then(respond,()=>respond({state:'waiting'}));
+      return true;
+    }
     if(sender.id===chrome.runtime.id && ad && m?.type==='studio:bind') {
       const entries=Object.values(m.rooms||{});
       const ok=adChat.test(m.chat||'') && m.chat===location.href && entries.length>0 && entries.length<=3 &&

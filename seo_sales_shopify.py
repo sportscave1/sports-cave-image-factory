@@ -1,0 +1,168 @@
+"""Shopify boundary for SEO Companion. Only new hidden articles and their hero files."""
+import html
+import re
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import shopify_sync as shop
+from seo_sales_blog import Review, photo
+
+BLOG = 'gid://shopify/Blog/94725800243'
+SHOP = 'sportscave-nb.myshopify.com'
+CHECK = """query BlogAccess {
+  shop { myshopifyDomain }
+  currentAppInstallation { accessScopes {handle} }
+
+}"""
+FIELDS = """id title handle status onlineStoreUrl productType tags
+collections(first:10){nodes{title handle}}
+variants(first:100){nodes{id price availableForSale selectedOptions{name value}}}"""
+PRODUCT = 'query Edition($handle:String!){productByIdentifier(identifier:{handle:$handle}){' + FIELDS + '}}'
+COLLECTION = """query Editions($handle:String!){
+  collectionByIdentifier(identifier:{handle:$handle}){products(first:15){nodes{id title handle status onlineStoreUrl}}}
+}"""
+FILE = """query Hero($query:String!){
+ files(first:3,query:$query){nodes{... on MediaImage{id fileStatus image{url}}}}
+}"""
+READY = """query Ready($id:ID!){node(id:$id){... on MediaImage{id fileStatus image{url}}}}"""
+ARTICLE = """id handle isPublished publishedAt blog{id} templateSuffix
+ receipt:metafield(namespace:"sc_companion",key:"job"){value}
+ product:metafield(namespace:"sc_companion",key:"edition"){value}"""
+FIND = 'query Draft($q:String!){articles(first:10,query:$q){nodes{' + ARTICLE + '}}}'
+CREATE = """mutation SaveDraft($article:ArticleCreateInput!){
+ articleCreate(article:$article){article{""" + ARTICLE + """} userErrors{field message}}
+}"""
+
+
+def gql(query, **variables):
+    return shop.graphql_request(query, variables, timeout=18)[0]
+
+
+def check():
+    data = gql(CHECK)
+    if data['shop']['myshopifyDomain'] != SHOP:
+        raise Review('Check the Shopify connection to Sports Cave News.')
+    scopes = {s['handle'] for s in data['currentAppInstallation']['accessScopes']}
+    if not scopes.intersection({'write_content', 'write_online_store_pages'}) or 'write_files' not in scopes:
+        raise Review('Shopify needs write_content and write_files to save blog drafts.')
+    blog = gql('query News($id:ID!){blog(id:$id){id handle}}', id=BLOG).get('blog')
+    if not blog or blog['handle'] != 'news':
+        raise Review('Check Shopify News blog access.')
+
+
+def listing(handle):
+    p = gql(PRODUCT, handle=handle).get('productByIdentifier') or {}
+    if (p.get('status') != 'ACTIVE' or p.get('handle') != handle or not p.get('onlineStoreUrl')
+            or urlsplit(p['onlineStoreUrl']).path.rstrip('/') != '/products/' + handle):
+        return None
+    for v in p['variants']['nodes']:
+        options = {o['name'].lower(): o['value'] for o in v['selectedOptions']}
+        if (v['availableForSale'] and float(v['price']) > 0 and options.get('size')
+                and 'black' in options.get('frame', '').lower()):
+            return p
+    return None
+
+
+def select(idea):
+    from ads_product_catalog import verify_live_black_frame_variant
+    from seo_blog_ideas import TARGET
+    if not TARGET.fullmatch(idea['target_url']):
+        raise Review('Select a verified Sports Cave product or collection.')
+    kind, handle = urlsplit(idea['target_url']).path.strip('/').split('/')
+    candidates = [handle]
+    if kind == 'collections':
+        group = gql(COLLECTION, handle=handle).get('collectionByIdentifier')
+        if not group:
+            raise Review('The linked collection could not be found.')
+        terms = set(re.findall(r'\w{4,}', (idea['title'] + ' ' + idea['question']).casefold()))
+        rows = [p for p in group['products']['nodes'] if p['status'] == 'ACTIVE' and p['onlineStoreUrl']]
+        rows.sort(key=lambda p: -len(terms.intersection(re.findall(r'\w+', p['title'].casefold()))))
+        candidates = [p['handle'] for p in rows[:4]]
+    for handle in candidates:
+        p = listing(handle)
+        if not p:
+            continue
+        try:
+            ref = verify_live_black_frame_variant(p['id'], handle)
+        except ValueError:
+            continue
+        if ref.get('original_black_image_url'):
+            return p, ref['original_black_image_url']
+    raise Review('No available edition with frame, size and a verified Black-frame photo was found.')
+
+
+def upload(job, raw):
+    name = 'sc-journal-' + job['id'] + '.webp'
+    prior = gql(FILE, query='filename:' + name)['files']['nodes']
+    if prior:
+        if len(prior) != 1 or not prior[0].get('id'):
+            raise Review('Ambiguous Shopify file receipt. Review Files before retrying.')
+        return prior[0]['id']
+    encoded = photo(raw, hero=True)
+    target = gql(shop.STAGED_UPLOADS_CREATE_MUTATION, input=[dict(resource='IMAGE', filename=name,
+                 mimeType='image/webp', httpMethod='POST')])['stagedUploadsCreate']
+    if target['userErrors'] or not target['stagedTargets']:
+        raise Review('Shopify declined the image upload. Check Files access.')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / name
+        path.write_bytes(encoded)
+        resource = shop.upload_to_staged_target(target['stagedTargets'][0], path, 'image/webp')
+    result = gql(shop.FILE_CREATE_MUTATION, files=[dict(originalSource=resource['resource_url'],
+                 contentType='IMAGE', filename=name, alt=job['copy']['alt'],
+                 duplicateResolutionMode='RAISE_ERROR')])['fileCreate']
+    if result['userErrors'] or not result['files']:
+        raise Review('Shopify could not save the hero. Retry to reconcile the file receipt.')
+    return result['files'][0]['id']
+
+
+def article_input(job, url):
+    c = job['copy']
+    fields = [('global', 'title_tag', c['seo_title'], 'single_line_text_field'),
+              ('global', 'description_tag', c['description'], 'single_line_text_field'),
+              ('sc_companion', 'job', job['id'], 'single_line_text_field'),
+              ('sc_companion', 'edition', job['gid'], 'product_reference')]
+    body = ''.join('<p>' + html.escape(p) + '</p>' for p in c['story'])
+    return dict(blogId=BLOG, handle=job['handle'], title=c['headline'], isPublished=False,
+                author={'name': 'Sports Cave Editorial Team'}, templateSuffix='sc-edition',
+                body=body, summary=html.escape(c['description']), tags=c['tags'],
+                image=dict(url=url, altText=c['alt']),
+                metafields=[dict(namespace=ns, key=k, value=v, type=t) for ns,k,v,t in fields])
+
+
+def verify(job, row):
+    if (not row or row.get('isPublished') is not False or row.get('publishedAt')
+            or row['blog']['id'] != BLOG or row['handle'] != job['handle']
+            or row['templateSuffix'] != 'sc-edition'
+            or (row.get('receipt') or {}).get('value') != job['id']
+            or (row.get('product') or {}).get('value') != job['gid']
+            or not re.fullmatch(r'gid://shopify/Article/\d+', row.get('id',''))):
+        raise Review('The Shopify receipt does not match a hidden draft for this idea. Check News.')
+    return 'https://admin.shopify.com/store/sportscave-nb/articles/' + row['id'].split('/')[-1]
+
+
+def save(job, reserve):
+    # A durable pre-send fence survives an uncertain response, process death and delayed search indexing.
+    existing = gql(FIND, q='handle:' + job['handle'])['articles']['nodes']
+    matches = [a for a in existing if a['handle'] == job['handle'] and a['blog']['id'] == BLOG]
+    if matches:
+        return verify(job, matches[0])
+    if job.get('reserved'):
+        raise Review('Awaiting Shopify confirmation. Retry checks the receipt only, never submits twice.')
+    media = gql(READY, id=job['file']).get('node') or {}
+    if media.get('fileStatus') in ('UPLOADED', 'PROCESSING'):
+        return None
+    url = (media.get('image') or {}).get('url')
+    if media.get('fileStatus') != 'READY' or not url:
+        raise Review('Shopify has not confirmed the hero image. Review Files.')
+    p = listing(job['product_handle'])
+    if not p or p['id'] != job['gid']:
+        raise Review('Edition availability changed. Check the linked product.')
+    payload = article_input(job, url)
+    reserve()
+    result = gql(CREATE, article=payload)['articleCreate']
+    if result['userErrors'] and not result.get('article'):
+        job['reserved'] = False
+        field = '.'.join(result['userErrors'][0].get('field') or ['article'])
+        raise Review('Shopify rejected the draft field ' + field + '. Check blog permissions and metadata.')
+    return verify(job, result.get('article'))
