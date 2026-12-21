@@ -71,6 +71,19 @@ def evidence(message):
     return list(dict.fromkeys(label for phrase, label in SIGNALS.items() if phrase in text))
 
 
+# UploadFenceLost stops the losing allocation without saving the disputed
+# item IDs or a last_failure. Only its exact current message proves this guard.
+ALLOCATION_CONFLICT = 'This Prodigi item belongs to another numbered allocation.'
+
+
+def queued_guard(stage, allocation_conflict):
+    if stage == 'source_identity':
+        return 'Artwork source check', 'Artwork source identity check failed'
+    if stage is None and allocation_conflict:
+        return 'Supplier item ownership', 'Supplier item reserved for another allocation'
+    return None
+
+
 # Match the saved guard only. Discovery can reject zero or multiple candidates
 # with the same message; neither proves that an import is pending.
 MATCH_GUARDS = {
@@ -151,6 +164,7 @@ def feed(connect, tracked, *, editions=None):
                 CASE WHEN value#>>'{last_failure,stage}'='supplier_match' AND NOT (value ? 'submission')
                      THEN left(value#>>'{last_failure,message}',240) END AS match_failure,
                 value#>>'{stage_durations,-1,stage}'='Queued' AND NOT (value ? 'submission') AS was_queued,
+                value->>'message'=%s AND NOT (value ? 'write_intent') AS allocation_conflict,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
                 left(concat_ws(' ',value#>>'{last_failure,code}',value->>'error_code',value->>'message',
@@ -183,7 +197,7 @@ def feed(connect, tracked, *, editions=None):
                               OR value#>>'{submission,supplier_status}'='failed')))
               ORDER BY (value->>'allocation_id'=ANY(%s::text[])) DESC,updated_at DESC LIMIT 120
             ) recent ORDER BY unit,precedence DESC,updated_at DESC
-        """, (ids, ids))
+        """, (ALLOCATION_CONFLICT, ids, ids))
         rows = cur.fetchall()
         # Reuse the same edition checkpoints the signed poll already fetched.
         # An intake receipt can keep saying Repairing after its worker stopped.
@@ -254,10 +268,18 @@ def feed(connect, tracked, *, editions=None):
             signals.append('Supplier reported failure')
         percent = 30 if lookup else 15 if step == 'Numbered JPG queued' else 0
         failure_stage = STAGES.get(row['stage'], 'Order checks')
+        queued = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
+                  and row.get('was_queued') and not row['supplier'] and not row['verified']
+                  and queued_guard(row['stage'], row.get('allocation_conflict')))
         if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA'):
             percent = MILESTONES[status]
         elif state == 'running' and row.get('precedence') == 2 and status in ('Preparing JPG', 'Queued'):
             percent = MILESTONES[status]
+        elif queued:
+            failure_stage, guard = queued
+            if not signals:
+                signals.append(guard)
+            percent = MILESTONES['Queued']
         elif (state == 'failed' and status == 'Needs review' and row['stage'] == 'supplier_match'
               and row['supplier'] != 'failed'):
             guard = supplier_match_signal(row.get('match_failure'))
