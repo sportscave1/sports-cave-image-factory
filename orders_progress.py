@@ -21,6 +21,37 @@ PRODUCTION_ISSUES = {
 }
 
 
+def api_observations(receipt):
+    def count(key):
+        record = receipt.get(key)
+        return record.get('observations') if isinstance(record, dict) else None
+    return receipt.get('phase'), count('original_read_mismatch'), count('saved_read_mismatch')
+
+
+def api_checkpoint(phase, original_reads, saved_reads):
+    if type(saved_reads) is int and saved_reads > 0:
+        return 'Checking saved artwork', 60
+    if phase == 'patch_intent':
+        return 'Attaching verified artwork', 60
+    if type(original_reads) is int and original_reads > 0:
+        return 'Rechecking supplier original', 55
+    label = 'Checking supplier original' if phase == 'ingest_intent' else None
+    return label, MILESTONES['API artwork uploading']
+
+
+def api_read_failure(stage, message, phase, original_reads, saved_reads):
+    """A retained mismatch alone can outlive the failed read."""
+    if stage != 'api.artwork':
+        return None
+    if (type(original_reads) is int and original_reads >= 3 and phase in ('ingest_intent', 'patch_intent')
+            and message == 'Supplier original repeatedly differs from the archived JPG; automatic writes stopped.'):
+        return 'Checking supplier original', api_checkpoint(phase, original_reads, None)[1]
+    if (type(saved_reads) is int and saved_reads >= 3 and phase == 'patch_intent'
+            and message == 'Supplier saved repeatedly differs from the archived JPG; automatic writes stopped.'):
+        return api_checkpoint(phase, original_reads, saved_reads)
+    return None
+
+
 def selection_evidence(labels, stage, message):
     from prodigi_client import transient_read_status
     if 'Supplier read unavailable' not in labels:
@@ -129,12 +160,20 @@ def apply_progress(job, row, edition, held):
         previous = (durations[-1].get('stage') if isinstance(durations, list) and durations
                     and isinstance(durations[-1], dict) else None)
         was_queued = previous == 'Queued'
+        artwork = value.get('api_artwork') or {}
+        readback = (status == 'Needs review' and previous == 'API artwork uploading'
+                    and 'submission' not in value and 'write_intent' not in value
+                    and failure.get('error_type') == 'ValueError' and failure.get('message') == value.get('message')
+                    and api_read_failure(failure.get('stage'), failure.get('message'), *api_observations(artwork)))
         selection = (status in ('Needs review', 'Needs attention') and failure.get('error_type') == 'ReadUnavailable'
                      and 'submission' not in value and 'write_intent' not in value
-                     and (value.get('api_artwork') or {}).get('phase') != 'verified'
+                     and artwork.get('phase') != 'verified'
                      and selection_read(failure.get('stage'), previous, 'product_browser' in value))
         matched = False
-        if selection:
+        if readback:
+            stage, job['percent'] = readback
+            job['can_restart'] = False
+        elif selection:
             stage, job['percent'] = selection
             signal = selection_evidence(labels, stage, failure.get('message'))
             diagnosis = row.get('diagnosis') or {}
@@ -146,7 +185,7 @@ def apply_progress(job, row, edition, held):
             if was_queued:
                 job['percent'] = MILESTONES['Queued']
         elif (status == 'Needs review' and was_queued and 'submission' not in value
-              and (value.get('api_artwork') or {}).get('phase') != 'verified'):
+              and artwork.get('phase') != 'verified'):
             conflict = 'write_intent' not in value and value.get('message') == ALLOCATION_CONFLICT
             queued = queued_guard(failure.get('stage'), conflict)
             if queued:
@@ -157,7 +196,7 @@ def apply_progress(job, row, edition, held):
                 if conflict and not failure.get('stage'):
                     job['can_restart'] = False
         job['detail'] = ' · '.join([stage, *labels])
-        if (value.get('api_artwork') or {}).get('phase') == 'verified':
+        if artwork.get('phase') == 'verified':
             # Retain the last confirmed milestone when a later QA check fails.
             job['percent'] = 65
         if 'Dropbox revision changed' in labels:
@@ -170,13 +209,8 @@ def apply_progress(job, row, edition, held):
         if status == 'Queued' and not snapshot:
             job.update(label='Numbered JPG queued', percent=15)
         if status in ('API artwork waiting', 'API artwork uploading'):
-            receipt = value.get('api_artwork') or {}
-            if receipt.get('saved_read_mismatch'):
-                job.update(label='Checking saved artwork', percent=60)
-            elif receipt.get('phase') == 'patch_intent':
-                job.update(label='Attaching verified artwork', percent=60)
-            elif receipt.get('original_read_mismatch'):
-                job.update(label='Rechecking supplier original', percent=55,
-                           detail='The supplier file is still settling. The same JPG will be checked again.')
-            elif receipt.get('phase') == 'ingest_intent':
-                job.update(label='Checking supplier original', percent=50)
+            label, job['percent'] = api_checkpoint(*api_observations(value.get('api_artwork') or {}))
+            if label:
+                job['label'] = label
+            if label == 'Rechecking supplier original':
+                job['detail'] = 'The supplier file is still settling. The same JPG will be checked again.'

@@ -2,7 +2,8 @@
 import re
 
 from companion_read_connection import read_connection
-from orders_progress import MILESTONES, production_review, selection_evidence, selection_read
+from orders_progress import (MILESTONES, api_checkpoint, api_read_failure, production_review,
+                             selection_evidence, selection_read)
 
 # The recovery controller accepts only these fixed descriptions. A receipt is
 # evidence of a failed step, never a permit to replay a supplier operation.
@@ -22,7 +23,8 @@ SIGNALS = {
     'database contention interrupted': 'Verification database lock conflict',
     'registry lock': 'Studio registry lock denied',
     'original bytes are settling': 'Supplier original pending',
-    'repeatedly differs from the archived jpg': 'Supplier original mismatch',
+    'supplier original repeatedly differs from the archived jpg': 'Supplier original mismatch',
+    'supplier saved repeatedly differs from the archived jpg': 'Saved artwork mismatch',
     'preparationblocked': 'Preparation blocked',
     'verificationerror': 'Verification failed',
     'source_changed': 'Source changed', 'asset_invalid': 'Invalid artwork asset',
@@ -170,6 +172,17 @@ def feed(connect, tracked, *, editions=None):
                 CASE WHEN value#>>'{last_failure,stage}'='product_selection'
                      THEN left(value#>>'{last_failure,message}',120) END AS selection_error,
                 value ? 'product_browser' AS product_claimed,
+                value#>>'{api_artwork,phase}' AS api_phase,
+                CASE WHEN jsonb_typeof(value#>'{api_artwork,original_read_mismatch,observations}')='number'
+                     THEN value#>'{api_artwork,original_read_mismatch,observations}' END AS original_reads,
+                CASE WHEN jsonb_typeof(value#>'{api_artwork,saved_read_mismatch,observations}')='number'
+                     THEN value#>'{api_artwork,saved_read_mismatch,observations}' END AS saved_reads,
+                CASE WHEN value#>>'{stage_durations,-1,stage}'='API artwork uploading'
+                     AND value#>>'{last_failure,stage}'='api.artwork'
+                     AND value#>>'{last_failure,error_type}'='ValueError'
+                     AND value#>>'{last_failure,message}'=value->>'message'
+                     AND NOT (value ? 'submission') AND NOT (value ? 'write_intent')
+                     THEN left(value->>'message',120) END AS api_failure,
                 value->>'message'=%s AND NOT (value ? 'write_intent') AS allocation_conflict,
                 CASE WHEN key LIKE 'orders_auto_jpg:%%' THEN 'jpg'
                      ELSE value#>>'{last_failure,stage}' END AS stage, updated_at,
@@ -274,14 +287,22 @@ def feed(connect, tracked, *, editions=None):
             signals.append('Supplier reported failure')
         percent = 30 if lookup else 15 if step == 'Numbered JPG queued' else 0
         failure_stage = STAGES.get(row['stage'], 'Order checks')
+        api = (row.get('api_phase'), row.get('original_reads'), row.get('saved_reads'))
+        readback = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
+                    and not row['supplier'] and not row['verified']
+                    and api_read_failure(row['stage'], row.get('api_failure'), *api))
         queued = (state == 'failed' and status == 'Needs review' and row.get('precedence') == 2
                   and row.get('was_queued') and not row['supplier'] and not row['verified']
                   and queued_guard(row['stage'], row.get('allocation_conflict')))
         selection = (state == 'failed' and status in ('Needs review', 'Needs attention') and row.get('precedence') == 2
                      and not row['supplier'] and not row['verified']
                      and selection_read(row['stage'], row.get('selection_previous'), row.get('product_claimed')))
-        if state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA',
-                                             'Awaiting product selection', 'Selecting product'):
+        if state == 'running' and status in ('API artwork waiting', 'API artwork uploading'):
+            _, percent = api_checkpoint(*api)
+        elif readback:
+            failure_stage, percent = readback
+        elif state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA',
+                                              'Awaiting product selection', 'Selecting product'):
             percent = MILESTONES[status]
         elif state == 'running' and row.get('precedence') == 2 and status in ('Preparing JPG', 'Queued'):
             percent = MILESTONES[status]
