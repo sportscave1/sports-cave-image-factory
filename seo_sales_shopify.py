@@ -1,4 +1,4 @@
-"""Shopify boundary for SEO Companion. Only new hidden articles and their hero files."""
+"""Shopify boundary for SEO Companion. New posts publish on creation. Older jobs keep their draft intent."""
 import html
 import re
 import tempfile
@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import shopify_sync as shop
 from seo_sales_blog import Review, photo
+from seo_sales_links import linked_body
 
 BLOG = 'gid://shopify/Blog/94725800243'
 SHOP = 'sportscave-nb.myshopify.com'
@@ -15,10 +16,16 @@ CHECK = """query BlogAccess {
   currentAppInstallation { accessScopes {handle} }
 
 }"""
-FIELDS = """id title handle status onlineStoreUrl productType tags
-collections(first:10){nodes{title handle}}
-variants(first:100){nodes{id price availableForSale selectedOptions{name value}}}"""
-PRODUCT = 'query Edition($handle:String!){productByIdentifier(identifier:{handle:$handle}){' + FIELDS + '}}'
+EDITION = """query Edition($handle:String!){
+  productByIdentifier(identifier:{handle:$handle}){
+    id title handle status onlineStoreUrl productType tags
+    collections(first:%s){nodes{title handle %s}}
+    variants(first:100){nodes{id price availableForSale selectedOptions{name value}}}
+  }
+}"""
+PRODUCT = EDITION % (10, '')
+# Only check Online Store publication during final linking, leaving creative inputs unchanged.
+LINK_PRODUCT = EDITION % (50, 'storefront:publishedOnPublication(publicationId:"gid://shopify/Publication/120608424243")')
 COLLECTION = """query Editions($handle:String!){
   collectionByIdentifier(identifier:{handle:$handle}){products(first:15){nodes{id title handle status onlineStoreUrl}}}
 }"""
@@ -29,8 +36,8 @@ READY = """query Ready($id:ID!){node(id:$id){... on MediaImage{id fileStatus ima
 ARTICLE = """id handle isPublished publishedAt blog{id} templateSuffix
  receipt:metafield(namespace:"sc_companion",key:"job"){value}
  product:metafield(namespace:"sc_companion",key:"edition"){value}"""
-FIND = 'query Draft($q:String!){articles(first:10,query:$q){nodes{' + ARTICLE + '}}}'
-CREATE = """mutation SaveDraft($article:ArticleCreateInput!){
+FIND = 'query JournalArticle($q:String!){articles(first:10,query:$q){nodes{' + ARTICLE + '}}}'
+CREATE = """mutation SaveJournalArticle($article:ArticleCreateInput!){
  articleCreate(article:$article){article{""" + ARTICLE + """} userErrors{field message}}
 }"""
 
@@ -45,14 +52,14 @@ def check():
         raise Review('Check the Shopify connection to Sports Cave News.')
     scopes = {s['handle'] for s in data['currentAppInstallation']['accessScopes']}
     if not scopes.intersection({'write_content', 'write_online_store_pages'}) or 'write_files' not in scopes:
-        raise Review('Shopify needs write_content and write_files to save blog drafts.')
+        raise Review('Shopify needs write_content and write_files to publish blog posts.')
     blog = gql('query News($id:ID!){blog(id:$id){id handle}}', id=BLOG).get('blog')
     if not blog or blog['handle'] != 'news':
         raise Review('Check Shopify News blog access.')
 
 
-def listing(handle):
-    p = gql(PRODUCT, handle=handle).get('productByIdentifier') or {}
+def listing(handle, *, links=False):
+    p = gql(LINK_PRODUCT if links else PRODUCT, handle=handle).get('productByIdentifier') or {}
     if (p.get('status') != 'ACTIVE' or p.get('handle') != handle or not p.get('onlineStoreUrl')
             or urlsplit(p['onlineStoreUrl']).path.rstrip('/') != '/products/' + handle):
         return None
@@ -116,14 +123,14 @@ def upload(job, raw):
     return result['files'][0]['id']
 
 
-def article_input(job, url):
+def article_input(job, url, product):
     c = job['copy']
     fields = [('global', 'title_tag', c['seo_title'], 'single_line_text_field'),
               ('global', 'description_tag', c['description'], 'single_line_text_field'),
               ('sc_companion', 'job', job['id'], 'single_line_text_field'),
               ('sc_companion', 'edition', job['gid'], 'product_reference')]
-    body = ''.join('<p>' + html.escape(p) + '</p>' for p in c['story'])
-    return dict(blogId=BLOG, handle=job['handle'], title=c['headline'], isPublished=False,
+    body = linked_body(c['story'], product)
+    return dict(blogId=BLOG, handle=job['handle'], title=c['headline'], isPublished=job.get('publish') is True,
                 author={'name': 'Sports Cave Editorial Team'}, templateSuffix='sc-edition',
                 body=body, summary=html.escape(c['description']), tags=c['tags'],
                 image=dict(url=url, altText=c['alt']),
@@ -131,13 +138,14 @@ def article_input(job, url):
 
 
 def verify(job, row):
-    if (not row or row.get('isPublished') is not False or row.get('publishedAt')
+    live = job.get('publish') is True
+    if (not row or row.get('isPublished') is not live or bool(row.get('publishedAt')) != live
             or row['blog']['id'] != BLOG or row['handle'] != job['handle']
             or row['templateSuffix'] != 'sc-edition'
             or (row.get('receipt') or {}).get('value') != job['id']
             or (row.get('product') or {}).get('value') != job['gid']
             or not re.fullmatch(r'gid://shopify/Article/\d+', row.get('id',''))):
-        raise Review('The Shopify receipt does not match a hidden draft for this idea. Check News.')
+        raise Review('Shopify did not confirm the expected article and visibility for this idea. Check News.')
     return 'https://admin.shopify.com/store/sportscave-nb/articles/' + row['id'].split('/')[-1]
 
 
@@ -155,14 +163,14 @@ def save(job, reserve):
     url = (media.get('image') or {}).get('url')
     if media.get('fileStatus') != 'READY' or not url:
         raise Review('Shopify has not confirmed the hero image. Review Files.')
-    p = listing(job['product_handle'])
+    p = listing(job['product_handle'], links=job.get('publish') is True)
     if not p or p['id'] != job['gid']:
         raise Review('Edition availability changed. Check the linked product.')
-    payload = article_input(job, url)
+    payload = article_input(job, url, p)
     reserve()
     result = gql(CREATE, article=payload)['articleCreate']
     if result['userErrors'] and not result.get('article'):
         job['reserved'] = False
         field = '.'.join(result['userErrors'][0].get('field') or ['article'])
-        raise Review('Shopify rejected the draft field ' + field + '. Check blog permissions and metadata.')
+        raise Review('Shopify rejected the article field ' + field + '. Check blog permissions and metadata.')
     return verify(job, result.get('article'))

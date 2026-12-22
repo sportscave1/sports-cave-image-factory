@@ -1,4 +1,4 @@
-"""Paired desktop sales drafts. Only a click on a saved idea creates work."""
+"""Paired desktop sales posts. Only a click on a saved idea creates work."""
 from contextlib import contextmanager
 import logging
 import re
@@ -40,6 +40,15 @@ def header(state):
                 waiting=max(0,len(pending)-1))
 
 
+def label(job):
+    if job.get('publish') is True:
+        if job['step'] == 'save':
+            return 'Publishing to Shopify'
+        if job['step'] == 'done':
+            return 'Published'
+    return STEPS[job['step']]
+
+
 def put(cur, state, job):
     job['updated_at'] = now()
     _put(cur, PREFIX + job['id'], job)
@@ -52,7 +61,7 @@ def put(cur, state, job):
         i = len(items)
     if not job.get('error') and job['step'] != 'done':
         stage = list(STEPS).index(job['step'])
-        items.insert(i, dict(id=job['id'], title=job['idea']['title'], label=STEPS[job['step']],
+        items.insert(i, dict(id=job['id'], title=job['idea']['title'], label=label(job),
                              stage=stage, percent=stage*25+5, updated_at=job['updated_at']))
 
 
@@ -90,7 +99,7 @@ def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None):
             key = identity(idea)
             if _setting(cur, PREFIX+key):
                 return
-            job = dict(id=key, idea=idea)
+            job = dict(id=key, idea=idea, publish=True)
             transition(job, 'prepare')
         job.update(owner=user['id'], session=str(user.get('session_version') or 1))
         put(cur, state, job)
@@ -187,7 +196,7 @@ def tick(token, event, data=b''):
                 job['started'] = stamp
                 put(cur, state, job)
             if action == 'fail' or stamp-job['started'] > 1200:
-                job['error'] = STEPS[step]+' stopped. Check ChatGPT and Shopify before retrying.'
+                job['error'] = label(job)+' stopped. Check ChatGPT and Shopify before retrying.'
                 put(cur, state, job)
                 return {}
             if step in ('copy','hero'):
@@ -220,7 +229,7 @@ def tick(token, event, data=b''):
         response = run(job, action, data)
     except Exception as exc:
         LOG.warning('SEO Companion %s %s', step, type(exc).__name__)
-        job['error'] = str(exc) if isinstance(exc, Review) else STEPS[step]+' failed. Check access and retry.'
+        job['error'] = str(exc) if isinstance(exc, Review) else label(job)+' failed. Check access and retry.'
         response = {}
     with locked() as (cur, state):
         if _setting(cur, PREFIX+job['id']).get('lease') != lease:

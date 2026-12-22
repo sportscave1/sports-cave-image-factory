@@ -41,7 +41,7 @@ def test_retry_after_lost_response(database, monkeypatch):
     monkeypatch.setattr(queue.os_accounts.DEFAULT_STORE,'get_user',lambda uid:user)
     monkeypatch.setattr(shop,'check',lambda:None)
     monkeypatch.setattr(shop,'select',lambda idea:(PRODUCT,'test'))
-    monkeypatch.setattr(shop,'listing',lambda handle:PRODUCT)
+    monkeypatch.setattr(shop,'listing',lambda handle, *, links:PRODUCT if links else None)
     monkeypatch.setattr(shop,'upload',lambda job,raw:'media')
     with pytest.raises(PermissionError):
         queue.tick('z'*43,dict(action='poll'))
@@ -76,11 +76,11 @@ def test_retry_after_lost_response(database, monkeypatch):
             return dict(node=dict(fileStatus='READY', image={'url':'https://cdn.shopify.com/test.webp'}))
         assert query == shop.CREATE
         article = kwargs['article']
-        assert article['isPublished'] is False and 'publishDate' not in article
+        assert article['isPublished'] is True and 'publishDate' not in article
         assert article['templateSuffix']=='sc-edition' and article['body'].count('<p>')==2
         assert {m['key'] for m in article['metafields']} == {'title_tag','description_tag','edition','job'}
         saved.append(dict(id='gid://shopify/Article/55', blog=dict(id=shop.BLOG), handle=article['handle'],
-                         templateSuffix='sc-edition', isPublished=False, receipt=dict(value=event['id']),
+                         templateSuffix='sc-edition', isPublished=True, publishedAt='2026-12-22T00:00:00Z', receipt=dict(value=event['id']),
                          product=dict(value=PRODUCT['id'])))
         raise TimeoutError
 
@@ -95,7 +95,9 @@ def test_retry_after_lost_response(database, monkeypatch):
     state,rows=queue.dashboard(user)
     assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
     with pytest.raises(blog.Review):
-        shop.verify(rows[0],dict(saved[0],isPublished=True))
+        shop.verify(rows[0],dict(saved[0],isPublished=False, publishedAt=None))
+    assert queue.label(rows[0]) == 'Published'
+    assert '/products/warne' in shop.article_input(rows[0], 'test', PRODUCT)['body']
 
 
 def test_upload_reuses_file_and_passes_filename_query_to_transport(monkeypatch):
