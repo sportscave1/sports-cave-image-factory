@@ -69,6 +69,43 @@ class ReviewsStore(Store):
         sql='SELECT '+fields+' FROM sc_reviews WHERE '+' AND '.join(clauses)+' ORDER BY '+order[sort]+' LIMIT %s OFFSET %s'
         values=(*args,limit+1,offset)
         return self.q(sql,values) if public else self._read_query('reviews.table',sql,values)
+
+    def google_review_rows(self, user):
+        """One fresh snapshot, including unpublished rows for exclusion counts."""
+        require(user)
+        return self._read_query('reviews.google_export', r"""
+          SELECT r.id, r.source, r.source_store_id, r.source_review_id, r.source_fingerprint,
+                 r.status, r.review_type, r.created_at, r.rating, r.title, r.body,
+                 r.product_id, r.product_handle, r.product_url, r.verified_purchase,
+                 r.order_id IS NOT NULL AND r.customer_id IS NOT NULL AS order_bound,
+                 r.reviewer_name ~* '\m(qa|test|testing|internal|sports cave)\M' AS test_author,
+                 coalesce(r.reviewer_email_hash,
+                   encode(sha256(convert_to(r.customer_id::text,'UTF8')),'hex')) AS author_key,
+                 (SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+                    FROM jsonb_each(r.source_metadata)
+                   WHERE key IN ('product_hints','date_known','shop_app','syndicated','spam','is_spam',
+                                 'qa','test','internal','is_test','sentiment_conditioned',
+                                 'is_incentivized_review')) AS metadata,
+                 EXISTS (SELECT 1 FROM sc_review_identities i
+                         WHERE i.review_id=r.id AND i.source='shop_app') AS shop_alias,
+                 EXISTS (SELECT 1 FROM sc_review_media m WHERE m.review_id=r.id) AS has_media,
+                 w.status AS reward_status,
+                 p.status AS catalog_status, p.handle, p.title AS catalog_title,
+                 p.online_store_url AS canonical_url,
+                 -- Some synced products have embedded variants only.
+                 COALESCE(
+                   (SELECT jsonb_object_agg(v.shopify_variant_id, v.sku)
+                      FROM shopify_variants v WHERE v.shopify_product_id=p.shopify_product_id),
+                   (SELECT jsonb_object_agg(item->>'id', item->>'sku')
+                      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.raw_json->'variants')='array'
+                           THEN p.raw_json->'variants' ELSE '[]'::jsonb END) item
+                     WHERE item->>'id' IS NOT NULL)
+                 ) AS variants
+            FROM sc_reviews r
+            LEFT JOIN shopify_products p ON p.shopify_product_id=r.product_id
+            LEFT JOIN sc_review_rewards w ON w.review_id=r.id
+           ORDER BY r.created_at, r.id""")
+
     def get_review(self,identity):return self.q('SELECT * FROM sc_reviews WHERE id=%s',(str(uuid.UUID(str(identity))),),True)
     def products(self,search=''):
         return self.q("SELECT shopify_product_id,title,handle,image_url,online_store_url FROM shopify_products WHERE position(lower(%s) in lower(COALESCE(title,'')||' '||COALESCE(handle,'')))>0 ORDER BY title LIMIT 25",(str(search)[:150],))

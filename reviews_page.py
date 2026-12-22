@@ -380,6 +380,56 @@ def request_automation(store,user,navigate):
                     st.query_params['automation']=str(row['id']);navigate('CRM Automations')
             st.caption('Opens the existing Email Automation editor as a draft. Publishing and delivery keep the existing consent and send guards.')
 
+@st.fragment
+def google_export(store, user, authorize=None):
+    # Keep this action independent of overview filters, pagination and read receipts.
+    if not st.button("Export Google Product Reviews", key="rv_google_export",
+                     icon=":material/download:", help="Check all current reviews. Nothing is sent to Google."):
+        return
+    try:
+        user = authorize() if authorize else user
+        require(user)
+        from google_product_reviews import export
+        with st.spinner("Checking all reviews and Merchant Center matches…"):
+            audit = export(store, user)
+    except PermissionError:
+        st.warning("Reviews access could not be verified. Please sign in again.")
+        return
+    except Exception:
+        st.error("The export could not read current reviews or product evidence. Retry after checking availability.")
+        return
+    with st.container(border=True):
+        st.markdown(f"**{audit.eligible} eligible** · {sum(audit.reasons.values())} excluded · "
+                    f"{sum(audit.totals.values())} checked")
+        st.caption(f"Of {audit.published} published reviews, {audit.published - audit.eligible} were excluded. "
+                   f"Another {sum(audit.totals.values()) - audit.published} were unpublished.")
+        if audit.issue:
+            st.warning(audit.issue)
+            if audit.validated:
+                st.caption("The XML passed schema 2.5 validation. Download is blocked by the review minimum.")
+        elif audit.xml is not None:
+            st.success(f"Validated against Google XML 2.5. {audit.incentivized} incentivized reviews disclosed.")
+            st.download_button("Download validated XML", data=audit.xml,
+                               file_name="sports-cave-product-reviews.xml",
+                               mime="application/xml", on_click="ignore", type="primary")
+        st.caption(f"All statuses and ratings checked. Merchant Center offers as of {audit.as_of}. "
+                   "No reviews changed or submitted.")
+        sources, exclusions = st.columns(2)
+        with sources:
+            st.markdown("**Original sources**")
+            if audit.totals:
+                st.table([{"Source": name, "Eligible": audit.included[name],
+                           "Excluded": total - audit.included[name]}
+                          for name, total in audit.totals.most_common()], hide_index=True)
+        with exclusions:
+            st.markdown("**Exclusions**")
+            if audit.reasons:
+                st.table([{"Reason": reason, "Count": n} for reason, n in audit.reasons.most_common()],
+                         hide_index=True)
+            else:
+                st.caption("No exclusions.")
+
+
 def render_page(user,navigate=lambda _:None,*,store=None,authorize=None):
     require(user);store=store or ReviewsStore()
     prefetch_overview(user,store)
@@ -390,6 +440,7 @@ def render_page(user,navigate=lambda _:None,*,store=None,authorize=None):
         state()['activity']={}
         try:
             if tab=='Overview':
+                google_export(store,user,authorize)
                 overview(store,user,authorize)
             elif tab=='Import reviews':importer(store,user)
             elif tab=='Collect & reward':collection(store,user,navigate)
