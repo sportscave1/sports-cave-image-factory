@@ -97,7 +97,7 @@ def test_publish_now_hands_off_exact_revision_and_queues_auto_editions(env, monk
     if refresh:
         assert saved['mode'] == 'UPDATE' and saved['target'] == PID
         assert 'Update only the exact linked existing Shopify product' in prompt
-        assert 'Use ACTIVE from the first Shopify create call' not in prompt
+        assert 'active from the first shopify create call' not in prompt.casefold()
         assert 'A different moment, title or collector concept is a new product' not in prompt
         assert PID in prompt
     assert saved['ready_tag'] in prompt

@@ -182,7 +182,9 @@ def test_core_handoff_retries_then_manual_save_extends_same_folder(env, tmp_path
     assert 'Exact original lifestyle prompt.' in prompt and 'lossless WebP, method 1' in prompt
     from psd_directory import REVIEW_FOLDER, ROOT
     assert 'Upload to Live' in prompt and 'Create as DRAFT' not in prompt
-    assert 'Use ACTIVE from the first Shopify create call' in prompt
+    assert prompt.index('Resolve the existing-product recovery branch') < prompt.index(
+        'For a verified new design only, use ACTIVE from the first Shopify create call')
+    assert 'Reuse the exact product identified by the operation tag' in prompt
     assert 'Online Store publication confirmed' in prompt
     mapping = prompt.split('STEP 5 — VERIFY EDITION OPS AND ATTACH THE ORIGINAL PSD', 1)[1]
     assert mapping.index('Wait for the published product') < mapping.index('Move that original master') < mapping.index('Open Add / Attach PSD')
@@ -190,9 +192,11 @@ def test_core_handoff_retries_then_manual_save_extends_same_folder(env, tmp_path
                                                row['data']['source']['rev'], row['data']['source']['content_hash']))
     assert 'use Add / Attach PSD manually' not in prompt
     assert 'https://www.dropbox.com/home/' in prompt
-    assert 'Retrieve only the original black-frame WebP using the connected Dropbox tools' in prompt
+    assert prompt.index('Use that attachment directly') < prompt.index(
+        'If the attachment is missing or cannot be decoded, retrieve the same original revision')
+    assert black['rev'] in prompt and black['content_hash'] in prompt
     assert 'Leave the other four WebPs in Dropbox' in prompt
-    assert 'If an approval is required or denied, report the exact pending action' in prompt
+    assert 'approval is required or denied, report the exact pending action and required approval' in prompt
     assert 'Create the product as ACTIVE from the first create call' in prompt
 
     # A stale completion record must recover a missing WebP before it can dispatch.
@@ -401,14 +405,21 @@ def test_approved_core_save_recovers_stale_folder_reservation(env, tmp_path, mon
     assert len(recovered['successes']) == 5 and not recovered['failures']
     assert recovered['export_fingerprint'] == first['export_fingerprint']
     handoff = prepare(result, row, recovered, 'Lifestyle instructions')
-    assert handoff['companion_id'] == original['companion_id']
     if reservation in ('path-only', 'id-without-path'):
+        assert handoff['companion_id'] == original['companion_id']
         assert recovered['product_folder_id'] == first['product_folder_id']
         assert len(api.calls) == previous_calls
     else:
+        # The export is identical, but the old dispatch refers to missing Dropbox files.
+        assert recovered['recreated_folder']
+        assert handoff['companion_id'] != original['companion_id']
+        assert handoff['companion_id'] == handoff['reference_companion_id']
         assert recovered['product_folder_id'] != first['product_folder_id']
         assert {x['metadata']['id'] for x in recovered['successes']}.isdisjoint(
             x['metadata']['id'] for x in first['successes'])
+        assert len(api.calls) == previous_calls + 6
+        retry = prepare(result, row, save(), 'Lifestyle instructions')
+        assert retry['companion_id'] == handoff['companion_id']
         assert len(api.calls) == previous_calls + 6
     expected_target = old_target + ' (2)' if reservation == 'replaced' else old_target
     assert recovered['destination'] == expected_target

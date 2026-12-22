@@ -60,21 +60,25 @@ def test_stale_incomplete_or_ambiguous_sources_cannot_copy(change):
 @pytest.mark.parametrize('mode', ['DRAFT', 'LIVE', 'UPDATE'])
 def test_complete_prompt_keeps_saved_template_and_mode_rules(mode):
     from product_upload_prompts import build
-    from product_upload_prompt_core import product_upload_price_ladder_prompt_text
     row = saved_row()
-    load = Mock(side_effect=lambda key, default, **kw: default + '\nDEVELOPER CUSTOM COMMERCIAL COPY')
+    load = Mock(side_effect=lambda key, default, **kw: default + '\nDEVELOPER CUSTOM COMMERCIAL COPY\nSet price A$888.88')
     text = build(mode, 'Selected.psd', source=current_source(row), load=load)
-    from product_upload_source import prompt_section
-    from product_upload_prompt_core import PRODUCT_UPLOAD_AUD_PRICING
     assert text.startswith('1. SELECTED ACTION AND PRODUCT CONTEXT')
     assert text.count('2. DROPBOX FOLDER AND ORDERED WEBP MANIFEST') == 1
     assert 'DEVELOPER CUSTOM COMMERCIAL COPY' in text
-    for group in PRODUCT_UPLOAD_AUD_PRICING.values():
-        for _, price, rrp, saving, discount in group:
-            assert all(value in text for value in (price, rrp, saving, discount))
+    # Saved copy survives, but neither saved nor default prices can override Shopify.
+    assert 'A$' not in text and '888.88' not in text
+    if mode == 'UPDATE':
+        assert 'omit price and compareAtPrice' in text
+        assert 'freshly read the same variant IDs' in text
+    else:
+        assert 'read live Sports Cave standard wall-art prices/RRPs' in text
+        assert 'leave creation unfinished' in text
+        assert 'Read back created prices/RRPs against that source' in text
     assert prompt_section(current_source(row)).strip() in text
     assert 'product (2)/WEBP' in text and '"expected_webp_count": 8' in text
-    assert 'local-file/imageFile' in text and 'single-use' in text
+    assert 'stagedUploadsCreate' in text and 'single-use' in text
+    assert 'Never send Dropbox URLs to Shopify' in text
     assert 'before any Shopify write' not in text
     assert 'SOURCE CONTEXT — ATTACHED' not in text and 'MISSING - open/select' not in text
     assert '[ENTER PRODUCT NAME ABOVE]' not in text

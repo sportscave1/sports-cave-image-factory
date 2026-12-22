@@ -110,7 +110,7 @@ def test_automatic_existing_update_never_gets_create_instruction_in_outer_handof
     monkeypatch.setattr('prompt_store.get_prompt', lambda _, default, **kw: default)
     text = prepare(result, row, receipt, 'Saved scene instructions')['prompt']
     assert 'Update only the exact linked existing Shopify product' in text
-    assert 'Use ACTIVE from the first Shopify create call' not in text
+    assert 'active from the first shopify create call' not in text.casefold()
     assert 'Create the product as ACTIVE' not in text
     assert 'Set available quantity exactly 20' not in text
     assert text.count('EXISTING PRODUCT — AUTHORISED CONTINUATION') == 1

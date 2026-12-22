@@ -189,7 +189,11 @@ def test_copy_upload_prompt_preserves_mode_and_operation(monkeypatch,mode):
     from product_upload_compact import context_from_row
     build.assert_called_once_with(mode,'Exact.psd',source=current_source(row),metadata=context_from_row(row))
     assert 'product (2)/WEBP' in prompt and 'id:webp-folder' in prompt
-    assert 'local-file/imageFile' in prompt
+    transfer = prompt.split('3. RETRIEVAL AND SHOPIFY MEDIA TRANSFER', 1)[1].split('\n4.', 1)[0]
+    assert transfer.index('stagedUploadsCreate') < transfer.index('fileCreate') < transfer.index('Attach READY IDs')
+    assert 'exact manifest filename including .webp' in transfer and 'image/webp' in transfer
+    assert 'reuse confirmed READY media' in transfer
+    assert 'local-file/imageFile' not in transfer
     provider.assert_not_called()
 
 
