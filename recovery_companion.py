@@ -230,7 +230,7 @@ def tick(connect, body, stamp, now):
                 w['edge_rechecked'] = True
         if body.get('check') == w['incident']:
             allowed = same
-            if same and w['lane'] == 'orders':
+            if same and w['lane'] in ('orders','editions'):
                 # Let the signed worker finish its launch check before the
                 # scheduler advances this failure underneath it.
                 w['diagnosis_checked'] = w['incident']
@@ -273,6 +273,9 @@ def tick(connect, body, stamp, now):
                     w.update(status='Needs attention', retry='Waiting for the supplier lookup. Automatic retry remains active.')
                 else:
                     w.update(status='Needs human review', retry='Review the diagnosis and any local repair. No supplier actions.')
+            elif w['lane'] == 'editions' and 'Inspection before dispatch' in w['sent']['evidence']:
+                # The scanner owns this retry. A Codex result is never an inspection permit.
+                w.update(retry='Photoshop readiness and the existing inspection budget control recovery.')
             elif (w['lane']=='editions' and same and w['latest'].get('technical_at')
                     and (not w['commit'] or revision == w['commit'])):
                 # The existing, independently fenced technical verifier may
@@ -314,6 +317,13 @@ def tick(connect, body, stamp, now):
     if enabled and body.get('order_diagnostics') is True:
         from orders_artwork_recovery import observations
         state['artwork_checks'] = observations(state, now)
+    check_photoshop = enabled and any(
+        w['lane'] == 'editions' and w.get('seen') == now and w.get('eligible')
+        and 'Inspection before dispatch' in w['latest']['evidence']
+        for w in state['watches'].values())
+    if body.get('photoshop_probe') is True:
+        state['photoshop_probe'] = True
+        state['photoshop_ready_at'] = now if check_photoshop and body.get('photoshop_ready') is True else 0
     edge = companion_update.status(state, target, runtime, now) if runtime is not None else None
     needs_offer = edge and edge['status'] in ('Waiting for idle','Update unconfirmed') and target!=edge['running']
     idle = browser_idle(feeds)
@@ -355,7 +365,7 @@ def tick(connect, body, stamp, now):
         with connect() as conn, conn.cursor() as cur:
             cur.execute("""UPDATE app_settings SET value=%s::jsonb WHERE key=%s
                 AND (value->>'stamp')::bigint=%s""", (json.dumps(state), STATE, stamp))
-    return dict(edge_update=edge or state.get('edge_update'), dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
+    return dict(edge_update=edge or state.get('edge_update'), check_photoshop=check_photoshop, dispatch=dispatch, allowed=allowed, release_allowed=release_allowed,
                 exercise=(state.get('self_test') or {}).get('id'),
                 idle=idle, placement_idle=room_idle, revision=revision, enabled=enabled,
                 lanes=state['lanes'], incidents=sum(bool(w.get('incident')) for w in state['watches'].values()))

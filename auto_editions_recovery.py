@@ -330,6 +330,42 @@ def budget(events, maximum, now=None):
     return ''
 
 
+def photoshop_wait(cur, row, decision, events):
+    """Reserve a second busy retry only for a fresh, signed pre-dispatch check."""
+    from recovery_signals import busy_inspection
+    if (decision['category'] != 'Photoshop busy' or decision['action'] != 'retry_native'
+            or row['status'] != 'Blocked' or not busy_inspection(row.get('reason'))):
+        return budget(events, decision['max_attempts'])
+    # Older, unpaired installations keep the original single retry.
+    cur.execute("SELECT to_regclass('public.app_settings') AS relation")
+    if not (cur.fetchone() or {}).get('relation'):
+        return budget(events, 1)
+    cur.execute("""SELECT value, updated_at > now()-interval '100 seconds' AS fresh,
+        NOT EXISTS (SELECT 1 FROM app_settings WHERE key='recovery_fix:enabled'
+            AND value IS DISTINCT FROM 'true'::jsonb) AS active
+        FROM app_settings WHERE key='recovery_fix:v1' """)
+    monitor = cur.fetchone() or {}
+    state = monitor.get('value') or {}
+    if not state.get('photoshop_probe'):
+        return budget(events, 1)
+    waiting = budget(events, 2)
+    if waiting:
+        return waiting
+    watch = state.get('watches', {}).get('editions:' + row['product_gid']) or {}
+    job = watch.get('latest') or {}
+    if not (monitor['fresh'] and monitor['active'] and state.get('enabled')
+            and watch.get('incident') and watch.get('diagnosis_checked') == watch['incident']
+            and watch.get('online') and not watch.get('held') and watch.get('eligible')
+            and watch.get('seen') == state['checked'] and job.get('state') == 'failed'
+            and 'Inspection before dispatch' in job.get('evidence', [])
+            and job.get('updated') == row['updated_at'].isoformat()
+            and (watch.get('sent') or {}).get('updated') == job['updated']
+            and state.get('photoshop_ready_at', 0) >= state['checked'] - 75
+            and state.get('photoshop_ready_at', 0) > row['updated_at'].timestamp()):
+        return 'Waiting for Codex dispatch and a responsive Photoshop method before inspection.'
+    return ''
+
+
 def temporary_admission(error):
     from requests.exceptions import Timeout as RequestTimeout,ConnectionError as RequestConnectionError
     return (getattr(error,'sqlstate',None) in ('55P03','57014','40P01','40001')
@@ -355,7 +391,7 @@ def plan(connect, config):
             if not automatic_scope(row,decision):
                 decision={**decision,'action':None,'reason':decision['reason']+' This repair is outside automatic recovery; manual review is required.'}
             fingerprint = key(row, decision, config)
-            waiting = budget(history(cur, row['product_gid'], fingerprint), decision['max_attempts']) if decision['action'] else ''
+            waiting = photoshop_wait(cur, row, decision, history(cur, row['product_gid'], fingerprint)) if decision['action'] else ''
             if decision['action'] and lease_protects(row,runtime):
                 waiting='An active lease protects this checkpoint.'
             result.append(dict(row=row, decision=decision, fingerprint=fingerprint, waiting=waiting))
@@ -416,7 +452,7 @@ def scan(connect, read_metadata, *, limit=3):
                 if fingerprint != item['fingerprint'] or current_decision['action'] != decision['action']:
                     continue
                 events = history(cur, pid, fingerprint)
-                if budget(events, decision['max_attempts']):
+                if photoshop_wait(cur, fresh, current_decision, events):
                     continue
                 request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, pid + fingerprint + str(len(events))))
                 if not automatic_scope(fresh,current_decision):continue
@@ -432,7 +468,7 @@ def scan(connect, read_metadata, *, limit=3):
             with connect() as conn, conn.cursor() as cur:
                 cur.execute('LOCK TABLE auto_edition_onboarding IN SHARE ROW EXCLUSIVE MODE')
                 events = history(cur, pid, item['fingerprint'])
-                if not budget(events, decision['max_attempts']):
+                if not photoshop_wait(cur, row, decision, events):
                     Queue.audit(cur,pid,ACTOR,EVENT,dict(fingerprint=item['fingerprint'],
                         attempt=sum(not (e.get('detail') or {}).get('transient_admission') for e in events)+1,
                         admission_attempt=len(events)+1,accepted=False,category=decision['category'],

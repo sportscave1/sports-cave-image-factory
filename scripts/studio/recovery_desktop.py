@@ -15,6 +15,7 @@ REPORTS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SportsCave/Recove
 STATE = Path(__file__).resolve().parents[2] / ".local-data/recovery-desktop"
 LANES = {"orders", "editions", "design", "ads", "upload"}
 HINTS = {
+    "PHOTOSHOP_BUSY": "Photoshop rejected the method lookup before script dispatch. Check readiness and the guarded retry budget.",
     "Missing embedded ICC": "Check whether approved source ICC metadata was dropped during JPG generation.",
     "Empty supplier original": "Check orders_artwork_recovery and the original read history before any attachment.",
     "Invalid embedded ICC": "Trace corrupt ICC data from verified source through JPG export.",
@@ -55,6 +56,8 @@ def draft(report):
     sent = report.get("sent") or {}
     evidence = sent.get("evidence") or []
     hint = next((text for label, text in HINTS.items() if label in evidence), "")
+    if lane == "editions":
+        hint += " Trace the fixed worker diagnostic code and the current preparation checkpoint. Do not repeat an uncertain export."
     if lane == "orders":
         hint += (" Compare the raw failure categories in code to orders_diagnostics.feed. "
                  "If distinct failures lose their cause, fix and test that reporting defect. "
@@ -94,7 +97,7 @@ def thread_id(path):
     return None
 
 
-def show(folder, state, launch, now):
+def show(folder, state, launch, now, announce=None):
     receipt = state / (folder.name + ".json")
     seen = read(receipt) if receipt.exists() else {}
     if "thread" in seen or (not seen and (folder / "acknowledged.json").exists()):
@@ -110,6 +113,8 @@ def show(folder, state, launch, now):
         launch(draft(report))
         seen["draft_requested"] = now
         save(receipt, seen)
+        if announce:
+            announce(folder, report)
         return
     if now - seen["draft_requested"] < 4:
         return
@@ -140,17 +145,17 @@ def show(folder, state, launch, now):
     save(receipt, dict(seen, thread=thread, thread_requested=now))
 
 
-def scan(home, state, launch, now):
+def scan(home, state, launch, now, announce=None):
     errors = {}
     for folder in home.iterdir():
         if len(folder.name) != 36 or not folder.is_dir():
             continue
         try:
             report = folder / "report.json"
-            if not report.is_file() or now - report.stat().st_mtime > 3600:
+            if not report.is_file() or now - report.stat().st_mtime > (5400 if (state / (folder.name + ".json")).exists() else 3600):
                 continue
             if canonical(folder.name):
-                show(folder, state, launch, now)
+                show(folder, state, launch, now, announce)
         except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
             errors[folder.name] = type(exc).__name__
     return errors
@@ -166,7 +171,7 @@ def monitor(home=REPORTS, state=STATE):
         while True:
             now = time.time()
             try:
-                errors = scan(home, state, os.startfile, now)
+                errors = scan(home, state, os.startfile, now, notify)
             except OSError as exc:
                 errors = {"feed": type(exc).__name__}
             if now >= heartbeat or errors:
@@ -175,5 +180,69 @@ def monitor(home=REPORTS, state=STATE):
             time.sleep(1)
 
 
+def notify(folder, report):
+    """Show a small nonmodal receipt while the CLI owns the Codex conversation."""
+    import subprocess
+    import sys
+    subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--notice", str(folder)],
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def notice(folder):
+    import tkinter as tk
+    if folder.parent.resolve() != REPORTS.resolve() or not canonical(folder.name):
+        return
+    report = read(folder / "report.json")
+    if report.get("incident") != folder.name or report.get("lane") not in LANES:
+        return
+    root = tk.Tk()
+    root.title("Sports Cave · Recovery & Fix")
+    root.configure(bg="#191d1a")
+    root.attributes("-topmost", True)
+    root.resizable(False, False)
+    lane = "Auto Editions" if report["lane"] == "editions" else report["lane"].title()
+    tk.Label(root, text=lane + "   /   Codex", bg="#191d1a", fg="#f0cd75",
+             font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(12, 2))
+    status = tk.StringVar(value="Opening the repair workspace…")
+    tk.Label(root, textvariable=status, bg="#191d1a", fg="white", wraplength=344, justify="left",
+             font=("Segoe UI", 10)).pack(anchor="w", padx=18, pady=(3, 8))
+    busy = "Inspection before dispatch" in (report.get("sent") or {}).get("evidence", [])
+    if busy:
+        tk.Label(root, text="Photoshop was busy before inspection. Finish any open dialog. The worker will check again.",
+                 bg="#191d1a", fg="#d1d6d1", wraplength=340, justify="left",
+                 font=("Segoe UI", 10)).pack(anchor="w", padx=18, pady=(0, 8))
+    tk.Label(root, text="Incident " + folder.name[:8] + "   ·   Closing this notice leaves recovery running.",
+             bg="#191d1a", fg="#b4beb6", wraplength=340, justify="left", font=("Segoe UI", 9)).pack(anchor="w", padx=18, pady=(2, 14))
+    root.geometry("+%d+68" % max(0, root.winfo_screenwidth()-450))
+    root.after(12000, lambda: root.attributes("-topmost", False))
+
+    def update():
+        try:
+            done = folder / "answer.json"
+            if done.exists() and done.stat().st_size:
+                status.set("Diagnosis complete. Opening the Codex conversation.")
+                root.after(8000, root.destroy)
+                return
+            if any((folder / name).exists() for name in ("result.json", "acknowledged.json")):
+                status.set("Diagnosis stopped. See Recovery & Fix for details.")
+                root.after(15000, root.destroy)
+                return
+            log = folder / "codex.log"
+            if log.is_file() and thread_id(log):
+                status.set("Codex is diagnosing this failure. The conversation opens when it finishes.")
+            elif (folder / "task.json").exists():
+                status.set("Checking the failed step before starting Codex…")
+        except (OSError, ValueError):
+            pass
+        root.after(1000, update)
+    root.after(0, update)
+    root.after(4200000, root.destroy)
+    root.mainloop()
+
+
 if __name__ == "__main__":
-    monitor()
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--notice":
+        notice(Path(sys.argv[2]))
+    else:
+        monitor()

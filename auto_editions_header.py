@@ -166,7 +166,10 @@ def snapshot(connect, *, recovery_ids=None):
                 state, label = 'failed', 'Cloud verification failed'
                 notice_at = row.get('verification_updated') or notice_at
             else:
-                state, label = 'failed', 'Preparation needs attention'
+                from recovery_signals import busy_inspection
+                state = 'failed'
+                label = ('Photoshop busy before inspection' if busy_inspection(row.get('reason'))
+                         else 'Preparation needs attention')
             jobs.append(dict(id=row['product_gid'],title=row.get('title') or 'Edition artwork',
                 state=state,label=label,updated_at=row['updated_at'].isoformat(),percent=100 if state=='complete' else 0,estimated=False))
             if retry:

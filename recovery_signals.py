@@ -30,6 +30,12 @@ ERROR = {'stalled', 'needs attention', 'blocked', 'error', 'failed', 'stopped', 
 DESIGN_TIMEOUT = 'verified final Review delivery did not arrive'
 
 
+def busy_inspection(reason):
+    return bool(re.fullmatch(
+        r'Photoshop inspection failed: Photoshop is busy before script dispatch '
+        r'\(HRESULT 0x80010(?:001|10A)\)', reason or ''))
+
+
 def checkpoint(lane, job):
     text = (str(job.get('label') or '') + ' ' + str(job.get('detail') or '')).lower()
     terms = [term for term in TERMS if term in text]
@@ -50,7 +56,15 @@ def checkpoint(lane, job):
         evidence = job.get('order_evidence', [])
     elif lane == 'editions':
         from orders_diagnostics import evidence as fixed_evidence
-        evidence.extend(fixed_evidence(text))
+        existing = fixed_evidence(text)
+        evidence.extend(existing)
+        if job['state'] == 'failed' and (not existing or busy_inspection(job.get('detail'))):
+            from worker_diagnostics import explain
+            code = explain(job.get('detail'))['code']
+            if code != 'CAUSE_UNDETERMINED':
+                evidence.append(code)
+            if busy_inspection(job.get('detail')):
+                evidence.append('Inspection before dispatch')
         if job.get('technical_at'):
             evidence.append('Retained package verification exhausted')
     # Transfer byte counts such as 403,525 are not HTTP responses.
@@ -273,12 +287,16 @@ def observe(state, feeds, now):
                     watch['status'] = 'Needs human review'
                 watch['since'] = now
                 continue
+            if lane == 'editions' and watch.get('sent') and current in ('running','waiting'):
+                watch['edition_advanced'] = True
             # A later failed verification supersedes an old offline/stall
             # diagnosis. A heartbeat alone never constitutes new evidence.
             if (lane == 'editions' and current == 'failed' and watch.get('incident')
                     and watch.get('status') in ('Needs attention','Verifying','Needs human review')
                     and ((watch.get('sent') or {}).get('state') in ('running','waiting')
-                         or job.get('technical_at') and job['technical_at'] != (watch.get('sent') or {}).get('technical_at'))):
+                         or job.get('technical_at') and job['technical_at'] != (watch.get('sent') or {}).get('technical_at')
+                           or (watch.get('sent') and job['updated'] != watch['sent']['updated']
+                               and (watch.get('edition_advanced') or job['evidence'] != watch['sent']['evidence'])))):
                 history.insert(0, dict(watch, status='Verification failed after earlier diagnosis', closed=now))
                 watch = watches[key] = dict(lane=lane,since=now,trail=watch['trail'],latest=job,seen=now,
                     eligible=False,held=False,online=feed['online'],waiting=len(waiting))
