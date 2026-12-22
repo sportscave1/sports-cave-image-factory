@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinity],[1,'animation'],[1,'rerender'],[1,'other'],[1,'escape']])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter+' and closes '+closesAfter,async()=>{
+for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinity],[1,'animation'],[1,'rerender'],[1,'other'],[1,'escape'],[1,'hidden'],[1,'lost']])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter+' and closes '+closesAfter,async()=>{
  const vm=require('node:vm'),fs=require('node:fs');let listener,opened=false,scrolled=false,down=false,clock=0,permits=0,clicks=0;
  const events=[],visible=text=>({innerText:text,textContent:text,isConnected:true,getClientRects:()=>[{}],getAttribute:()=>null});
  const heading=visible('Inserts'),card={innerText:'Inserts\nView & edit\nSome inserts are unavailable for this order. You will not be charged for unavailable inserts.',querySelectorAll:()=>[heading]};
@@ -15,6 +15,7 @@ for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinit
    assert(pressed);pressed=false;closes++;
    if(typeof closesAfter==='number')opened=closes<closesAfter;
    else if(closesAfter==='rerender'&&closes===2)opened=false;
+   else if(closesAfter==='hidden')opened=document.hidden;
  }};
  const modal={...visible(''),querySelectorAll(selector){if(selector==='h1,h2')return [visible('Inserts on this order')];if(selector==='button')return [cancel];if(selector.startsWith('[data-test'))return [visible('Packing slip (colour)'),visible('Round packaging sticker')];throw Error(selector);}};
  modal.getAttribute=key=>key==='data-state'?(closes&&closesAfter==='animation'?'closed':'open'):null;
@@ -26,11 +27,17 @@ for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinit
   if(selector==='button[data-test="add-inserts-button"]')return [edit];
   if(selector==='[role="dialog"]')return !opened?[]:closes&&closesAfter==='other'?[modal,visible('Different dialog')]:closes&&closesAfter==='rerender'?[{...modal}]:[modal];if(selector==='main select')return [quotes];throw Error(selector);
  }};
+ document.hidden=['hidden','lost'].includes(closesAfter);
+ let wakes=0;
  const context={document,URL,location:{href:'https://dashboard.prodigi.com/orders/99/detail'},prodigiPinnedRow:r=>r[0],
   PointerEvent:InputEvent,MouseEvent:InputEvent,KeyboardEvent:InputEvent,Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},
-  chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{permits++;return {permitted:true};}}}};
+  chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async m=>{
+   if(m.type==='prodigi:inspect-wake'){wakes++;document.hidden=closesAfter==='lost';return {ready:!document.hidden};}
+   permits++;return {permitted:true};}}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
  const result=await new Promise(resolve=>listener({type:'prodigi:qa',plan:{order_url:context.location.href,order_id:'99',reference:'REF-TEST',sku:'fixture',colour:'Natural',shipping_intent:'standard',api_quality_verified:true}},{id:'paired'},resolve));
+ assert.equal(wakes,['hidden','lost'].includes(closesAfter)?1:0);
+ if(closesAfter==='lost'){assert.match(result.error,/Could not wake/);assert.equal(permits+clicks,0);return;}
  if(closesAfter==='other'){assert.match(result.error,/inspection changed/);assert.equal(permits,0);assert.equal(closes,1);return;}
  if(closesAfter===Infinity){assert.match(result.error,/Saved inserts dialog did not close/);assert.equal(permits,0);assert.equal(closes,2);return;}
  assert.equal(opened,false);assert.equal(clicks,Math.min(opensAfter,2));assert.equal(events[0],'pointerdown');

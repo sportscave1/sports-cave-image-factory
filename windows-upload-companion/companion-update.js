@@ -25,17 +25,38 @@ function companionLocalBusy(){
     globalThis.companionSeoBusy?.() || globalThis.companionStudioBusy?.());
 }
 
+// Allow one slow poll to finish. The background decision must expire
+// before any worker can resume, even if one reply is delayed.
+const drainWaitMs=18000,decisionMs=21000,releaseMs=26000;
 // Split workers acknowledge only their own role. A failed or interrupted
 // coordination automatically releases the temporary pause without persisting it.
 if(typeof groupRole!=='undefined'){
   chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     if(msg?.type!=='companion:drain'||msg.role!==groupRole||
        sender.id!==chrome.runtime.id||sender.tab)return;
-    if(!groupReady||groupReload||groupBusy()){reply(false);return;}
-    const previous=groupPaused;
+    if(!groupReady||groupReload){reply(false);return;}
+    // Pause admission first. Short staggered polls rarely all finish in
+    // the same instant. Never vote yes while a transfer is still running.
+    const previous=groupPaused,deadline=Date.now()+drainWaitMs;
     groupReload=groupPaused=true;
-    setTimeout(()=>{groupReload=false;groupPaused=previous;},12000);
-    reply(true);
+    let released=false;
+    function release(){
+      if(released)return;
+      released=true;
+      groupReload=false;groupPaused=previous;
+      if(typeof pulseGroup==='function')void pulseGroup();
+    }
+    if(typeof pulseGroup==='function')void pulseGroup();
+    setTimeout(release,releaseMs);
+    function vote(){
+      if(released||Date.now()>=deadline||!groupReady||!groupReload||!groupPaused){
+        release();reply(false);return;
+      }
+      if(!groupBusy()){reply(true);return;}
+      setTimeout(vote,150);
+    }
+    vote();
+    return true;
   });
 }
 
@@ -60,8 +81,12 @@ async function companionApplyUpdate(ticket){
       chrome.runtime.sendMessage({type:'companion:drain',role})));
     if(!votes.every(v=>v===true))return;
   }
-  const safe=()=>fresh()&&Date.now()-started<6000&&!companionLocalBusy();
+  const safe=()=>fresh()&&Date.now()-started<decisionMs&&!companionLocalBusy();
   if(!safe())return;
+  // A background receipt can arrive while the split polls finish.
+  const pendingNow=await local.get(['ordersBrowserPending','inboxBrowserPending','companionReload']);
+  if(!safe()||pendingNow.ordersBrowserPending||pendingNow.inboxBrowserPending||
+     pendingNow.companionReload?.target===target||Date.now()-pendingNow.companionReload?.at<120000)return;
   // Spend this target before invoking reload. A lost acknowledgement,
   // thrown exception or service worker restart cannot create a reload loop.
   await local.set({companionReload:{current,target,at:Date.now()}});

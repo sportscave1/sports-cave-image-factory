@@ -74,41 +74,67 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
        !text(document.querySelector('main')).includes(plan.reference))throw Error('The exact QA order changed.');
   }
   const dialogs=()=>Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
-  function insertDialog(){
-    const all=dialogs();
+  function insertDialog(all=dialogs()){
     if(all.length!==1)return null;
     return Array.from(all[0].querySelectorAll('h1,h2')).some(h=>text(h)==='Inserts on this order')?all[0]:null;
   }
+  async function wakeInspection(plan){
+    pin(plan);
+    if(!document.hidden)return;
+    const wake=await chrome.runtime.sendMessage({type:'prodigi:inspect-wake'});
+    if(!wake?.ready)throw Error('Could not wake the owned saved-inserts page.');
+    await wait(()=>!document.hidden,5000);
+    pin(plan);
+  }
   async function closeInspection(plan,original,saved){
-    // Radix can keep a closing dialog mounted while a background tab's
-    // animation is suspended. Finish only its own finite exit animation.
+    const id=original.id,rows=JSON.stringify(saved);
+    let firstCancel,escapePending=false;
+    const inspection=()=>{
+      pin(plan);
+      const all=dialogs();
+      if(!all.length)return null;
+      const modal=insertDialog(all);
+      // Matching names alone cannot establish ownership of a new editor.
+      if(!modal||modal.id!==id||(!saved.length&&modal!==original)||
+         (modal!==original&&!id&&uniqueButton(modal,'Cancel')!==firstCancel)||
+         (saved.length&&JSON.stringify(insertRows(modal))!==rows))
+        throw Error('Saved inserts inspection changed before closing.');
+      return modal;
+    };
     const closed=()=>{
-      const modal=insertDialog();
-      if(modal?.getAttribute('data-state')==='closed'){
+      const modal=inspection();
+      if(!modal)return true;
+      if(modal.getAttribute('data-state')==='closed'){
+        // Finish only the pinned dialog's own finite exit animation.
         for(const animation of modal.getAnimations?.()||[]){
           if(animation.effect?.target===modal&&animation.playState==='running'&&
              Number.isFinite(animation.effect.getComputedTiming().endTime))animation.finish();
         }
+      }else if(escapePending&&modal.getAttribute('data-state')==='open'){
+        // React may replace Cancel or the whole panel during the second click.
+        // Resolve it again within the existing deadline, at most one Escape.
+        let cancel;
+        try{cancel=uniqueButton(modal,'Cancel');}catch{return false;}
+        escapePending=false;
+        cancel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
       }
       return dialogs().length===0;
     };
     for(const timeout of [5000,10000]){
-      pin(plan);
-      if(closed())return;
-      const modal=insertDialog();
-      if(!modal||(!saved.length&&modal!==original)||
-          (saved.length&&JSON.stringify(insertRows(modal))!==JSON.stringify(saved)))
-        throw Error('Saved inserts inspection changed before closing.');
+      if(!inspection())return;
+      await wakeInspection(plan);
+      const modal=inspection();
+      if(!modal)return;
       if(modal.getAttribute('data-state')!=='closed'){
         const cancel=uniqueButton(modal,'Cancel');
+        firstCancel??=cancel;
         prodigiOpenInsertInspection(cancel);
-        if(timeout===10000&&insertDialog()===modal&&modal.getAttribute('data-state')==='open'&&
-           cancel.isConnected&&typeof KeyboardEvent==='function'){
-          pin(plan);
-          cancel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
-        }
+        escapePending=timeout===10000&&typeof KeyboardEvent==='function';
       }
-      if(await wait(closed,timeout).catch(()=>false))return;
+      if(await wait(closed,timeout).catch(error=>{
+        if(!['The expected QA control did not finish loading.','The expected Prodigi control did not finish loading.'].includes(error.message))throw error;
+        return false;
+      }))return;
     }
     throw Error('Saved inserts dialog did not close.');
   }
@@ -122,6 +148,9 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
     pin(plan);
     const summary=await wait(()=>{const main=document.querySelector('main');return prodigiInsertSummary(main)||(prodigiInsertDialogRequired(main)?{dialog_required:true}:null);},8000).catch(()=>null);
     pin(plan);if(summary&&!summary.dialog_required)return summary;
+    // Radix relies on a rendered frame for both opening and dismissal.
+    // A summary-only check never needs to change the active tab.
+    await wakeInspection(plan);
     const findEdit=()=>{
       const all=Array.from(document.querySelectorAll('button[data-test="add-inserts-button"]')).filter(e=>e.isConnected&&!e.disabled);
       if(all.length>1)throw Error('The saved inserts control is ambiguous.');
@@ -141,6 +170,9 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
       }
       if(!modal)throw Error('Saved inserts dialog did not open after two attempts.');
       // Read the currently saved selection only. Never select, assign or save a set.
+      if(typeof requestAnimationFrame==='function'){
+        await Promise.race([new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))),delay(1000)]);
+      }
       saved=await wait(()=>{
         const current=insertDialog();
         if(!current||current.getAttribute('data-state')==='closed')return null;

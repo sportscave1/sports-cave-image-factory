@@ -35,6 +35,24 @@ test('same version patched build is read only from loaded manifest',async()=>{
   await w.ctx.companionApplyUpdate({...ticket(),target:build,current:build});
   assert.equal(w.events.length,2);
 });
+test('a pending receipt appearing while the groups drain vetoes reload',async()=>{
+  for(const key of ['inboxBrowserPending','ordersBrowserPending']){
+    const w=worker();
+    w.chrome.runtime.sendMessage=async m=>{if(m.role==='design')w.saved[key]={queued:true};return true;};
+    await w.ctx.companionApplyUpdate(ticket());
+    assert.deepEqual(w.events,[]);
+  }
+});
+test('a late drain vote or an expired ticket never starts a reload',async()=>{
+  for(const elapsed of [21001,10001]){
+    let now=Date.now();
+    const w=worker({},{Date:{now:()=>now}});
+    w.chrome.runtime.sendMessage=async m=>{if(m.role==='uploads')now+=elapsed;return true;};
+    const expires=Math.floor(now/1000)+(elapsed>20000?50:10);
+    await w.ctx.companionApplyUpdate({...ticket(),expires});
+    assert.deepEqual(w.events,[]);
+  }
+});
 test('old, invalid, replayed, expired and wrong-source tickets are inert',async()=>{
   for(const patch of [{current:'1.7.119'},{target:version},{target:'1.7.119'},{target:'1.7.125?remote'},
     {expires:1},{expires:Date.now()},{target:null}]){
@@ -77,10 +95,29 @@ test('the paired poll reports the running build and does not reload over a job',
     const calls=[];
     w.ctx.fetch=async (url,opts)=>{
       calls.push(opts.headers['X-Sports-Cave-Companion-Build']);
+      assert.equal(opts.headers['X-Sports-Cave-Orders-Insert-Wake'],'1');
       return {ok:true,json:async()=>({enabled:true,job:busy?{status:'busy'}:null,companion_update:ticket()})};
     };
     vm.runInContext(read('orders-queue.js'),w.ctx);
     assert(await w.ctx.ordersQueueTick());
     assert.deepEqual(calls,[version]);assert.equal(w.events.includes('reload'),!busy);
+  }
+});
+
+test('drain stops new polls, waits for idle and refuses long work without changing the saved pause',()=>{
+  for(const busyAtDeadline of [true,false]){
+    let now=0,busy=true,listen,answer;
+    const timers=new Map(),ctx=vm.createContext({
+      chrome:{runtime:{id:'fixture',onMessage:{addListener:f=>listen=f}}},
+      groupRole:'design',groupPaused:false,groupReady:true,groupReload:false,
+      groupBusy:()=>busy,Date:{now:()=>now},setTimeout:(fn,ms)=>timers.set(ms,fn)});
+    vm.runInContext(read('companion-update.js'),ctx);
+    const msg={type:'companion:drain',role:'design'},sender={id:'fixture'};
+    assert.equal(listen(msg,sender,v=>answer=v),true);
+    assert.equal(answer,undefined);assert(ctx.groupPaused&&ctx.groupReload);
+    listen(msg,sender,v=>assert.equal(v,false));
+    busy=busyAtDeadline;now=busy?18000:12000;timers.get(150)();
+    assert.equal(answer,!busy);assert.equal(ctx.groupPaused,!busy);
+    timers.get(26000)();assert(!ctx.groupPaused&&!ctx.groupReload);
   }
 });

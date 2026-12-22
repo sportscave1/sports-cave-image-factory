@@ -206,6 +206,8 @@ async def tick(request):
         if (fast_poll and build and request.headers.get('x-sports-cave-orders-lease')=='1'
                 and request.headers.get('x-sports-cave-orders-insert-close')=='1'):
             capabilities['x-sports-cave-orders-insert-close']='1'
+            if request.headers.get('x-sports-cave-orders-insert-wake')=='1':
+                capabilities['x-sports-cave-orders-insert-wake']='1'
         if not fast_poll:
             stage='reconciliation'
             await run_in_threadpool(_recover_waiting_orders,actor,capabilities)

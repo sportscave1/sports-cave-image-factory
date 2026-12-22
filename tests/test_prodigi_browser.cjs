@@ -678,3 +678,18 @@ test('artwork hold needs a current heading, never order history or a countdown',
  titles.push({label:'1m until production'});
  assert.equal(state(),'unknown');
 });
+
+test('only the current top-frame QA inspection wakes its owned order without a permit',async()=>{
+ const {context,listeners,storage,calls}=setup(),url='https://dashboard.prodigi.com/orders/99/detail';
+ const updates=[];context.chrome.tabs.get=async()=>({id:9,url});
+ context.chrome.tabs.update=async(id,opts)=>updates.push([id,opts.active]);
+ context.job={plan:{kind:'qa',order_url:url},tab:9,stage:'inserts'};
+ vm.runInContext('prodigiBrowserTransfer=job',context);
+ const send=(change,reply)=>listeners[0]({type:'prodigi:inspect-wake'},{frameId:0,tab:{id:9},url,...change},reply);
+ for(const change of [{frameId:1},{tab:{id:10}},{url:url+'?imageLibraryFileType=x'}])assert.equal(send(change,assert.fail),undefined);
+ assert.equal((await new Promise(resolve=>send({},resolve))).ready,false);
+ storage.ordersWorkerTabs={[url]:9};
+ assert.equal((await new Promise(resolve=>send({},resolve))).ready,true);
+ context.job.stage='shipping';assert.equal(send({},assert.fail),undefined);
+ assert.deepEqual(updates,[[9,true]]);assert.equal(calls.length,0);
+});

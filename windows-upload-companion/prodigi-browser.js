@@ -372,6 +372,14 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(typeof ordersProgressStage==='function')ordersProgressStage(message.stage);
     reply({ok:true});return;
   }
+  if(message?.type==='prodigi:inspect-wake'&&job.plan.kind==='qa'&&!job.plan.item_only&&
+     sender.url===job.plan.order_url&&job.stage==='inserts'){
+    // Only the current top frame can wake its own pinned supplier tab.
+    prodigiWakeOwnedTab({id:job.tab},job.plan.order_url).then(
+      ()=>reply({ready:job===prodigiBrowserTransfer&&job.stage==='inserts'}),
+      ()=>reply({ready:false}));
+    return true;
+  }
   if(message?.type==='prodigi:qa-permit'&&job.plan.kind==='qa'){prodigiQAReceipt(job.plan,'permit',message.evidence).then(reply,()=>reply({error:true}));return true;}
   if(message?.type==='prodigi:chunk') {
     if(typeof ordersExecutionState!=='undefined'&&ordersExecutionState?.lost){reply({error:true});return;}

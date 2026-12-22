@@ -23,7 +23,7 @@ def schedule(actor, headers, idle):
     flags = {k:v for k,v in headers.items() if k in (
         'x-sports-cave-orders-upload-recovery','x-sports-cave-orders-empty-editor',
         'x-sports-cave-orders-upload-ready','x-sports-cave-orders-fresh-page',
-        'x-sports-cave-orders-preserve-editor','x-sports-cave-orders-insert-close',
+        'x-sports-cave-orders-preserve-editor','x-sports-cave-orders-insert-close','x-sports-cave-orders-insert-wake',
         'x-sports-cave-orders-item-qa','x-sports-cave-orders-merge') and v == '1'}
     value = dict(actor_id=str(actor['id']), capabilities=flags, idle=bool(idle), seen_at=prep.now())
     with connection(prep.connect, slots=_slots) as conn, conn.cursor() as q:
@@ -134,7 +134,9 @@ def execute(task, actor):
         from prodigi_dashboard_qa import recover_waiting_item_qa
         kw={}
         if caps.get('x-sports-cave-orders-fresh-page')=='1':kw['page_supported']=True
-        if caps.get('x-sports-cave-orders-insert-close')=='1':kw['close_supported']=True
+        if caps.get('x-sports-cave-orders-insert-close')=='1':
+            kw['close_supported']=True
+            if caps.get('x-sports-cave-orders-insert-wake')=='1':kw['wake_supported']=True
         return recover_waiting_item_qa(actor,**kw)
     if kind=='merge' and caps.get('x-sports-cave-orders-merge')=='1':
         from prodigi_consolidation import record_capability,commit_ready
