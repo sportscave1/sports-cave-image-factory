@@ -347,6 +347,16 @@ def tick(token, event, data=b''):
             state.update(access='Shopify ready', checked=time.time())
         job.update(lease='', until=0)
         put(cur, state, job)
+        if step == 'save' and job['step'] == 'done' and job.get('publish') is True:
+            # A Pinterest failure must never roll back the Shopify receipt.
+            cur.execute('SAVEPOINT pinterest_outbox')
+            try:
+                from pinterest_queue import enqueue
+                enqueue(cur, job)
+            except Exception:
+                cur.execute('ROLLBACK TO SAVEPOINT pinterest_outbox')
+                LOG.warning('Pinterest enqueue failed. Shopify receipt retained.')
+            cur.execute('RELEASE SAVEPOINT pinterest_outbox')
     return response
 
 

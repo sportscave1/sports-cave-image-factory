@@ -284,10 +284,18 @@ def render_page(user, *, store=ledger, account_store=None, api_factory=MetaCommu
             st.session_state.get("community-feed-state", {}).pop("cache", None)
             st.session_state.pop("community-creators-cache", None)
         _notice()
-        view = st.segmented_control("Social Media workspace", ("Inbox", "Comments", "Collaborations", "Connection"),
+        result = st.query_params.get("pinterest")
+        if result in ("connected", "attention"):
+            del st.query_params["pinterest"]
+            st.session_state["community-view"] = "Pinterest"
+        view = st.segmented_control("Social Media workspace", ("Inbox", "Comments", "Collaborations", "Connection", "Pinterest"),
                                     default="Inbox", key="community-view", label_visibility="collapsed", required=True)
         st.divider()
         try:
+            if view == "Pinterest":
+                from pinterest_page import render
+                render(user, result)
+                return
             api = api_factory(user)
             # Apply account/user isolation to every tab, including diagnostics.
             state = st.session_state.setdefault("community-feed-state", {})

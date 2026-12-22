@@ -18,6 +18,7 @@ from daily_planner import DAILY_PLANNER_ROUTE_HANDLERS
 from home_morning_brief_publish import ROUTES as MORNING_BRIEF_ROUTES
 from files_upload_api import FILES_UPLOAD_ROUTES
 import google_seo
+import pinterest_api
 from google_seo_api import GOOGLE_SEO_ROUTE_HANDLERS
 import run_migrations
 from top_bar_api import TOP_BAR_ROUTE_HANDLERS
@@ -83,6 +84,7 @@ routes = [
         *DAILY_PLANNER_ROUTE_HANDLERS,
         *TOP_BAR_ROUTE_HANDLERS,
         *GOOGLE_SEO_ROUTE_HANDLERS,
+        *pinterest_api.ROUTES,
         *WALL_PREVIEW_ROUTES,
         *WALL_PREVIEW_ANALYTICS_ROUTES,
         *WALL_PREVIEW_INBOX_ROUTES,
@@ -138,7 +140,8 @@ class ConstantTimeHealthMiddleware:
 class _GoogleOAuthAccessLogFilter(logging.Filter):
     def filter(self, record):
         message = record.getMessage()
-        return google_seo.GOOGLE_OAUTH_CALLBACK_PATH not in message and "/api/chatgpt/crm/oauth/" not in message
+        return not any(path in message for path in (
+            google_seo.GOOGLE_OAUTH_CALLBACK_PATH, "/api/chatgpt/crm/oauth/", pinterest_api.ROOT))
 
 logging.getLogger("uvicorn.access").addFilter(_GoogleOAuthAccessLogFilter())
 
@@ -198,6 +201,9 @@ if __name__ == "__main__":
         with BOOT_TRACE.span("editions_worker"):
             from auto_editions_runtime import start_worker
             start_worker()
+        with BOOT_TRACE.span("pinterest_worker"):
+            from pinterest_queue import start as start_pinterest
+            start_pinterest()
         with BOOT_TRACE.span("order_tracking_worker"):
             from prodigi_status_sync import start_worker as start_order_tracking
             start_order_tracking()

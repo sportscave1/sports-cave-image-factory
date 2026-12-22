@@ -262,7 +262,7 @@ social_media_page.render_page(ADMIN, api_factory=FakeCommunity, store=FakeStore)
     def test_replacement_tabs_and_all_original_profile_shortcuts(self):
         app = self.app()
         self.assertFalse(app.exception)
-        self.assertEqual(app.segmented_control[0].options, ["Inbox", "Comments", "Collaborations", "Connection"])
+        self.assertEqual(app.segmented_control[0].options, ["Inbox", "Comments", "Collaborations", "Connection", "Pinterest"])
         rendered = "\n".join(m.value for m in app.markdown)
         for platform, url in social_media.SOCIAL_PROFILES:
             self.assertIn(url.replace("&", "&amp;"), rendered)

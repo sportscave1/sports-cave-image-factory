@@ -143,6 +143,7 @@ class ServerWiringTests(unittest.TestCase):
             "home_crm_reporting": SimpleNamespace(start_app_reconciler=action("crm")),
             "crm_thumbnail_cache": SimpleNamespace(warm_renderer=action("thumbnail")),
             "auto_editions_runtime": SimpleNamespace(start_worker=action("editions")),
+            "pinterest_queue": SimpleNamespace(start=action("pinterest")),
             "prodigi_status_sync": SimpleNamespace(start_worker=action("tracking")),
             "database_read_pool": SimpleNamespace(warm_application_reads=action("pool")),
         }
@@ -163,7 +164,7 @@ class ServerWiringTests(unittest.TestCase):
 
     def test_actual_entrypoint_keeps_startup_order_and_migration_failure_closed(self):
         self.assertEqual(self.execute_entrypoint(), ["migrations","seo","vault","quiz","crm",
-                         "thumbnail","editions","tracking","pool","listen"])
+                         "thumbnail","editions","pinterest","tracking","pool","listen"])
         self.assertEqual(self.execute_entrypoint(fail_migrations=True), ["migrations"])
 
 
