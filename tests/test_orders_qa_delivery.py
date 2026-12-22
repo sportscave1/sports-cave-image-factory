@@ -36,6 +36,45 @@ def queued(pair,monkeypatch):
     return p,tasks
 
 
+def test_paired_poll_forwards_insert_capability_to_exact_group_recovery(pair,store,monkeypatch):
+    import orders_reconciliation as jobs
+    import orders_diagnostics as diagnostic
+    from test_prodigi_order_group import batch_plan
+    plan,p,_=batch_plan(pair,monkeypatch)
+    qa.finish(plan['key'],plan['token'],None,error=qa.INSERT_CLOSE)
+    actor={'id':'fixture'}
+    with store() as c,c.cursor() as q:
+        for i in [1,2]:
+            v=prep.read(i)
+            v.update(qa_prepermit_recoveries=2,qa_prepermit_recovery_policy=qa.RECOVERY_POLICY,api_artwork=dict(phase='verified'))
+            prep.save(q,v)
+    rows=diagnostic.feed(store,['1','2'])['jobs']
+    assert len(rows)==2
+    for row in rows:
+        assert row['order_evidence']==['Saved inserts check','Saved inserts dialog close timeout',
+            'Before QA permit','Grouped draft QA','Pre-permit retries exhausted (2/2)','Supplier original verified']
+    for name in ('orders_automatic.kick','prodigi_submission.kick','prodigi_status_sync.kick','orders_runtime.record_poll',
+                 'orders_reconciliation.kick','prodigi_preparation_api._record_runtime_version'):
+        monkeypatch.setattr(name,lambda *a,**k:None)
+    async def idle(*args):return None
+    monkeypatch.setattr(api,'ready_handoff',idle)
+    monkeypatch.setattr(api,'desktop',lambda *a,**k:actor)
+    client=TestClient(Starlette(routes=[Route('/tick',api.tick,methods=['POST'])]))
+    headers={'Authorization':'Bearer '+TOKEN,'X-Sports-Cave-Orders-Version':'1.7.128','X-Sports-Cave-Orders-Lease':'1',
+             'X-Sports-Cave-Orders-Item-QA':'1','X-Sports-Cave-Companion-Build':'1.7.128+sc.'+'b'*32}
+    def poll():
+        assert client.post('/tick',content='{}',headers=headers).status_code==200
+        with store() as c,c.cursor() as q:
+            q.execute("SELECT value FROM app_settings WHERE key='orders_reconcile_config'")
+            task=dict(config=q.fetchone()['value'],value=dict(kind='qa'))
+        return jobs.execute(task,actor)
+    assert poll()==0
+    headers['X-Sports-Cave-Orders-Insert-Close']='1'
+    assert poll()==1 and poll()==0
+    assert all(prep.read(i)['status']==qa.WAITING for i in [1,2])
+    assert not p.writes and not p.submits
+
+
 def state():
     with prep.connect() as c,c.cursor() as q:return delivery.read(q)
 

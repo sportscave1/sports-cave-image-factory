@@ -201,6 +201,11 @@ async def tick(request):
             'x-sports-cave-orders-upload-ready','x-sports-cave-orders-fresh-page',
             'x-sports-cave-orders-preserve-editor',
             'x-sports-cave-orders-item-qa','x-sports-cave-orders-merge')}
+        # Only the paired, versioned lease path can advertise the upgraded
+        # insert inspection to the durable QA worker.
+        if (fast_poll and build and request.headers.get('x-sports-cave-orders-lease')=='1'
+                and request.headers.get('x-sports-cave-orders-insert-close')=='1'):
+            capabilities['x-sports-cave-orders-insert-close']='1'
         if not fast_poll:
             stage='reconciliation'
             await run_in_threadpool(_recover_waiting_orders,actor,capabilities)
