@@ -19,13 +19,13 @@ CHECK = """query BlogAccess {
 EDITION = """query Edition($handle:String!){
   productByIdentifier(identifier:{handle:$handle}){
     id title handle status onlineStoreUrl productType tags
-    collections(first:%s){nodes{title handle %s}}
+    collections(%s){nodes{title handle}}
     variants(first:100){nodes{id price availableForSale selectedOptions{name value}}}
   }
 }"""
-PRODUCT = EDITION % (10, '')
+PRODUCT = EDITION % 'first:10'
 # Only check Online Store publication during final linking, leaving creative inputs unchanged.
-LINK_PRODUCT = EDITION % (50, 'storefront:publishedOnPublication(publicationId:"gid://shopify/Publication/120608424243")')
+LINK_PRODUCT = EDITION % 'first:50, query:"published_status:published"'
 COLLECTION = """query Editions($handle:String!){
   collectionByIdentifier(identifier:{handle:$handle}){products(first:15){nodes{id title handle status onlineStoreUrl}}}
 }"""
@@ -129,7 +129,10 @@ def article_input(job, url, product):
               ('global', 'description_tag', c['description'], 'single_line_text_field'),
               ('sc_companion', 'job', job['id'], 'single_line_text_field'),
               ('sc_companion', 'edition', job['gid'], 'product_reference')]
-    body = linked_body(c['story'], product)
+    if job.get('publish') is True:
+        body = linked_body(c['story'], product)
+    else:
+        body = ''.join('<p>' + html.escape(p) + '</p>' for p in c['story'])
     return dict(blogId=BLOG, handle=job['handle'], title=c['headline'], isPublished=job.get('publish') is True,
                 author={'name': 'Sports Cave Editorial Team'}, templateSuffix='sc-edition',
                 body=body, summary=html.escape(c['description']), tags=c['tags'],

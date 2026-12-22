@@ -6,13 +6,13 @@ import pytest
 
 from seo_sales_links import linked_body
 from seo_sales_queue import label
-from seo_sales_shopify import BLOG, Review, article_input, verify
+from seo_sales_shopify import BLOG, LINK_PRODUCT, PRODUCT, Review, article_input, verify
 
 
 def edition(*groups):
     return dict(title='Legends Never Die – Kobe vs Jordan Wall Art', handle='legends',
                 tags=['SC_SUBJECT_KOBE_BRYANT', 'SC_SUBJECT_MICHAEL_JORDAN', 'SC_TEAM_CHICAGO_BULLS'],
-                collections={'nodes': [dict(title=t, handle=h, storefront=live) for t,h,live in groups]})
+                collections={'nodes': [dict(title=t, handle=h) for t,h,live in groups if live]})
 
 
 def test_only_existing_words_survive_escaping_and_repeated_mentions():
@@ -23,6 +23,12 @@ def test_only_existing_words_survive_escaping_and_repeated_mentions():
     assert '<a href="/products/legends">Legends Never Die</a>' in body
     assert body.count('<a ') == 2
     assert [html.unescape(re.sub('<[^>]*>', '', p)) for p in re.findall('<p>(.*?)</p>', body)] == paragraphs
+
+
+def test_only_final_lookup_filters_memberships_to_the_online_store():
+    assert 'collections(first:50, query:"published_status:published")' in LINK_PRODUCT
+    assert 'publishedOnPublication' not in LINK_PRODUCT
+    assert 'collections(first:10)' in PRODUCT
 
 
 def test_athlete_and_team_links_require_actual_membership_and_visibility():

@@ -29,7 +29,7 @@ def _terms(product):
 
     for group in product['collections']['nodes']:
         handle = group['handle']
-        if not group.get('storefront') or not re.fullmatch('[a-z0-9_-]+', handle):
+        if not re.fullmatch('[a-z0-9_-]+', handle):
             continue
         label = re.sub(r' (wall art|collection)$', '', group['title'], flags=re.I)
         sports, athletes = collection_sports(group)
@@ -48,7 +48,7 @@ def _terms(product):
 
 
 def linked_body(paragraphs, product):
-    """Compute spans in the plain text, then escape slices once. Never rewrite copy."""
+    """Use only the product's published storefront collections. Escape plain text once."""
     if not re.fullmatch('[a-zA-Z0-9_-]+', product['handle']):
         raise ValueError('Invalid product handle')
     choices = []
