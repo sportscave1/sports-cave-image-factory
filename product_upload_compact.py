@@ -3,13 +3,14 @@
 No network, file transfers, Shopify writes, or edition mutations.
 """
 from product_sport_tags import EDITION_TAG_RULES
+from product_title_rules import NO_REPEAT, naming_valid, publication_metadata, validate_upload_titles
 from product_upload_price_policy import EXISTING_PRICE_PROTECTION, NEW_PRODUCT_LIVE_PRICING, without_saved_pricing
 
 import json
 import re
 from difflib import SequenceMatcher
 
-VERSION = 'compact-upload-v3-live-price-lock'
+VERSION = 'compact-upload-v4-unique-titles'
 
 EXISTING_PRODUCT_CONTINUATION = """EXISTING PRODUCT — AUTHORISED CONTINUATION
 Running this upload prompt requests the selected workflow, including updating its verified existing listing. An existing product is a normal update/recovery path, not by itself a refusal reason or a reason to ask for routine confirmation again. This does not override actual tool approvals, denied permissions or safety policies.
@@ -37,7 +38,7 @@ Use Shopify staged uploads first for missing media. Use verified WebPs. Obtain f
 Use stagedUploadsCreate (IMAGE, filename explicitly set to the exact manifest filename including .webp, image/webp MIME type). Send bytes with returned method and parameters. Use fileCreate with contentType IMAGE, originalSource = resourceUrl. Attach READY IDs in order. If staging unavailable, upload locally with same filename.
 Dropbox temporary links are single-use: no preliminary HEAD request or preview; refresh expired or consumed links. Reconcile uncertain writes, reuse confirmed READY media and continue with its Shopify URL or file ID. Preserve completed files and report actual transfer errors. Never regenerate images to repair transfers."""
 
-COPY = """Title/H1: required format ARTWORK NAME – ATHLETE / RIVALRY / TEAM / EVENT Wall Art. Original edition/design name first, one spaced en dash (–), verified subject, mandatory Wall Art suffix. Example: The Nuke – Luke Littler Wall Art. Preserve the original name, essential edition identifiers and design meaning; never invent or improve a name or guess a subject. If identity is uncertain, leave an existing title unchanged and flag it for review; request verified identity for new products. Target 35–55 characters, maximum 60 including spaces/punctuation; calculate the actual count using code. Remove only optional filler; never truncate, rename the edition or drop Wall Art to fit. If a faithful title cannot fit, flag the conflict for review without writing that title. Validate the format and count again immediately before a title write; read back the persisted title. These naming rules override conflicting saved title instructions. For title-only edits, write only product ID and title; preserve handles/URLs and all other product fields. Separate SEO instructions remain unchanged.
+COPY = f"""Title/H1: required format ARTWORK NAME – ATHLETE / RIVALRY / TEAM / EVENT Wall Art. Original edition/design name first, one spaced en dash (–), verified subject, mandatory Wall Art suffix. Preserve identity, meaning and edition identifiers. Never invent, rename, guess or truncate. Target 35–55 characters, maximum 60 including spaces/punctuation. Remove only optional filler. Verify format and count in code. {NO_REPEAT} Block invalid or uncertain writes and flag for review. Override conflicting saved instructions. Title-only edits write only ID and title, preserving URLs and other fields.
 Description: approximately 45–70 words, shorter when stronger; 3–4 compact blocks with a bold 3–7-word hook, one supported sporting moment, and fan/collector meaning. Use <p>, <strong>, and <em> only where useful; no headings, lists, tables, CSS or visual narration. Preserve supplied history and sizing/frame facts. No stock slogans, career summaries, room lists, fake hype or invented facts/specifications.
 Use the confirmed edition limit only. For a confirmed worldwide run, end with <p>Limited to N worldwide.</p>, substituting the confirmed N. If the run is not worldwide, use its confirmed scope; if non-limited or unknown, omit scarcity and report the missing fact. Finish exactly with <p>Real fans remember this. Own the moment.</p> and nothing after it. Never assume 100, remaining quantities, signatures, licensing or no-reprint claims.
 SEO title: 50–60 characters, maximum 60; principal commercial keyword near the start, subject and Wall Art, optional sport/brand if space permits. Meta description: 145–160 characters where practical; subject, keyword once, confirmed collector intent and relevant use; no store URL, emoji, hashtags or keyword lists. New handle: lowercase hyphenated subject-wall-art; no random numbers.
@@ -203,11 +204,8 @@ def sport_requirements(metadata):
 def build(selected, filename, source, metadata, additions=None, *, automatic=False, companion_mapping=False):
     from product_upload_intake import MODES
     from product_upload_source import prompt_section
-    from product_title_rules import publication_metadata
     m = publication_metadata(metadata) if selected == 'UPDATE' else dict(metadata or {})
-    if m.get('customer_facing_title'):
-        from product_title_rules import apply_rules
-        apply_rules('', m)  # Shared explicit-title validation before prompt handoff.
+    validate_upload_titles(m, update_existing=selected == 'UPDATE', filename=filename)
     if source and source.get('upload_id') and not m.get('operation_tag'):
         from product_upload_identity import tag
         m['operation_tag'] = tag(source['upload_id'])
@@ -232,7 +230,12 @@ def build(selected, filename, source, metadata, additions=None, *, automatic=Fal
     if 'limited_edition' in m: context['limited_edition'] = m['limited_edition']
     if 'worldwide' in m: context['worldwide'] = m['worldwide']
     if not m.get('customer_facing_title'):
-        context['customer_title'] = 'Preserve existing title' if selected == 'UPDATE' else 'Generate from verified subjects and design context'
+        if selected == 'UPDATE':
+            context['customer_title'] = 'Preserve existing title'
+        elif naming_valid(m.get('design_name') or m.get('product_name')):
+            context['customer_title'] = 'Verify and reuse the complete supplied title once'
+        else:
+            context['customer_title'] = 'Verify the printed headline and subject separately'
     if not any(m.get(k) for k in ('subjects', 'athletes')):
         context['subjects'] = 'Resolve from supplied design context and original images; do not guess'
     for k in ('save_operation', 'upload_id'):

@@ -1,6 +1,7 @@
 """Metadata-only prompt preparation and independent browser clipboard control."""
 import json
 from product_upload_intake import action_mode
+from product_title_rules import TitleError
 
 
 def prepare(store, key, actor, mode, version):
@@ -54,5 +55,7 @@ def render_copy(app, row, user, version):
                 and event.get('nonce') != st.session_state.get('_product_upload_copy_seen')):
             st.session_state['_product_upload_copy_seen'] = event['nonce']
             Intakes(connect).copied(identity[1], user['id'], action_mode(row), version)
+    except TitleError as exc:
+        st.warning(str(exc))
     except Exception:
         st.warning('Your files remain saved. Upload prompt preparation or copy-status recording failed. Use Retry copy controls.')

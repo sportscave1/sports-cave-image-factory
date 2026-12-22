@@ -61,6 +61,18 @@ def test_selecting_designs_shows_both_actions_and_queues_every_selected_design(u
     assert not any(box.value for box in app.checkbox)
 
 
+def test_duplicate_title_blocks_card_and_batch_but_allows_other_editions(ui):
+    app, entries, details, enqueue, user, _ = ui
+    details[0]['design_name'] = 'Allan Border – Allan Border Wall Art'
+    app.button(key=gallery.review_key(entries[0])+'-approved').click().run()
+    assert not app.exception
+    enqueue.assert_not_called()
+    queued, warnings = gallery._enqueue_selected(user, list(zip(entries, details)))
+    assert len(queued) == 1 and queued[0][0] == entries[1]
+    assert len(warnings) == 1 and 'repeats' in warnings[0]
+    assert enqueue.call_count == 1
+
+
 def test_selection_delete_requires_confirmation_then_removes_exact_files(ui, monkeypatch):
     app, entries, _, enqueue, _, folder = ui
     removed = Mock(return_value=[])

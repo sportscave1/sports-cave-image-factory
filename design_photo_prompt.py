@@ -75,7 +75,9 @@ def creative_prompt(title, brief, market, *, sport="", label=""):
 
 def upgrade_waiting(prompt):
     """Refresh an unsent photographic template without changing the brief or retry IDs."""
-    prefix, old, body = prompt.partition('\n\nWork through this authorised job continuously.')
+    prefix, old, body = prompt.rpartition('\n\nWork through this design continuously.')
+    if not old:
+        prefix, old, body = prompt.rpartition('\n\nWork through this authorised job continuously.')
     _, receipt, tail = body.partition('\n\nAUTOMATIC DESIGN QUEUE RECEIPT\n')
     if not old or not receipt or 'NFL collector background' not in body:
         return prompt

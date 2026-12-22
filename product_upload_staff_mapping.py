@@ -108,6 +108,11 @@ def published_product(row, saved, shopify):
         raise ValueError('Shopify returned a product other than the saved refresh target.')
     if product['status'] != 'ACTIVE' or not product.get('online_store_url'):
         return None
+    from product_title_rules import publication_metadata, require_unique_words
+    from product_upload_compact import context_from_row
+    if (saved.get('mode') in ('LIVE', 'DRAFT')
+            or publication_metadata(context_from_row(row)).get('customer_facing_title')):
+        require_unique_words(product.get('title'), 'Saved Shopify title')
     if len({image.get('id') or image['url'] for image in product['images'] if image.get('url')}) < len(saved['files']):
         return None
     if saved.get('live_media_update'):

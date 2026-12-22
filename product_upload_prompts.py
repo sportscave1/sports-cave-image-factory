@@ -30,7 +30,7 @@ def build(selected, filename='', *, source=None, metadata=None, app_module=None,
     cfg = app.product_upload_operation_config(kind)
     # Read existing editable templates to retain custom business requirements.
     # Their old SOP wrappers/appendices are not exported to the clipboard.
-    legacy_metadata = {'product_name': 'Identify the product from the supplied website images and verified research'}
+    legacy_metadata = {'product_name': 'Identify the product from supplied website images and verified research'}
     default = app.get_product_upload_prompt(legacy_metadata,
         update_existing=cfg['update_existing'], publication_mode=cfg['publication_mode'])
     saved = load(cfg['prompt_id'], default, seed_default=False)

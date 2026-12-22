@@ -13,6 +13,9 @@ DESIGN_POLICY = (
     "Trending star, Legend/GOAT, Legendary rivalry. Choose the top current athlete, a past great and "
     "an iconic matchup naming both rivals. Connect each to a dated story in this brief and explain fan demand now. "
     "A trending team or sport can revive interest in a different era. Prioritise AUS and USA without quotas. "
+    "For all three, put the verified names in subject. Suggest a two-to-five-word Sports Cave movie "
+    "title in title, about the star’s defining moment, the legend’s legacy or the tension between rivals. "
+    "Never use a name, a matchup or a word from the subject as the headline. "
     "Exclude the preceding seven days and apply sports_editorial_policy."
 )
 

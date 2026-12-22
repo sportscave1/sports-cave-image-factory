@@ -141,8 +141,9 @@ def assemble(job, *, output, template, original, mask, plate):
 
 
 def product_title(job):
+    from product_title_rules import title_state
     title = f"{job.title} – {job.subject} Wall Art"
-    if len(title) > 60:
+    if not title_state(title, require_format=True)["valid"]:
         raise ValueError("Website title requires review")
     return title
 

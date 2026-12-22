@@ -1542,7 +1542,8 @@ def apply_product_upload_prompt_updates(
         prompt=finalise_prompt(prompt,publication_mode)
     from product_title_rules import apply_rules as apply_title_rules
     from product_sport_tags import apply_prompt_rules as apply_sport_tag_rules
-    return apply_sport_tag_rules(apply_title_rules(prompt, metadata, preview=preview), metadata)
+    return apply_sport_tag_rules(apply_title_rules(
+        prompt, metadata, preview=preview, update_existing=update_existing), metadata)
 
 
 def product_upload_embedded_sections():

@@ -1,12 +1,18 @@
 """Product Upload title validation and exported-assistant preflight contract."""
 import json
 import re
+import unicodedata
 
 MAX_LENGTH = 60
 START = "SPORTS CAVE PRODUCT TITLE LENGTH RULE"
 END = "END SPORTS CAVE PRODUCT TITLE LENGTH RULE"
-RULES = """SPORTS CAVE PRODUCT TITLE LENGTH RULE
-Customer-facing Product Title/H1 only. Separate SEO title rules remain unchanged.
+NO_REPEAT = ("Before create, draft, title write or publication and on Shopify readback, check each new/edited "
+             "H1 and SEO title separately in code. Reject any repeated word across the whole title, including "
+             "names and Wall Art. Ignore case, accents and punctuation. Never append the subject to itself "
+             "or to a complete title. If no distinct verified headline fits, stop for review. "
+             "On failed readback, report Needs attention without signalling completion or creating a replacement.")
+RULES = f"""SPORTS CAVE PRODUCT TITLE LENGTH RULE
+Customer-facing Product Title/H1. Only the no-repeat check also applies to SEO titles.
 HARD MAXIMUM: 60 characters including spaces and punctuation. TARGET RANGE: 35–55 characters.
 Never publish or save a generated product title above 60 characters.
 Do not simply truncate the title or add "..." or an ellipsis. If over 60, automatically rewrite before acceptance, productCreate, productUpdate, saving a draft, or publishing.
@@ -19,6 +25,7 @@ For a title-only update, send only product ID and title. Preserve the handle/URL
 No long explanatory subtitles; put explanations in the product description.
 
 MANDATORY GENERATED-TITLE ACCEPTANCE AND SHOPIFY GATE
+{NO_REPEAT}
 Before accepting any AI-generated title, calculate its actual character count including spaces and punctuation using code (not an estimated model count). 0–55 = normal, 56–60 = warning, 61+ = validation error. A final accepted title must also be nonempty.
 If over 60, remove only unnecessary filler outside the original artwork name and verified subject, and count again. Never use slicing/truncation or add dots. If the faithful required format cannot fit, stop before creation/saving/publication and flag the length conflict for review; never rename the artwork or accept an over-limit fallback.
 Validate again immediately before each title write or product creation, and read back the persisted title and count before publication. No creation/publication may proceed with a generated title over 60. Report the final title and counter as N / 60.
@@ -27,14 +34,47 @@ Existing products are not automatically renamed. Apply title edits only when exp
 END SPORTS CAVE PRODUCT TITLE LENGTH RULE"""
 
 
+def _words(value):
+    folded = unicodedata.normalize("NFKD", str(value or "").casefold())
+    plain = "".join(c for c in folded if not unicodedata.combining(c) and c not in "'’ʼ")
+    return re.findall(r"[^\W_]+", plain)
+
+
+def repeated_word(value):
+    """Compare whole words without changing the customer's spelling."""
+    seen = set()
+    for word in _words(value):
+        if word in seen:
+            return word
+        seen.add(word)
+    return None
+
+
+class TitleError(ValueError):
+    """A correctable title problem that can be shown in the upload UI."""
+
+
+def require_unique_words(value, field="Product title"):
+    duplicate = repeated_word(value)
+    if duplicate:
+        raise TitleError(f"{field} repeats “{duplicate}”. Use a distinct verified headline and each word only once.")
+
+
+def _formatted(value):
+    text = str(value or "")
+    parts = text.removesuffix(" Wall Art").split(" – ")
+    return (text.endswith(" Wall Art") and len(parts) == 2 and not re.search(r"[\r\n]", text)
+            and all(part and part.strip() == part for part in parts))
+
+
 def naming_valid(value):
-    """Check structure only; the workflow must separately verify identity evidence."""
-    return bool(re.fullmatch(r"[^\r\n]+ – [^\r\n]+ Wall Art", str(value or ""))) and str(value).count(" – ") == 1 and all(part.strip() == part and part.strip() for part in str(value).removesuffix(" Wall Art").split(" – "))
+    return _formatted(value) and not repeated_word(value)
 
 
 def title_state(value, *, require_format=False):
     count = len(str(value or ""))
-    invalid = count > MAX_LENGTH or (require_format and bool(value) and not naming_valid(value))
+    invalid = (count > MAX_LENGTH or bool(repeated_word(value))
+               or (require_format and bool(value) and not _formatted(value)))
     return {"count": count, "valid": not invalid,
             "severity": "error" if invalid else "warning" if count > 55 else "normal"}
 
@@ -60,12 +100,39 @@ def publication_metadata(metadata):
     return result
 
 
-def apply_rules(prompt, metadata=None, *, preview=False):
-    candidate = str(publication_metadata(metadata).get("customer_facing_title") or "")
-    if not preview and not title_state(candidate)["valid"]:
-        raise ValueError("Product title exceeds 60 characters. Rewrite it before creating or publishing.")
-    if candidate and not preview and not naming_valid(candidate):
-        raise ValueError("Use ARTWORK NAME – SUBJECT Wall Art with a verified original artwork name and subject.")
+def validate_upload_titles(metadata, *, update_existing=False, filename=""):
+    """Check proposed writes before exporting instructions to the Shopify operator."""
+    candidate = str(metadata.get("customer_facing_title") or "")
+    if len(candidate) > MAX_LENGTH:
+        raise TitleError("Product title exceeds 60 characters. Rewrite it before creating or publishing.")
+    require_unique_words(candidate)
+    if candidate and not _formatted(candidate):
+        raise TitleError("Use ARTWORK NAME – SUBJECT Wall Art with a verified original artwork name and subject.")
+    if not update_existing or metadata.get("update_scope") in ("full_standardisation", "full_standardization", "full_refresh"):
+        require_unique_words(metadata.get("seo_title"), "SEO title")
+    if update_existing or candidate:
+        return
+    # Review supplies the website title in design_name. Older uploads may
+    # only have the product name or a PSD filename.
+    source = metadata.get("design_name") or metadata.get("product_name")
+    if not source:
+        source = re.sub(r"(?i)\.psd$", "", re.split(r"[/\\]", str(filename or ""))[-1])
+    require_unique_words(source, "Upload title")
+    # A Review label containing only names cannot supply both halves.
+    subjects = metadata.get("athletes") or metadata.get("subjects") or []
+    if isinstance(subjects, str):
+        subjects = [subjects]
+    names = {word for name in subjects for word in _words(name)}
+    if names and source and set(_words(source)) <= names | {"v", "vs", "versus", "and", "wall", "art"}:
+        raise TitleError("Upload title contains only subject names. Verify a distinct artwork headline first.")
+
+
+def apply_rules(prompt, metadata=None, *, preview=False, update_existing=False):
+    details = publication_metadata(metadata)
+    candidate = str(details.get("customer_facing_title") or "")
+    if not preview:
+        validate_upload_titles(details, update_existing=update_existing or
+                               details.get("upload_intent") == "existing_product_refresh")
     text = strip_rules(prompt)
     candidate_line = "No customer title entered; generate and validate one for new products only."
     if candidate:
@@ -90,8 +157,10 @@ if (input) {
     const n = Array.from(input.value).length;
     const parts = input.value.replace(/ Wall Art$/, '').split(' – ');
     const formatOK = input.value.endsWith(' Wall Art') && parts.length === 2 && parts.every(p => p.trim() && p.trim() === p) && !/[\r\n]/.test(input.value);
-    const invalid = n > 60 || (n > 0 && !formatOK);
-    counter.textContent = `${n} / 60` + (invalid ? ' — Use ARTWORK NAME – SUBJECT Wall Art; maximum 60' : n > 55 ? ' — Near limit' : '');
+    const words = input.value.toLowerCase().normalize('NFKD').replace(/[\p{M}'’ʼ]/gu, '').match(/[\p{L}\p{N}]+/gu) || [];
+    const duplicate = new Set(words).size !== words.length;
+    const invalid = duplicate || n > 60 || (n > 0 && !formatOK);
+    counter.textContent = n + ' / 60' + (duplicate ? ' — Use each word only once' : invalid ? ' — Use ARTWORK NAME – SUBJECT Wall Art; maximum 60' : n > 55 ? ' — Near limit' : '');
     counter.style.color = invalid ? '#c62828' : n > 55 ? '#996000' : 'inherit';
     input.setAttribute('aria-invalid', invalid ? 'true' : 'false');
     const submit = [...doc.querySelectorAll('button')].find(b => b.textContent.trim() === 'Submit');

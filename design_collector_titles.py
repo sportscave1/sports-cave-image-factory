@@ -28,13 +28,18 @@ Check the title against the photograph and supporter language. Refine once withi
 
 """
 
-_EXISTING_SELECTION = "Compare four to six short candidates from distinct emotional angles, including any title suggested in the brief. Judge supporter recognition, emotional truth, specificity, fit with the photograph and readability on a wall or as a thumbnail. Reject generic slogans and play-by-play descriptions. Use the athlete’s name alone only when that is a deliberate creative choice."
+_EXISTING_SELECTION = "Compare four to six short candidates from distinct emotional angles, including any title suggested in the brief. Judge supporter recognition, emotional truth, specificity, fit with the photograph and readability on a wall or as a thumbnail. Reject generic slogans, play-by-play descriptions and name-only headlines."
 
 COLLECTOR_TITLE_GUIDANCE = _TITLE_GUIDANCE.format(selection=_EXISTING_SELECTION, recheck="Before the first save and during the existing second-pass review")
 
 NEW_DESIGN_TITLE_GUIDANCE = """**STORY-LED COLLECTOR TITLES**
 
-Sports Cave movie-poster titles. Start here as you choose the hero photo. What does this piece mean to a fan, and why would they still put it on their wall years from now?
+Sports Cave movie-poster titles. Choose the hero photo and headline together. What will fans remember years from now?
+
+All three new design types require a two-to-five-word film title on the artwork.
+- Trending star — capture the defining action or breakthrough the photo shows.
+- Legend/GOAT — evoke the legacy, signature skill or moment fans remember. A name, nickname alone, “Legend” or “GOAT” cannot carry the story.
+- Legendary rivalry — use the same four-candidate comparison for the shared tension. Reserve names and “vs” for the credit line.
 
 Keep the athlete, team or rivalry as the subject. The queue label identifies the job and does not approve lettering. Honour explicit user locks on approved titles and artwork. For a locked title, use it verbatim and skip selection. On edits, preserve the existing title unless a title change is requested.
 
@@ -45,13 +50,17 @@ Internally compare four distinct short candidates. Treat the brief's suggested t
 3. Defining quality. Name what makes this subject unmistakable to fans.
 4. The image. Find the gesture, pose or detail in the hero photograph that tells the story.
 
-For each, identify the visible photographic detail or verified story that earns its wording. Never invent a commentary line, fan chant or nickname. Never fabricate a quote or rivalry. Reject assumed feelings, invented relationships with a city and unsupported results. Verify the team, era and any implied record, farewell or decisive play. Never present editorial wordplay as a quotation or established nickname. For rivals, use the same four-candidate comparison for their shared tension and fit the words around both opponents.
+For each, identify the visible photographic detail or verified story that earns its wording. Never invent a commentary line, fan chant or nickname. Verify rivalries, quotes, team, era, records, farewells and decisive plays. Reject assumed feelings, invented relationships with a city and unsupported results. Never present wordplay as a quote or nickname.
 
-Choose for fan recognition, emotional weight, specificity and fit with the photo. Read it aloud and picture it on a poster. Reject wording that could go on five other athletes' prints. For a new, unlocked design reject a name alone, a roster, or a plain A vs B matchup as the headline, even when the brief suggests it. Give the piece a cinematic Sports Cave title in two to five words drawn from the story. A verified nickname can inspire the title. Name a moment only when fans would want that exact moment on their wall. Keep scores, statistics, rounds, dates and times in non-artwork research context only, alongside routine news in Why Now. A number integral to verified fan language or a meaningful sporting phrase may remain. Preserve photographic and edition numbers.
+Choose a cinematic Sports Cave title for recognition, emotion and fit with the photo. Reject generic slogans, names alone, rosters and plain A vs B matchups, even when suggested. Keep scores, statistics, rounds, dates and times in non-artwork research context only. A number integral to verified fan language or a meaningful sporting phrase may remain. Preserve photographic and edition numbers.
 
-Benchmarks only, never templates. The Final Bow evokes Warne tipping his hat. Sweetness already means Walter Payton to Bears fans. Papaya Pressure ties the tension to McLaren in two words.
+Benchmarks only, never templates. The Final Bow evokes Warne tipping his hat. Papaya Pressure ties the tension to McLaren in two words.
 
-Pick one winner before generation within the existing layout review. Internally form one sentence explaining its connection to the hero photo. Carry only the winning title into the lettering. Make the collector title the largest lettering, like the title of a sports film. Set the player names underneath as a separate credit line at 25–35% of the headline cap height. For a rivalry give both names equal weight on that line. At 250 px the story title must read before the names. If only the names stand out, correct the hierarchy before export. Carry the headline into design_title and the PSD stem, followed by the subject names and Wall Art. Follow the hero's gesture or sightline into the dominant word. Align the original edition badge with a deliberate edge or centre of the lettering and tune the gap so they read as one group at 250 px. Before generation and during final inspection, check the words against the story and photo. Refine spacing and placement without renaming the piece.
+Test [FILM TITLE] – [VERIFIED SUBJECT] Wall Art in code. Require at most 60 characters and no repeated words, ignoring case, accents and punctuation. Reject headlines repeating any subject word. If none pass, choose fresh story wording before rendering. Preserve verified names.
+
+Pick one winner in layout review. Internally form one sentence explaining its connection to the hero photo. Make the collector title the largest lettering. Set names underneath as a separate credit line at 25–35% of the headline cap height, with equal weight for rivals. Follow the hero's gesture or sightline into the dominant word. Align the original edition badge with the lettering so they read as one group at 250 px. Before generation and during final inspection, check the words against the story and photo.
+
+At 250 px the story title must read before the names. If the film title is missing, misspelled or overshadowed by names, correct the lettering before export. Use the tested full line for design_title and the PSD stem, matching the visible headline exactly.
 
 """
 
