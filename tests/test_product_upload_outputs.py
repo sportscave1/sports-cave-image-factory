@@ -29,6 +29,47 @@ def test_master_each_scene_complete_and_custom_selections_stable():
     assert all(filename in factory.PRODUCT_PAGE_PROMPT_FILENAMES for filename in FILENAMES)
 
 
+def test_duplicate_save_does_not_revoke_running_worker(env, tmp_path):
+    from threading import Event
+    from product_upload_jobs import Jobs
+    store, _, _ = env
+    row, result, manifest = make_result(env, tmp_path)
+    key, actor = str(row['id']), ADMIN['id']
+    jobs = Jobs()
+    started, release = Event(), Event()
+    api = Outputs()
+    provider = SimpleNamespace(api=api, token='fixture')
+    def save(progress, payload):
+        started.set()
+        assert release.wait(10)
+        return transfer(provider,payload,manifest,api.root,api.base+'/Baseball','Duplicate',store.connect,
+                        actor,progress,conflict='numbered')
+    def submit(identity):
+        return jobs.submit_save(store.connect,key,actor,identity,result,save)
+    try:
+        first = submit('exact')
+        assert started.wait(10)
+        token = store.read(key,actor)['data']['mockup_save_token']
+        assert submit('exact')['token'] == first['token']
+        with pytest.raises(ValueError, match='already has work'):
+            submit('different')
+        assert store.read(key,actor)['data']['mockup_save_token'] == token
+        assert '_product_upload_save_token' not in result
+        release.set()
+        jobs.jobs[(str(actor),key,'save')]['future'].result(timeout=20)
+        receipt = jobs.result(key,actor,'save',first['token'])
+        assert receipt and receipt['save_token'] == token and len(receipt['successes']) == 8
+        assert len([c for c in api.calls if c[0]=='folder']) == 1
+        result['_staff_full_restart'] = 'stale'
+        submit('exact')
+        jobs.jobs[(str(actor),key,'save')]['future'].result(timeout=10)
+        assert jobs.snapshot(key,actor,'save')['state'] == 'Failed'
+        assert store.read(key,actor)['data']['mockup_save_token'] == token
+    finally:
+        release.set()
+        jobs.pool.shutdown()
+
+
 def test_full_restart_uses_fresh_folder_and_rejects_prior_outputs(env,tmp_path):
     from product_upload_source import invalidate
     store, _, _ = env

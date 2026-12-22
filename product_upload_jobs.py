@@ -31,6 +31,29 @@ class Jobs:
                         job['future'].cancel()
                     del self.jobs[task]
 
+    def submit_save(self, connect, key, actor, fingerprint, scoped, work):
+        """Only the admitted worker can rotate the save token, never a duplicate poll."""
+        from product_upload_intake import Intakes
+        from product_upload_source import invalidate
+        payload = deepcopy(scoped)
+        store = Intakes(connect)
+        before = store.read(key, actor)
+        if not before:
+            raise ValueError('This saved upload is unavailable to this account.')
+        expected = before['data'].get('mockup_save_token')
+
+        def admitted(progress):
+            with store.locked(key, actor) as (row, _):
+                data = row['data']
+                if (payload.get('_staff_full_restart') != data.get('staff_full_restart')
+                        or payload['_product_upload_source'] != data['source']):
+                    raise ValueError('The upload attempt or PSD changed before saving.')
+                if data.get('mockup_save_token') != expected:
+                    raise ValueError('The saved image set changed while this save was queued.')
+                payload['_product_upload_save_token'] = invalidate(row)
+            return work(progress, payload)
+        return self.submit(key, actor, 'save', (scoped.get('_staff_full_restart'), fingerprint), admitted)
+
     def submit(self,key,actor,operation,fingerprint,work):
         identity=(str(actor),str(key),operation)
         with self.lock:

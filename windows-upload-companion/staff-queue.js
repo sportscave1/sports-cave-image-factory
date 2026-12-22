@@ -81,7 +81,12 @@ async function rememberStaffReceipt(id, receipt, tab) {
 
 async function rememberChatTab(id, chatTab) {
   const job = await staffRead(staffJobKey);
-  if (job?.id === id) await staffWrite(staffJobKey, {...job, chatTab});
+  if (job?.id !== id || job.stopRequested || staffStops.has(id)) return;
+  await staffWrite(staffJobKey, {...job, chatTab});
+  // This tab was just created by the upload worker. Keep its content script
+  // alive across background image generation, without taking focus.
+  const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
+  if (tabs.update) await tabs.update(chatTab,{autoDiscardable:false}).catch(()=>{});
 }
 
 async function recordChatBlock(sender, code) {

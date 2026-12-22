@@ -354,14 +354,15 @@
   }
 
   // ChatGPT can unmount the latest turn while an earlier image is visible.
-  // Only scroll a bound, idle Ads chat. The next poll must still verify
-  // the exact user marker, assistant receipt and returned image.
-  function revealAdTurn(message, state) {
-    if (!ad || message.chatUrl !== location.href || busy || cancelled ||
-        state.complete || state.unavailable || state.generating || message.checkEditor ||
-        !/^SC_AD_STAGE: [a-f0-9]{64}$/.test(message.anchor || '') ||
-        !/^SC_AD_STAGE: [a-f0-9]{64}$/.test(message.marker || '') ||
-        message.complete !== 'SC_AD_GENERATED: ' + message.marker.slice('SC_AD_STAGE: '.length) ||
+  // Reveal only a bound, idle background chat. Scrolling never supplies
+  // evidence: the next poll must verify the exact turn, receipt and image.
+  function revealRoomTurn(message, state) {
+    const pattern=ad ? /^SC_AD_STAGE: [a-f0-9]{64}$/ : /^SC_UPLOAD_STAGE: [a-f0-9]{64}$/;
+    const prefix=ad ? 'SC_AD_GENERATED: ' : 'SC_ROOM_GENERATED: ';
+    if (design || message.chatUrl !== location.href || busy || cancelled ||
+        state.complete || state.unavailable || state.generating || state.roomFailure || message.checkEditor ||
+        !pattern.test(message.anchor || '') || !pattern.test(message.marker || '') ||
+        message.complete !== prefix + message.marker.slice(-64) ||
         document.hasFocus?.()) return;
     const editor=input(), form=formFor(editor);
     if (!editor || !form || hasDraft(editor) || attachments(form).length ||
@@ -813,7 +814,7 @@
     }
     if(message?.type==='project:room-state' && conversation.test(location.href)){
       const state=roomState(message.marker,message.complete,message.anchor,message.chatUrl,message.detectRejection);
-      if (ad) revealAdTurn(message,state);
+      revealRoomTurn(message,state);
       if (ad && state.owned && message.checkEditor) {
         const clear=()=>{
           const editor=input(), form=editor && formFor(editor);

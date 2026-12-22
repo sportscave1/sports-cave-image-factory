@@ -271,7 +271,14 @@ async function continueUploadStages(local, status) {
 async function retireUploadStages(local) {
   if(!local?.receipt)return;
   const key=uploadStagesKey(local.receipt),record=(await chrome.storage.local.get(key))[key];
-  if(record?.job===local.id && !record.retired)
+  if(record?.job===local.id && !record.retired) {
     await chrome.storage.local.set({[key]:{job:record.job,index:record.index,state:record.state,
       ...(record.handoffs?{handoffs:record.handoffs}:{}),retired:true,time:Date.now()}});
+    if (!local.adJob && local.chatTab && record.roomOrigin?.tab===local.chatTab && uploadChat.test(record.chatUrl)) {
+      const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
+      const tab=await tabs.get(local.chatTab).catch(()=>null);
+      if (tab?.url===record.chatUrl && !tab.pendingUrl && tabs.update)
+        await tabs.update(local.chatTab,{autoDiscardable:true}).catch(()=>{});
+    }
+  }
 }

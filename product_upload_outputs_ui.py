@@ -194,16 +194,11 @@ def save_controls(app,result,row,user,name,*,generation_receipt=None):
             fingerprint=hashlib.sha256(repr((scoped['_product_upload_source'],category_id,parent,folder,conflict,
                 [(x['archive_name'],str(x['path']),Path(x['path']).stat().st_mtime_ns) for x in manifest])).encode()).hexdigest()
             stamp=package_stamp(row['data']['source'],category_id,name,manifest)
-            from product_upload_intake import Intakes
-            with Intakes(connect).locked(key,actor) as (current,cur):
-                from product_upload_source import invalidate
-                invalidate(current)
-                scoped['_product_upload_save_token']=current['data']['mockup_save_token']
-            def work(progress):
-                receipt=transfer(Dropbox(),scoped,manifest,root,parent,folder,connect,actor,progress,**options)
+            def work(progress, payload):
+                receipt=transfer(Dropbox(),payload,manifest,root,parent,folder,connect,actor,progress,**options)
                 return dict(receipt,package_stamp=stamp,core_only=core_requested,
                             generation_receipt=generation_receipt if core_requested else None)
-            queued=JOBS.submit(key,actor,'save',fingerprint,work)
+            queued=JOBS.submit_save(connect,key,actor,fingerprint,scoped,work)
             if core_requested:
                 st.session_state['product-upload-core-save-job-'+key]=queued['token']
             st.session_state[state_key(key)+'-saving-destination']=resolved['name']+' / '+folder

@@ -306,9 +306,20 @@ def render_design(app,row,user,*,staff_job=None):
     if result and choice and not busy:
         updated=rebind_result(app,result,name,choice)
         if updated is not result:
-            with Intakes(connect).locked(key,user['id']) as (current,cur):
-                from product_upload_source import invalidate
-                invalidate(current)
+            # A second desktop session can hydrate the same generated files while
+            # the first is saving. Initial category binding is not an edit.
+            initial = (staff_job and not result.get('_product_upload_category_id')
+                       and result.get('product_name') == name.strip()
+                       and result.get('sport_category') == sport
+                       and not result.get('product_upload_core_receipt')
+                       and not result.get('product_upload_save_receipt'))
+            if not initial:
+                with Intakes(connect).locked(key,user['id']) as (current,cur):
+                    from product_upload_source import invalidate
+                    if (current['data'].get('staff_full_restart') != result.get('_staff_full_restart')
+                            or current['data']['source'] != row['data']['source']):
+                        raise ValueError('The upload attempt or PSD changed before editing.')
+                    invalidate(current)
             result=updated;app._set_mockups_result(result)
             st.rerun()
     if row['data'].get('workflow_version')!=3:

@@ -36,6 +36,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
     onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
     alarms:{get:async()=>null,create:async()=>{},onAlarm:{addListener(){}}},tabs:{
       create:async options=>{opened.push(options);return {id:10,windowId:7};},
+      update:async (id,options)=>{(context.tabUpdates??=[]).push({id,...options});},
       get:async id=>({id,windowId:7,url:inPermit?permitTabUrl:tabUrl}),
       sendMessage:async (_tab,message)=>{
         if(message.type==='project:cancel')return {stopped:true};
@@ -298,6 +299,20 @@ test('Product Uploads native ticket binds the failed slot and only permits a ver
   assert.equal(f.sent[3].prompt,finish.recovery_finish);
   assert.equal(f.sent[3].reference,undefined);
   assert.equal(f.opened.length,1);
+});
+
+test('protect the worker-created room tab from discard and release only the same chat',async()=>{
+  const f=await workerFixture({version:2});
+  const local=f.records.staffQueueJob;
+  assert.deepEqual(copy(f.context.tabUpdates),[{id:10,autoDiscardable:false}]);
+  await f.context.observeUploadStage(local);
+  await f.context.retireUploadStages(local);
+  assert.deepEqual(copy(f.context.tabUpdates.at(-1)),{id:10,autoDiscardable:true});
+  const moved=await workerFixture({version:2});
+  await moved.context.observeUploadStage(moved.records.staffQueueJob);
+  moved.context.chrome.tabs.get=async()=>({id:10,url:'https://example.com/'});
+  await moved.context.retireUploadStages(moved.records.staffQueueJob);
+  assert.equal(moved.context.tabUpdates.length,1);
 });
 
 test('v2 sends exactly three individual generation turns followed by one text-only final workflow',async()=>{

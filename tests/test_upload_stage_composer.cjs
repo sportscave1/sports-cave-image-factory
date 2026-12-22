@@ -55,7 +55,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLa
   let jumps=0;
   const document={activeElement:null,hasFocus:()=>focused,querySelector(selector){
     if(hiddenStage && selector==='button[aria-label="Scroll to bottom"]')return {
-      getClientRects:()=>[{}],click(){jumps++;turns.push(turn('user',next),turn('assistant','SC_AD_GENERATED: '+'b'.repeat(64)));}};
+      getClientRects:()=>[{}],click(){jumps++;turns.push(turn('user',next),turn('assistant',(ads?'SC_AD_GENERATED: ':'SC_ROOM_GENERATED: ')+'b'.repeat(64)));}};
     if(selector.includes('aria-expanded="true"') && expanded)return picker;
     if(selector.includes('stop-button'))return generating?{}:null;
     if(selector.includes('data-message-author-role'))return turns.length?{}:null;
@@ -306,6 +306,33 @@ test('timestamp rename after image verification allows all four turns to send ex
     assert.equal(f.attached.length,stageIndex===3?0:1);
     assert.equal(f.permits(),1);
     assert.equal(f.pasted.length,1);
+  }
+});
+
+test('Uploads reveals a hidden room in the bound chat without a Send or synthetic completion',async()=>{
+  const request={type:'project:room-state',chatUrl:chat,marker:next,anchor:first,
+    complete:'SC_ROOM_GENERATED: '+'b'.repeat(64)};
+  const f=fixture({hiddenStage:true});
+  assert.equal((await f.invoke(request)).owned,false);
+  assert.equal(f.jumps(),1);
+  const verified=await f.invoke(request);
+  assert.ok(verified.complete && verified.image);
+  assert.equal(f.jumps(),1);
+  assert.equal(f.permits(),0);
+  assert.equal(f.sent.length,0);
+  const missing=fixture({hiddenStage:true,returnedImage:false});
+  await missing.invoke(request);
+  assert.equal((await missing.invoke(request)).complete,false);
+  for(const fault of [{draft:'keep'},{focused:true},{generating:true},{appContext:true}]){
+    const blocked=fixture({hiddenStage:true,...fault});
+    await blocked.invoke(request);
+    assert.equal(blocked.jumps(),0);
+  }
+  const other=fixture({hiddenStage:true});
+  for(const change of [{chatUrl:chat+'x'},{chatUrl:undefined},{complete:'bad'},{checkEditor:true},
+      {complete:'SC_ROOM_GENERATED: '+'a'.repeat(64)},{anchor:'invalid'}]){
+    await other.invoke({...request,...change});
+    assert.equal(other.jumps(),0);
   }
 });
 
