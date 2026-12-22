@@ -97,6 +97,8 @@ def snapshot(connect, *, recovery_ids=None):
             else:
                 # Keep unresolved incidents visible even after the top ten move on.
                 sql = SQL.replace("ORDER BY CASE WHEN status=", "ORDER BY (q.product_gid=ANY(%s::text[])) DESC, CASE WHEN status=")
+                sql = sql.replace('SELECT q.product_gid,q.status,', """SELECT q.product_gid,q.source,q.file_id,
+                    to_jsonb(q)->'replacement' AS replacement,to_jsonb(q)->'reset_cancellation' AS reset_cancellation,q.status,""")
                 sql = sql.replace('t.state AS technical_state,', '''t.state AS technical_state,
                     CASE WHEN t.state='Failed' THEN left(to_jsonb(t)->>'reason',500) END AS technical_reason,''')
                 cur.execute(sql.replace("LIMIT 10", "LIMIT 80"), (recovery_ids,))
@@ -183,6 +185,9 @@ def snapshot(connect, *, recovery_ids=None):
                     reason = 'Technical verification failed.' if state == 'failed' else ''
                 if state == 'failed':
                     detail = row.get('repair_detail') or {}
+                    from auto_editions_role_evidence import reviewed_checkpoint
+                    if not repair_state and reviewed_checkpoint(row):
+                        jobs[-1].update(reviewed_roles=True, lease_valid=bool(row.get('lease_valid')))
                     reasons = [reason, row.get('technical_reason')]
                     if verifying and row.get('technical_state')=='Failed':
                         from auto_editions_technical import UNAVAILABLE, LOCK_FAILURE

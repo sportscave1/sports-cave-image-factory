@@ -184,6 +184,14 @@ def test_newly_uploaded_package_waits_for_technical_seed_instead_of_codex(broken
     assert repair.claim(d.connect) is not None
 
 
+def test_automatic_admission_does_not_duplicate_pending_reviewed_handoff(broken):
+    d,sql=broken
+    sql.execute("UPDATE auto_edition_onboarding SET priority=10,lease_until=now()-interval '1 minute'")
+    with patch('auto_editions_role_evidence.reviewed_checkpoint',return_value=True):
+        assert repair.admit(d.connect)==0
+    assert not any(r['event']==repair.EVENT for r in rows(sql,'auto_edition_onboarding_audit'))
+
+
 def test_backlog_admission_is_bounded_idempotent_and_respects_leases(broken):
     d,sql=broken
     sql.execute("UPDATE auto_edition_onboarding SET priority=10,lease_until=now()-interval '1 minute'")

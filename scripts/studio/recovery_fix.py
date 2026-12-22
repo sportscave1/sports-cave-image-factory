@@ -281,6 +281,11 @@ def repair_constraints(folder, watch, root, task, read_only):
         elif placement:
             rules.append(f"Use {folder/'placement.json'}. Preserve existing drafts. Collection only, retry false.")
         elif lane == 'editions':
+            if sent.get('reviewed_roles'):
+                rules.append("A reviewed role fix for this checkpoint is in config/auto_editions/ordered-source-roles-20261018.json. "
+                             "Verify the job, timestamp and exact layer proof with tests/test_recovery_reviewed_plaque.py. "
+                             "If verified, return resume with retry true and reload false to request the guarded queue handoff. "
+                             "The controller waits for lease expiry and matching installed code before retrying.")
             rules.append("Use worker_diagnostics. Preserve open work. For pre-dispatch Photoshop busy or exhausted "
                          "retained verification, verify native recovery guards and leave retry and reload false.")
         elif lane == 'design':

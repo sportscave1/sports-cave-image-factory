@@ -15,6 +15,19 @@ def resolution(source):
     if len(found)>1:raise ValueError('Conflicting pinned artwork role evidence.')
     return found[0] if found else None
 
+def reviewed_checkpoint(row):
+    """Only a reviewed source pinned to this specific failed attempt can resume."""
+    from datetime import datetime
+    source = row.get('source') or {}
+    if (not isinstance(source, dict) or row.get('status') != 'Needs PSD Repair' or row.get('preparation_hash')
+            or row.get('priority', 0) <= 0 or row.get('replacement') or row.get('reset_cancellation')
+            or source.get('product_gid') != row.get('product_gid') or source.get('file_id') != row.get('file_id')):
+        return False
+    entry = resolution(source) or {}
+    at = entry.get('recovery_checkpoint')
+    return bool(entry.get('exact_role_ids') and at and datetime.fromisoformat(at) == row['updated_at'])
+
+
 def plaque(inspection,source):
     selected=resolution(source)
     if not selected:return None

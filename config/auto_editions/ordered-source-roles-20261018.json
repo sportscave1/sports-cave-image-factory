@@ -587,6 +587,44 @@
       },
       "source_sha256": "d76ca98c7929e0a672e2c41ab5c175c7bafc52ffebaf36341612903248bafebd",
       "evidence": "14 December 2026. Photoshop 28 inspection confirmed text and plaque bounds. Merged plaque and layer 37 visually matched. Layer 19 is below the artwork. Sole editable number above the backing. Require native fit and pixel checks."
+    },
+    {
+      "source": {
+        "product_gid": "gid://shopify/Product/8181409382707",
+        "file_id": "id:u1tYiAa2O-AAAAAAAAEJTg",
+        "revision": "01663404a243a32000000036d367e13",
+        "content_hash": "e02d23aa4e24708fe7ad9a2710f52fd6597864fab87ce617bc993f09df5c4b1a"
+      },
+      "source_dimensions": [
+        7016,
+        4961
+      ],
+      "exact_role_ids": true,
+      "number": {
+        "name": "#006/100",
+        "layer_id": 221,
+        "bounds_px": [
+          416,
+          562,
+          703,
+          598
+        ],
+        "kind": "text"
+      },
+      "plaque": {
+        "name": "Generative Fill 5",
+        "layer_id": 225,
+        "bounds_px": [
+          153,
+          64,
+          966,
+          885
+        ],
+        "kind": "smart_object"
+      },
+      "source_sha256": "43f8e4e938774155de7befcfe150404206871c887a6673d516a41169a2940e89",
+      "recovery_checkpoint": "2026-12-22T22:16:50.802578+00:00",
+      "evidence": "23 December 2026. Verified source and Photoshop inspection hashes. Isolated layer 225 shows the Sports Cave Collector Series seal without digits. The merged artwork shows the independent visible text layer 221 on that seal. Preserve artwork, numbering and native font, geometry and pixel checks."
     }
   ]
 }

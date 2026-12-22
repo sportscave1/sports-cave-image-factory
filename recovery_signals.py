@@ -106,6 +106,9 @@ def checkpoint(lane, job):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state,
+                **(dict(reviewed_roles=True, lease_valid=job.get('lease_valid', True))
+                   if lane == 'editions' and job.get('reviewed_roles') and state == 'failed'
+                   and 'PLAQUE_AMBIGUOUS' in evidence else {}),
                 **(dict(review_warning=warning) if warning else {}),
                 **(dict(technical_at=job['technical_at'],repair_at=job['repair_at'])
                    if lane=='editions' and job.get('technical_at') else {}), observed_failure=job.get('observed_failure'), stage=job.get('stage', state), cover_issue=issue,
@@ -293,6 +296,15 @@ def observe(state, feeds, now):
                     watch['status'] = 'Needs human review'
                 watch['since'] = now
                 continue
+            # A new, reviewed PSD match can resolve a previously blocked diagnosis.
+            # Consume that evidence once. Do not replay an uncertain launch or retry.
+            if (lane == 'editions' and job.get('reviewed_roles') and watch.get('status') == 'Needs attention'
+                    and watch.get('finished') and not any(watch.get(k) for k in ('retry', 'commit', 'permit'))
+                    and watch.get('sent', {}).get('updated') == job['updated'] and not watch['sent'].get('reviewed_roles')
+                    and 'PLAQUE_AMBIGUOUS' in watch['sent']['evidence']):
+                history.insert(0, dict(watch, status='Reviewed plaque evidence available', closed=now))
+                watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job, seen=now,
+                                            eligible=False, held=False, online=feed['online'], waiting=len(waiting))
             if lane == 'editions' and watch.get('sent') and current in ('running','waiting'):
                 watch['edition_advanced'] = True
             # A later failed verification supersedes an old offline/stall

@@ -55,7 +55,8 @@ def resume(connect, watch):
             if not Technical(connect).retry(key, 'auto-editions-repair', recovery=job):
                 raise ValueError('Verification changed or retry already consumed.')
             return
-        request(connect, key, 'auto-editions-repair', watch['incident'], recovery_at=stamp)
+        options = {'reviewed_roles': True} if job.get('reviewed_roles') else {}
+        request(connect, key, 'auto-editions-repair', watch['incident'], recovery_at=stamp, **options)
         return
     with connect() as conn, conn.cursor() as cur:
         cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton')
@@ -155,6 +156,27 @@ def add_self_test(state, feeds, body, now, revision, enabled):
     feeds['exercise'] = dict(enabled=True, online=True, jobs=[job])
 
 
+def reviewed_role_retry(connect, state, now):
+    """One signed resume may wait for a prior lease. Never repeat a consumed handoff."""
+    for watch in state['watches'].values():
+        if watch['lane'] != 'editions' or not watch.get('role_resume'):
+            continue
+        job = watch['latest']
+        if (watch.get('status') != 'Verifying' or watch.get('held') or watch['seen'] != now
+                or not watch.get('eligible') or not job.get('reviewed_roles')
+                or job['updated'] != watch['sent']['updated'] or job['id'] != watch['sent']['id']):
+            watch.pop('role_resume')
+            continue
+        if job.get('lease_valid', True) or not watch.get('online'):
+            continue
+        from auto_editions_recovery import native_runtime, resize_fix_available
+        with connect() as conn, conn.cursor() as cur:
+            if not resize_fix_available(native_runtime(cur)):
+                continue
+        watch.pop('role_resume')
+        return watch
+
+
 def tick(connect, body, stamp, now):
     import companion_update
     target = body.get('edge_target')
@@ -214,6 +236,7 @@ def tick(connect, body, stamp, now):
                 and (w['latest'].get('cover_issue') == w['sent'].get('cover_issue')
                      or w['lane'] == 'ads' and enriched_ad_issue(w['sent'], w['latest']))
                 and w['latest']['step'] == w['sent']['step']
+                and w['latest'].get('reviewed_roles') == w['sent'].get('reviewed_roles')
                 and w['latest'].get('technical_at') == w['sent'].get('technical_at')
                 and w['latest'].get('repair_at') == w['sent'].get('repair_at')
                 and (not w['sent'].get('placement_stalled') or
@@ -280,6 +303,11 @@ def tick(connect, body, stamp, now):
                     w.update(status='Needs attention', retry='Waiting for the supplier lookup. Automatic retry remains active.')
                 else:
                     w.update(status='Needs human review', retry='Review the diagnosis and any local repair. No supplier actions.')
+            elif w['lane'] == 'editions' and w['sent'].get('reviewed_roles'):
+                if ok and same and result.get('retry') is True:
+                    w.update(role_resume=True, retry='Waiting for lease expiry and matching idle Edition Companion.')
+                else:
+                    w.update(status='Needs attention', retry='Reviewed source handoff unconfirmed. No retry issued.')
             elif w['lane'] == 'editions' and 'Inspection before dispatch' in w['sent']['evidence']:
                 # The scanner owns this retry. A Codex result is never an inspection permit.
                 w.update(retry='Photoshop readiness and the existing inspection budget control recovery.')
@@ -304,6 +332,8 @@ def tick(connect, body, stamp, now):
             w.update(status='Needs attention', message='Desktop acknowledgement overdue. Check the local receipt.')
         else:
             busy = True
+    if enabled and not retry and not body.get('check'):
+        retry = reviewed_role_retry(connect, state, now)
     dispatch = None
     if not busy and not result and state['ready'] and not body.get('check'):
         w = candidate(state, now, orders=body.get('order_diagnostics') is True)

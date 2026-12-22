@@ -25,7 +25,7 @@ def checkpoint(connect,record,state,reason='',**extra):
         cur.execute("UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s AND event=%s AND detail=%s::jsonb",(encode(detail),record['id'],EVENT,encode(record['detail'])))
     return detail
 
-def request(connect,pid,actor,request_id,allocation_id=None,*,recovery_at=None):
+def request(connect,pid,actor,request_id,allocation_id=None,*,recovery_at=None,reviewed_roles=False):
     from worker_health_queue import identity
     identity(pid);request_id=str(uuid.UUID(request_id))
     if not actor:raise PermissionError('Identified administrator required.')
@@ -41,6 +41,11 @@ def request(connect,pid,actor,request_id,allocation_id=None,*,recovery_at=None):
         cur.execute('SELECT * FROM auto_edition_onboarding WHERE product_gid=%s FOR UPDATE',(pid,));row=cur.fetchone()
         if not mapping or not row or mapping['dropbox_file_id']!=row['file_id']:raise ValueError('Restore the exact PSD mapping before repair.')
         if (row.get('replacement') or {}).get('manual_required') or (row.get('reset_cancellation') or {}).get('stage') in ('Cancelling','Confirmed'):raise ValueError('Resolve the pending manual mapping/cancellation first.')
+        if reviewed_roles:
+            from auto_editions_role_evidence import reviewed_checkpoint
+            from auto_editions_recovery import native_runtime, resize_fix_available
+            if not recovery_at or not reviewed_checkpoint(row) or not resize_fix_available(native_runtime(cur)):
+                raise ValueError('Reviewed source or installed Companion changed.')
         if recovery_at:
             cur.execute("""SELECT (detail->>'paused')::boolean AS paused FROM auto_edition_onboarding_audit
                 WHERE product_gid='auto-editions-worker-control' AND event IN ('worker_paused','worker_resumed')
@@ -149,7 +154,9 @@ def admit(connect,limit=3):
     with connect() as conn,conn.cursor() as cur:
         from worker_health import control
         if control(cur)['paused']:return 0
-        cur.execute("""SELECT q.product_gid,q.updated_at FROM auto_edition_onboarding q
+        from auto_editions_role_evidence import reviewed_checkpoint
+        cur.execute("""SELECT q.product_gid,q.updated_at,q.source,q.file_id,q.priority,q.status,
+                 q.preparation_hash,q.replacement,q.reset_cancellation FROM auto_edition_onboarding q
           JOIN product_psd_mappings m ON m.shopify_product_gid=q.product_gid AND m.dropbox_file_id=q.file_id
           LEFT JOIN LATERAL (SELECT detail FROM auto_edition_onboarding_audit a
             WHERE a.product_gid=q.product_gid AND a.event=%s ORDER BY a.id DESC LIMIT 1) a ON true
@@ -160,8 +167,10 @@ def admit(connect,limit=3):
           AND COALESCE(q.reset_cancellation->>'stage','') NOT IN ('Cancelling','Confirmed')
           AND (a.detail IS NULL OR a.detail->>'state'='Complete'
             AND a.detail->>'original_checkpoint'<>q.updated_at::text)
-          ORDER BY q.priority DESC,q.updated_at,q.product_gid LIMIT %s""",(EVENT,limit))
-        rows=cur.fetchall()
+          ORDER BY q.priority DESC,q.updated_at,q.product_gid LIMIT %s""",(EVENT,limit+10))
+        # Reviewed failures already have a signed handoff. Do not race it
+        # at lease expiry or let a blocked diagnosis trigger a second prompt.
+        rows=[row for row in cur.fetchall() if not reviewed_checkpoint(row)][:limit]
     for row in rows:
         try:
             request(connect,row['product_gid'],'auto-editions-repair',str(uuid.uuid5(uuid.NAMESPACE_URL,
