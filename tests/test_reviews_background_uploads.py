@@ -34,15 +34,21 @@ class BackgroundUploads(unittest.TestCase):
    self.assertEqual(store.get_review(identity)['status'],'PENDING')
 
 class EmailPolish(unittest.TestCase):
- def test_all_five_emails_keep_timing_and_native_buyer_links(self):
+ def test_all_five_emails_keep_timing_and_use_direct_review_links(self):
   import re,json
   from tests.test_reviews_journey import baseline
   from scripts.prepare_native_review_emails import prepare
-  from scripts.polish_post_checkout_emails import polish,BASE
+  from scripts.polish_post_checkout_emails import polish
   old=prepare(baseline());new=polish(old)
   for before,after in zip(old['emails'],new['emails']):
    self.assertEqual({k:v for k,v in before.items() if k!='document'},{k:v for k,v in after.items() if k!='document'})
    html=' '.join(x.get('html','') for x in after['document']['middle_sections'])
    self.assertLess(len(re.sub('<[^>]+>',' ',html).split()),100)
    self.assertNotIn('judge.me',html);self.assertNotIn('judgeme',html)
-   if after.get('review_request'):self.assertTrue(after['document']['content']['cta_url'].startswith(BASE+'/reviews/request/'))
+   if after.get('review_request'):
+    url='https://www.trustpilot.com/evaluate/sportscaveshop.com'
+    self.assertEqual(after['document']['content']['cta_url'],url)
+    self.assertIn('href="'+url+'"',html)
+    self.assertEqual(after['document']['custom_html'],html)
+    self.assertNotIn('/reviews/request/',json.dumps(after['document']))
+   else:self.assertNotIn('trustpilot.com',html)

@@ -13,6 +13,20 @@ from reviews_model import normalize,product_gid
 class ReviewAlreadyReceived(ValueError):pass
 
 MARKER='SC_REVIEW_REQUEST_CONTEXT'.ljust(64,'_')
+TRUSTPILOT_URL='https://www.trustpilot.com/evaluate/sportscaveshop.com'
+
+def review_destination(document,request):
+    """Keep native review links mandatory except for the direct Post Checkout CTA."""
+    original=request['base_url'].rstrip('/')+'/reviews/request/'+MARKER
+    encoded=json.dumps(document)
+    content=document.get('content',{})
+    if original in encoded and content.get('cta_url')!=TRUSTPILOT_URL:return original
+    if ('product_index' in request and MARKER not in encoded
+            and content.get('cta_url')==TRUSTPILOT_URL and content.get('cta_label')=='Write a review'):
+        from crm_recovery_links import inspect,sources
+        if any(TRUSTPILOT_URL in inspect(html).urls for html in sources(document)):
+            return TRUSTPILOT_URL
+    raise ValueError('Add the review request link before publishing.')
 
 def verified_context(shop,order_id,customer_id,product):
     if not re.fullmatch(r'gid://shopify/Order/\d+',str(order_id)) or not re.fullmatch(r'gid://shopify/Customer/\d+',str(customer_id)) or not product_gid(product):raise ValueError('Invalid review context.')
@@ -97,17 +111,20 @@ def prepare_email(content,row,enrollment,shop,store):
         product=choices[request['product_index']]
     existing=store.q("SELECT id FROM sc_reviews WHERE source='sports_cave' AND order_id=%s AND customer_id=%s AND product_id=%s LIMIT 1",(enrollment['trigger_shopify_id'],enrollment['shopify_customer_id'],product_gid(product)),True)
     if isinstance(existing,dict) and existing.get('id'):raise ReviewAlreadyReceived('Review already received.')
-    url=issue(store,shop,enrollment['trigger_shopify_id'],enrollment['shopify_customer_id'],product)
-    from urllib.parse import urlsplit
-    if urlsplit(url).netloc!=urlsplit(request['base_url']).netloc:raise ValueError('Review request URL configuration changed. Republish the flow.')
     result=deepcopy(content)
-    original=request['base_url'].rstrip('/')+'/reviews/request/'+MARKER
-    # One opt-in immutable template marker, never arbitrary text substitution.
+    original=review_destination(result['document'],request)
     encoded=json.dumps(result['document'])
-    if original not in encoded:raise ValueError('Add the review request link before publishing.')
+    if original==TRUSTPILOT_URL:
+        # Preserve the purchase check without creating an unused OS token.
+        verified_context(shop,enrollment['trigger_shopify_id'],enrollment['shopify_customer_id'],product)
+    else:
+        from urllib.parse import urlsplit
+        url=issue(store,shop,enrollment['trigger_shopify_id'],enrollment['shopify_customer_id'],product)
+        if urlsplit(url).netloc!=urlsplit(request['base_url']).netloc:raise ValueError('Review request URL configuration changed. Republish the flow.')
+        encoded=encoded.replace(original,url)
     from html import escape
     mapped=store.match_product({'product_id':product}) or {}
-    encoded=encoded.replace(original,url).replace('SC_REVIEW_PRODUCT_TITLE',json.dumps(escape(mapped.get('title','your Sports Cave edition')))[1:-1])
+    encoded=encoded.replace('SC_REVIEW_PRODUCT_TITLE',json.dumps(escape(mapped.get('title','your Sports Cave edition')))[1:-1])
     result['document']=json.loads(encoded)
     return result
 

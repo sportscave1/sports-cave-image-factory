@@ -4,8 +4,7 @@ from html import escape
 import uuid
 from crm_middle_sections import commit_middle
 from crm_automation_definition import validate
-from reviews_submission import MARKER
-BASE='https://sports-cave-image-factory.onrender.com'
+from reviews_submission import TRUSTPILOT_URL
 
 def polish(flow):
  result=deepcopy(flow)
@@ -17,7 +16,7 @@ def polish(flow):
    subject=['How does your Sports Cave edition look?','What do you think of this edition?','Your sporting moment, on your wall'][slot]
    intro='Hi {{first_name}},<br>Tell us what you think of your edition. Add a photo or video on the same form.'
    extra='<p style="font-size:17px;font-weight:600">SC_REVIEW_PRODUCT_TITLE</p>'
-   link=BASE+'/reviews/request/'+MARKER;label='Write a review'
+   link=TRUSTPILOT_URL;label='Write a review'
    reward='<p style="font-size:14px;line-height:21px;color:#555">Approved photo or video? Eligible buyers get 30% off next time. Any star rating.</p><p style="font-size:12px;line-height:18px;color:#666">One code per order. Single use. Valid 30 days. No stacking.</p>'
   elif index==0:
    title='A great addition to your cave.';subject='Thanks for choosing Sports Cave'

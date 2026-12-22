@@ -64,6 +64,53 @@ class JourneyTests(unittest.TestCase):
         self.assertNotIn(MARKER,json.dumps(result));self.assertIn('&quot;great&quot;',json.dumps(result));self.assertIn('SC_REVIEW_PRODUCT_TITLE',json.dumps(content))
         issuer.assert_called_once_with(store,shop,'order','buyer',P+'1')
 
+    def test_post_checkout_publication_and_delivery_use_exact_trustpilot_link(self):
+        import uuid
+        from crm_automation_publication import prepare as publish
+        from crm_automation_runtime import render
+        from scripts.polish_post_checkout_emails import polish
+        from tests.test_crm_send_flow import CFG,LIVE,TEST_UNSUBSCRIBE_URL
+        url='https://www.trustpilot.com/evaluate/sportscaveshop.com'
+        flow=polish(prepare(baseline()))
+        store=Mock()
+        store.render_settings.return_value=CFG
+        store.match_product.return_value={'title':'Sports & Art'}
+        customer={'id':'gid://shopify/Customer/42','firstName':'Test'}
+        order={'id':'gid://shopify/Order/45','customer':customer,'displayFulfillmentStatus':'FULFILLED',
+               'lineItems':{'nodes':[line(1,30),line(2,20),line(3,10)]}}
+        shop=Mock()
+        shop.order.return_value=order
+        row={'id':str(uuid.uuid4()),'shopify_customer_id':customer['id']}
+        enrollment={**row,'trigger_shopify_id':order['id']}
+        with patch('crm_automation_readiness.require_ready'),patch('crm_automation_capabilities.require'), \
+                patch.dict(os.environ,LIVE,clear=True),patch('reviews_submission.issue') as issue:
+            for index,step in enumerate(flow['emails'][1:4],1):
+                _,bundles,_=publish(store,uuid.uuid4(),flow,9,'Post Checkout',LIVE,step_id=step['step_id'])
+                content=prepare_email(bundles[0][2],row,enrollment,shop,store)
+                store.match_product.assert_called_with({'product_id':P+str(index)})
+                message=render(content,row,TEST_UNSUBSCRIBE_URL,{'_customer':customer,'_order':order})
+                self.assertIn('href="'+url+'"',message['html'])
+                self.assertIn(url,message['text'].split())
+                self.assertIn('Sports &amp; Art',message['html'])
+                self.assertIn('30% off',message['text'])
+                self.assertNotIn('SC_REVIEW_',str(message))
+                self.assertNotIn('/reviews/request/',str(message))
+            with self.assertRaisesRegex(ValueError,'Order/customer'):
+                prepare_email(bundles[0][2],row,{**enrollment,'shopify_customer_id':'gid://shopify/Customer/9'},shop,store)
+            issue.assert_not_called()
+
+    def test_direct_review_requires_actual_button_and_exact_destination(self):
+        from reviews_submission import review_destination,TRUSTPILOT_URL
+        from scripts.polish_post_checkout_emails import polish
+        step=polish(prepare(baseline()))['emails'][1]
+        doc=step['document']
+        with self.assertRaises(ValueError):
+            review_destination(doc,{'base_url':'https://example.test','product_id':P+'1'})
+        section=doc['middle_sections'][0]
+        section['html']=section['html'].replace(TRUSTPILOT_URL,TRUSTPILOT_URL+'?extra=1')
+        with self.assertRaises(ValueError):
+            review_destination(doc,step['review_request'])
+
     @patch.dict(os.environ,SECRET)
     def test_public_nonce_cannot_change_product_or_be_replayed_after_expiry(self):
         token=issue(P+'123');self.assertEqual(verify(token),P+'123')
