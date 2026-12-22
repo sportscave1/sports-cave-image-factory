@@ -44,7 +44,7 @@ class CampaignStore(WorkspaceRecords):
     def history(self, identity):
         return self.q('SELECT action,actor,version,created_at FROM crm_campaign_history WHERE campaign_id=%s ORDER BY id DESC LIMIT 50',(identity,))
 
-    def save(self, user, name, document, identity=None, version=None, *, requested_status='DRAFT', env=None, duplicate_of=None):
+    def save(self, user, name, document, identity=None, version=None, *, requested_status='DRAFT', env=None, duplicate_of=None, creation_id=None):
         document=deepcopy(document)
         document.setdefault('campaign_key','sc_'+uuid.uuid4().hex)
         require(user,'crm_campaigns_manage'); validate_document(document)
@@ -64,6 +64,18 @@ class CampaignStore(WorkspaceRecords):
                 if old['archived_at']: raise ValueError('Archived campaigns are read-only. Duplicate to edit.')
                 if old['name']==name and old['document']==document and old['status']==status:return old
                 row=conn.execute('UPDATE crm_campaign_drafts SET name=%s,document=%s::jsonb,status=%s,version=version+1,updated_at=now(),tested_version=NULL WHERE id=%s RETURNING *',(name,json.dumps(document),status,identity)).fetchone()
+            elif creation_id:
+                # A producer may retry a lost insert receipt. Never edit or
+                # replace an existing campaign under its deterministic ID.
+                row=conn.execute('''INSERT INTO crm_campaign_drafts(id,name,document,status,created_by)
+                    VALUES(%s,%s,%s::jsonb,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *''',
+                    (str(uuid.UUID(str(creation_id))),name,json.dumps(document),status,actor)).fetchone()
+                if not row:
+                    prior=conn.execute('SELECT * FROM crm_campaign_drafts WHERE id=%s',(creation_id,)).fetchone()
+                    if (not prior or prior['archived_at'] or prior['version']!=1 or prior['document']!=document
+                            or prior['name']!=name or str(prior['created_by'])!=actor):
+                        raise ValueError('The original campaign has changed.')
+                    return prior
             else:
                 row=conn.execute('INSERT INTO crm_campaign_drafts(name,document,status,created_by) VALUES(%s,%s::jsonb,%s,%s) RETURNING *',(name,json.dumps(document),status,actor)).fetchone()
             actions=['campaign_duplicated' if duplicate_of else 'campaign_edited' if old else 'campaign_created']

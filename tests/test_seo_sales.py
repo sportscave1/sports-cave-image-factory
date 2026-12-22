@@ -99,7 +99,8 @@ def test_retry_after_lost_response(database, monkeypatch):
     assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
     with pytest.raises(blog.Review):
         shop.verify(rows[0],dict(saved[0],isPublished=False, publishedAt=None))
-    assert queue.label(rows[0]) == 'Published'
+    assert queue.label(rows[0]) == 'Published · Checking live post'
+    assert len(state['email_jobs']) == 1 and queue.header(state)['jobs'][0]['email']
     assert '/products/warne' in shop.article_input(rows[0], 'test', PRODUCT)['body']
 
 

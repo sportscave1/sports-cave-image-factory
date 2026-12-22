@@ -43,13 +43,16 @@ def locked(token=None):
 
 def header(state):
     state = state or {}
-    pending = state.get('pending', [])
+    blogs = state.get('pending', [])
+    pending = [*blogs[:1], *state.get('email_jobs', []), *blogs[1:]]
     return dict(enabled=state.get('enabled', True), online=time.time()-state.get('seen', 0)<105,
-                jobs=[dict(j, state='waiting' if i else 'running') for i,j in enumerate(pending[:4])],
-                waiting=max(0,len(pending)-1))
+                jobs=[dict(j, state='waiting' if i and not j.get('email') else 'running') for i,j in enumerate(pending[:4])],
+                waiting=max(0,len(blogs)-1))
 
 
 def label(job):
+    if job.get('email'):
+        return 'Published · ' + job['email']['label']
     if job.get('refresh') and job['step'] == 'save':
         return 'Updating live post'
     if job.get('publish') is True:
@@ -63,6 +66,14 @@ def label(job):
 def put(cur, state, job):
     job['updated_at'] = now()
     _put(cur, PREFIX + job['id'], job)
+    email = job.get('email')
+    if email:
+        work = state.setdefault('email_jobs', [])
+        work[:] = [item for item in work if item['id'] != job['id']]
+        if not email.get('finished'):
+            work.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
+                             stage=len(STEPS)-1, label=email['label'], percent=email['percent'],
+                             sending=email['phase']=='sending', due=email['due'], updated_at=job['updated_at']))
     if job.get('refresh'):
         state[REFRESH][job['id']] = 'error' if job.get('error') else job['step']
     if job.get('repair'):
@@ -161,7 +172,9 @@ def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None):
             key = identity(idea)
             if _setting(cur, PREFIX+key):
                 return
-            job = dict(id=key, idea=idea, publish=True)
+            # Only newly requested sales posts carry this instruction. No backfill
+            # for earlier jobs, article edits, photo repairs or hidden drafts.
+            job = dict(id=key, idea=idea, publish=True, email_on_publish=True)
             transition(job, 'prepare')
         job.update(owner=user['id'], session=str(user.get('session_version') or 1))
         put(cur, state, job)
@@ -182,6 +195,7 @@ def authorize(job):
     user = os_accounts.DEFAULT_STORE.get_user(job['owner'])
     if not permitted(user) or str(user.get('session_version') or 1) != job['session']:
         raise Review('The requester session has changed. Sign in and retry.')
+    return user
 
 
 def access():
@@ -272,6 +286,9 @@ def run(job, action, data):
         if url:
             job['url'] = url
             transition(job, 'done')
+            if job.get('email_on_publish'):
+                from seo_sales_email import start
+                start(job)
     return {'active': job['step'] != 'done'}
 
 

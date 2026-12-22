@@ -134,7 +134,8 @@ class SendFlowTests(unittest.TestCase):
             message=transport.calls[0][1][0]
             self.assertFalse(message['subject'].startswith('[CAMPAIGN TEST]'))
             self.assertNotIn('sc_test=1',message['html']);self.assertIn('/account/unsubscribe?token=fixture-',message['html'])
-            self.assertNotIn('List-Unsubscribe-Post',message['headers'])
+            self.assertEqual(message['headers']['List-Unsubscribe-Post'],'List-Unsubscribe=One-Click')
+            self.assertTrue(message['headers']['List-Unsubscribe'].startswith('<https://example.test/crm/unsubscribe?token='))
             self.assertNotIn('sc_test=1',message['text'])
     def test_native_queue_requires_no_custom_secret_and_missing_url_creates_no_jobs(self):
         env={k:v for k,v in LIVE.items() if k not in ('CRM_UNSUBSCRIBE_SECRET','CRM_PUBLIC_BASE_URL','CRM_ONE_CLICK_UNSUBSCRIBE_VERIFIED')}

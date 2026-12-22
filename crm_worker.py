@@ -85,6 +85,11 @@ def main(argv=None):
         buyer_thread.start()
         preparation_thread=threading.Thread(target=preparation_run,args=(store,Shopify(),stop),name='campaign-preparation-poll',daemon=True)
         preparation_thread.start()
+        # Run public-page and segment lookups independently of delivery and
+        # campaign preparation. All work and leases live in the SEO queue.
+        from seo_sales_email import run as journal_email_run
+        threading.Thread(target=journal_email_run, args=(store, Shopify(), stop),
+                         name='journal-email-poll', daemon=True).start()
     if not args.once:
         from crm_automation_publication import run as publication_run
         from crm_automation_store import AutomationStore

@@ -50,6 +50,12 @@ def selected_definitions(shop, doc):
         row = shop.segment(identity, fresh=True)
         if not row or row.get('id') != identity or not row.get('query'):
             raise ValueError('Selected Shopify segment is unavailable: ' + identity + '. Review required; audience was not broadened.')
+        if doc.get('campaign_key', '').startswith('sc_journal_'):
+            # Recheck the precise sport at review, preparation and dispatch.
+            from crm_collector_sports import definition_sport
+            if (len(selected) != 1 or not definition_sport(row)
+                    or doc.get('tags') != ['Journal', row['name']]):
+                raise ValueError('The Journal buyer segment changed. Delivery stopped.')
         rows.append(row)
     return rows
 

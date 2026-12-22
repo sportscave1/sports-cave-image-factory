@@ -15,6 +15,9 @@ OFF='Marketing delivery is currently OFF. No emails were sent.'
 
 
 def final_audience(shop,store,doc,*,clock=time.monotonic):
+    if (doc.get('campaign_key', '').startswith('sc_journal_')
+            and len(doc.get('shopify_segment_ids', [])) != 1):
+        raise ValueError('Journal emails require exactly one buyer segment.')
     if doc.get('shopify_segment_ids'):
         from crm_buyer_segments import audience
         if not doc.get('market_audience'):
