@@ -79,6 +79,27 @@ def test_orders_release_requires_fresh_checkpoint_and_new_desktop(store,monkeypa
     assert tick(6)['incidents']==0
 
 
+def test_insert_close_handoff_is_informational_and_never_replays(store,monkeypatch):
+    now=int(time.time())
+    labels=['Saved inserts dialog close timeout','Before QA permit','Supplier original verified',
+            'Pre-permit retries exhausted (2/2)']
+    raw=dict(id='1',stage='Checking dashboard QA',state='failed',attempts=0,percent=65,
+             order_evidence=labels,updated_at=datetime.now(timezone.utc).isoformat())
+    feeds={key:dict(enabled=True,online=True,jobs=[]) for key in signals.LANES}
+    feeds['orders']['jobs']=[signals.checkpoint('orders',raw)]
+    monkeypatch.setattr(server,'snapshot',lambda *_:feeds)
+    monkeypatch.setattr(server,'resume',lambda *_:pytest.fail('Direct supplier replay'))
+    monkeypatch.setattr('orders_reconciliation.wake_preparation',lambda _:pytest.fail('No wake'))
+    def tick(i,**body):
+        return server.tick(store,dict(ready=True,order_diagnostics=True,**body),now+i,now+i)
+    incident=tick(1)['dispatch']['incident']
+    tick(2,result=dict(incident=incident,ok=True,retry=False))
+    assert server.read(store)[0]['watches']['orders:1']['status']=='Verifying'
+    assert not tick(3)['dispatch']
+    feeds['orders']['jobs']=[signals.checkpoint('orders',dict(raw,state='running',order_evidence=[]))]
+    assert tick(4)['incidents']==0
+
+
 def test_controller_routes_only_scoped_order_patch_through_tested_release(tmp_path,monkeypatch):
     test='tests/test_recovery_orders_synthetic.py'
     assert agent.scope('orders',['orders_progress.py',test])

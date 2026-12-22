@@ -103,7 +103,10 @@ def current(value,provider,resolver):
     return current_for_order(value,provider.order(value['order_id']),resolver)
 
 
-def recover_waiting_item_qa(user,*,page_supported=False):
+INSERT_CLOSE = 'QA inserts: Saved inserts dialog did not close.'
+
+
+def recover_waiting_item_qa(user,*,page_supported=False,close_supported=False):
     """Retire known pre-permit UI waits; preserve independently saved artwork."""
     prep.require_user(user)
     from companion_poll_transaction import connection
@@ -124,16 +127,18 @@ def recover_waiting_item_qa(user,*,page_supported=False):
                      AND (COALESCE(value->>'qa_prepermit_recovery_policy','')<>
                           CASE WHEN value->>'message'='Interrupted QA; recheck the saved order without repeating an upload.'
                             OR value->>'message' LIKE 'QA open: %%' THEN 'fresh-owned-context-v1' ELSE 'nonblocking-telemetry-v1' END
-                          OR COALESCE((value->>'qa_prepermit_recoveries')::int,0)<2)))
+                          OR COALESCE((value->>'qa_prepermit_recoveries')::int,0)<2
+                          OR (%s AND value->>'message'=%s AND NOT value ? 'qa_insert_close_recovered'
+                              AND value->>'qa_prepermit_recoveries'='2'))))
             AND (value->'dashboard_qa'->>'started'='false' OR
                  (value->>'message'='QA tax-declaration: The expected Prodigi control did not finish loading.'
                   AND value->'dashboard_qa'->>'started'='true'
                   AND COALESCE((value->>'qa_tax_readback_recoveries')::int,0)<1))
             AND value->'browser'->>'verified'='true'
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
-            ORDER BY updated_at LIMIT 2""",(page_supported,))
+            ORDER BY updated_at LIMIT 2""",(page_supported,close_supported,INSERT_CLOSE))
         keys=[row['key'] for row in cur.fetchall()]
-    return recover_colour_plans(user)+sum(_recover_item_qa(key,page_supported=page_supported) for key in keys)
+    return recover_colour_plans(user)+sum(_recover_item_qa(key,page_supported=page_supported,close_supported=close_supported) for key in keys)
 
 
 def canonical_colour(snapshot):
@@ -197,8 +202,53 @@ def _recover_colour_plan(key):
         return True
 
 
+def _recover_insert_close(cur,value,provider,resolver):
+    """One fresh full QA pass on a capable client. Retire the whole unused claim atomically."""
+    receipt=value['dashboard_qa']
+    ids=receipt.get('batch')
+    if (not isinstance(ids,list) or not 1<=len(ids)<=100 or not receipt.get('token_hash')
+            or any(type(i) is not int or i<=0 for i in ids) or len(ids)!=len(set(ids))
+            or value['allocation_id'] not in ids):
+        return False
+    units=[]
+    for aid in ids:
+        unit=browser.read(cur,prep.PREFIX+str(aid)) or {}
+        other=unit.get('dashboard_qa') or {}
+        failure=unit.get('last_failure') or {}
+        if (unit.get('allocation_id')!=aid or unit.get('order_id')!=value['order_id']
+                or unit.get('status')!='Needs review' or unit.get('message')!=INSERT_CLOSE
+                or failure.get('stage')!='dashboard_qa' or failure.get('message')!=INSERT_CLOSE
+                or 'submission' in unit or unit.get('hidden') or unit.get('merge_pending')
+                or unit.get('qa_prepermit_recovery_policy')!=RECOVERY_POLICY
+                or unit.get('qa_prepermit_recoveries')!=2 or 'qa_insert_close_recovered' in unit
+                or other.get('batch')!=ids or other.get('token_hash')!=receipt['token_hash']
+                or other.get('policy')!=POLICY or other.get('item_only') is not False
+                or other.get('started') is not False or other.get('verified') is not False
+                or not other.get('before')):
+            return False
+        units.append(unit)
+    order=provider.order(value['order_id'])
+    resolver=stages.resolver_once(resolver)
+    for unit in units:
+        current_for_order(unit,order,resolver)
+        before=unit['dashboard_qa']['before']
+        if (pinned_order(before)!=pinned_order(order)
+                or clean(before.get('shippingMethod'))!=clean(order.get('shippingMethod'))):
+            return False
+    if len(order['items'])!=len(ids) or {str(u['item_id']) for u in units}!={str(i['id']) for i in order['items']}:
+        return False
+    for unit in units:
+        old=unit.pop('dashboard_qa')
+        unit.setdefault('dashboard_qa_history',[]).append(dict(event='insert_close_recheck',
+            claimed_at=old.get('claimed_at'),failure_at=unit.pop('last_failure').get('at')))
+        unit.update(status=WAITING,qa_insert_close_recovered=True,
+                    message='Rechecking saved inserts and full QA with verified artwork retained.')
+        browser.save(cur,prep.PREFIX+str(unit['allocation_id']),unit)
+    return True
+
+
 @stages.stale_result(False)
-def _recover_item_qa(key,*,page_supported=False):
+def _recover_item_qa(key,*,page_supported=False,close_supported=False):
     provider,resolver,_,_=browser.context(key)
     with stages.edit(browser.LOCK) as cur:
         value=browser.read(cur,key);receipt=value.get('dashboard_qa') or {}
@@ -220,8 +270,10 @@ def _recover_item_qa(key,*,page_supported=False):
             return False
         recovery_policy=PAGE_RECOVERY_POLICY if page_wait else RECOVERY_POLICY
         recoveries=value.get('qa_prepermit_recoveries',0) if value.get('qa_prepermit_recovery_policy')==recovery_policy else 0
-        if prepermit and recoveries>=2:return False
         try:
+            if prepermit and recoveries>=2:
+                return bool(close_supported and value.get('message')==INSERT_CLOSE
+                            and _recover_insert_close(cur,value,provider,resolver))
             _,order,_=current(value,provider,resolver)
             if tax_readback:
                 # Some provider reads omit this dashboard-only flag. Missing is

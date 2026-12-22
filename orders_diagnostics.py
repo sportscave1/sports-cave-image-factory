@@ -131,6 +131,21 @@ READ_CAUSES = {
 }
 
 
+# Exact companion failures only. A diagnostic category never authorises a retry.
+INSERT_GUARDS = {
+    'QA inserts: Saved inserts inspection changed before closing.': 'Saved inserts inspection changed',
+    'QA inserts: Saved inserts button did not become ready.': 'Saved inserts button not ready',
+    'QA inserts: Saved inserts dialog did not open after two attempts.': 'Saved inserts dialog open timeout',
+    'QA inserts: Saved insert names did not finish loading.': 'Saved insert names load timeout',
+    'QA inserts: Saved inserts dialog did not close.': 'Saved inserts dialog close timeout',
+    'QA inserts: A unique Cancel control is required.': 'Saved inserts cancel control missing or ambiguous',
+    'QA inserts: The exact QA order changed.': 'Saved inserts order identity check',
+    'QA inserts: The saved inserts control changed before inspection.': 'Saved inserts control changed',
+    'QA inserts: The expected Prodigi control did not finish loading.': 'Saved inserts supplier control timeout',
+    'QA inserts: The expected QA control did not finish loading.': 'Saved inserts QA control timeout',
+}
+
+
 def dashboard_qa_signal(message):
     if 'The JPG has no embedded colour profile' in message:
         return 'Missing embedded ICC'
@@ -176,6 +191,12 @@ def feed(connect, tracked, *, editions=None):
                 CASE WHEN value#>>'{last_failure,stage}'='dashboard_qa'
                      AND value#>>'{last_failure,message}'=value->>'message'
                      THEN left(value#>>'{last_failure,message}',240) END AS qa_failure,
+                value#>>'{dashboard_qa,started}' AS qa_started,
+                CASE WHEN jsonb_typeof(value#>'{dashboard_qa,batch}')='array'
+                     THEN jsonb_array_length(value#>'{dashboard_qa,batch}') END AS qa_size,
+                value->>'qa_prepermit_recovery_policy' AS qa_retry_policy,
+                value->>'qa_prepermit_recoveries' AS qa_retries,
+                value->>'qa_insert_close_recovered' AS qa_close_used,
                 CASE WHEN value#>>'{last_failure,stage}'='supplier_match' AND NOT (value ? 'submission')
                      THEN left(value#>>'{last_failure,message}',240) END AS match_failure,
                 value#>>'{stage_durations,-1,stage}'='Queued' AND NOT (value ? 'submission') AS was_queued,
@@ -371,6 +392,20 @@ def feed(connect, tracked, *, editions=None):
             guard = dashboard_qa_signal(row.get('qa_failure') or '')
             if guard:
                 signals.append(guard)
+            # Only the primary preparation's current QA failure can identify
+            # the insert guard. The combined diagnostic may include stale text.
+            if row.get('precedence') == 2 and not row['supplier']:
+                detail = INSERT_GUARDS.get(row.get('qa_failure'))
+                if detail:
+                    signals.append(detail)
+                    if row.get('qa_started') == 'false':
+                        signals.append('Before QA permit')
+                        if (row.get('qa_size') or 0) > 1:
+                            signals.append('Grouped draft QA')
+                        if row.get('qa_retry_policy') == 'nonblocking-telemetry-v1' and row.get('qa_retries') == '2':
+                            signals.append('Pre-permit retries exhausted (2/2)')
+                        if row.get('qa_close_used') == 'true':
+                            signals.append('Insert close recheck used')
             # Active QA is no longer running. Keep only its verified prerequisite.
             if row['verified'] and row['supplier'] != 'failed':
                 percent = MILESTONES['Awaiting dashboard QA']

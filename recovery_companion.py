@@ -269,6 +269,13 @@ def tick(connect, body, stamp, now):
                 if ok and w.get('order_release') and w['commit'] and same:
                     wake_orders = 'Automatic retry scheduled' in w['latest']['evidence']
                     w.update(status='Verifying', retry='Live repair verified. Waiting for the next order checkpoint.')
+                elif (ok and same and not w['commit'] and not result.get('retry')
+                      and {'Saved inserts dialog close timeout','Before QA permit','Supplier original verified',
+                           'Pre-permit retries exhausted (2/2)'}.issubset(w['latest']['evidence'])
+                      and 'Insert close recheck used' not in w['latest']['evidence']):
+                    # Diagnosis is informational. Only the regular paired poll can
+                    # schedule the guarded full-batch QA readback.
+                    w.update(status='Verifying', retry='Waiting for the updated Edge worker and unchanged draft checks.')
                 elif 'Automatic retry scheduled' in w['latest']['evidence'] and same:
                     w.update(status='Needs attention', retry='Waiting for the supplier lookup. Automatic retry remains active.')
                 else:

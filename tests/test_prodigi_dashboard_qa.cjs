@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinity]])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter+' and closes '+closesAfter,async()=>{
+for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinity],[1,'animation'],[1,'rerender'],[1,'other'],[1,'escape']])test('explicit unavailable summary inspects saved inserts with bounded read-only opens '+opensAfter+' and closes '+closesAfter,async()=>{
  const vm=require('node:vm'),fs=require('node:fs');let listener,opened=false,scrolled=false,down=false,clock=0,permits=0,clicks=0;
  const events=[],visible=text=>({innerText:text,textContent:text,isConnected:true,getClientRects:()=>[{}],getAttribute:()=>null});
  const heading=visible('Inserts'),card={innerText:'Inserts\nView & edit\nSome inserts are unavailable for this order. You will not be charged for unavailable inserts.',querySelectorAll:()=>[heading]};
@@ -7,23 +7,34 @@ for(const [opensAfter,closesAfter] of [[1,1],[2,1],[Infinity,1],[1,2],[1,Infinit
  class InputEvent{constructor(type,options){this.type=type;Object.assign(this,options);}}
  const edit={...visible('View & edit'),getClientRects:()=>scrolled?[{}]:[],scrollIntoView(){scrolled=true;},focus(){},
   dispatchEvent(event){events.push(event.type);if(event.type==='pointerdown')down=true;},click(){assert(scrolled&&down);opened=++clicks>=opensAfter;}};
- let closes=0;const cancel={...visible('Cancel'),click(){opened=++closes<closesAfter;}};
+ let closes=0,pressed=false;
+ const cancel={...visible('Cancel'),dispatchEvent(e){
+   if(e.type==='pointerdown')pressed=true;
+   if(e.key==='Escape'&&closesAfter==='escape')opened=false;
+ },click(){
+   assert(pressed);pressed=false;closes++;
+   if(typeof closesAfter==='number')opened=closes<closesAfter;
+   else if(closesAfter==='rerender'&&closes===2)opened=false;
+ }};
  const modal={...visible(''),querySelectorAll(selector){if(selector==='h1,h2')return [visible('Inserts on this order')];if(selector==='button')return [cancel];if(selector.startsWith('[data-test'))return [visible('Packing slip (colour)'),visible('Round packaging sticker')];throw Error(selector);}};
+ modal.getAttribute=key=>key==='data-state'?(closes&&closesAfter==='animation'?'closed':'open'):null;
+ modal.getAnimations=()=>[{playState:'running',effect:{target:modal,getComputedTiming:()=>({endTime:200})},finish(){opened=false;}}];
  const main={...visible('REF-TEST '+card.innerText),querySelectorAll:()=>[heading]};
  const quotes={...visible(''),value:'standard',options:[{value:'standard',textContent:'Standard: $9.93',disabled:false}]};
  const document={querySelector:()=>main,querySelectorAll(selector){
   if(selector==='main h1')return [visible('99')];if(selector==='table tbody tr')return [{}];
   if(selector==='button[data-test="add-inserts-button"]')return [edit];
-  if(selector==='[role="dialog"]')return opened?[modal]:[];if(selector==='main select')return [quotes];throw Error(selector);
+  if(selector==='[role="dialog"]')return !opened?[]:closes&&closesAfter==='other'?[modal,visible('Different dialog')]:closes&&closesAfter==='rerender'?[{...modal}]:[modal];if(selector==='main select')return [quotes];throw Error(selector);
  }};
  const context={document,URL,location:{href:'https://dashboard.prodigi.com/orders/99/detail'},prodigiPinnedRow:r=>r[0],
-  PointerEvent:InputEvent,MouseEvent:InputEvent,Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},
+  PointerEvent:InputEvent,MouseEvent:InputEvent,KeyboardEvent:InputEvent,Date:{now:()=>clock},setTimeout:(fn,ms)=>{clock+=ms;queueMicrotask(fn);},
   chrome:{runtime:{id:'paired',onMessage:{addListener:fn=>listener=fn},sendMessage:async()=>{permits++;return {permitted:true};}}}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../windows-upload-companion/prodigi-dashboard-qa.js'),'utf8'),context);
  const result=await new Promise(resolve=>listener({type:'prodigi:qa',plan:{order_url:context.location.href,order_id:'99',reference:'REF-TEST',sku:'fixture',colour:'Natural',shipping_intent:'standard',api_quality_verified:true}},{id:'paired'},resolve));
+ if(closesAfter==='other'){assert.match(result.error,/inspection changed/);assert.equal(permits,0);assert.equal(closes,1);return;}
  if(closesAfter===Infinity){assert.match(result.error,/Saved inserts dialog did not close/);assert.equal(permits,0);assert.equal(closes,2);return;}
  assert.equal(opened,false);assert.equal(clicks,Math.min(opensAfter,2));assert.equal(events[0],'pointerdown');
- if(opensAfter<Infinity){assert.equal(result.error,undefined);assert.equal(result.evidence.inserts.saved.length,2);assert.equal(result.evidence.inserts.available,false);assert.equal(permits,1);assert.equal(clock,(opensAfter-1)*8000+(closesAfter-1)*5000);}
+ if(opensAfter<Infinity){assert.equal(result.error,undefined);assert.equal(result.evidence.inserts.saved.length,2);assert.equal(result.evidence.inserts.available,false);assert.equal(permits,1);assert.equal(clock,(opensAfter-1)*8000+(closes-1)*5000);}
  else{assert.match(result.error,/Saved inserts dialog did not open after two attempts/);assert.equal(permits,0);assert.equal(clock,16000);}
 });
 test('API item quality retains exact row identity without reading a missing dashboard badge',async()=>{

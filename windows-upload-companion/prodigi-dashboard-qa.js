@@ -73,7 +73,45 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
        !Array.from(document.querySelectorAll('main h1')).some(e=>text(e).startsWith(plan.order_id))||
        !text(document.querySelector('main')).includes(plan.reference))throw Error('The exact QA order changed.');
   }
-  function insertDialog(){return Array.from(document.querySelectorAll('[role="dialog"]')).find(e=>visible(e)&&Array.from(e.querySelectorAll('h1,h2')).some(h=>text(h)==='Inserts on this order'));}
+  const dialogs=()=>Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
+  function insertDialog(){
+    const all=dialogs();
+    if(all.length!==1)return null;
+    return Array.from(all[0].querySelectorAll('h1,h2')).some(h=>text(h)==='Inserts on this order')?all[0]:null;
+  }
+  async function closeInspection(plan,original,saved){
+    // Radix can keep a closing dialog mounted while a background tab's
+    // animation is suspended. Finish only its own finite exit animation.
+    const closed=()=>{
+      const modal=insertDialog();
+      if(modal?.getAttribute('data-state')==='closed'){
+        for(const animation of modal.getAnimations?.()||[]){
+          if(animation.effect?.target===modal&&animation.playState==='running'&&
+             Number.isFinite(animation.effect.getComputedTiming().endTime))animation.finish();
+        }
+      }
+      return dialogs().length===0;
+    };
+    for(const timeout of [5000,10000]){
+      pin(plan);
+      if(closed())return;
+      const modal=insertDialog();
+      if(!modal||(!saved.length&&modal!==original)||
+          (saved.length&&JSON.stringify(insertRows(modal))!==JSON.stringify(saved)))
+        throw Error('Saved inserts inspection changed before closing.');
+      if(modal.getAttribute('data-state')!=='closed'){
+        const cancel=uniqueButton(modal,'Cancel');
+        prodigiOpenInsertInspection(cancel);
+        if(timeout===10000&&insertDialog()===modal&&modal.getAttribute('data-state')==='open'&&
+           cancel.isConnected&&typeof KeyboardEvent==='function'){
+          pin(plan);
+          cancel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));
+        }
+      }
+      if(await wait(closed,timeout).catch(()=>false))return;
+    }
+    throw Error('Saved inserts dialog did not close.');
+  }
   function insertRows(scope){
     const rows=Array.from(scope.querySelectorAll('[data-test^="insert-item-"][data-test$="-name"]')).filter(visible).map(n=>{
       return {name:text(n),asset:null};
@@ -90,31 +128,27 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
       if(all.length===1)return all[0];
       try{return uniqueButton(document.querySelector('main'),'View & edit');}catch{return null;}
     };
-    let saved=[];
+    let saved=[],modal;
     try {
-      let modal=insertDialog();
+      if(dialogs().length)throw Error('Close the existing order editor before QA.');
       for(let attempt=0;!modal&&attempt<2;attempt++){
         const edit=await wait(findEdit,15000).catch(()=>{throw Error('Saved inserts button did not become ready.');});
         pin(plan);modal=insertDialog();
-        if(!modal){prodigiOpenInsertInspection(edit);modal=await wait(insertDialog,8000).catch(()=>null);}
+        if(!modal){
+          if(dialogs().length)throw Error('Close the existing order editor before QA.');
+          prodigiOpenInsertInspection(edit);modal=await wait(insertDialog,8000).catch(()=>null);
+        }
       }
       if(!modal)throw Error('Saved inserts dialog did not open after two attempts.');
       // Read the currently saved selection only. Never select, assign or save a set.
-      saved=await wait(()=>{const rows=insertRows(modal);return rows.length?rows:null;},20000).catch(()=>{throw Error('Saved insert names did not finish loading.');});
+      saved=await wait(()=>{
+        const current=insertDialog();
+        if(!current||current.getAttribute('data-state')==='closed')return null;
+        const rows=insertRows(current),count=text(current).match(/\b(\d+) inserts?\s*,?\s*total cost/i);
+        return rows.length&&(!count||rows.length===Number(count[1]))?rows:null;
+      },20000).catch(()=>{throw Error('Saved insert names did not finish loading.');});
     } finally {
-      const open=insertDialog();
-      if(open){
-        pin(plan);
-        uniqueButton(open,'Cancel').click();
-        if(!await wait(()=>!insertDialog(),5000).catch(()=>false)){
-          // Retry only the same inspection dialog. Never dismiss another editor.
-          pin(plan);
-          const dialogs=Array.from(document.querySelectorAll('[role="dialog"]')).filter(visible);
-          if(dialogs.length===1&&dialogs[0]===open&&insertDialog()===open)
-            uniqueButton(open,'Cancel').click();
-          await wait(()=>!insertDialog(),10000).catch(()=>{throw Error('Saved inserts dialog did not close.');});
-        }
-      }
+      if(modal)await closeInspection(plan,modal,saved);
     }
     pin(plan);
     const main=text(document.querySelector('main'));
@@ -167,6 +201,8 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
       const select=await wait(shippingSelector),options=prodigiShippingQuotes(select),current=select.value.toLowerCase();
       if(!options.some(o=>o.service===current))throw Error('Selected shipping service is unknown.');
       const target=prodigiCheapestShipping(options,plan.shipping_intent,current);
+      pin(plan);
+      if(dialogs().length)throw Error('Close the existing order editor before QA.');
       const permit=await chrome.runtime.sendMessage({type:'prodigi:qa-permit',evidence:{options,current,target}});
       if(permit?.permitted!==true)throw Error('The exact draft or shipping quotes changed before QA.');
       pin(plan);

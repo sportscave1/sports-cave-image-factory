@@ -193,6 +193,38 @@ def batch_plan(pair,monkeypatch):
     return plan,p,auth
 
 
+@pytest.mark.parametrize('guard',['ready','old_client','started','changed','spent','other_claim','hidden','submitted','fit','other_error'])
+def test_insert_close_upgrade_is_one_atomic_prepermit_recheck(pair,monkeypatch,guard):
+    plan,p,_=batch_plan(pair,monkeypatch)
+    monkeypatch.setattr(prep,'require_user',lambda _:None)
+    qa.finish(plan['key'],plan['token'],None,error=qa.INSERT_CLOSE)
+    a,b=prep.read(1),prep.read(2)
+    if guard=='started':b['dashboard_qa']['started']=True
+    if guard=='changed':p.data['shippingMethod']='Express'
+    if guard=='spent':b['qa_insert_close_recovered']=True
+    if guard=='other_claim':b['dashboard_qa']['token_hash']='different'
+    if guard=='hidden':b['hidden']=True
+    if guard=='submitted':b['submission']={}
+    if guard=='fit':b['browser']['full_image_fit_verified']=False
+    if guard=='other_error':b['message']='Other hold'
+    with prep.connect() as c,c.cursor() as q:
+        for unit in (a,b):
+            unit.update(qa_prepermit_recoveries=2,qa_prepermit_recovery_policy=qa.RECOVERY_POLICY)
+            prep.save(q,unit)
+    def recover():
+        return qa.recover_waiting_item_qa({'id':'fixture'},close_supported=guard!='old_client')
+    assert recover()==int(guard=='ready')
+    for unit in (a,b):
+        saved=prep.read(unit['allocation_id'])
+        assert saved['status']==(qa.WAITING if guard=='ready' else 'Needs review')
+        assert saved['browser']==unit['browser'] and saved['qa_prepermit_recoveries']==2
+    if guard=='ready':
+        retry=qa.claim(tax_supported=True,exact_item_supported=True,batch_supported=True)
+        qa.finish(retry['key'],retry['token'],None,error=qa.INSERT_CLOSE)
+        assert recover()==0
+    assert not p.writes and not p.submits
+
+
 def test_real_grouped_server_plan_is_accepted_by_companion_with_lowercase_provider_colour(pair,monkeypatch):
     import subprocess
     from pathlib import Path

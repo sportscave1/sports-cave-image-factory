@@ -4,7 +4,6 @@ import json
 import subprocess
 import time
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -78,8 +77,8 @@ def test_signed_busy_dispatch_to_one_recovered_inspection(backlog, monkeypatch, 
     for _ in range(2):
         assert desktop.scan(tmp_path, tmp_path, links.append, time.time(),
                             lambda _, r:notices.append(r['incident'])) == {}
-    assert len(links) == 1 and notices == [incident]
-    assert 'method lookup' in parse_qs(urlsplit(links[0]).query)['prompt'][0]
+    assert links == [] and notices == [incident]
+    assert 'PHOTOSHOP_BUSY' in report['sent']['evidence']
     assert scan() == []
     assert tick(1, check=incident)['allowed']
     tick(2, photoshop_probe=True, photoshop_ready=False)

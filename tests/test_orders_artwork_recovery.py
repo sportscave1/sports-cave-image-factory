@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import struct
 import time
-from urllib.parse import parse_qs, urlsplit
 from scripts.studio import recovery_desktop as desktop
 import recovery_companion as companion
 from types import SimpleNamespace
@@ -124,9 +123,8 @@ def setup(pipeline, monkeypatch, tmp_path):
         links=[]
         for _ in range(2):
             assert not desktop.scan(tmp_path,tmp_path,links.append,time.time())
-        assert len(links)==1 and links[0].startswith('codex://new?')
-        params=parse_qs(urlsplit(links[0]).query)
-        assert params['path']==[str(tmp_path)] and sent['incident'] in params['prompt'][0]
+        assert not links  # Only a confirmed Codex conversation can open.
+        assert desktop.read(tmp_path/(sent['incident']+'.json'))['noticed_at']
         assert not p.repair()
         assert not poll()['dispatch']
         return sent

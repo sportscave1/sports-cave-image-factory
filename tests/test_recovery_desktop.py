@@ -1,7 +1,6 @@
 import json
 import os
 import time
-from urllib.parse import urlsplit, parse_qs
 from uuid import uuid4
 
 import pytest
@@ -24,7 +23,18 @@ def feed(tmp_path, monkeypatch):
     return folder, state
 
 
-def test_prefill_then_follow_matching_turn_once(feed):
+def test_claim_retired_before_process_launch_has_no_spurious_timeout(feed):
+    folder, state = feed
+    now = time.time()
+    links = []
+    assert desktop.scan(folder.parent, state, links.append, now)=={}
+    desktop.save(folder/'acknowledged.json', {'ok':False})
+    assert desktop.scan(folder.parent, state, links.append, now+901)=={}
+    receipt = desktop.read(state / (folder.name+'.json'))
+    assert 'stopped_before_launch' in receipt and 'submitted_at' not in receipt and not links
+
+
+def test_no_draft_and_only_submitted_turn_opens_once(feed):
     folder, state = feed
     links = []
     now = time.time()
@@ -32,33 +42,29 @@ def test_prefill_then_follow_matching_turn_once(feed):
         assert desktop.scan(folder.parent, state, links.append, now+delta) == {}
     tick(0)
     tick(1)
-    query = parse_qs(urlsplit(links[0]).query)
-    assert query["path"] == [str(desktop.PROJECT)]
-    prompt, = query["prompt"]
-    assert "ICC" in prompt and "private" not in prompt and folder.name in prompt
-    assert "reporting defect" in prompt
+    assert not links
     thread = str(uuid4())
     log = folder / "codex.log"
     log.write_text("Warning\n" + json.dumps(dict(type="thread.started", thread_id=thread)) + "\n")
     tick(6)
-    assert len(links) == 1
+    assert not links
     with log.open("a") as stream:
         stream.write('{"type":"turn.started"}\n')
     tick(7)
     tick(8)
-    assert len(links) == 1
+    assert not links
     assert desktop.read(state / (folder.name + ".json"))["running_thread"] == thread
     final = folder / "answer.json"
     final.touch()
     tick(9)
-    assert len(links) == 1
+    assert not links
     desktop.save(final, {"outcome": "patch"})
     os.utime(final, (now+9, now+9))
     tick(10)
-    assert len(links) == 1
+    assert not links
     tick(13)
     tick(14)
-    assert links[1:] == ["codex://threads/" + thread]
+    assert links == ["codex://threads/" + thread]
 
 
 @pytest.mark.parametrize("reason", ["stale", "held", "handled", "other", "ineligible", "exercise"])
@@ -80,12 +86,15 @@ def test_failed_launch_is_retried_without_duplicate(feed):
     def refused(_):
         raise OSError()
     now = time.time()
+    thread = str(uuid4())
+    (folder / "codex.log").write_text(json.dumps(dict(type='thread.started',thread_id=thread)) +
+                                      '\n{"type":"turn.started"}\n')
+    desktop.save(folder / "result.json",dict(ok=True))
     assert desktop.scan(folder.parent, state, refused, now) == {folder.name: "OSError"}
     links = []
-    assert not desktop.scan(folder.parent, state, links.append, now+1)
-    assert len(links) == 1
-    assert desktop.scan(folder.parent, state, links.append, now+200) == {folder.name: "TimeoutError"}
-    assert len(links) == 1
+    for i in range(1,4):
+        assert not desktop.scan(folder.parent, state, links.append, now+i)
+    assert links == ["codex://threads/" + thread]
 
 
 def test_unrelated_owner_cannot_redirect(feed):
@@ -103,3 +112,70 @@ def test_only_canonical_thread_links(feed, bad):
     log = folder / "codex.log"
     log.write_text(json.dumps(dict(type="thread.started", thread_id=bad)) + '\n{"type":"turn.started"}')
     assert desktop.thread_id(log) is None
+
+@pytest.mark.parametrize("lane", ("editions", "orders", "upload", "design", "ads"))
+def test_worker_submits_one_real_prompt_and_watcher_confirms_turn(feed, monkeypatch, lane):
+    from scripts.studio import recovery_fix as worker
+    import subprocess
+    folder, state = feed
+    incident = folder.name
+    task = dict(owner="recovery-" + incident, id="fixture")
+    evidence = ["Saved inserts check","Saved inserts dialog close timeout","Pre-permit retries exhausted (2/2)"] if lane=="orders" else ["PHOTOSHOP_BUSY"]
+    report = dict(incident=incident,lane=lane,status="Diagnosing",sent=dict(evidence=evidence))
+    desktop.save(folder / "report.json", report)
+    work = folder / "work"
+    work.mkdir()
+    links, submitted = [], []
+    now = time.time()
+    thread = str(uuid4())
+    def tick(delta):
+        assert desktop.scan(folder.parent,state,links.append,now+delta)=={}
+    def submit(args, **kwargs):
+        assert args[1]=='exec' and args[-1]=='-' and '--json' in args
+        assert kwargs['cwd']==(work if lane=='orders' else worker.PROJECT)
+        prompt = kwargs['input'].decode('utf8')
+        assert incident in prompt and task['owner'] in prompt and "repair" in prompt.lower()
+        if lane=='editions':
+            assert "method lookup" in prompt
+        if lane=='orders':
+            assert all(label in prompt for label in evidence)
+            assert 'inspectInserts' in prompt and 'retry eligibility for the whole batch' in prompt
+            assert 'Always set retry and reload false' in prompt
+        submitted.append(prompt)
+        log=kwargs['stdout']
+        log.write((json.dumps(dict(type='thread.started',thread_id=thread))+'\n').encode())
+        log.flush()
+        tick(1)
+        assert 'submitted_at' not in desktop.read(state/(incident+'.json'))
+        log.write(b'{"type":"turn.started"}\n')
+        log.flush()
+        tick(2)
+        receipt=desktop.read(state/(incident+'.json'))
+        assert receipt['running_thread']==thread and receipt['submitted_at']==now+2
+        assert not links
+        desktop.save(folder/'answer.json',dict(outcome='resume',retry=False,reload=False,message='fixture'))
+    monkeypatch.setattr(worker.os,'startfile',lambda url:None, raising=False)
+    monkeypatch.setattr(subprocess,'run',submit)
+    tick(0)
+    worker.diagnose(folder,report,'fixture',work,task)
+    tick(6)
+    tick(8)
+    assert links==['codex://threads/'+thread]
+    with pytest.raises(FileExistsError):
+        worker.diagnose(folder,report,'fixture',work,task)
+    assert len(submitted)==1
+
+
+def test_unknown_send_is_never_replayed(feed,monkeypatch):
+    from scripts.studio import recovery_fix as worker
+    import subprocess
+    folder, state=feed
+    calls=[]
+    def uncertain(args, **kwargs):
+        calls.append(args)
+        raise subprocess.TimeoutExpired('fixture',4200)
+    monkeypatch.setattr(worker.os,'startfile',lambda url:None, raising=False)
+    monkeypatch.setattr(subprocess,'run',uncertain)
+    with pytest.raises(subprocess.TimeoutExpired):
+        worker.diagnose(folder,dict(lane='editions',incident=folder.name),'fixture',folder,dict(id='t',owner='o'))
+    assert len(calls)==1
