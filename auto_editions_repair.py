@@ -224,6 +224,7 @@ def order_jpgs(connect,record,pid,preparation_hash=None):
 
 def run_one(connect):
     """One bounded diagnosis/monitor step per existing cloud worker cycle."""
+    from worker_health_queue import RepairAdmissionBusy
     with connect() as conn,conn.cursor() as cur:
         # Completed preparation must reach order JPG generation before passive
         # repair monitoring consumes another full round of the catalogue backlog.
@@ -376,6 +377,9 @@ def run_one(connect):
         from worker_health_queue import submit
         submit(connect,pid,record['actor_id'],str(uuid.uuid5(uuid.NAMESPACE_URL,d['request_id'])),repair_confirmed=bool(row.get('preparation_hash')))
         checkpoint(connect,record,'Waiting','Queued through the existing guarded recovery workflow.');return True
+    except RepairAdmissionBusy:
+        checkpoint(connect,record,'Needs help','Queue lock timed out before admission after three attempts. No preparation was queued by this attempt.')
+        return True
     except Exception as error:
         if isinstance(error,ValueError):handoff(connect,record,row or {'product_gid':pid},str(error))
         else:checkpoint(connect,record,'Needs help','Repair service is temporarily unavailable. Retry Repair; original files are retained.')

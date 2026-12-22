@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import re
+import time
 import uuid
 
 import worker_diagnostics as diagnostics
@@ -126,6 +127,34 @@ def search(connect,query):
     return dict(rows=result,more=len(found)>20)
 
 
+class RepairAdmissionBusy(RuntimeError):
+    """The initial table lock timed out before any queue write."""
+
+
+def admission_lock(cur, actor):
+    # Match reset's lock order. Only retry this statement, never submit or
+    # commit. Rolling back to the savepoint also drops any partial locks.
+    lock = 'LOCK TABLE edition_products,product_psd_mappings,auto_edition_onboarding IN SHARE ROW EXCLUSIVE MODE'
+    if actor != 'auto-editions-repair':
+        cur.execute(lock)
+        return
+    for delay in (0.2, 0.6, None):
+        cur.execute('SAVEPOINT repair_admission')
+        try:
+            cur.execute(lock)
+        except Exception as exc:
+            if getattr(exc, 'sqlstate', None) != '55P03':
+                raise
+            cur.execute('ROLLBACK TO SAVEPOINT repair_admission')
+            cur.execute('RELEASE SAVEPOINT repair_admission')
+            if delay is None:
+                raise RepairAdmissionBusy('Queue lock unavailable before repair admission.') from exc
+            time.sleep(delay)
+        else:
+            cur.execute('RELEASE SAVEPOINT repair_admission')
+            return
+
+
 def submit(connect,pid,actor,request_id,repair_confirmed=False):
     identity(pid)
     try:request_id=str(uuid.UUID(request_id))
@@ -133,8 +162,7 @@ def submit(connect,pid,actor,request_id,repair_confirmed=False):
     if not actor or type(repair_confirmed) is not bool:raise ValueError('Identified administrator and repair confirmation required.')
     with connect() as conn,conn.cursor() as cur:
         cur.execute("SET LOCAL lock_timeout='800ms'; SET LOCAL statement_timeout='4000ms'")
-        # Match reset's global lock order; never hold these locks over provider I/O.
-        cur.execute('LOCK TABLE edition_products,product_psd_mappings,auto_edition_onboarding IN SHARE ROW EXCLUSIVE MODE')
+        admission_lock(cur, actor)
         cur.execute("SELECT actor_id,product_gid FROM auto_edition_onboarding_audit WHERE event='worker_health_queue_request' AND detail->>'request_id'=%s ORDER BY id DESC LIMIT 1",(request_id,))
         prior=cur.fetchone()
         if prior:
