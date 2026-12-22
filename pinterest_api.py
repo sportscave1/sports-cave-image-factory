@@ -99,7 +99,7 @@ def call(env, method, path, **kwargs):
     if status >= 500 or status == 408:
         raise Problem('Pinterest service unavailable.', retry=0 if create else 60, uncertain=create)
     if not 200 <= status < 300:
-        raise Problem('Check Pinterest permissions, board and connection.', status=status)
+        raise Problem(f'Pinterest returned HTTP {status}. Check permissions, board and media.', status=status)
     try:
         result = response.json()
         if not isinstance(result, dict):

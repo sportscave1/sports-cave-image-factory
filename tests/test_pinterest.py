@@ -204,6 +204,20 @@ def test_ambiguous_create_no_resend_and_invalid_hero(store, journal, monkeypatch
         queue.prepare(item, mapping)
 
 
+def test_legacy_article_uses_only_verified_edition_or_sandbox_selection():
+    job = {'gid':'edition', 'product_handle':'duo'}
+    product = dict(id='edition', handle='duo', title='The Duo', tags=[],
+                   collections={'nodes':[dict(title='Basketball', handle='basketball')]})
+    source = Mock()
+    source.gql.return_value = dict(productByIdentifier=product)
+    assert queue.article_sport([], job, source)=='Basketball'
+    product['id']='different'
+    with pytest.raises(api.Problem):
+        queue.article_sport([], job, source)
+    assert queue.article_sport([], job, source, 'Basketball')=='Basketball'
+    assert queue.article_sport(['SC_SPORT_NFL'], job, source, 'Basketball')=='NFL'
+
+
 def test_page_isolated_from_meta(env, monkeypatch):
     from streamlit.testing.v1 import AppTest
     monkeypatch.setattr(api, 'permitted', lambda user: True)

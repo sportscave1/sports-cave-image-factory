@@ -55,13 +55,18 @@ def trial_panel(info, boards, history):
     if not selected:
         return
     item = items[selected]
+    manual = st.selectbox('Sandbox sport for articles without a single verified tag', sorted(info['mapping']),
+                          index=None, placeholder='Use article or edition tags', key='pin-sport-' + selected)
     if st.button('Preview Trial Pin'):
-        sport, payload = queue.prepare(item, info['mapping'])
+        sport, payload = queue.prepare(item, info['mapping'], trial_sport=manual)
         st.session_state['pinterest-preview'] = (info['generation'], selected, sport, payload)
     previous = st.session_state.get('pinterest-preview')
     if not previous or previous[:2] != (info['generation'], selected):
         return
     _, _, sport, payload = previous
+    if manual and manual != sport:
+        st.warning('The verified sport differs from your selection. Check the article and sport.')
+        return
     if payload['board_id'] != info['mapping'].get(sport) or payload['board_id'] not in boards:
         return
     with st.container(border=True):

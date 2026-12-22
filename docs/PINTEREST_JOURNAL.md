@@ -11,7 +11,7 @@ Sports Cave OS is a private publishing tool for the Sports Cave editorial team. 
 1. Sign in to Sports Cave OS as the reporting owner. Start recording after sign-in. Hide the address bar, account credentials, developer settings and unrelated tabs.
 2. Open Social Media → Pinterest. Show Trial mode and automatic publishing off. Select Connect Pinterest. Show the Pinterest consent screen, requested permissions and return to the OS. Use Test connection to demonstrate board access.
 3. If Sandbox has no boards, select Authorize Sandbox board creation, approve the additional permission and create the Journal test board. Otherwise use an existing Sandbox board.
-4. Map one sport to the board. Choose a recent SEO Companion publication with its original hero and that sport tag. Preview the image, description, alt text and tracked Journal link. Open the link and verify the same article.
+4. Map one sport to the board. Choose a recent SEO Companion publication with its original hero and that sport tag. For older articles missing sport tags the OS checks the exact linked edition. If still unclassified, explicitly select a sport for the Sandbox preview only. Preview the image, description, alt text and tracked Journal link. Open the link and verify the same article.
 5. Send one Sandbox Pin. Refresh, show the history entry and open the returned Pin while signed in as the creator. Record the actual result. No additional test is sent from a successful receipt.
 6. Show the disconnect control. Explain that disconnect removes the OS credentials and mappings. The owner can also revoke the app in Pinterest settings. Submit the video through My apps → Upgrade with the verified privacy policy and use case.
 

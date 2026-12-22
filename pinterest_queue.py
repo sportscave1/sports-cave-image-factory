@@ -8,7 +8,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 import pinterest_api as api
-from product_sport_tags import MOTOR_CHILDREN, TAGS
+from product_sport_tags import MOTOR_CHILDREN, TAGS, classify_product
 from seo_companion import _put, _setting, connect, now
 from seo_companion_audit import ORIGIN
 from seo_sales_queue import PREFIX as SALES
@@ -63,7 +63,27 @@ def candidates():
         return [item for row in cur.fetchall() if (item := receipt(row['job']))]
 
 
-def prepare(item, mapping):
+def article_sport(tags, job, shop, trial_sport=None):
+    sports = {s for s in SPORTS if TAGS[s] in tags}
+    if not sports and job.get('product_handle'):
+        # Older Journal receipts can predate automatic SC_SPORT tagging.
+        product = shop.gql(shop.LINK_PRODUCT, handle=job['product_handle']).get('productByIdentifier')
+        if product and product['id'] == job['gid'] and product['handle'] == job['product_handle']:
+            classified = classify_product(dict(product, collections=product['collections']['nodes']))
+            if classified.ready:
+                sports = {s for s in SPORTS if TAGS[s] in classified.required_tags}
+            if not sports:
+                sports = {s for s in SPORTS if TAGS[s] in product.get('tags', [])}
+    if sports & MOTOR_CHILDREN:
+        sports.discard('Motorsport')
+    if len(sports) == 1:
+        return sports.pop()
+    if trial_sport in SPORTS and (not sports or trial_sport in sports):
+        return trial_sport
+    raise api.Problem('No single verified sport. For a Sandbox test, select the article sport before previewing.')
+
+
+def prepare(item, mapping, *, trial_sport=None):
     """Read back the actual published article, not an admin URL or a draft image."""
     import seo_sales_shopify as shop
     with connect() as conn, conn.cursor() as cur:
@@ -85,12 +105,7 @@ def prepare(item, mapping):
                                                                'sportscaveshop.com', 'sportscave-nb.myshopify.com')
             or not parsed.path.endswith('/sc-journal-' + job['id'] + '.webp')):
         raise api.Problem('The article or approved Journal hero no longer matches the receipt.')
-    sports = {s for s in SPORTS if TAGS[s] in row['tags']}
-    if sports & MOTOR_CHILDREN:
-        sports.discard('Motorsport')
-    if len(sports) != 1:
-        raise api.Problem('The article needs one unambiguous sport tag.')
-    sport = sports.pop()
+    sport = article_sport(row['tags'], job, shop, trial_sport)
     if sport not in mapping:
         raise api.Problem('Map a board for ' + sport + ' first.')
     target = ORIGIN + '/blogs/news/' + row['handle'] + '?' + urlencode(dict(
@@ -161,7 +176,8 @@ def analytics(key, item):
 
 def publish(key, item, mapping):
     try:
-        sport, payload = prepare(item, mapping)
+        manual = item['preview'][0] if item['mode'] == 'trial' else None
+        sport, payload = prepare(item, mapping, trial_sport=manual)
         if item['mode'] == 'trial' and item['preview'] != [sport, payload]:
             raise api.Problem('Article or board changed. Preview again.')
         with api.locked() as (cur, account):
