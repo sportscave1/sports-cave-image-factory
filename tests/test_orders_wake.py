@@ -42,6 +42,17 @@ def test_arrival_allocation_ready_jpg_and_actionable_reset_each_change_cursor(mi
     assert len(set(versions))==6 and all(len(v)==64 for v in versions)
 
 
+def test_pending_extension_target_wakes_paired_poll_without_replaying_renewals(mirror):
+    before=wake.version()
+    sql(mirror,"""INSERT INTO app_settings(key,value) VALUES('orders_edge_update:v1','{"target":"1.7.128"}')""")
+    pending=wake.version()
+    assert pending!=before and len(pending)==64
+    sql(mirror,"""UPDATE app_settings SET value=value||'{"expires":123}'::jsonb,updated_at=now()""")
+    assert wake.version()==pending
+    sql(mirror,"UPDATE app_settings SET updated_at=now()-interval '60 seconds'")
+    assert wake.version()==before
+
+
 def test_heartbeat_and_waiting_jpg_updates_do_not_create_a_self_wake_loop(mirror):
     sql(mirror,"INSERT INTO app_settings(key,value) VALUES('orders_companion_seen','true'),('prodigi_prepare:1','{\"status\":\"Preparing JPG\"}')")
     before=wake.version()
@@ -101,7 +112,9 @@ def test_long_wait_holds_no_database_transaction(mirror,monkeypatch):
         assert not active
         waits.append(True)
         sql(mirror,'INSERT INTO shopify_orders(shopify_order_id) VALUES(1)')
-    monkeypatch.setattr(wake.asyncio,'sleep',sleep)
+    # Patch only this listener's delay. AnyIO also uses asyncio.sleep(0)
+    # for its own thread-pool checkpoints.
+    monkeypatch.setattr(wake,'asyncio',SimpleNamespace(sleep=sleep))
     async def connected():return False
     current,changed=asyncio.run(wake.changed(before,SimpleNamespace(is_disconnected=connected)))
     assert changed and current!=before and waits==[True] and not active

@@ -31,6 +31,10 @@ SELECT
     (SELECT count(*) FROM recent_orders) AS arrivals,
     (SELECT md5(string_agg(jsonb_build_array(shopify_order_id,updated_at,synced_at,created_at)::text,
         ',' ORDER BY shopify_order_id)) FROM recent_orders) AS arrival_revision,
+    -- A pending extension update needs a chance between the synchronized
+    -- 30-second worker alarms. A renewal of the same target is not a new job.
+    (SELECT value->>'target' FROM app_settings WHERE key='orders_edge_update:v1'
+        AND updated_at>now()-interval '55 seconds') AS extension_target,
     (SELECT count(*) FROM edition_orders) AS allocations,
     (SELECT max(assigned_at)::text FROM edition_orders) AS allocation_at,
     (SELECT count(*) FROM auto_edition_jobs WHERE status='Ready') AS jpgs,
