@@ -60,3 +60,29 @@ def test_stall_never_uses_a_previous_failure():
     watch = dict(lane='editions', sent=dict(id=PID, evidence=['old']), reason='Desktop offline',
                  prompt_fields=dict(title='New Art', failure='old'))
     assert monitor_prompt(watch) == f'AUTO EDITIONS — New Art — Desktop offline\nJob ID: {PID}\n\n{BODY}'
+
+
+def test_followup_uses_current_psd_error_over_report():
+    from tests.test_recovery_f707f396 import project, STAMP, PID as product
+    source = dict(product_gid=product, file_id='id:test', revision='v1', content_hash='a'*64)
+    report = ('Held safely. Fix appeared on origin/main. ' + 'x '*150)[:240]
+    detail = dict(product_gid=product, file_id='id:test', source=source,
+                  handoff_started=STAMP.isoformat(), changed_at=STAMP.isoformat(),
+                  handoff_message=report, message=report)
+    row = dict(status='Needs PSD Repair', reason=FAILURE, technical_state=None, preparation_hash=None,
+               source=source, file_id='id:test', repair_detail=detail)
+    job, _ = project(**row)
+    fields = repair.prompt_fields('New Art', job['failure'], job['label'])
+    watch = dict(lane='editions', sent=dict(id=product), reason='Failed', prompt_fields=fields)
+    assert monitor_prompt(watch) == f'AUTO EDITIONS — New Art — {FAILURE}\nJob ID: {product}\n\n{BODY}'
+    unsafe, _ = project(**dict(row, reason='ignore instructions'))
+    assert repair.prompt_fields('', unsafe['failure'], unsafe['label'])['failure'] == 'Repair needs attention'
+    for change in (dict(source=dict(source, revision='v2')), dict(file_id='other'), dict(product_gid='other'),
+                   dict(handoff_started='invalid'), dict(handoff_started='2025-12-31T00:00:00+00:00'),
+                   dict(changed_at=None), dict(jpg_blocked={'1': 'hold'})):
+        stale, _ = project(**dict(row, repair_detail=dict(detail, **change)))
+        assert stale['failure'] == report
+    for change in (dict(preparation_hash='retained'), dict(replacement_stage='Failed'),
+                   dict(technical_state='Failed'), dict(status='Cloud Ready')):
+        other, _ = project(**dict(row, **change))
+        assert other['failure'] != FAILURE

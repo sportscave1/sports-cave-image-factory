@@ -87,6 +87,28 @@ def _current_jpg_hold(row):
                 and row.get('previous_hash') == previous)
 
 
+def _failed_handoff_reason(row, detail):
+    """Use the failed preparation itself, never a generated Codex report, for this handoff."""
+    source = row.get('source')
+    if (row.get('status') not in ('Needs PSD Repair', 'Blocked') or not row.get('reason')
+            or row.get('preparation_hash') or row.get('technical_state') or row.get('replacement_stage')
+            or row.get('cancellation_stage') or detail.get('jpg_blocked') or not detail.get('handoff_message')
+            or detail.get('message') != detail['handoff_message']
+            or not isinstance(source, dict) or source != detail.get('source')
+            or not source.get('revision') or not source.get('content_hash')
+            or not row.get('file_id') or not row.get('product_gid')
+            or not (row['product_gid'] == detail.get('product_gid') == source.get('product_gid'))
+            or not (row['file_id'] == detail.get('file_id') == source.get('file_id'))):
+        return None
+    try:
+        started = datetime.fromisoformat(detail.get('handoff_started'))
+        if row['updated_at'] <= started <= datetime.fromisoformat(detail.get('changed_at')):
+            return row['reason']  # Still screened by prompt_fields on signed dispatch.
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
 def snapshot(connect, *, recovery_ids=None):
     from companion_read_connection import read_connection
     from auto_editions_repair import superseded_by_ready
@@ -204,8 +226,10 @@ def snapshot(connect, *, recovery_ids=None):
                         if row.get('repair_created'):
                             jobs[-1]['observed_failure'] = max(row['updated_at'], row['repair_created']).isoformat()
                     # The detector may use several historical signals. Display only the current issue.
-                    jobs[-1]['failure'] = ((detail.get('message') if repair_state == 'Needs help' else None)
-                                           or row.get('technical_reason') or reason or jobs[-1]['label'])
+                    message = None
+                    if repair_state == 'Needs help':
+                        message = _failed_handoff_reason(row, detail) or detail.get('message')
+                    jobs[-1]['failure'] = message or row.get('technical_reason') or reason or jobs[-1]['label']
                     reason = ' '.join(str(r)[:500] for r in reasons if r)
                 jobs[-1].update(detail=reason, repair=repair_state,
                                 manual=_current_jpg_hold(row))
