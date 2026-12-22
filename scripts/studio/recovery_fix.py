@@ -863,12 +863,19 @@ def investigate(folder, watch, binary):
             require(answer['outcome'] in ('blocked','patch','resume') and not answer.get('retry') and not answer.get('reload'),
                     'Orders supplier access is read-only')
             if answer['outcome'] == 'resume':
+                # The deployment may finish during the offline diagnosis. Check
+                # this same claim again, preserving the diagnosis even on a hold.
+                phase = 'Orders handoff'
+                result['message'] = answer['message'][:540]
                 evidence = watch.get('sent', {}).get('evidence', [])
                 require({'Saved inserts dialog close timeout','Before QA permit','Supplier original verified',
                          'Pre-permit retries exhausted (2/2)'}.issubset(evidence)
                         and 'Insert close recheck used' not in evidence
-                        and gate.get('revision') == base and run(root, 'git', 'rev-parse', 'HEAD') == base
+                        and run(root, 'git', 'rev-parse', 'HEAD') == base
                         and not run(root, 'git', 'status', '--porcelain'), 'Orders handoff needs review')
+                current = poll(check=incident)
+                require(current.get('allowed') is True and current.get('revision') == base,
+                        'Order checkpoint or live revision changed during diagnosis')
                 result.update(ok=True, retry=False, release='Existing insert repair verified offline. Waiting for guarded QA.')
             if answer['outcome'] == 'patch':
                 phase = 'Orders local review'

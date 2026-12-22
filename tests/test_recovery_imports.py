@@ -100,6 +100,25 @@ def test_insert_close_handoff_is_informational_and_never_replays(store,monkeypat
     assert tick(4)['incidents']==0
 
 
+@pytest.mark.parametrize('first,last,allowed,expected',[
+    ('old','tested',True,True),('tested','new',True,False),('tested','tested',False,False)])
+def test_insert_handoff_rechecks_revision_and_checkpoint(tmp_path,monkeypatch,first,last,allowed,expected):
+    monkeypatch.setattr(agent,'task_for',lambda *_:(tmp_path,dict(id='test'),'tested'))
+    replies=iter([dict(allowed=True,revision=first),dict(allowed=allowed,revision=last)])
+    def check(**kw):
+        assert kw==dict(check='fixture')
+        return next(replies)
+    monkeypatch.setattr(agent,'poll',check)
+    monkeypatch.setattr(agent,'diagnose',lambda *_:dict(outcome='resume',message='Verified readback',retry=False,reload=False))
+    commands=iter(['tested',''])
+    monkeypatch.setattr(agent,'run',lambda *_:next(commands))
+    labels=['Saved inserts dialog close timeout','Before QA permit','Supplier original verified',
+            'Pre-permit retries exhausted (2/2)']
+    result=agent.investigate(tmp_path,dict(lane='orders',incident='fixture',sent=dict(evidence=labels)),'test')
+    assert result['ok'] is expected and not result.get('retry') and not result.get('commit')
+    assert 'Verified readback' in result['message'] and next(replies,None) is None
+
+
 def test_controller_routes_only_scoped_order_patch_through_tested_release(tmp_path,monkeypatch):
     test='tests/test_recovery_orders_synthetic.py'
     assert agent.scope('orders',['orders_progress.py',test])
