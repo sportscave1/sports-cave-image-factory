@@ -41,6 +41,16 @@ FIND = 'query JournalArticle($q:String!){articles(first:10,query:$q){nodes{' + A
 CREATE = """mutation SaveJournalArticle($article:ArticleCreateInput!){
  articleCreate(article:$article){article{""" + ARTICLE + """} userErrors{field message}}
 }"""
+ORIGINAL = """query ExistingJournalArticle($id:ID!){
+ article(id:$id){""" + ARTICLE + """
+   updatedAt title body summary tags image{url altText}
+   seoTitle:metafield(namespace:"global",key:"title_tag"){value}
+   description:metafield(namespace:"global",key:"description_tag"){value}
+ }
+}"""
+UPDATE = """mutation RefreshJournalArticle($id:ID!,$article:ArticleUpdateInput!){
+ articleUpdate(id:$id,article:$article){article{""" + ARTICLE + """} userErrors{field message}}
+}"""
 
 
 def gql(document, **variables):
@@ -148,6 +158,7 @@ def verify(job, row):
     live = job.get('publish') is True
     if (not row or row.get('isPublished') is not live or bool(row.get('publishedAt')) != live
             or row['blog']['id'] != BLOG or row['handle'] != job['handle']
+            or (job.get('refresh') and row['id'] != job['refresh']['article_id'])
             or row['templateSuffix'] != 'sc-edition'
             or (row.get('receipt') or {}).get('value') != job['id']
             or (row.get('product') or {}).get('value') != job['gid']
@@ -156,8 +167,22 @@ def verify(job, row):
     return 'https://admin.shopify.com/store/sportscave-nb/articles/' + row['id'].split('/')[-1]
 
 
-def save(job, reserve):
-    # A durable pre-send fence survives an uncertain response, process death and delayed search indexing.
+def check_original(job):
+    target = job['refresh']
+    row = gql(ORIGINAL, id=target['article_id']).get('article')
+    if (not row or row['id'] != target['article_id'] or row['blog']['id'] != BLOG
+            or row['handle'] != target['handle'] or row['handle'] != job['handle']
+            or not row['isPublished'] or not job.get('publish')):
+        raise Review('Journal post moved or is no longer live. Check the original in Shopify.')
+    if (row.get('receipt') or {}).get('value') == job['id'] and job.get('reserved'):
+        return row
+    if (row['updatedAt'] != target['updated_at'] or row['templateSuffix'] not in ('', None, 'article')
+            or row.get('receipt') or row.get('product')):
+        raise Review('The original post changed since matching. No content was overwritten.')
+    return row
+
+
+def existing_post(job):
     for handle in handle_choices(job):
         existing = gql(FIND, q='blog_id:' + BLOG.split('/')[-1] + ' handle:' + handle)['articles']['nodes']
         match = next((a for a in existing if a['handle'] == handle and a['blog']['id'] == BLOG), None)
@@ -169,6 +194,20 @@ def save(job, reserve):
             return verify(job, match)
     else:
         raise Review('The Journal URL is already in use. Check the existing article in News.')
+
+
+def save(job, reserve):
+    # A durable pre-send fence survives an uncertain response, process death and delayed search indexing.
+    refresh = job.get('refresh')
+    if refresh:
+        if refresh['product_id'] != job['gid'] or refresh['product_handle'] != job['product_handle']:
+            raise Review('The Journal product match has changed.')
+        if job.get('reserved'):
+            return verify(job, check_original(job))
+    else:
+        existing = existing_post(job)
+        if existing:
+            return existing
     if job.get('reserved'):
         raise Review('Awaiting Shopify confirmation. Retry checks the receipt only, never submits twice.')
     media = gql(READY, id=job['file']).get('node') or {}
@@ -181,8 +220,16 @@ def save(job, reserve):
     if not p or p['id'] != job['gid']:
         raise Review('Edition availability changed. Check the linked product.')
     payload = article_input(job, url, p)
-    reserve()
-    result = gql(CREATE, article=payload)['articleCreate']
+    if refresh:
+        original = check_original(job)
+        # No handle, blog, author or publication fields. The live article stays at the same URL.
+        changes = {k: payload[k] for k in ('title', 'body', 'summary', 'templateSuffix', 'tags', 'image', 'metafields')}
+        changes['tags'] = list(dict.fromkeys(original['tags'] + changes['tags']))
+        reserve(original)
+        result = gql(UPDATE, id=original['id'], article=changes)['articleUpdate']
+    else:
+        reserve()
+        result = gql(CREATE, article=payload)['articleCreate']
     if result['userErrors'] and not result.get('article'):
         job['reserved'] = False
         field = '.'.join(result['userErrors'][0].get('field') or ['article'])

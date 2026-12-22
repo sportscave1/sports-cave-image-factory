@@ -21,14 +21,23 @@ def controls(user, *, manage=False):
             enabled = current['enabled']
             desktop = 'Desktop connected' if current['online'] else 'Waiting for paired desktop'
             st.caption(' · '.join([desktop, state.get('access', 'Checking Shopify'), 'Active' if enabled else 'Paused']))
+            if state.get(queue.REFRESH):
+                batch = list(state[queue.REFRESH].values())
+                st.caption(f"Journal refresh · {batch.count('done')} of {len(batch)} updated · {batch.count('error')} need attention")
+            else:
+                st.caption('Refresh 30 older Journal posts with matched products. Each publishes at its current URL when ready.')
+                if st.button('Queue and publish 30 Journal updates', key='journal-refresh'):
+                    queue.queue_refresh(user)
+                    st.rerun()
             if manage:
                 if st.button('Pause blog queue' if enabled else 'Resume blog queue'):
                     queue.change(user, enabled=not enabled)
                     st.rerun()
                 st.link_button('Open blog ideas', '/?page=seo_blog')
             for i, job in enumerate(rows):
+                active = bool(state.get('pending')) and job['id'] == state['pending'][0]['id']
                 with st.expander(job['idea']['title'] + ' · ' + ('Needs review' if job['error']
-                                 else queue.label(job)), expanded=i == 0 or job['step'] != 'done'):
+                                 else queue.label(job)), expanded=active or bool(job['error']) or i == 0):
                     if job.get('product'):
                         st.text(job['product'])
                     if job.get('copy'):

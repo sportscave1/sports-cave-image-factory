@@ -1,6 +1,9 @@
-"""Paired desktop sales posts. Only a click on a saved idea creates work."""
+"""Paired desktop sales posts and owner-initiated Journal refreshes."""
 from contextlib import contextmanager
+import hashlib
+import json
 import logging
+from pathlib import Path
 import re
 import time
 import uuid
@@ -12,6 +15,7 @@ from seo_sales_metadata import clean_handle
 
 KEY = 'seo-sales:status'
 PREFIX = 'seo-sales:job:'
+REFRESH = 'journal-refresh-v1'
 STEPS = {'prepare': 'Checking edition', 'copy': 'Writing sales copy', 'hero': 'Creating hero',
          'save': 'Saving hidden draft', 'done': 'Draft ready'}
 LOG = logging.getLogger(__name__)
@@ -42,6 +46,8 @@ def header(state):
 
 
 def label(job):
+    if job.get('refresh') and job['step'] == 'save':
+        return 'Updating live post'
     if job.get('publish') is True:
         if job['step'] == 'save':
             return 'Publishing to Shopify'
@@ -53,6 +59,8 @@ def label(job):
 def put(cur, state, job):
     job['updated_at'] = now()
     _put(cur, PREFIX + job['id'], job)
+    if job.get('refresh'):
+        state[REFRESH][job['id']] = 'error' if job.get('error') else job['step']
     items = state['pending']
     for i, row in enumerate(items):
         if row['id'] == job['id']:
@@ -69,6 +77,29 @@ def put(cur, state, job):
 def transition(job, step):
     job.update(step=step, marker='SC_SEO_' + uuid.uuid4().hex + '_' + step, sent=False,
                started=0, error='', lease='', until=0)
+
+
+def queue_refresh(user):
+    """Admit only the reviewed edition matches, once, under the normal queue lock."""
+    if not permitted(user):
+        raise PermissionError
+    rows = json.loads(Path(__file__).with_name('seo_journal_refresh.json').read_text(encoding='utf8'))
+    with locked() as (cur, state):
+        if state.get(REFRESH):
+            return
+        if len(rows) != 30 or len({r['article_id'] for r in rows}) != len(rows):
+            raise Review('Check the Journal batch before queueing.')
+        state[REFRESH] = {}
+        for row in rows:
+            key = hashlib.sha256((REFRESH + ':' + row['article_id']).encode()).hexdigest()[:32]
+            if _setting(cur, PREFIX + key):
+                raise Review('This Journal refresh is already recorded.')
+            idea = dict(title=row['title'], question=row['angle'], gsc_query='',
+                        target_url='https://www.sportscaveshop.com/products/' + row['product_handle'])
+            job = dict(id=key, idea=idea, publish=True, refresh=row, handle=row['handle'],
+                       owner=user['id'], session=str(user.get('session_version') or 1))
+            transition(job, 'prepare')
+            put(cur, state, job)
 
 
 def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None):
@@ -145,25 +176,39 @@ def run(job, action, data):
         return reference(job['ref'])
     if job['step'] == 'prepare':
         shop.check()
+        if job.get('refresh'):
+            shop.check_original(job)
         p, ref = shop.select(job['idea'])
+        if job.get('refresh') and p['id'] != job['refresh']['product_id']:
+            raise Review('The matched product changed. Check the Journal edition.')
         prompt, photos = briefs(job['idea'], p, job['id'])
+        if job.get('refresh'):
+            prompt += ('\nKeep the original topic central. Use the supplied angle for context. '
+                       'Name the featured edition in the story. If the artwork depicts a different '
+                       'athlete or horse, explicitly identify who is in the print. Never imply '
+                       'that it shows the original subject or event when it does not.')
         job.update(gid=p['id'], product_handle=p['handle'], product=p['title'], ref=ref,
                    prompt=prompt, photos=photos)
         transition(job, 'copy')
     elif action == 'copy':
         c = parse_copy(data.decode('utf8', errors='replace'))
-        job.update(copy=c, handle=clean_handle(c['slug']), prompt=job['photos'][c['room']-1])
+        handle = job['refresh']['handle'] if job.get('refresh') else clean_handle(c['slug'])
+        job.update(copy=c, handle=handle, prompt=job['photos'][c['room']-1])
         transition(job, 'hero')
     elif action == 'hero':
         job['file'] = shop.upload(job, data)
         transition(job, 'save')
     elif job['step'] == 'save':
-        def reserve():
+        def reserve(original=None):
             authorize(job)
             with locked() as (cur, state):
                 current = _setting(cur, PREFIX+job['id'])
                 if current.get('reserved') or current.get('lease') != job['lease']:
                     raise Review('Checking an earlier Shopify request.')
+                if original:
+                    backup = 'seo-journal:original:' + job['id']
+                    if not _setting(cur, backup):
+                        _put(cur, backup, original)
                 current.update(reserved=True, handle=job['handle'])
                 put(cur, state, current)
             job['reserved'] = True
