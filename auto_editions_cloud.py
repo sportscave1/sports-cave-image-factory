@@ -215,8 +215,17 @@ class DropboxAssets:
         return self.integration._metadata_to_dict(metadata),response
 
     def publish_output(self,job,path):
+        return self._publish_output(job,path,self.output_path(job))
+
+    def publish_colour_copy(self,job,path):
+        # Never overwrite the original or use a caller-supplied path. A retry
+        # reconciles the same immutable destination and Dropbox content hash.
+        folder=self.output_path(job).rsplit('/',1)[0]
+        name=f"{job['number']:03}-icc-{job['id']}-{ae.file_hash(path)[:16]}.jpg"
+        return self._publish_output(job,path,folder+'/'+name)
+
+    def _publish_output(self,job,path,destination):
         phase=time.monotonic()
-        destination=self.output_path(job)
         folder=destination.rsplit('/',1)[0]
         # Most order folders already exist. Avoid recreating every ancestor.
         if not self.integration.get_metadata_if_exists(self.token,folder):

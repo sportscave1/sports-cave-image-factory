@@ -123,7 +123,19 @@ def supplier_match_signal(message):
     return MATCH_GUARDS.get(message)
 
 
+READ_CAUSES = {
+    'declared_size': 'Supplier declared size mismatch',
+    'short_body': 'Short supplier response',
+    'oversized_body': 'Oversized supplier response',
+    'different_bytes': 'Supplier checksum mismatch',
+}
+
+
 def dashboard_qa_signal(message):
+    if 'The JPG has no embedded colour profile' in message:
+        return 'Missing embedded ICC'
+    if 'The JPG colour profile is invalid' in message:
+        return 'Invalid embedded ICC'
     # The companion can suffix the product row with a supplier item ID.
     # Match only the recorded failure, never forward its text or that ID.
     if re.match(r'^QA product-row(?:-[A-Za-z0-9-]{1,100})?: ', message):
@@ -162,6 +174,7 @@ def feed(connect, tracked, *, editions=None):
                      THEN left(value->>'message', 220) END AS lookup_message,
                 value#>>'{last_failure,at}' AS failure_at, value->'psd_recovery' AS repair,
                 CASE WHEN value#>>'{last_failure,stage}'='dashboard_qa'
+                     AND value#>>'{last_failure,message}'=value->>'message'
                      THEN left(value#>>'{last_failure,message}',240) END AS qa_failure,
                 CASE WHEN value#>>'{last_failure,stage}'='supplier_match' AND NOT (value ? 'submission')
                      THEN left(value#>>'{last_failure,message}',240) END AS match_failure,
@@ -173,6 +186,13 @@ def feed(connect, tracked, *, editions=None):
                      THEN left(value#>>'{last_failure,message}',120) END AS selection_error,
                 value ? 'product_browser' AS product_claimed,
                 value#>>'{api_artwork,phase}' AS api_phase,
+                (value#>'{api_artwork,original_read_mismatch,last_read}') @>
+                    '{"reason":"declared_size","http_status":200,"content_type":"image/jpeg","declared_bytes":0,"actual_bytes":null}'::jsonb
+                    AND value#>>'{api_artwork,original_read_mismatch,last_read,expected_sha256}'=value#>>'{snapshot,output,sha256}'
+                    AND value#>>'{api_artwork,original_read_mismatch,last_read,expected_bytes}'=value#>>'{snapshot,output,bytes}'
+                    AS empty_original,
+                left(value#>>'{api_artwork,original_read_mismatch,last_read,reason}',32) AS original_reason,
+                left(value#>>'{api_artwork,saved_read_mismatch,last_read,reason}',32) AS saved_reason,
                 CASE WHEN jsonb_typeof(value#>'{api_artwork,original_read_mismatch,observations}')='number'
                      THEN value#>'{api_artwork,original_read_mismatch,observations}' END AS original_reads,
                 CASE WHEN jsonb_typeof(value#>'{api_artwork,saved_read_mismatch,observations}')='number'
@@ -301,6 +321,13 @@ def feed(connect, tracked, *, editions=None):
             _, percent = api_checkpoint(*api)
         elif readback:
             failure_stage, percent = readback
+            field = 'original_reason' if failure_stage == 'Checking supplier original' else 'saved_reason'
+            cause = READ_CAUSES.get(row.get(field))
+            if (field == 'original_reason' and row.get('original_reason') == 'declared_size'
+                    and row.get('empty_original') is True):
+                cause = 'Empty supplier original'
+            if cause:
+                signals.append(cause)
         elif state == 'running' and status in ('Awaiting dashboard QA', 'Checking dashboard QA',
                                               'Awaiting product selection', 'Selecting product'):
             percent = MILESTONES[status]
@@ -347,6 +374,12 @@ def feed(connect, tracked, *, editions=None):
             # Active QA is no longer running. Keep only its verified prerequisite.
             if row['verified'] and row['supplier'] != 'failed':
                 percent = MILESTONES['Awaiting dashboard QA']
+        if (state == 'failed' and status == 'Needs review' and row['stage'] == 'api.artwork'
+                and not row['supplier'] and not row['verified'] and row.get('api_phase') in (None, 'prepared')
+                and (row.get('api_failure') or '').startswith('Before supplier upload: ')):
+            label = dashboard_qa_signal(row['api_failure'])
+            if label in ('Missing embedded ICC', 'Invalid embedded ICC') and label not in signals:
+                signals.append(label)
         if state == 'failed' and status in ('Needs attention', 'Status unavailable'):
             signals.append(status)
         if state == 'failed' and not signals:

@@ -230,6 +230,10 @@ def tick(connect, body, stamp, now):
                 w['edge_rechecked'] = True
         if body.get('check') == w['incident']:
             allowed = same
+            if same and w['lane'] == 'orders':
+                # Let the signed worker finish its launch check before the
+                # scheduler advances this failure underneath it.
+                w['diagnosis_checked'] = w['incident']
             if same and w['lane'] == 'upload' and w['sent'].get('placement_stalled'):
                 placement = w['latest']
             # A wording change resets the stall timer. Once a patch is tested,
@@ -304,6 +308,12 @@ def tick(connect, body, stamp, now):
             if w['lane'] == 'exercise':
                 w['probe_revision'] = state['self_test']['revision']
             dispatch = w
+    # A signed dispatch identifies a failure. Only the normal leased worker
+    # decides whether the exact observed journal can safely be recovered.
+    state['artwork_checks'] = []
+    if enabled and body.get('order_diagnostics') is True:
+        from orders_artwork_recovery import observations
+        state['artwork_checks'] = observations(state, now)
     edge = companion_update.status(state, target, runtime, now) if runtime is not None else None
     needs_offer = edge and edge['status'] in ('Waiting for idle','Update unconfirmed') and target!=edge['running']
     idle = browser_idle(feeds)

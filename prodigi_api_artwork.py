@@ -275,6 +275,7 @@ def stable_read(value,kind,read,persist):
 
 def run(value,provider,resolver,link,persist):
     """One recoverable pass. persist must commit with source/lease CAS fencing."""
+    from prodigi_full_qa import check_draft_colour
     snap,order,item=guard(value,provider,resolver)
     receipt=value.get('api_artwork')
     if receipt and not receipt.get('phase'):
@@ -284,8 +285,12 @@ def run(value,provider,resolver,link,persist):
         if set(receipt)-{'recoveries','retry_at','edit_window_recovery_policy'}:
             raise ValueError('Incomplete API artwork checkpoint requires reconciliation.')
         receipt=None
-    if not receipt:
+    fresh=not receipt
+    if fresh:
         authorised(value,snap,order,item)
+        # Production exports have already passed verify_output. Draft exports
+        # defer print QA, so reject an unusable profile before reserving a write.
+        if snap.get('draft_preparation'):check_draft_colour(snap)
         receipt=dict(value.get('api_artwork') or {},policy=POLICY,phase='prepared',source_sha256=snap['output']['sha256'],
             order_id=value['order_id'],item_id=value['item_id'],before=deepcopy(order),
             editable_state=dict(status=order.get('status'),actions=list(order.get('allowedActions') or []),
@@ -315,12 +320,16 @@ def run(value,provider,resolver,link,persist):
             rows=[r for r in provider.assets() if r.get('name') in (receipt['name'],receipt['name']+'.jpg')]
             if len(rows)>1:raise ValueError('Several API originals match this operation; review their identity.')
             if not rows:
+                if receipt.get('prior_ingest_record'):
+                    raise ValueError('Replacement ingestion acknowledgement unavailable. Reconcile the existing asset before retrying.')
                 if not confirmed_absent(receipt,'ingest',prep.digest(item.get('assets') or []),persist,value):
                     raise ReadUnavailable('Waiting to reconcile the previous original ingestion.')
                 receipt['phase']='prepared'
             else:
                 receipt['asset_id']=rows[0]['id'];persist(value)
         if not receipt.get('asset_id'):
+            # Older checkpoints must reconcile uncertain ingestion first.
+            if not fresh and snap.get('draft_preparation'):check_draft_colour(snap)
             url=link(snap)
             if isinstance(url,tuple):url=url[0]
             receipt.update(phase='ingest_intent',ingest_at=prep.now());persist(value)

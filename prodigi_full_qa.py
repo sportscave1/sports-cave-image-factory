@@ -9,6 +9,8 @@ import hashlib,io,math,os,tempfile
 import prodigi_preparation as prep
 
 POLICY='prodigi-draft-print-qa-v1'
+MISSING_ICC='The JPG has no embedded colour profile; a verified colour policy is required.'
+INVALID_ICC='The JPG colour profile is invalid; a verified colour policy is required.'
 
 
 def enabled():return os.getenv('SPORTS_CAVE_PRODIGI_FULL_QA_ENABLED','true').lower()=='true'
@@ -94,10 +96,22 @@ def approve_original(snapshot,provider,*,require_native=True):
 
 def colour_evidence(icc):
     from PIL import ImageCms
-    if not icc:return None,'The JPG has no embedded colour profile; a verified colour policy is required.'
+    if not icc:return None,MISSING_ICC
     try:ImageCms.ImageCmsProfile(io.BytesIO(icc))
-    except Exception:return None,'The JPG colour profile is invalid; a verified colour policy is required.'
+    except Exception:return None,INVALID_ICC
     return hashlib.sha256(icc).hexdigest(),None
+
+
+def check_draft_colour(snapshot):
+    """Draft exports can retain an untagged source. Check without granting approval."""
+    from PIL import Image
+    from prodigi_artwork import fetch
+    with tempfile.TemporaryDirectory(prefix='sc-draft-colour-') as folder:
+        with Image.open(fetch(snapshot,folder)) as image:
+            if image.format!='JPEG':
+                raise ValueError('Expected a numbered JPEG before supplier upload.')
+            _,blocker=colour_evidence(image.info.get('icc_profile'))
+            if blocker:raise ValueError('Before supplier upload: '+blocker)
 
 
 def approval_matches(approval,snapshot):

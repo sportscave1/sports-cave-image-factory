@@ -13,7 +13,7 @@ import prodigi_preparation as prep
 
 PREFIX = 'orders_reconcile:'
 CONFIG = 'orders_reconcile_config'
-KINDS = ('execution','upload','empty','product','qa','merge','prepare','prefetch','recipient','psd')
+KINDS = ('execution','upload','empty','product','qa','merge','prepare','prefetch','recipient','psd','artwork_repair')
 _gate = threading.Lock()
 _slots = threading.BoundedSemaphore(2)
 
@@ -106,6 +106,9 @@ def execute(task, actor):
     caps=task['config'].get('capabilities') or {};kind=task['value']['kind']
     if kind=='execution':
         from orders_execution import recover
+        return recover(actor)
+    if kind=='artwork_repair':
+        from orders_artwork_recovery import recover
         return recover(actor)
     if kind=='psd':
         from orders_psd_recovery import recover
