@@ -23,6 +23,7 @@ def test_handoff():
     prompt, photos = blog.briefs(row(), PRODUCT, 'a'*32)
     assert len(photos) == 3 and all('GLAZING:' in x and 'Resolved on-image copy' not in x for x in photos)
     assert 'Claim your edition' in prompt and 'Warne' in prompt
+    assert 'meta_description' in prompt and 'named artwork' in prompt
     assert blog.parse_copy(json.dumps(COPY)) == COPY
     with pytest.raises(blog.Review):
         blog.parse_copy(json.dumps(dict(COPY, headline='<script>bad</script>')))
@@ -77,6 +78,8 @@ def test_retry_after_lost_response(database, monkeypatch):
         assert query == shop.CREATE
         article = kwargs['article']
         assert article['isPublished'] is True and 'publishDate' not in article
+        assert article['handle'] == COPY['slug']
+        assert 'SC_SPORT_CRICKET' in article['tags']
         assert article['templateSuffix']=='sc-edition' and article['body'].count('<p>')==2
         assert {m['key'] for m in article['metafields']} == {'title_tag','description_tag','edition','job'}
         saved.append(dict(id='gid://shopify/Article/55', blog=dict(id=shop.BLOG), handle=article['handle'],

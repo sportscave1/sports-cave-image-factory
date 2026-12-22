@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import shopify_sync as shop
 from seo_sales_blog import Review, photo
 from seo_sales_links import linked_body
+from seo_sales_metadata import handle_choices, journal_tags, search_description
 
 BLOG = 'gid://shopify/Blog/94725800243'
 SHOP = 'sportscave-nb.myshopify.com'
@@ -125,17 +126,20 @@ def upload(job, raw):
 
 def article_input(job, url, product):
     c = job['copy']
+    description = search_description(c, product) if job.get('publish') is True else c['description']
     fields = [('global', 'title_tag', c['seo_title'], 'single_line_text_field'),
-              ('global', 'description_tag', c['description'], 'single_line_text_field'),
+              ('global', 'description_tag', description, 'single_line_text_field'),
               ('sc_companion', 'job', job['id'], 'single_line_text_field'),
               ('sc_companion', 'edition', job['gid'], 'product_reference')]
     if job.get('publish') is True:
         body = linked_body(c['story'], product)
+        tags = journal_tags(c['tags'], product)
     else:
         body = ''.join('<p>' + html.escape(p) + '</p>' for p in c['story'])
+        tags = c['tags']
     return dict(blogId=BLOG, handle=job['handle'], title=c['headline'], isPublished=job.get('publish') is True,
                 author={'name': 'Sports Cave Editorial Team'}, templateSuffix='sc-edition',
-                body=body, summary=html.escape(c['description']), tags=c['tags'],
+                body=body, summary=html.escape(c['description']), tags=tags,
                 image=dict(url=url, altText=c['alt']),
                 metafields=[dict(namespace=ns, key=k, value=v, type=t) for ns,k,v,t in fields])
 
@@ -154,10 +158,17 @@ def verify(job, row):
 
 def save(job, reserve):
     # A durable pre-send fence survives an uncertain response, process death and delayed search indexing.
-    existing = gql(FIND, q='handle:' + job['handle'])['articles']['nodes']
-    matches = [a for a in existing if a['handle'] == job['handle'] and a['blog']['id'] == BLOG]
-    if matches:
-        return verify(job, matches[0])
+    for handle in handle_choices(job):
+        existing = gql(FIND, q='blog_id:' + BLOG.split('/')[-1] + ' handle:' + handle)['articles']['nodes']
+        match = next((a for a in existing if a['handle'] == handle and a['blog']['id'] == BLOG), None)
+        if not match:
+            job['handle'] = handle
+            break
+        if (match.get('receipt') or {}).get('value') == job['id']:
+            job['handle'] = handle
+            return verify(job, match)
+    else:
+        raise Review('The Journal URL is already in use. Check the existing article in News.')
     if job.get('reserved'):
         raise Review('Awaiting Shopify confirmation. Retry checks the receipt only, never submits twice.')
     media = gql(READY, id=job['file']).get('node') or {}

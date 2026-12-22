@@ -56,8 +56,14 @@ and two short paragraphs (45–90 words total). Start with the sporting feeling,
 edition. No long blog, generic introduction, lists or SEO filler. A real product block and Claim your edition button follow separately. No CTA, invented match facts, price, offers, scarcity or stock claims.
 Use these ad examples for style only. Ignore their numbers, scarcity, labels and fixed CTA.
 """ + frameworks + '\nData: ' + json.dumps(context, ensure_ascii=False) + """
+For the search meta description only, lead with the specific moment, question or story.
+Naturally connect it to the named artwork from Data.edition as wall art or a framed print.
+Keep it subtle and concrete, with no hard sell, keyword list or extra claims. Aim for 120–155
+characters. Keep the two story paragraphs and summary independent of these SEO instructions.
+Use a short, descriptive slug ending in a word. No tracking codes, IDs or trailing numbers.
 Return exactly {"room":1,"headline":"max 85 characters","story":["...","..."],
 "seo_title":"specific, up to 65 characters","description":"up to 155 characters",
+"meta_description":"story and featured wall art in up to 155 characters",
 "slug":"short-kebab-case","alt":"describe the framed edition and chosen room",
 "tags":["sport","subject"]}. Plain text, no URLs or HTML."""
     return prompt, photos
@@ -86,9 +92,15 @@ def parse_copy(raw):
         slug = re.sub('[^a-z0-9]+', '-', field(data['slug'], 90).lower()).strip('-')
         if not slug:
             raise ValueError
-        return dict(room=data['room'], story=story, tags=tags, slug=slug,
-                    headline=field(data['headline'], 90), seo_title=field(data['seo_title'], 70),
-                    description=field(data['description'], 160), alt=field(data['alt'], 200))
+        result = dict(room=data['room'], story=story, tags=tags, slug=slug,
+                      headline=field(data['headline'], 90), seo_title=field(data['seo_title'], 70),
+                      description=field(data['description'], 160), alt=field(data['alt'], 200))
+        if data.get('meta_description'):
+            # An overlong optional search snippet must not stall a finished story.
+            snippet = field(data['meta_description'], 540)
+            if len(snippet) <= 160:
+                result['meta_description'] = snippet
+        return result
     except (TypeError, AttributeError, ValueError, KeyError) as exc:
         raise Review('ChatGPT returned incomplete copy. Retry the copy step.') from exc
 

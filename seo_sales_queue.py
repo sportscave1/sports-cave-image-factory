@@ -8,6 +8,7 @@ import uuid
 import os_accounts
 from seo_companion import connect, _put, _setting, now, permitted
 from seo_sales_blog import Review, identity, briefs, parse_copy, reference
+from seo_sales_metadata import clean_handle
 
 KEY = 'seo-sales:status'
 PREFIX = 'seo-sales:job:'
@@ -151,7 +152,7 @@ def run(job, action, data):
         transition(job, 'copy')
     elif action == 'copy':
         c = parse_copy(data.decode('utf8', errors='replace'))
-        job.update(copy=c, handle=c['slug']+'-'+job['id'][:8], prompt=job['photos'][c['room']-1])
+        job.update(copy=c, handle=clean_handle(c['slug']), prompt=job['photos'][c['room']-1])
         transition(job, 'hero')
     elif action == 'hero':
         job['file'] = shop.upload(job, data)
@@ -163,7 +164,7 @@ def run(job, action, data):
                 current = _setting(cur, PREFIX+job['id'])
                 if current.get('reserved') or current.get('lease') != job['lease']:
                     raise Review('Checking an earlier Shopify request.')
-                current['reserved'] = True
+                current.update(reserved=True, handle=job['handle'])
                 put(cur, state, current)
             job['reserved'] = True
         url = shop.save(job, reserve)
