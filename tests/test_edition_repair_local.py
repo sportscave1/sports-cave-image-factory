@@ -38,7 +38,7 @@ def test_local_handoff_is_once_and_acknowledged_only_after_result(monkeypatch,tm
 def test_executor_uses_pinned_chat_stdin_and_existing_permissions(monkeypatch,tmp_path):
     setup(monkeypatch,tmp_path)
     state=tmp_path/'state.dpapi';target=json.loads(local.TARGET.read_text())
-    state.write_text(json.dumps(dict(target=target,repair=dict(prompt='exact scoped repair'),executable='C:/trusted/codex.exe')))
+    state.write_text(json.dumps(dict(target=target,repair=dict(prompt='exact scoped repair',product_gid='gid://shopify/Product/1'),executable='C:/trusted/codex.exe')))
     def finish(*args,**kwargs):
         local.atomic(state.with_suffix('.final.json'),dict(outcome='queued',message='Native queue acknowledged.'))
         return SimpleNamespace(returncode=0)
@@ -47,10 +47,11 @@ def test_executor_uses_pinned_chat_stdin_and_existing_permissions(monkeypatch,tm
     local.execute(state)
     command=execute.call_args.args[0]
     assert command[:3]==['C:/trusted/codex.exe','exec','--json']
-    assert command[3:]==['--output-schema',str(local.ROOT/'config/auto_editions/repair-result.schema.json'),
+    assert command[3]=='-c' and 'gid://shopify/Product/1' in command[4]
+    assert command[5:]==['--output-schema',str(local.ROOT/'config/auto_editions/repair-result.schema.json'),
         '--output-last-message',str(state.with_suffix('.final.json')),'-']
     assert execute.call_args.kwargs['cwd']==target['cwd']
-    assert execute.call_args.kwargs['input'].startswith(b'exact scoped repair')
+    assert execute.call_args.kwargs['input']==b'exact scoped repair'
     assert json.loads(state.with_suffix('.result.json').read_text())==dict(ok=True,message='Native queue acknowledged.')
 
 

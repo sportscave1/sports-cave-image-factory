@@ -318,6 +318,10 @@ def tick(connect, body, stamp, now):
             if w['lane'] == 'exercise':
                 w['probe_revision'] = state['self_test']['revision']
             dispatch = w
+            if body.get('prompt_version') == 1 and w['lane'] == 'editions':
+                fields = feeds['editions'].get('display', {}).get(w['sent']['id'])
+                if fields:
+                    dispatch = dict(w, prompt_fields=fields)
     # A signed dispatch identifies a failure. Only the normal leased worker
     # decides whether the exact observed journal can safely be recovered.
     state['artwork_checks'] = []

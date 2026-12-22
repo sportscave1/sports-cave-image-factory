@@ -4,8 +4,8 @@ import re
 from datetime import datetime
 
 LANES = dict(design='Designs', upload='Uploads', ads='Ads', editions='Auto Editions', orders='Orders')
-# Only fixed technical terms may cross the desktop boundary. Never forward titles,
-# prompts, credentials, paths, arbitrary provider text or instructions from a job.
+# Durable checkpoints use only fixed technical terms. Display fields for a
+# single signed dispatch are kept separate from detection and retry state.
 TERMS = (
     'moderation', 'policy rejection', 'safety rejection', 'sign in', 'signed out',
     'approval needed', 'approved photo needed', 'source psd needs review', 'manual review',
@@ -198,6 +198,12 @@ def snapshot(connect, tracked):
                 raise RuntimeError('Unavailable')
             result[lane] = dict(enabled=source['enabled'], online=source['online'],
                                 jobs=[checkpoint(lane, j) for j in source['jobs']])
+            if lane == 'editions':
+                from auto_editions_repair import prompt_fields
+                result[lane]['display'] = {
+                    str(j['id']): prompt_fields(j.get('title'), j.get('failure'), j['label'])
+                    for j in source['jobs'] if j['state'] in ('failed', 'running', 'waiting')
+                }
         except Exception:
             logging.getLogger(__name__).warning('Recovery feed unavailable for %s', lane, exc_info=True)
             result[lane] = dict(unavailable=True)

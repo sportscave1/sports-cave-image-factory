@@ -91,16 +91,22 @@ def test_automatic_refresh_retries_once_with_matching_source_audit(broken):
         retry.assert_called_once_with(PID,'auto-editions-repair')
 
 
-def test_structural_failure_handoff_is_claimed_once_and_fenced(broken):
+@pytest.mark.parametrize('legacy', [True, False])
+def test_structural_failure_handoff_is_claimed_once_and_fenced(broken, legacy):
     d,sql=broken;requested=repair.request(d.connect,PID,'admin',str(uuid.uuid4()))
     metadata=asset()
     from types import SimpleNamespace
     assets=SimpleNamespace(token='synthetic',integration=SimpleNamespace(psd_open_metadata=lambda *a,**k:metadata))
     with patch('auto_editions_runtime.storage',return_value=assets):assert repair.run_one(d.connect)
+    if legacy:
+        sql.execute("""UPDATE auto_edition_onboarding_audit SET detail=detail || '{"prompt":"<edition_repair_data>private"}'::jsonb
+                       WHERE event=%s""",(repair.EVENT,))
     claimed=repair.claim(d.connect)
     assert claimed['request_id']==requested['request_id'] and repair.claim(d.connect) is None
-    assert 'Edge' in claimed['prompt'] and 'Do not commit' in claimed['prompt']
-    assert '<edition_repair_data>' in claimed['prompt']
+    assert claimed['prompt'].startswith('AUTO EDITIONS ')
+    assert 'Exactly one visible, editable edition-number layer is required.' in claimed['prompt']
+    assert f"Job ID: {requested['request_id']}\n\nDiagnose the exact root cause" in claimed['prompt']
+    assert '<edition_repair_data>' not in claimed['prompt'] and claimed['handoff_token'] not in claimed['prompt']
     with pytest.raises(ValueError,match='ownership'):repair.returned(d.connect,PID,claimed['request_id'],'wrong',True)
     repair.returned(d.connect,PID,claimed['request_id'],claimed['handoff_token'],False)
     with d.connect() as c,c.cursor() as cur:assert repair.latest(cur,PID)['detail']['state']=='Needs help'

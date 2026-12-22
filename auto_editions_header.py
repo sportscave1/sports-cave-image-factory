@@ -198,6 +198,9 @@ def snapshot(connect, *, recovery_ids=None):
                             reasons.extend(list(detail['jpg_blocked'].values())[:2])
                         if row.get('repair_created'):
                             jobs[-1]['observed_failure'] = max(row['updated_at'], row['repair_created']).isoformat()
+                    # The detector may use several historical signals. Display only the current issue.
+                    jobs[-1]['failure'] = ((detail.get('message') if repair_state == 'Needs help' else None)
+                                           or row.get('technical_reason') or reason or jobs[-1]['label'])
                     reason = ' '.join(str(r)[:500] for r in reasons if r)
                 jobs[-1].update(detail=reason, repair=repair_state,
                                 manual=_current_jpg_hold(row))

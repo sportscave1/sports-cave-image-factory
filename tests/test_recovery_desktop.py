@@ -121,7 +121,7 @@ def test_worker_submits_one_real_prompt_and_watcher_confirms_turn(feed, monkeypa
     incident = folder.name
     task = dict(owner="recovery-" + incident, id="fixture")
     evidence = ["Saved inserts check","Saved inserts dialog close timeout","Pre-permit retries exhausted (2/2)"] if lane=="orders" else ["PHOTOSHOP_BUSY"]
-    report = dict(incident=incident,lane=lane,status="Diagnosing",sent=dict(evidence=evidence))
+    report = dict(incident=incident,lane=lane,status="Diagnosing",sent=dict(id="job-42", evidence=evidence))
     desktop.save(folder / "report.json", report)
     work = folder / "work"
     work.mkdir()
@@ -134,13 +134,14 @@ def test_worker_submits_one_real_prompt_and_watcher_confirms_turn(feed, monkeypa
         assert args[1]=='exec' and args[-1]=='-' and '--json' in args
         assert kwargs['cwd']==(work if lane=='orders' else worker.PROJECT)
         prompt = kwargs['input'].decode('utf8')
-        assert incident in prompt and task['owner'] in prompt and "repair" in prompt.lower()
-        if lane=='editions':
-            assert "method lookup" in prompt
+        assert incident not in prompt and task['owner'] not in prompt
+        assert 'Job ID: job-42\n\nDiagnose the exact root cause' in prompt
+        assert prompt.endswith('instead of repeatedly retrying.') and prompt.count('\n') == 3
+        assert 'Report' not in prompt and '{' not in prompt
+        rules = args[args.index('-c')+1]
+        assert task['owner'] in rules and 'report.json' in rules and 'job-42' not in rules
         if lane=='orders':
-            assert all(label in prompt for label in evidence)
-            assert 'inspectInserts' in prompt and 'retry eligibility for the whole batch' in prompt
-            assert 'Always set retry and reload false' in prompt
+            assert 'Saved inserts dialog close timeout' in prompt and 'retry and reload must both be false' in rules
         submitted.append(prompt)
         log=kwargs['stdout']
         log.write((json.dumps(dict(type='thread.started',thread_id=thread))+'\n').encode())
@@ -177,5 +178,5 @@ def test_unknown_send_is_never_replayed(feed,monkeypatch):
     monkeypatch.setattr(worker.os,'startfile',lambda url:None, raising=False)
     monkeypatch.setattr(subprocess,'run',uncertain)
     with pytest.raises(subprocess.TimeoutExpired):
-        worker.diagnose(folder,dict(lane='editions',incident=folder.name),'fixture',folder,dict(id='t',owner='o'))
+        worker.diagnose(folder,dict(lane='editions',incident=folder.name, sent=dict(id="job-12")),'fixture',folder,dict(id='t',owner='o'))
     assert len(calls)==1
