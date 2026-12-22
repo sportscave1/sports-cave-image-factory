@@ -1,4 +1,5 @@
 """Isolated PGlite queue and mocked OAuth/Shopify. No credentials or external calls."""
+import asyncio
 import json
 import secrets
 import time
@@ -80,6 +81,17 @@ def test_oauth_refresh_disconnect(store, monkeypatch):
     assert not api._setting(store, api.ACCOUNT)
     with pytest.raises(api.Problem):
         api.access(saved['generation'])
+
+
+def test_registered_callback_is_terminal(monkeypatch):
+    request = SimpleNamespace(url=SimpleNamespace(path=api.ROOT+'callback'))
+    for status in ('connected', 'attention'):
+        monkeypatch.setattr(api, 'handshake', lambda req: status)
+        response = asyncio.run(api.oauth(request))
+        assert response.status_code == 200 and 'location' not in response.headers
+        assert response.headers['referrer-policy']=='no-referrer'
+        assert response.headers['cache-control']=='no-store'
+        assert b'Return to Social Media' in response.body
 
 
 def test_security_and_retries(env, monkeypatch):

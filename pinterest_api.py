@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import RedirectResponse
+from starlette.responses import HTMLResponse, RedirectResponse
 
 import os_accounts
 import sc_auth
@@ -237,16 +237,29 @@ def handshake(request):
         retire(cur)
         _put(cur, ACCOUNT, account)
         _put(cur, STATE, {})
-    return '/?page=social_media&pinterest=connected'
+    return 'connected'
 
 
 async def oauth(request):
     try:
         target = await run_in_threadpool(handshake, request)
     except Exception:
-        target = '/?page=social_media&pinterest=attention'
-    return RedirectResponse(target, status_code=303,
-                            headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
+        target = 'attention'
+    headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+               'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
+    if request.url.path == ROOT + 'connect' and target.startswith('https://www.pinterest.com/oauth/?'):
+        return RedirectResponse(target, status_code=303, headers=headers)
+    # Pinterest requires the registered URI to be terminal, including direct visits.
+    success = target == 'connected'
+    message = ('Pinterest connected. Test board access in Social Media.' if success else
+               'Open Social Media in Sports Cave OS and connect Pinterest as the signed-in reporting owner.')
+    result = 'connected' if success else 'attention'
+    return HTMLResponse(
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Pinterest | Sports Cave OS</title><main><h1>Sports Cave OS</h1>'
+        f'<p>{message}</p><a href="/?page=social_media&amp;pinterest={result}">'
+        'Return to Social Media</a></main></html>', headers=headers)
 
 
 ROUTES = [(ROOT + suffix, oauth, ('GET',)) for suffix in ('connect', 'callback')]
