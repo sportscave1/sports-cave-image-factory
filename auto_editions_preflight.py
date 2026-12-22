@@ -68,6 +68,39 @@ def validate(root, report, source, total, number_layer, plaque_layer, scale):
     return candidate
 
 
+def checked_filter_layer(reviewed, digest, inspection, background):
+    """Only the pinned non-role smart object on the exact staged source."""
+    expected = reviewed['native_filter_layer']
+    backing = reviewed['filter_backing']
+    if (not background or reviewed['source_sha256'] != digest or not reviewed.get('exact_role_ids')
+            or len({background['layer_id'], reviewed['number']['layer_id'], reviewed['plaque']['layer_id'],
+                    expected['layer_id'], backing['layer_id']}) != 5):
+        raise ValueError('Native filter source or background changed.')
+    visible = [r for r in inspection['layers'] if r.get('visible') and len(r.get('path', [])) == 1]
+    if [r.get('layer_id') for r in visible[-3:]] != [expected['layer_id'], backing['layer_id'], background['layer_id']]:
+        raise ValueError('Native filter stack changed.')
+    for row, spec in zip(visible[-3:-1], (expected, backing)):
+        if (row.get('locked') or row.get('smart_object_chain') or row.get('kind') != 'smart_object'
+                or row.get('bounds_px') != spec['bounds_px'] or row['path'][0]['name'] != spec['name']):
+            raise ValueError('Native filter layer changed.')
+    return expected
+
+
+def verify_filter_appearance(root, bounds):
+    """Compare the filtered subject across scales in addition to exact native pixel checks."""
+    from PIL import ImageStat
+    with Image.open(root/'preflight-original.png') as native, Image.open(root/'original.png') as resized:
+        box = (max(0, bounds[0]), max(0, bounds[1]), min(native.width, bounds[2]), min(native.height, bounds[3]))
+        scaled = tuple(round(v * ratio) for v, ratio in zip(box, (resized.width/native.width, resized.height/native.height)*2))
+        def sample(image, region):
+            return image.crop(region).convert('RGB').resize((256, 512), Image.Resampling.LANCZOS)
+        delta = ImageChops.difference(sample(native, box), sample(resized, scaled))
+        stats = ImageStat.Stat(delta)
+        # Allow resampling at high-contrast edges, reject even modest colour shifts.
+        if max(stats.mean) > 2 or max(stats.rms) > 6:
+            raise ValueError('Filtered artwork changed during enlargement. Hold for visual review.')
+
+
 def verify_resize(root):
     """Background promotion must be pixel exact BEFORE any enlargement."""
     with Image.open(root/'preflight-original.png') as before, Image.open(root/'resize-original.png') as after:

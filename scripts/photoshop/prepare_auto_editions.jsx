@@ -239,6 +239,22 @@ var SCAutoEditionsPreparation = (function () {
                 return "AUTO_EDITIONS_PREFLIGHT";
             }
             if (base) savePNG(doc,"print-proof.png");
+            // Freeze the exact reviewed smart filter at native resolution on the
+            // staged copy. Resizing a live Neural Filter can silently drop it.
+            if (r.native_filter_layer) {
+                var filtered = visibleRole(doc, r.native_filter_layer.name, r.native_filter_layer);
+                if (!r.opaque_resize_layer || scale === 1 || filtered === layer || filtered === plaque ||
+                    filtered.id === r.opaque_resize_layer.layer_id || filtered.kind !== LayerKind.SMARTOBJECT ||
+                    filtered.allLocked) throw Error("unsafe_native_filter_layer");
+                var backing = visibleRole(doc, r.filter_backing.name, r.filter_backing);
+                var nextVisible = null;
+                for (var fi = doc.layers.length - 1; fi >= 0; fi--) {
+                    if (doc.layers[fi].id === filtered.id) break;
+                    if (doc.layers[fi].visible) nextVisible = doc.layers[fi].id;
+                }
+                if (nextVisible !== backing.id || backing.kind !== LayerKind.SMARTOBJECT ||
+                    backing === layer || backing === plaque || backing.allLocked) throw Error("unsafe_filter_backing");
+            }
             if(r.opaque_resize_layer) {
                 var bg=[], approved=r.opaque_resize_layer;
                 named(doc,approved.name,bg);
@@ -256,6 +272,22 @@ var SCAutoEditionsPreparation = (function () {
                     bg[0]=bg[0].merge();
                 }
                 bg[0].isBackgroundLayer=true;
+                if (r.native_filter_layer) {
+                    // Merge only the reviewed visible bottom stack. Keep all
+                    // typography, numbering and the plaque separate.
+                    var upper = [], stack = [];
+                    for (var li = 0; li < doc.layers.length; li++) {
+                        var item = doc.layers[li];
+                        if (!item.visible) continue;
+                        if (!stack.length && item.id !== filtered.id) upper.push(item);
+                        else stack.push(item.id);
+                    }
+                    if (stack.length !== 3 || stack[1] !== backing.id || stack[2] !== bg[0].id)
+                        throw Error("unsafe_filter_stack");
+                    for (var hi = 0; hi < upper.length; hi++) upper[hi].visible = false;
+                    doc.mergeVisibleLayers();
+                    for (var vi = 0; vi < upper.length; vi++) upper[vi].visible = true;
+                }
                 savePNG(doc,"resize-original.png");
             }
             timings.layer_inspection_ms = new Date().getTime()-tick; tick = new Date().getTime();

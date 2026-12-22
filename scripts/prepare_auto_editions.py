@@ -155,6 +155,10 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
             background=validate(output,inspection,identity,total,number_layer,plaque_layer,scale)
             if background and not print_overlay:request['opaque_resize_layer']=background
             if print_overlay:background=None  # Print base is already an opaque RGB background.
+            if scale != 1 and reviewed and reviewed.get('native_filter_layer'):
+                from auto_editions_preflight import checked_filter_layer
+                request['native_filter_layer']=checked_filter_layer(reviewed, before, inspection['inspection'], background)
+                request['filter_backing']=reviewed['filter_backing']
         with measured(timings,'photoshop_prepare',path=output):
             result = native_dispatch(run,script_for(request),output)
     finally:
@@ -170,6 +174,9 @@ def prepare(source, output, identity, *, number_layer, plaque_layer, total, refe
         report['print_overlay']=dict(side=print_overlay,changed_bounds=diff)
         if print_overlay!=EMBEDDED:report['print_overlay']['template_sha256']=DIGEST
     if background:report['resize_evidence']=verify_resize(output)
+    if request.get('native_filter_layer'):
+        from auto_editions_preflight import verify_filter_appearance
+        verify_filter_appearance(output, request['native_filter_layer']['bounds_px'])
     if report.get('source_dimensions')!=[colour['width'],colour['height']]:
         raise ColourReview('Inspector failure: Photoshop source geometry differs from the pinned PSD.')
     if preparation_plan is not None and report.get('dimensions')!=preparation_plan['output_dimensions']:
