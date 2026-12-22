@@ -136,23 +136,23 @@ def test_actual_xsd_failure_and_missing_validator_block_download(monkeypatch):
 def test_streamlit_removes_the_previous_download_after_reaudit():
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_string("""
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 import streamlit as st
 from reviews_page import google_export
 from tests.test_crm import ADMIN
-from tests.test_google_product_reviews import sample, CATALOG
-import google_product_reviews as feed
+from tests.test_google_product_reviews import sample
 store = Mock()
-store.google_review_rows.return_value = sample(st.session_state.get("n", 50))
-with patch.object(feed, "export", side_effect=lambda s, u: feed.build(s.google_review_rows(u), {}, CATALOG)):
-    google_export(store, ADMIN)
+store.google_review_rows.side_effect = lambda user: sample(st.session_state.get("n", 50))
+google_export(store, ADMIN)
 """).run(timeout=10)
     assert not app.exception and not app.get("download_button")
-    app.button(key="rv_google_export").click().run(timeout=10)
-    assert not app.exception and len(app.get("download_button")) == 1
-    app.session_state["n"] = 49
-    app.button(key="rv_google_export").click().run(timeout=10)
-    assert not app.exception and app.warning and not app.get("download_button")
+    # Streamlit 1.68 reruns only the fragment on click, outside the page script.
+    with patch.object(feed, "export", side_effect=lambda s, u: feed.build(s.google_review_rows(u), {}, CATALOG)):
+        app.button(key="rv_google_export").click().run(timeout=10)
+        assert not app.exception and len(app.get("download_button")) == 1
+        app.session_state["n"] = 49
+        app.button(key="rv_google_export").click().run(timeout=10)
+        assert not app.exception and app.warning and not app.get("download_button")
 
 
 def test_full_select_rechecks_permission_and_ignores_table_filters():
