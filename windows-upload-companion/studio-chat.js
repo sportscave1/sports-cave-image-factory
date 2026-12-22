@@ -48,12 +48,23 @@
     const turn=turns?.tail.at(-1);
     return turn && clean(turn.innerText).startsWith(m.marker+' ') ? turn : null;
   }
-  function allowed(m,node) {
-    if(!ad && m.type==='seo:journal' && m.marker.endsWith('_hero')) {
+  function journalOwns(m,collecting=false){
+    const prior=m.history||[], turns=users();
+    if(prior.length===0 && !collecting)
+      return owner===m.marker && location.pathname==='/' &&
+        !select(userSelector+', [data-message-author-role="assistant"], h4[data-conversation-role="assistant"]');
+    if(!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) ||
+       (prior.length && !m.chat) || (m.chat && location.href!==m.chat))return false;
+    const markers=collecting?[...prior,m.marker]:prior;
+    return turns.length===markers.length && turns.every((turn,i)=>
+      (turn?.textContent||'').match(/SC_SEO_[a-f0-9]{32}_(?:copy|hero|plate)\b/)?.[0]===markers[i]);
+  }
+  function allowed(m,node,uploading=false) {
+    if(!ad && m.type==='seo:journal') {
       const form=node?.closest('form');
       const files=form?.querySelectorAll('button[aria-label^="Remove "],button[data-testid*="attachment"]');
-      return owner===m.marker && location.pathname==='/' && node.isConnected && files?.length===1 &&
-        journalAttachment(files[0]) && !busy() && !select(userSelector+', [data-message-author-role="assistant"]');
+      return journalOwns(m) && node.isConnected && form && !busy() &&
+        (m.marker.endsWith('_hero') && !uploading ? files.length===1 && journalAttachment(files[0]) : !files.length);
     }
     if(!ad)return emptyChat(m.marker,node);
     const form=node?.closest('form');
@@ -94,8 +105,9 @@
   }
   async function collect(m) {
     const turns=users();
-    const turn=ad ? ownedTurn(m) : turns[0];
-    if(!turn || (!ad && (!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) ||
+    const seo=!ad && m.type==='seo:journal';
+    const turn=ad ? ownedTurn(m) : seo ? turns.at(-1) : turns[0];
+    if(!turn || (seo && !journalOwns(m,true)) || (!ad && !seo && (!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) ||
         turns.length!==1 || !turn.textContent.includes(m.marker))))return {state:'waiting'};
     if(busy())return {state:'working'};
     const answer=all('[data-message-author-role="assistant"],h4[data-conversation-role="assistant"]')
@@ -109,6 +121,10 @@
     const sources = [...new Set(images.map(el => el.currentSrc || el.src))];
     if(ad && m.op==='check')return {state:sources.length===1?'bound':'waiting'};
     if(ad && !sources.length)return {state:'working'};
+    if(seo && !sources.length){
+      const refused=/moderation_blocked|content_policy_violation|unable to generate|could(n’t|n't| not) (?:generate|create)|content polic|provider refusal|safety rejection|(?:can’t|can't|cannot) (?:help|generate|create|produce|comply)/i;
+      return {state:refused.test(answer)?'refused':'working'};
+    }
     if (!sources.length) {
       const response = all('[data-message-author-role="assistant"],h4[data-conversation-role="assistant"]')
         .map(el => (el.matches('h4') ? el.nextElementSibling : el)?.textContent || '').join(' ');
@@ -130,6 +146,7 @@
       reader.readAsDataURL(blob);
     });
     if(ad && (ownedTurn(m)!==turn || busy()))return {state:'waiting'};
+    if(seo && (!journalOwns(m,true) || users().at(-1)!==turn || busy()))return {state:'waiting'};
     return {state:'image', bytes};
   }
   // Only standalone journal tabs can consume this adapter. Project tabs keep their own bindings.
@@ -157,7 +174,8 @@
   }
   async function journal(m) {
     if(m.op==='collect'){
-      if(m.marker.endsWith('_hero'))return collect(m);
+      if(!journalOwns(m,true))return {state:'waiting'};
+      if(!m.marker.endsWith('_copy'))return collect(m);
       const turns=users();
       if(!/^\/c\/[a-f0-9-]+\/?$/.test(location.pathname) || turns.length!==1 ||
           !clean(turns[0]?.textContent).startsWith(m.marker+' ') || busy())return {state:'waiting'};
@@ -170,17 +188,17 @@
       if(!text || text.length>10000 || !text.includes('}'))return {state:'working'};
       return {state:'copy',text};
     }
-    if(!['prepare','send'].includes(m.op) || !m.prompt?.startsWith(m.marker+' ') || owner!==m.marker)
+    if(!['prepare','send'].includes(m.op) || !m.prompt?.startsWith(m.marker+' ') || !journalOwns(m))
       return {state:'waiting'};
     if(m.op==='prepare' && m.marker.endsWith('_hero') && !attachment){
       const node=editor();
-      if(!node || !emptyChat(m.marker,node) || draft(node) || attaching)return {state:'waiting'};
+      if(!node || !allowed(m,node,true) || draft(node) || attaching)return {state:'waiting'};
       if(!m.ref)return {state:'reference'};
       attaching=true;
       const ref=m.ref, bytes=Uint8Array.from(atob(ref.data),c=>c.charCodeAt(0));
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
       if(hash!==ref.sha256 || bytes.length!==ref.size || ref.name!=='sports-cave-black-frame.webp' ||
-          !emptyChat(m.marker,node) || draft(node))return {state:'blocked'};
+          !allowed(m,node,true) || draft(node))return {state:'blocked'};
       const data=new DataTransfer();
       data.items.add(new File([bytes],ref.name,{type:'image/webp'}));
       guardJournalUpload();
@@ -197,8 +215,9 @@
   }
   chrome.runtime.onMessage.addListener((m, sender, respond) => {
     if(!ad && sender.id===chrome.runtime.id && m?.type==='seo:journal' &&
-        /^SC_SEO_[a-f0-9]{32}_(copy|hero)$/.test(m.marker)){
-      journal(m).then(respond,()=>respond({state:'waiting'}));
+        /^SC_SEO_[a-f0-9]{32}_(copy|hero|plate)$/.test(m.marker)){
+      journal(m).then(result=>respond(m.job && m.op==='collect'?{...result,chat:location.href}:result),
+        ()=>respond({state:'waiting'}));
       return true;
     }
     if(sender.id===chrome.runtime.id && ad && m?.type==='studio:bind') {

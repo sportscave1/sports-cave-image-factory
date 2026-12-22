@@ -25,8 +25,14 @@
   async function pause(token, step, reason) {
     await request(token, 'pause', step, {reason}).catch(()=>{});
   }
-  async function desktop(token, initial, ownsRoom) {
-    const plan = await request(token, 'plan', initial);
+  globalThis.runJournalStudio=async(initial, transport)=>{
+    if(running)return;
+    running=true;
+    try{await desktop(null,initial,null,transport);}
+    finally{running=false;}
+  };
+  async function desktop(token, initial, ownsRoom, transport={request,pause}) {
+    const plan = await transport.request(token, 'plan', initial);
     if (!plan.source || plan.rooms?.length !== 3 || initial.outputs !== plan.first) return;
     if(ownsRoom && !await ownsRoom())return;
     const port = chrome.runtime.connectNative(host);
@@ -42,7 +48,7 @@
           else resolve();
         };
         const next = async () => {
-          const check = await request(token, 'poll', step.ad ? step : undefined);
+          const check = await transport.request(token, 'poll', step.ad ? step : undefined);
           if (!step.id || check.version !== step.version) return finish();
           if(ownsRoom && !await ownsRoom())return finish();
           port.postMessage({next:step.outputs});
@@ -50,12 +56,12 @@
         async function receive(message) {
           if (closed) return;
           if (message.type === 'error') {
-            await pause(token, step, message.reason);
+            await transport.pause(token, step, message.reason);
             return finish();
           }
           if (message.slot !== step.outputs) throw Error('Wrong slot');
           if (message.type === 'review') {
-            step = await request(token, 'review', step);
+            step = await transport.request(token, 'review', step);
             if (!step.id) return finish();
             port.postMessage({review:step.outputs});
           } else if (message.type === 'chunk') {
@@ -65,7 +71,7 @@
             chunks.push(data);
           } else if (message.type === 'ready' && size) {
             if(ownsRoom && !await ownsRoom())return finish();
-            step = await request(token, 'output', step, {slot:step.outputs}, new Blob(chunks));
+            step = await transport.request(token, 'output', step, {slot:step.outputs}, new Blob(chunks));
             chunks = [];
             size = 0;
             if (!step.id) {
@@ -84,7 +90,7 @@
         next().catch(finish);
       });
     } catch (error) {
-      await pause(token, step, error.message==='Studio transfer'?'transfer':'host');
+      await transport.pause(token, step, error.message==='Studio transfer'?'transfer':'host');
     } finally { port.disconnect(); }
   }
   async function room(token, step) {

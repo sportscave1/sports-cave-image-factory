@@ -111,13 +111,13 @@ def select(idea):
 
 
 def upload(job, raw):
+    encoded = photo(raw, hero=True)
     name = 'sc-journal-' + job['id'] + '.webp'
     prior = gql(FILE, query='filename:' + name)['files']['nodes']
     if prior:
         if len(prior) != 1 or not prior[0].get('id'):
             raise Review('Ambiguous Shopify file receipt. Review Files before retrying.')
         return prior[0]['id']
-    encoded = photo(raw, hero=True)
     target = gql(shop.STAGED_UPLOADS_CREATE_MUTATION, input=[dict(resource='IMAGE', filename=name,
                  mimeType='image/webp', httpMethod='POST')])['stagedUploadsCreate']
     if target['userErrors'] or not target['stagedTargets']:
@@ -196,10 +196,28 @@ def existing_post(job):
         raise Review('The Journal URL is already in use. Check the existing article in News.')
 
 
+def repair_target(job):
+    target = job['repair']
+    row = gql(ORIGINAL, id=target['article_id']).get('article')
+    # Preserve the original publication receipt and linked edition.
+    verify(dict(job, id=target['receipt'], refresh=target), row)
+    image = (row.get('image') or {}).get('url', '')
+    if job.get('reserved'):
+        if '/sc-journal-' + job['id'] + '.webp' not in image:
+            raise Review('Awaiting confirmation of the replacement photo. Check receipt again.')
+    elif row['updatedAt'] != target['updated'] or '/sc-journal-' + target['receipt'] + '.webp' not in image:
+        raise Review('The published post changed. No photo was replaced.')
+    return row
+
+
 def save(job, reserve):
     # A durable pre-send fence survives an uncertain response, process death and delayed search indexing.
     refresh = job.get('refresh')
-    if refresh:
+    if job.get('repair'):
+        if job.get('reserved'):
+            repair_target(job)
+            return job['original_url']
+    elif refresh:
         if refresh['product_id'] != job['gid'] or refresh['product_handle'] != job['product_handle']:
             raise Review('The Journal product match has changed.')
         if job.get('reserved'):
@@ -219,6 +237,16 @@ def save(job, reserve):
     p = listing(job['product_handle'], links=job.get('publish') is True)
     if not p or p['id'] != job['gid']:
         raise Review('Edition availability changed. Check the linked product.')
+    if job.get('repair'):
+        original = repair_target(job)
+        reserve(original)
+        image = dict(url=url, altText=original['image']['altText'])
+        result = gql(UPDATE, id=original['id'], article=dict(image=image))['articleUpdate']
+        if result['userErrors'] and not result.get('article'):
+            job['reserved'] = False
+            raise Review('Shopify declined the replacement photo.')
+        repair_target(job)
+        return job['original_url']
     payload = article_input(job, url, p)
     if refresh:
         original = check_original(job)

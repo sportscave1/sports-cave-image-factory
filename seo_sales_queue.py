@@ -10,14 +10,18 @@ import uuid
 
 import os_accounts
 from seo_companion import connect, _put, _setting, now, permitted
-from seo_sales_blog import Review, identity, briefs, parse_copy, reference
+from seo_sales_blog import EmptyHero, Review, identity, briefs, parse_copy, reference
+import seo_sales_studio as studio
 from seo_sales_metadata import clean_handle
 
 KEY = 'seo-sales:status'
 PREFIX = 'seo-sales:job:'
 REFRESH = 'journal-refresh-v1'
+ART = 'journal-art-v1'
 STEPS = {'prepare': 'Checking edition', 'copy': 'Writing sales copy', 'hero': 'Creating hero',
+         'fallback': 'Checking edition PSD', 'plate': 'Generating black frame', 'place': 'Placing PSD in Photoshop',
          'save': 'Saving hidden draft', 'done': 'Draft ready'}
+PROGRESS = dict(prepare=5, copy=25, hero=50, fallback=55, plate=60, place=75, save=90, done=100)
 LOG = logging.getLogger(__name__)
 
 
@@ -61,6 +65,8 @@ def put(cur, state, job):
     _put(cur, PREFIX + job['id'], job)
     if job.get('refresh'):
         state[REFRESH][job['id']] = 'error' if job.get('error') else job['step']
+    if job.get('repair'):
+        state[ART][job['repair']['receipt']] = 'error' if job.get('error') else job['step']
     items = state['pending']
     for i, row in enumerate(items):
         if row['id'] == job['id']:
@@ -71,7 +77,7 @@ def put(cur, state, job):
     if not job.get('error') and job['step'] != 'done':
         stage = list(STEPS).index(job['step'])
         items.insert(i, dict(id=job['id'], title=job['idea']['title'], label=label(job),
-                             stage=stage, percent=stage*25+5, updated_at=job['updated_at']))
+                             stage=stage, percent=PROGRESS[job['step']], updated_at=job['updated_at']))
 
 
 def transition(job, step):
@@ -98,6 +104,30 @@ def queue_refresh(user):
                         target_url='https://www.sportscaveshop.com/products/' + row['product_handle'])
             job = dict(id=key, idea=idea, publish=True, refresh=row, handle=row['handle'],
                        owner=user['id'], session=str(user.get('session_version') or 1))
+            transition(job, 'prepare')
+            put(cur, state, job)
+
+
+def queue_repairs(user, offset):
+    """Each test must finish and be inspected before the next group is requested."""
+    if not permitted(user):
+        raise PermissionError
+    with locked() as (cur, state):
+        batch = state.setdefault(ART, {})
+        if offset not in (0, 1, 2) or len(batch) != offset or any(v != 'done' for v in batch.values()):
+            return
+        for article, receipt, updated in studio.REPAIRS[offset:offset+1 if offset < 2 else None]:
+            old = _setting(cur, PREFIX+receipt)
+            gid = 'gid://shopify/Article/' + article
+            key = hashlib.sha256((ART + ':' + receipt).encode()).hexdigest()[:32]
+            if (old.get('step') != 'done' or old.get('refresh', {}).get('article_id') != gid
+                    or not old.get('publish') or _setting(cur, PREFIX+key)):
+                raise Review('Check the original publication receipt.')
+            job = {k: old[k] for k in ('handle', 'gid', 'product_handle', 'product', 'photos', 'copy')}
+            job.update(id=key, publish=True, original_url=old['url'], owner=user['id'],
+                       idea=dict(title='Photo · ' + old['copy']['headline']),
+                       session=str(user.get('session_version') or 1),
+                       repair=dict(article_id=gid, receipt=receipt, updated=updated))
             transition(job, 'prepare')
             put(cur, state, job)
 
@@ -142,7 +172,7 @@ def dashboard(user):
         raise PermissionError
     with connect() as conn, conn.cursor() as cur:
         state = _setting(cur, KEY)
-        cur.execute("""SELECT value - 'prompt' - 'photos' - 'ref' AS job FROM app_settings
+        cur.execute("""SELECT value - 'prompt' - 'photos' - 'ref' - 'studio' AS job FROM app_settings
                        WHERE key LIKE %s ORDER BY (value->>'step'='done'), updated_at DESC LIMIT 40""",
                     (PREFIX+'%',))
         return state, [r['job'] for r in cur.fetchall()]
@@ -176,6 +206,10 @@ def run(job, action, data):
         return reference(job['ref'])
     if job['step'] == 'prepare':
         shop.check()
+        if job.get('repair'):
+            studio.check_wall(job)
+            transition(job, 'fallback')
+            return {'active': True}
         if job.get('refresh'):
             shop.check_original(job)
         p, ref = shop.select(job['idea'])
@@ -195,7 +229,29 @@ def run(job, action, data):
         handle = job['refresh']['handle'] if job.get('refresh') else clean_handle(c['slug'])
         job.update(copy=c, handle=handle, prompt=job['photos'][c['room']-1])
         transition(job, 'hero')
-    elif action == 'hero':
+    elif action in ('hero', 'refused'):
+        try:
+            if action == 'refused':
+                raise EmptyHero('The image was declined.')
+            job['file'] = shop.upload(job, data)
+        except EmptyHero:
+            transition(job, 'fallback')
+        else:
+            transition(job, 'save')
+    elif job['step'] == 'fallback':
+        studio.start(job)
+        transition(job, 'plate')
+    elif action == 'plate':
+        studio.transfer(job, action, data)
+        transition(job, 'place')
+    elif action == 'plan':
+        return studio.transfer(job, action, data)
+    elif action == 'glass':
+        if job['attempts'] >= 3:
+            raise Review('Photoshop could not locate all four glass corners after three rooms.')
+        transition(job, 'fallback')
+    elif action == 'output':
+        studio.transfer(job, action, data)
         job['file'] = shop.upload(job, data)
         transition(job, 'save')
     elif job['step'] == 'save':
@@ -225,6 +281,7 @@ def tick(token, event, data=b''):
     with locked(token) as (cur, state):
         if stamp-state.get('seen', 0) > 22:
             state['seen'] = stamp
+            state['journal_studio'] = event.get('journal') == '2'
         if action == 'poll' and not state['pending'] and stamp-state.get('checked', 0) > (
                 21600 if state.get('access') == 'Shopify ready' else 300):
             state['checked'] = stamp
@@ -245,7 +302,7 @@ def tick(token, event, data=b''):
                 job['error'] = label(job)+' stopped. Check ChatGPT and Shopify before retrying.'
                 put(cur, state, job)
                 return {}
-            if step in ('copy','hero'):
+            if step in ('copy','hero','plate','place'):
                 try:
                     authorize(job)
                 except Review as exc:
@@ -253,13 +310,19 @@ def tick(token, event, data=b''):
                     put(cur, state, job)
                     return {}
                 if action == 'poll':
+                    if step == 'place':
+                        return dict(id=job['id'], step=step, marker=job['marker'], version=job['marker'], outputs=2)
                     return dict(id=job['id'], step=step, marker=job['marker'], sent=job['sent'],
+                                continuation=bool(job.get('chat_started')),
                                 prompt=job['marker']+' '+job['prompt'])
-                if action == 'permit' and not job['sent']:
+                if action == 'permit' and step != 'place' and not job['sent']:
                     job['sent'] = True
+                    job['chat_started'] = True
                     put(cur, state, job)
                     return {'ok': True}
                 if not ((action == step and job['sent']) or
+                        (step == 'hero' and action == 'refused' and job['sent']) or
+                        (step == 'place' and action in ('plan','output','glass')) or
                         (action == 'reference' and step == 'hero' and not job['sent'])):
                     raise ValueError
             elif action != 'poll':
@@ -295,7 +358,8 @@ async def route(request):
     if not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}', auth):
         return JSONResponse({}, 403, headers=HEADERS)
     event = dict(request.query_params)
-    limit = {'hero': 15*1024**2, 'copy': 12000}.get(event.get('action'), 0)
+    limit = 15*1024**2 if event.get('action') in ('hero', 'plate', 'output') else (
+        12000 if event.get('action') == 'copy' else 0)
     data = bytearray()
     async for chunk in request.stream():
         if len(data)+len(chunk) > limit:

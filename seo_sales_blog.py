@@ -14,6 +14,20 @@ class Review(ValueError):
     """Only controlled, non-sensitive explanations reach the queue."""
 
 
+class EmptyHero(Review):
+    """An empty wall or black insert cannot be a finished Journal hero."""
+
+
+def empty_hero(image):
+    # The brief centres the edition. Look inside it, away from rails,
+    # furniture and windows. Plain walls lack either contrast or fine detail.
+    from PIL import ImageStat
+    centre = image.convert('L').resize((240, 240)).crop((68, 68, 172, 172))
+    pixels = centre.tobytes()
+    edges = sum(abs(a-b) > 22 for a, b in zip(pixels, pixels[1:]))
+    return ImageStat.Stat(centre).stddev[0] < 21 or edges < len(pixels) * .045
+
+
 def identity(idea):
     title = ' '.join(re.findall(r'[^\W_]+', idea['title'].casefold()))
     return hashlib.sha256(('sales-blog/v1:' + title).encode()).hexdigest()[:32]
@@ -112,6 +126,8 @@ def photo(raw, *, hero):
                 or hero and abs(source.width / source.height - 1) > .05):
             raise Review('Expected one full-size square hero and a verified product photo.')
         image = ImageOps.exif_transpose(source).convert('RGB')
+        if hero and empty_hero(image):
+            raise EmptyHero('The frame appears empty. Check the Photoshop placement.')
         image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
         buf = BytesIO()
         image.save(buf, 'WEBP', quality=93)

@@ -29,6 +29,15 @@ def controls(user, *, manage=False):
                 if st.button('Queue and publish 30 Journal updates', key='journal-refresh'):
                     queue.queue_refresh(user)
                     st.rerun()
+            if state.get('journal_studio') and current['online']:
+                repairs = state.get(queue.ART, {})
+                count = len(repairs)
+                st.caption(f"Journal photo repairs · {list(repairs.values()).count('done')} of 6 complete")
+                if count < 3 and all(s == 'done' for s in repairs.values()):
+                    buttons = ['Repair Messi vs Ronaldo photo', 'Repair LeBron photo', 'Repair remaining four photos']
+                    if st.button(buttons[count], key=f'journal-photos-{count}'):
+                        queue.queue_repairs(user, count)
+                        st.rerun()
             if manage:
                 if st.button('Pause blog queue' if enabled else 'Resume blog queue'):
                     queue.change(user, enabled=not enabled)
@@ -61,7 +70,7 @@ def controls(user, *, manage=False):
                             queue.change(user, retry=job['id'])
                             st.rerun()
                     else:
-                        st.progress((list(queue.STEPS).index(job['step'])+1)*20,
+                        st.progress(queue.PROGRESS[job['step']],
                                     text=queue.label(job) if job['started'] else 'Queued')
         status()
 

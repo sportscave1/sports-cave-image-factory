@@ -110,7 +110,7 @@ def test_upload_reuses_file_and_passes_filename_query_to_transport(monkeypatch):
     name = 'sc-journal-' + job['id'] + '.webp'
     uploaded, files = [], []
     image = BytesIO()
-    Image.new('RGB', (1254, 1254), 'black').save(image, 'PNG')
+    Image.effect_noise((240, 240), 110).resize((1254, 1254)).save(image, 'PNG')
 
     def request(document, variables, timeout):
         if document == shop.FILE:
