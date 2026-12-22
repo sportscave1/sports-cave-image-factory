@@ -108,6 +108,18 @@ def candidates(store,row):
     return store.q(sql,args)
 
 
+def preview_customer(customer):
+    """Exclude the example's rotating opt-out link from preview and test comparisons.
+
+    The test recipient's own link is verified separately in CampaignStore.test_campaign.
+    Keep the original Shopify record intact for consent and delivery checks.
+    """
+    address=customer.get('defaultEmailAddress')
+    if not isinstance(address,dict) or 'marketingUnsubscribeUrl' not in address:
+        return customer
+    return {**customer,'defaultEmailAddress':{k:v for k,v in address.items() if k!='marketingUnsubscribeUrl'}}
+
+
 def cached_candidate(row,candidate):
     """Previously verified local facts are display-only, never send authority."""
     from crm_logic import date
@@ -139,7 +151,7 @@ def cached_candidate(row,candidate):
     facts=order_facts(None,order,row['config']['draft']['rules']) if kind in ('post_purchase','fulfilled') else {}
     if not qualifies(row['config']['draft'],profile,facts):return None
     return dict(key=candidate['key'],label=' '.join(filter(None,[profile.get('firstName'),profile.get('lastName')])) or candidate.get('name') or 'Eligible customer',
-                _customer=profile,_order=order,_lifecycle_orders=orders,_cached=True)
+                _customer=preview_customer(profile),_order=order,_lifecycle_orders=orders,_cached=True)
 
 
 def verify(store,shop,row,candidate):
@@ -170,7 +182,7 @@ def verify(store,shop,row,candidate):
     facts=order_facts(shop,order,row['config']['draft']['rules']) if kind in ('post_purchase','fulfilled') else {}
     if not qualifies(row['config']['draft'],customer,facts):raise ValueError('Preview customer does not match flow rules.')
     return dict(key=candidate['key'],label=' '.join(filter(None,[customer.get('firstName'),customer.get('lastName')])) or candidate.get('name') or 'Eligible customer',
-                _customer=customer,_order=order,_lifecycle_orders=plan['orders'])
+                _customer=preview_customer(customer),_order=order,_lifecycle_orders=plan['orders'])
 
 
 def context(state,store,*,refresh=False):

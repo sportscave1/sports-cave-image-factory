@@ -153,6 +153,44 @@ class GalleryTests(TestCase):
 
 
 class PreviewTests(TestCase):
+    def test_rotating_example_opt_out_preserves_order_and_consent_checks(self):
+        from crm_flow_preview import selected,fingerprint
+        store,shop,row,candidate,operational=preview_wire()
+        customer=shop.customer.return_value
+        line=shop.orders.return_value['nodes'][0]['lineItems']['nodes'][0]
+        line['quantity']=1
+        address=customer['defaultEmailAddress']
+        address['marketingUnsubscribeUrl']='https://example.invalid/opt-out/first'
+        with patch('crm_lifecycle_shopify.order_facts',return_value=operational),patch('crm_flow_preview.now',return_value=AT):
+            displayed=fingerprint(deepcopy(verify(store,shop,row,candidate)))
+            self.assertIn('marketingUnsubscribeUrl',address)
+            pin={'selected':displayed,'options':[candidate]}
+            address['marketingUnsubscribeUrl']='https://example.invalid/opt-out/second'
+            with patch('crm_flow_preview.context',return_value=pin):
+                fresh=selected({},store,fresh=True)
+                self.assertEqual(fresh['_preview_token'],displayed['_preview_token'])
+                self.assertNotIn('marketingUnsubscribeUrl',json.dumps(fresh,default=str))
+                self.assertNotIn('marketingUnsubscribeUrl',json.dumps(displayed,default=str))
+                shop.customer.assert_called_with(A,fresh=True)
+                address['emailAddress']='different@example.invalid'
+                with self.assertRaises(ValueError):selected({},store,fresh=True)
+                address['emailAddress']=customer['email']
+                line['quantity']+=1
+                with self.assertRaisesRegex(ValueError,'customer/order changed'):selected({},store,fresh=True)
+                line['quantity']-=1
+                customer['emailMarketingConsent']['marketingState']='UNSUBSCRIBED'
+                address['marketingState']='UNSUBSCRIBED'
+                with self.assertRaisesRegex(ValueError,'eligible'):selected({},store,fresh=True)
+
+    def test_cached_example_does_not_retain_the_unsubscribe_link(self):
+        from crm_flow_preview import cached_candidate
+        _,shop,row,candidate,_=preview_wire('welcome')
+        customer=shop.customer.return_value
+        customer['defaultEmailAddress']['marketingUnsubscribeUrl']='https://example.invalid/opt-out/first'
+        preview=cached_candidate(row,{**candidate,'profile':customer,'verified_at':AT})
+        self.assertNotIn('marketingUnsubscribeUrl',preview['_customer']['defaultEmailAddress'])
+        self.assertIn('marketingUnsubscribeUrl',customer['defaultEmailAddress'])
+
     def test_native_delivery_reuses_history_without_changing_eligibility(self):
         from crm_collector_resolver import with_history
         store,shop,_,_,_=preview_wire('win_back')
@@ -187,6 +225,7 @@ class PreviewTests(TestCase):
                 CampaignStore.test_campaign(store,USER,saved['id'],1,recipient=ADDRESS,confirmed=True,operation_id=str(uuid.uuid4()),env={},shop=shop)
         args=send.call_args.kwargs
         self.assertEqual(args['recipient'],ADDRESS);self.assertNotEqual(args['recipient'],data['_customer']['email'])
+        self.assertEqual(args['message']['unsubscribe_url'],internal['defaultEmailAddress']['marketingUnsubscribeUrl'])
         self.assertIn('Fixture Ada',args['message']['subject']);self.assertIn(IMAGE,args['message']['html'])
         store.enqueue.assert_not_called()
 
