@@ -159,6 +159,8 @@ def prepare(item, mapping, *, trial_sport=None):
     if job.get('product_destination'):
         try:
             target = shop.product_url(shop.featured_product(job))
+        except shop.ClosedEdition:
+            raise api.Problem('Edition closed or unverified. Pinterest and email are on hold.') from None
         except shop.Review:
             raise api.Problem('Check the featured Shopify edition before posting.', retry=60) from None
         description = products.description(job['copy'], row['tags'], sport)

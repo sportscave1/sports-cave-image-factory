@@ -20,6 +20,7 @@ CHECK = """query BlogAccess {
 EDITION = """query Edition($handle:String!){
   productByIdentifier(identifier:{handle:$handle}){
     id title handle status onlineStoreUrl productType tags
+    editionMetafields:metafields(first:30,namespace:"sports_cave"){nodes{key value}}
     collections(%s){nodes{title handle}}
     variants(first:100){nodes{id price availableForSale selectedOptions{name value}}}
   }
@@ -69,11 +70,37 @@ def check():
         raise Review('Check Shopify News blog access.')
 
 
-def listing(handle, *, links=False):
+def edition_open(product):
+    """Shopify variants can stay orderable after the numbered run is closed."""
+    from crm_catalogue import UNAVAILABLE_EDITIONS
+    fields = {m['key']: str(m.get('value', '')).strip().lower()
+              for m in (product.get('editionMetafields') or {}).get('nodes', [])}
+    if (fields.get('edition_enabled') != 'true' or fields.get('is_sold_out', 'false') != 'false'
+            or fields.get('edition_status', '') in UNAVAILABLE_EDITIONS | {'inactive', 'disabled'}):
+        return False
+    try:
+        total = int(fields['edition_total'])
+        number = int(fields['edition_next_number'])
+        # The storefront also closes the purchase controls above number 100.
+        return (1 <= number <= min(total, 100)
+                and int(fields.get('next_edition_number', number)) == number
+                and all(0 < int(fields[k]) <= total for k in ('edition_remaining', 'remaining_count') if k in fields)
+                and all(0 <= int(fields[k]) < total for k in ('edition_sold_count', 'sold_count') if k in fields))
+    except (ValueError, KeyError):
+        return False
+
+
+class ClosedEdition(Review):
+    pass
+
+
+def listing(handle, *, links=False, promotion=True):
     p = gql(LINK_PRODUCT if links else PRODUCT, handle=handle).get('productByIdentifier') or {}
     if (p.get('status') != 'ACTIVE' or p.get('handle') != handle or not p.get('onlineStoreUrl')
             or urlsplit(p['onlineStoreUrl']).path.rstrip('/') != '/products/' + handle):
         return None
+    if promotion and not edition_open(p):
+        raise ClosedEdition('Edition closed or availability unverified. Check Edition Ops or choose another product.')
     for v in p['variants']['nodes']:
         options = {o['name'].lower(): o['value'] for o in v['selectedOptions']}
         if (v['availableForSale'] and float(v['price']) > 0 and options.get('size')
@@ -98,7 +125,18 @@ def product_url(product):
     return ORIGIN + '/products/' + product['handle']
 
 
-def select(idea):
+def check_journal_destination(doc):
+    """Recheck the live edition even for a previously saved or scheduled draft."""
+    if not doc.get('campaign_key', '').startswith('sc_journal_product_'):
+        return
+    from seo_companion_audit import ORIGIN
+    url = doc.get('content', {}).get('cta_url') or ''
+    match = re.fullmatch(re.escape(ORIGIN) + r'/products/([a-z0-9][a-z0-9_-]*)', url)
+    if not match or not listing(match[1]):
+        raise ClosedEdition('Journal edition unavailable. Check the product before delivery.')
+
+
+def select(idea, *, promotion=True):
     from ads_product_catalog import verify_live_black_frame_variant
     from seo_blog_ideas import TARGET
     if not TARGET.fullmatch(idea['target_url']):
@@ -114,7 +152,12 @@ def select(idea):
         rows.sort(key=lambda p: -len(terms.intersection(re.findall(r'\w+', p['title'].casefold()))))
         candidates = [p['handle'] for p in rows[:4]]
     for handle in candidates:
-        p = listing(handle)
+        try:
+            p = listing(handle, promotion=promotion)
+        except ClosedEdition:
+            if kind == 'products':
+                raise
+            continue
         if not p:
             continue
         try:
@@ -250,7 +293,8 @@ def save(job, reserve):
     url = (media.get('image') or {}).get('url')
     if media.get('fileStatus') != 'READY' or not url:
         raise Review('Shopify has not confirmed the hero image. Review Files.')
-    p = listing(job['product_handle'], links=job.get('publish') is True)
+    p = listing(job['product_handle'], links=job.get('publish') is True,
+                promotion=not (refresh or job.get('repair')))
     if not p or p['id'] != job['gid']:
         raise Review('Edition availability changed. Check the linked product.')
     if job.get('repair'):

@@ -19,6 +19,63 @@ PRODUCT = dict(id='gid://shopify/Product/123', handle='warne', title='Shane Warn
                collections=dict(nodes=[dict(title='Cricket', handle='cricket')]))
 
 
+def edition_product(**changes):
+    fields = dict(edition_enabled='true', edition_total='100', edition_next_number='100',
+                  edition_status='limited_release', edition_remaining='1', edition_sold_count='99')
+    fields.update(changes)
+    available = dict(availableForSale=True, price='99', selectedOptions=[
+        dict(name='Size', value='Large'), dict(name='Frame', value='Black')])
+    return dict(PRODUCT, status='ACTIVE', variants=dict(nodes=[available]),
+                editionMetafields=dict(nodes=[dict(key=k, value=v) for k,v in fields.items()]))
+
+
+@pytest.mark.parametrize('change', [
+    dict(edition_enabled='false'), dict(edition_status='archived'), dict(is_sold_out='true'),
+    dict(edition_remaining='0'), dict(edition_next_number='101'), dict(edition_next_number='N/A'),
+    dict(edition_sold_count='100'), dict(remaining_count='0'), dict(next_edition_number='101'),
+    dict(edition_total='200',edition_next_number='101')])
+def test_archive_beats_shopify_variant_availability(monkeypatch, change):
+    product = edition_product(**change)
+    def read(query, **kwargs):
+        assert 'editionMetafields:metafields' in query and 'sports_cave' in query
+        return dict(productByIdentifier=product)
+    monkeypatch.setattr(shop,'gql',read)
+    with pytest.raises(shop.ClosedEdition):
+        shop.select(dict(target_url=product['onlineStoreUrl']))
+    with pytest.raises(shop.ClosedEdition):
+        shop.listing(product['handle'],links=True)
+    assert shop.listing(product['handle'],promotion=False)==product
+
+
+def test_last_edition_still_available_and_collection_skips_archives(monkeypatch):
+    import ads_product_catalog
+    closed = edition_product(edition_status='archived')
+    last = dict(edition_product(), handle='next', id='gid://shopify/Product/999',
+                onlineStoreUrl='https://www.sportscaveshop.com/products/next')
+    def read(query, **kw):
+        if query == shop.COLLECTION:
+            return dict(collectionByIdentifier=dict(products=dict(nodes=[closed,last])))
+        return dict(productByIdentifier=last if kw['handle']=='next' else closed)
+    monkeypatch.setattr(shop,'gql',read)
+    monkeypatch.setattr(ads_product_catalog,'verify_live_black_frame_variant',
+                        lambda gid,handle:dict(original_black_image_url='fixture'))
+    assert not shop.edition_open(PRODUCT)
+    assert shop.select(dict(target_url='https://www.sportscaveshop.com/collections/cricket',
+                            title='Test',question='Cricket')) == (last,'fixture')
+
+
+def test_closed_edition_cannot_reach_campaign_review_or_dispatch(monkeypatch):
+    import crm_campaign_send
+    import crm_buyer_segments
+    doc = dict(campaign_key='sc_journal_product_fixture',content=dict(cta_url=PRODUCT['onlineStoreUrl']),
+               shopify_segment_ids=['gid://shopify/Segment/123'])
+    monkeypatch.setattr(shop,'gql',lambda *a,**kw:dict(productByIdentifier=edition_product(edition_status='archived')))
+    with pytest.raises(shop.ClosedEdition):
+        crm_campaign_send.review(None,None,dict(document=doc))
+    assert crm_buyer_segments.dispatch_exclusions(None,doc,[{'hash':'one'},{'hash':'two'}])=={'one','two'}
+    shop.check_journal_destination(dict(campaign_key='other'))
+
+
 def test_real_status_and_retry(monkeypatch):
     monkeypatch.setattr(queue, '_put', lambda *a: None)
     job = dict(id='a'*32, idea=dict(title='Fixture'))
@@ -77,8 +134,8 @@ def test_retry_after_lost_response(database, monkeypatch, trial):
     monkeypatch.setattr(queue,'permitted',lambda u: u == user)
     monkeypatch.setattr(queue.os_accounts.DEFAULT_STORE,'get_user',lambda uid:user)
     monkeypatch.setattr(shop,'check',lambda:None)
-    monkeypatch.setattr(shop,'select',lambda idea:(PRODUCT,'test'))
-    monkeypatch.setattr(shop,'listing',lambda handle, *, links:PRODUCT if links else None)
+    monkeypatch.setattr(shop,'select',lambda idea, *, promotion:(PRODUCT,'test') if promotion else None)
+    monkeypatch.setattr(shop,'listing',lambda handle, *, links, promotion:PRODUCT if links and promotion else None)
     monkeypatch.setattr(shop,'upload',lambda job,raw:'media')
     with pytest.raises(PermissionError):
         queue.tick('z'*43,dict(action='poll'))

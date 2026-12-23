@@ -91,6 +91,13 @@ def dispatch_exclusions(engine, doc, recipients):
     Any failed/partial Shopify read raises before touching provider idempotency.
     Never modify an already attempted batch to retry a different payload.
     """
+    if doc.get('campaign_key','').startswith('sc_journal_product_'):
+        from seo_sales_shopify import ClosedEdition, check_journal_destination
+        try:
+            check_journal_destination(doc)
+        except ClosedEdition:
+            # Close the whole batch through the normal remove-only dispatch fence.
+            return {row['hash'] for row in recipients}
     if not doc.get('shopify_segment_ids'): return set()
     from crm_campaign_review_reads import selected_profiles
     from crm_logic import eligibility, recipient_hash

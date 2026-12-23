@@ -303,7 +303,7 @@ def run(job, action, data):
             return {'active': True}
         if job.get('refresh'):
             shop.check_original(job)
-        p, ref = shop.select(job['idea'])
+        p, ref = shop.select(job['idea'], promotion=not job.get('refresh'))
         if job.get('refresh') and p['id'] != job['refresh']['product_id']:
             raise Review('The matched product changed. Check the Journal edition.')
         prompt, photos = briefs(job['idea'], p, job['id'])

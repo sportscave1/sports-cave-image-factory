@@ -34,7 +34,7 @@ def test_refresh_batch(database, monkeypatch):
                     templateSuffix='', isPublished=True, publishedAt='2024-01-01')
     product = dict(PRODUCT, id=target['product_id'], handle=target['product_handle'])
     monkeypatch.setattr(shop, 'check', lambda: None)
-    monkeypatch.setattr(shop, 'select', lambda idea: (product, 'reference'))
+    monkeypatch.setattr(shop, 'select', lambda idea, *, promotion: (product, 'reference') if not promotion else None)
     monkeypatch.setattr(queue, 'briefs', lambda *args: ('prompt', ['room']*3))
     monkeypatch.setattr(shop, 'listing', lambda *a, **k: product)
     monkeypatch.setattr(shop, 'upload', lambda *args: 'media')

@@ -76,10 +76,17 @@ def production_checks(doc,cfg,env=None,*,reviewed_audience=False,email_size=None
     except Exception:live['Production email size can be measured']=False
     return {**test,**live,'Marketing delivery enabled':Config(env).enabled}
 
+def _check_edition(doc):
+    if doc.get('campaign_key','').startswith('sc_journal_product_'):
+        from seo_sales_shopify import check_journal_destination
+        check_journal_destination(doc)
+
+
 def review(shop,store,editor,env=None,*,audience_job=None):
     from email_loading import stage
     from crm_campaign_review_reads import timed
     doc=deepcopy(editor['document']);doc['copy_reviewed']=True
+    _check_edition(doc)
     with stage('Campaign review','authoritative_audience'):
         if audience_job is not None:
             from crm_campaign_audience_prepare import fingerprint
@@ -163,6 +170,7 @@ def queue_campaign(shop,store,user,editor,operation_id,*,env=None,snapshot_id=No
     reviewed=load(store,identity,snapshot_id)
     if reviewed['campaign_version']!=saved['version']:raise ValueError('Campaign changed; review again.')
     doc=reviewed['document'];state={'recipients':reviewed['recipients']}
+    _check_edition(doc)
     from crm_campaign_contract import capture,validate
     cfg=validate(reviewed['render_settings'],capture(store.render_settings(env),env))
     from crm_email_size import validate_rendered_email

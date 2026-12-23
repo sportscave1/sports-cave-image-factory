@@ -166,6 +166,19 @@ def test_no_product_pin_keeps_confirmed_post_and_analytics(workflow, response):
     assert api.request.call_count==2
 
 
+def test_archived_after_shopify_holds_pin_and_email(workflow, monkeypatch):
+    import seo_sales_shopify as shop
+    submit, poll, store, sql = workflow
+    job, _ = submit('trial', direct=True)
+    monkeypatch.setattr(shop, 'listing', Mock(side_effect=shop.ClosedEdition('Edition closed')))
+    assert pins.process_one() and not pins.process_one()
+    saved = poll(job)
+    assert saved['pinterest']['status']=='failed' and 'Edition closed' in saved['pinterest']['note']
+    assert 'email' not in saved and saved['step']=='done'
+    api.request.assert_not_called()
+    store.save.assert_not_called()
+
+
 def test_changed_edition_blocks_wrong_product_links(workflow, monkeypatch):
     import seo_sales_shopify as shop
     submit, poll, store, sql = workflow
