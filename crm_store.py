@@ -84,6 +84,11 @@ class Store:
         return self.q("UPDATE crm_campaigns SET status='SCHEDULED',scheduled_at=%s,updated_at=now() WHERE id=%s AND status='DRAFT' RETURNING *",(at,object_id),True)
     def pause_campaign(self,object_id):self.q("UPDATE crm_campaigns SET resume_status=status,status='PAUSED',updated_at=now() WHERE id=%s AND status IN ('SCHEDULED','BUILDING','SENDING')",(object_id,))
     def resume_campaign(self,object_id):self.q("UPDATE crm_campaigns SET status=resume_status,resume_status=NULL,updated_at=now() WHERE id=%s AND status='PAUSED' AND resume_status IN ('SCHEDULED','BUILDING','SENDING')",(object_id,))
+    def active_suppression_hashes(self):
+        rows=self.q('SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true LIMIT 100001')
+        if len(rows)>100000:raise ValueError('Suppression set exceeds interactive limit; production worker review required.')
+        return {r['recipient_hash'] for r in rows},{r['shopify_customer_id'] for r in rows if r['shopify_customer_id']}
+
     def suppressed(self,customer_id,hashed):
         return bool(self.q('SELECT 1 FROM crm_suppressions WHERE recipient_hash=%s OR shopify_customer_id=%s LIMIT 1',(hashed,customer_id),True))
     def suppress(self,hashed,customer_id,reason,source,address=None):

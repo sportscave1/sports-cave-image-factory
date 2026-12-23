@@ -140,11 +140,6 @@ class WorkspaceRecords(BrandTemplates):
     def frequency_blocked(self,hashed,hours=16):
         return bool(self.q("SELECT 1 FROM crm_marketing_sends WHERE recipient_hash=%s AND test_send=false AND status IN ('ACCEPTED','SUBMITTING','UNCERTAIN') AND first_submitted_at>=%s LIMIT 1",(hashed,now()-timedelta(hours=hours)),True))
 
-    def active_suppression_hashes(self):
-        rows=self.q('SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true LIMIT 100001')
-        if len(rows)>100000:raise ValueError('Suppression set exceeds interactive limit; production worker review required.')
-        return {r['recipient_hash'] for r in rows},{r['shopify_customer_id'] for r in rows if r['shopify_customer_id']}
-
     def selected_suppression_state(self,identities,hashes,hours=16):
         """Same eligibility policy, restricted to this selected audience."""
         rows=self.q('''SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true

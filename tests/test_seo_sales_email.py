@@ -212,7 +212,9 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
         assert mail['label'] == 'Sending campaign'
         store.q("UPDATE crm_marketing_sends SET due_at=now()-interval '1 second' WHERE campaign_id=%s",(cid,))
         transport = Transport()
-        engine = Engine(store, shop, SimpleNamespace(batch_transport=transport), Config(LIVE))
+        # Production dispatch uses the base worker store, not the editor's CampaignStore.
+        from crm_store import Store
+        engine = Engine(Store(connect), shop, SimpleNamespace(batch_transport=transport), Config(LIVE))
         dispatch(engine)
         engine.complete_campaigns()
         advance()
