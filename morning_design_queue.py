@@ -135,6 +135,11 @@ def _job_prompt(key, title, recommendation, *, primary_market="", approved_displ
         creative = creative_prompt(approved_display_title, recommendation, primary_market, sport=sport, label=title)
     else:
         creative = _prompt(title, recommendation, primary_market=primary_market, approved_display_title=approved_display_title)
+    from design_rivalry_confrontation import is_new_rivalry_brief, apply_scope
+    if is_new_rivalry_brief(title, recommendation):
+        # Keep the existing prompt heading for queue recovery; insert after it.
+        heading, sep, body = creative.partition('\n\n')
+        creative = heading + sep + apply_scope(body)
     return creative + (
         '\n\nAUTOMATIC DESIGN QUEUE RECEIPT\n'
         f'Include morning_design_job_id = "{key}" in the final .upload.json handoff. '

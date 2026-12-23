@@ -310,7 +310,7 @@ Return one concise handoff in this order:
 Return one recommendation, not a concept menu or multiple visible title options.
 """.strip()
 
-RIVALRY_FACE_OFF_FIND_IMAGES_RULES = 'Find strong individual photographs of both principals from the appropriate era.'
+RIVALRY_FACE_OFF_FIND_IMAGES_RULES = 'Find strong individual photographs of both principals from the appropriate era. Prefer naturally inward-facing, tight, intense profiles with compatible eye-lines and scale; prioritize real likeness and source clarity if a perfect stare-down pair is unavailable.'
 
 RIVALRY_FACE_OFF_INLINE_IMAGE_RESULT_RULES = COMMON_FIND_IMAGES_PROMPT
 
@@ -320,10 +320,10 @@ RIVALRY_FACE_OFF_GENERATION_RULES = f"""
 Create one original Sports Cave Rivalry Face-Off collector artwork around the verified rivalry-specific emotional hook. THE MENTALITY is a benchmark only for emotional tension, close-up realism, premium restraint and collector appeal. Do not recreate, duplicate or reskin it. Do not reuse its title, exact portrait positions, smoke pattern, border geometry or layout measurements. The result must belong to the same premium Sports Cave collector family while having its own title, atmosphere, identity and emotional reason to exist.
 
 TWO OPPOSING CO-EQUAL HEROES
-Two opposing co-equal heroes carry the artwork. Use exactly two principal rivals. No third person. Both must be visually dominant, recognisable at Shopify-thumbnail size and balanced in importance. Prefer close portrait, head-and-shoulders or upper-torso presentation with comparable facial scale, aligned eye lines where natural, controlled central negative space and immediate psychological confrontation. Adapt positioning, crop depth and central spacing to the authentic sources and rivalry story. Never reduce either rival to a ghost, background figure or secondary action image.
+Two opposing co-equal heroes carry the artwork. Use exactly two principal rivals. No third person. Both must be visually dominant, recognisable at Shopify-thumbnail size and balanced in importance. Prefer close portrait, head-and-shoulders or upper-torso presentation with comparable facial scale, matched eye height, very close inward-facing eye lines, narrow central negative space and immediate fierce psychological confrontation. Adapt positioning, crop depth and central spacing to the authentic sources and rivalry story. Never reduce either rival to a ghost, background figure or secondary action image.
 
 AUTHENTIC SOURCE PHOTOGRAPHS
-Use exactly one selected real final-use photograph for each principal as an immutable source asset. Composite the actual photographs. Preserve identity, facial structure, expression, eye direction, skin texture, hair, body proportions, pose, uniform, equipment, era and photographic characteristics. Do not mirror, rotate, repose or reconstruct either person. Never regenerate a face, face-swap, turn a head, manufacture eye contact, combine a face from one source with another body, change a uniform or jersey number, remove authentic equipment or invent missing anatomy. Build and simplify the artwork around the available crops. Never create a generated jersey-back replacement. Jersey-back artwork belongs to the separate Legends Jersey Display style.
+Use exactly one selected real final-use photograph for each principal as an immutable source asset. Composite the actual photographs. Preserve identity, facial structure, expression, eye direction, skin texture, hair, body proportions, pose, uniform, equipment, era and photographic characteristics. Do not mirror, rotate, repose or reconstruct either person outside the controlled photograph-referenced confrontation exception for new face-off artwork only. Never regenerate a face, face-swap, turn a head beyond the minimal adjustment permitted by that exception, manufacture a different likeness, combine a face from one source with another body, change a uniform or jersey number, remove authentic equipment or invent missing anatomy. Build and simplify the artwork around the available crops. Never create a generated jersey-back replacement. Jersey-back artwork belongs to the separate Legends Jersey Display style.
 
 ONE ORIGINAL COLLECTOR TITLE ONLY
 Use the single strongest rivalry-specific collector title selected from the research. It should usually contain one to four words, feel like a memorable film title or legendary chapter, remain readable at thumbnail size and avoid advertising language. Do not automatically start with THE, use VS, use the principals' names or reuse a benchmark/example title. Show no subtitle, Legacy Edition, Rivalry Edition, Collector's Edition, tagline, supporting line, descriptive sentence or second headline unless the user explicitly requests a special-release secondary line.
@@ -342,9 +342,9 @@ Use the exact supplied official Sports Cave plaque asset. Preserve its emblem, S
 RIVALRY_FACE_OFF_REVIEW_RULES = """
 Require exactly two recognisable co-equal rivals, two correctly mapped full names, one verified authentic signature per rival, the exact unchanged Sports Cave plaque, one original rivalry-specific title only, a thin contained border, landscape 4:3 presentation and authentic photographic realism.
 
-Reject the artwork if it resembles a reskin of THE MENTALITY; repeats that benchmark's title, portrait placement, smoke pattern, border geometry or measurements; uses a generic rivalry story; includes a subtitle, edition label, tagline, supporting line or second headline without an explicit special-release request; adds a third person or competing scenery; makes either face small or secondary; reconstructs a face, pose, uniform or anatomy; swaps signatures; recreates the plaque; or uses a busy generic AI sports background.
+Reject the artwork if it resembles a reskin of THE MENTALITY; repeats that benchmark's title, portrait placement, smoke pattern, border geometry or measurements; uses a generic rivalry story; includes a subtitle, edition label, tagline, supporting line or second headline without an explicit special-release request; adds a third person or competing scenery; makes either face small or secondary; reconstructs a face, uniform or anatomy, or exceeds the controlled confrontation exception for minimally adjusted gaze, head angle, posture or expression; swaps signatures; recreates the plaque; or uses a busy generic AI sports background.
 
-Confirm that the title, emotional hook, source-photo relationship, crop balance, team-colour atmosphere, background texture, lighting mood, border/divider detail, names, signatures and final collector personality are genuinely specific to this rivalry. Recommend the smallest correction that preserves both authentic source photographs and every successful element.
+Confirm both faces dominate, directly engage each other with believable eye-lines at closely matched eye height and scale, and convey controlled fierce tension rather than unrelated action poses. Confirm that the title, emotional hook, source-photo relationship, crop balance, team-colour atmosphere, background texture, lighting mood, border/divider detail, names, signatures and final collector personality are genuinely specific to this rivalry. Recommend the smallest correction that preserves both authentic source photographs and every successful element.
 """.strip()
 
 RIVALRY_FACE_OFF_SIGNATURE_PLACEMENT_RULES = """
@@ -742,7 +742,7 @@ Select the single strongest verified moment of the subject's career, not a caree
 """.strip(),
         "rivalry_faceoff": """
 RIVALRY FACE-OFF TYPE CONTRACT - BALANCED COMPETITIVE TENSION
-Communicate a verified competitive history through exactly two co-equal principals. Use two genuine high-resolution photographs with compatible crops, scale and camera angles so both rivals naturally face toward the central tension where their real eye-lines and body directions support it. Balance facial size, brightness, sharpness and visual weight. Preserve authentic era, teams/countries, uniforms and rivalry cues without making the scene a shared celebration. Never mirror, rotate, re-pose, turn a head or reconstruct anatomy to manufacture a face-off; Find Images must replace an incompatible source. Include trophies only when directly relevant to the rivalry story.
+Communicate a verified competitive history through exactly two co-equal principals. Use two genuine high-resolution photographs with compatible crops, scale and camera angles so both rivals naturally face toward the central tension where their real eye-lines and body directions support it. Balance facial size, brightness, sharpness and visual weight. Preserve authentic era, teams/countries, uniforms and rivalry cues without making the scene a shared celebration. Never mirror or reconstruct anatomy to manufacture a face-off; Find Images must prefer compatible sources. For new face-off artwork only, follow the controlled photo-referenced confrontation exception if the best genuine source pair cannot naturally achieve close eye contact. Include trophies only when directly relevant to the rivalry story.
 """.strip(),
         "legends_jersey_display": """
 LEGENDS JERSEY DISPLAY TYPE CONTRACT - LOCKED REAR-JERSEY SERIES
@@ -1547,6 +1547,9 @@ def finalize_generation_handoff(prompt, *, include_motorsport=True):
         prompt = "\n\n".join((prompt, COLLECTOR_FINISH_AND_NATURAL_BLENDING_RULES))
     if include_motorsport and MOTORSPORT_ARTWORK not in prompt:
         prompt = "\n\n".join((MOTORSPORT_ARTWORK, prompt))
+    from design_rivalry_confrontation import apply_scope
+    if RIVALRY_FACE_OFF_CORE_PRINCIPLES_MARKER in prompt:
+        prompt = apply_scope(prompt)
     return "\n\n".join((FINAL_GENERATION_EXECUTION_CONTRACT, prompt, command))
 
 
@@ -1824,7 +1827,7 @@ def build_harsh_review_prompt(style_slug, task_text, details=None, selected_asse
         source_mapping = _legends_source_mapping_block(assets, subjects)
     else:
         source_mapping = ""
-    return "\n\n".join(
+    prompt = "\n\n".join(
         section
         for section in (
             _selected_design_type_block(style),
@@ -1850,6 +1853,10 @@ def build_harsh_review_prompt(style_slug, task_text, details=None, selected_asse
         )
         if section
     )
+    if style.slug == "rivalry_faceoff":
+        from design_rivalry_confrontation import apply_scope
+        return apply_scope(prompt)
+    return prompt
 
 
 def build_targeted_correction_prompt(

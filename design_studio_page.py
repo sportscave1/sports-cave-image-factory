@@ -3696,6 +3696,9 @@ def build_design_generation_prompt(task_text: str, *, design_context=None) -> st
         task_text,
         design_context=design_context,
     )
+    if design_studio_context_is_rivalry(design_context, fallback_text=task_text):
+        from design_rivalry_confrontation import apply_scope
+        prompt = apply_scope(prompt)
     return design_studio_styles.finalize_generation_handoff("\n\n".join(
         section
         for section in (
