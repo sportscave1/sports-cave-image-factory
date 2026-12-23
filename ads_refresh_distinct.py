@@ -67,6 +67,7 @@ PRODUCT AND PHOTOGRAPHIC REQUIREMENTS — REPEAT IN EVERY STANDALONE IMAGE BRIEF
 {physical.build(metadata, compact=True, glazing_requirement=glazing.REQUIREMENT)}
 Keep the entire rigid frame visible with breathing room and footer clearance. Camera changes must never enlarge the physical product or distort its proportions. Moderate perspective; coherent natural or warm scene lighting, realistic frame depth, mounting/contact shadows and edge highlights. Keep faces, action and defining lettering clear.
 {glazing.REQUIREMENT}
+{glazing.LIGHTING}
 Deliver three separate 1024 x 1024 sRGB images, retaining the existing download and route associations. Never deliver a collage or carousel in place of these three ads.
 
 ON-IMAGE FOOTER — REFRESH-SCOPED ASSIGNMENTS, RESOLVED ONCE

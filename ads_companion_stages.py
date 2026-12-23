@@ -15,12 +15,12 @@ RACING = {"formula one", "formula 1", "f1", "horse racing", "indycar", "motocros
 
 # One optical treatment per shot, drawn without replacement for the saved set.
 _REFLECTIONS = (
-    "the tapered reflection of a tall side window",
-    "a high window reflecting a gradient of sky light",
-    "the reflection of a sunlit wall turning into shade",
-    "a wide clerestory window reflected in perspective",
-    "the angled reflection of a bright open doorway",
-    "a sweep of reflected daylight shaped by a curtain edge",
+    "a soft taper of diffused side light",
+    "a delicate cool glint of indirect skylight",
+    "a muted reflection of light bounced off the wall",
+    "a fine sliver of soft light from high in the room",
+    "a gentle angled glint of reflected ambient light",
+    "a feathered trace of daylight filtered through sheer fabric",
 )
 
 
@@ -39,10 +39,13 @@ def _photograph(visual, number, reflection, angle):
         if "Verified unframed or unglazed" in old:
             glass = "Preserve the unglazed surface without adding a pane."
         else:
-            glass = (f"Clear premium glass with {reflection}. Make the reflection clearly visible at "
-                     "thumbnail size across about a fifth of the pane, even head-on. Match the room light "
-                     "and camera angle. Give it a luminous edge and a soft translucent falloff, fading "
-                     "before faces, lettering or the seal. No window grid or white glare.")
+            glass = (f"Clear premium glass with {reflection}. Match the room light and camera angle. "
+                     "Keep one soft, translucent highlight clearly visible at thumbnail size. "
+                     "Run its softly luminous edge lengthwise along one side for no more than "
+                     "a fifth of the pane, even head-on. Feather it to transparent within the outer "
+                     "5% of the glass, fading before faces, lettering or the seal. Keep the centre "
+                     "crystal clear, blacks deep and all four corners sharp. No reflected window shapes, "
+                     "grids, white streaks, glare or milky haze.")
         return (room + " Keep the frame dominant with clear corners. Use only the selected room detail. "
                 "No decorative plants, trophies, invented memorabilia, neon or competing displays. "
                 f"GLAZING: {glass} A narrow contact shadow behind the frame falls away from the main light, "

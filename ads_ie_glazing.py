@@ -1,5 +1,12 @@
 """Visible, controlled premium glazing for new USA/Australia IE prompts only."""
 MARKER = 'VISIBLE PREMIUM GLASS'
+LIGHTING = (
+    'On premium glass, show one soft, translucent highlight from diffused room light at the side '
+    'consistent with the camera angle. Let it taper naturally along the pane and fade to clear '
+    'within the outer 5% of the glass. Keep the centre crystal clear, blacks deep and colours true. '
+    'Keep all reflected light off faces, action, lettering, signatures and seals. '
+    'No reflected window shapes, grids, white streaks, glare or milky haze.'
+)
 REQUIREMENT = (
     'For every framed edition: VISIBLE PREMIUM GLASS — the edition must visibly read as premium glass, never an unglazed or matte-looking print. '
     'Require natural, scene-consistent reflections across a controlled portion of the glass, with believable reflected shapes, '

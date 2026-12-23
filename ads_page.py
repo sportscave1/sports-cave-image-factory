@@ -2964,7 +2964,7 @@ Reject flat pasted-on artwork, fake or missing glass, plastic frame materials, a
         prompt += """
 
 CARD 1 GLASS, LIGHT AND MOUNTING — REQUIRED:
-Require genuine transparent frame glass, subtle premium glare, soft controlled reflection, premium highlights and realistic falloff that interact naturally with the required camera angle and room/window light. Never use fake white streak overlays or synthetic CGI shine. Reflections must not obscure faces, artwork, typography, badges, signatures, edition details or important product information.
+Require genuine transparent frame glass. Limit subtle premium glare to one soft controlled reflection just inside the lit edge, with realistic falloff matching the camera angle and room light. Never use fake white streak overlays or synthetic CGI shine. Reflections must not obscure faces, artwork, typography, badges, signatures, edition details or important product information.
 Require a realistic wall contact shadow, subtle depth behind the physical frame, soft directional shadow, believable ambient occlusion and consistent lighting direction. The frame must feel physically mounted with real depth and weight, never digitally pasted onto the wall. Preserve exact frame material and colour, every source logo and signature; never mirror or recolour the uploaded product."""
     return prompt
 
@@ -5013,6 +5013,7 @@ Composition is locked:
 
 {SPORTS_CAVE_IE_CORE_IMAGE_QUALITY_RULES_V2.splitlines()[0]}
 {shared_realism_rules}
+{ie_glazing.LIGHTING}
 
 FIXED BLACK FOOTER AND EXACT TYPOGRAPHY
 
@@ -6082,6 +6083,9 @@ def build_campaign_visual_output_contract(
         visual_safeguards = f"""{build_product_lock_visual_rules()}
 
 {build_frame_and_glass_visual_rules()}
+
+GLASS LIGHTING — INCLUDE IN EVERY RETURNED IMAGE PROMPT
+Use this treatment for all references to glare, reflections and highlight streaks. {ie_glazing.LIGHTING}
 
 {build_room_realism_visual_rules()}
 
@@ -8044,6 +8048,7 @@ def build_instant_experience_shared_template(physical_product=None, *, usa=False
         ie_visuals.SCENE_REFERENCE_RULES.strip(),
         ie_visuals.SCENE_VISIBILITY_RULES.strip(),
         physical_realism.build(physical_product, compact=True, glazing_requirement=ie_usa.GLAZING if usa else ie_visuals.GLAZING_REQUIREMENT),
+        ie_glazing.LIGHTING,
     ))
     prompt = ie_usa.adapt_prompt(prompt) if usa else prompt
     return ie_glazing.apply(prompt) if controlled_glazing else prompt
