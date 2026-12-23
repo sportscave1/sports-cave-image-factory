@@ -8,7 +8,7 @@ def recovery_feed(connect, tracked):
     """A failed SEO job has left pending, but still owns its original receipt."""
     from companion_read_connection import read_connection
     with read_connection(connect) as conn, conn.cursor() as cur:
-        feed = header(_setting(cur, KEY))
+        feed = header(_setting(cur, KEY), history=False)
         # Email delivery has a separate owner and may never be re-sent here.
         feed['jobs'] = [j for j in feed['jobs'] if not j.get('email') and re.fullmatch('[a-f0-9]{32}',j['id'])]
         cur.execute("""SELECT key, value->>'id' AS id, value->>'step' AS step,

@@ -43,6 +43,18 @@ def storefront(job, monkeypatch):
     return row, page
 
 
+def test_email_inbox_copy_does_not_change_story():
+    def content(copy):
+        return campaign.document(post(copy=copy), URL, URL+'/image', 'Cricket Buyers',
+                                 SEGMENT['id'], 'fixture')['content']
+    assert content(COPY)['subject'] == COPY['headline']
+    pair = dict(COPY, email_subject='Warne and the sound of summer',
+                email_preview='Take a closer look at the Black frame edition.')
+    draft = content(pair)
+    assert draft['subject'] == pair['email_subject'] and draft['preheader'] == pair['email_preview']
+    assert draft['headline'] == COPY['headline']
+
+
 def test_no_backfill_hidden_updates_or_repairs():
     for changes in (dict(publish=False), dict(email_on_publish=False), dict(step='save'), dict(url=''),
                     dict(refresh={'id':'a'}), dict(repair={'id':'b'})):

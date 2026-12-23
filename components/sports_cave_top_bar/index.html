@@ -1519,13 +1519,15 @@
         if (key !== designRunningKey) {designRunningKey = key; designRotation = 0;}
       }
       const rotating = name === 'design' && running.length > 1;
-      const job = (rotating ? running[designRotation % running.length] : running[0]) || jobs.find(item => item.state === 'waiting') || jobs[0];
+      const job = (rotating ? running[designRotation % running.length] : running[0]) || (name === 'seo' && jobs.find(item => item.state === 'failed')) || jobs.find(item => item.state === 'waiting') || jobs[0];
       const online = name === 'design' ? status.online : control.online;
       const idle = control.unavailable ? 'Status unavailable · retrying' : control.enabled ? (online ? 'Ready' : 'Companion offline') : 'Queue paused';
       let label = job ? job.label : idle;
       if (rotating) label = `${running.length} working · ${designRotation % running.length + 1}/${running.length} · ${label}`;
       if (job?.state === 'waiting' && !control.enabled) label = 'Queued · paused';
-      if (job && (name === 'editions' || ['waiting','running'].includes(job.state)) && !online) label += ' · companion offline';
+      const serverStep = name === 'seo' && job?.server_step;
+      if (name === 'seo' && jobs.some(item => item !== job && item.state === 'failed')) label += ' · Another post needs review';
+      if (job && !serverStep && (name === 'editions' || ['waiting','running'].includes(job.state)) && !online) label += ' · companion offline';
       if (name==='orders' && control.automation_enabled && job?.label==='Ready for manual payment')
         label='QA passed · awaiting automatic submission';
       if(name==='orders' && control.automation_enabled===false)label+=' · submit paused';
@@ -1762,7 +1764,7 @@
           const description = name === 'design' && item.detail?.startsWith(item.label+' · ')
             ? item.detail.slice(item.label.length+3) : item.detail;
           detail.textContent=item.label + (description && description !== item.label ? ' · '+description : '');
-          if (name === 'design' && ['complete','failed'].includes(item.state) && Number.isFinite(Date.parse(item.updated_at))) {
+          if ((name === 'seo' || (name === 'design' && ['complete','failed'].includes(item.state))) && Number.isFinite(Date.parse(item.updated_at))) {
             const stamp = new Date(item.updated_at).toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
             detail.textContent = stamp+' · '+detail.textContent;
           }

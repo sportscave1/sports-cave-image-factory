@@ -19,12 +19,47 @@ PRODUCT = dict(id='gid://shopify/Product/123', handle='warne', title='Shane Warn
                collections=dict(nodes=[dict(title='Cricket', handle='cricket')]))
 
 
+def test_real_status_and_retry(monkeypatch):
+    monkeypatch.setattr(queue, '_put', lambda *a: None)
+    job = dict(id='a'*32, idea=dict(title='Fixture'))
+    state = dict(pending=[], seen=queue.time.time())
+    queue.transition(job, 'hero')
+
+    def status(**updates):
+        job.update(updates)
+        queue.put(None, state, job)
+        result, = queue.header(state)['jobs']
+        return result
+
+    assert status()['state'] == 'waiting'
+    assert status(started=1)['label'] == 'Preparing image brief'
+    assert status(sent=True)['label'] == 'Generating framed image'
+    assert 'uploading' in status(lease='internal')['label']
+    assert status(error='Check the photo')['state'] == 'failed'
+    assert status()['detail'] == 'Check the photo'
+    assert not queue.header(state, history=False)['jobs']
+    assert not state['pending']
+    queue.transition(job, 'hero')
+    assert status(started=2)['state'] == 'running'
+    assert not state['recent']
+    state['seen'] = 0
+    assert status()['state'] == 'waiting'
+
+
 def test_handoff():
     prompt, photos = blog.briefs(row(), PRODUCT, 'a'*32)
     assert len(photos) == 3 and all('GLAZING:' in x and 'Resolved on-image copy' not in x for x in photos)
     assert 'Claim your edition' in prompt and 'Warne' in prompt
     assert 'meta_description' in prompt and 'named artwork' in prompt
     assert blog.parse_copy(json.dumps(COPY)) == COPY
+    assert 'email_subject' in prompt and 'email_preview' in prompt and 'Do not repeat' in prompt
+    pair = dict(COPY, email_subject='Warne and the roar after the turn',
+                email_preview='See how the Black frame edition brings that summer home.')
+    assert blog.parse_copy(json.dumps(pair)) == pair
+    for invalid in ['RE: Test', 'x'*61, 'a b c d e f g h i j', '<html>', 'bad\r\nheader', '{{name}}']:
+        assert blog.parse_copy(json.dumps(dict(pair, email_subject=invalid))) == COPY
+    assert blog.parse_copy(json.dumps(dict(pair, email_preview=pair['email_subject']))) == COPY
+    assert blog.parse_copy(json.dumps(dict(pair, email_preview='x'*90))) == COPY
     with pytest.raises(blog.Review):
         blog.parse_copy(json.dumps(dict(COPY, headline='<script>bad</script>')))
 

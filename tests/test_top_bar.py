@@ -296,7 +296,8 @@ class TopBarComponentTests(unittest.TestCase):
             self.assertNotIn('id="sc-os-'+name+'"', markup)
         self.assertIn('aria-label="Open Daily Planner"', markup)
         self.assertIn('title="Open Daily Planner"', markup)
-        self.assertNotIn("Shopify", source)
+        # Branding belongs to the static header. Upload recovery actions name their destination.
+        self.assertNotIn("Shopify", markup)
 
     def test_top_bar_does_not_restore_the_home_greeting(self):
         source = COMPONENT_PATH.read_text(encoding="utf-8")

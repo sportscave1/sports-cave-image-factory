@@ -41,14 +41,67 @@ def locked(token=None):
             _put(cur, KEY, state)
 
 
-def header(state):
+def header(state, *, history=True):
     state = state or {}
+    stamp = time.time()
+    enabled = state.get('enabled', True)
+    online = stamp - state.get('seen', 0) < 105
     blogs = state.get('pending', [])
-    pending = [*blogs[:1], *state.get('pin_jobs', []), *state.get('draft_jobs', []),
-               *state.get('email_jobs', []), *blogs[1:]]
-    return dict(enabled=state.get('enabled', True), online=time.time()-state.get('seen', 0)<105,
-                jobs=[dict(j, state='waiting' if i and not j.get('email') else 'running') for i,j in enumerate(pending[:4])],
-                waiting=max(0,len(blogs)-1))
+    jobs = []
+    for index, row in enumerate(blogs[:4]):
+        waiting = index or not enabled or not online or row.get('started') == 0
+        jobs.append(dict(row, state='waiting' if waiting else 'running'))
+    for group in ('pin_jobs', 'draft_jobs', 'email_jobs'):
+        for row in state.get(group, [])[:4]:
+            status = 'running' if enabled or row.get('sending') else 'waiting'
+            jobs.append(dict(row, server_step=True, state='failed' if row.get('review') else status))
+    if history:
+        jobs.extend(row for row in state.get('recent', []) if row['expires'] > stamp)
+    order = {'running': 0, 'failed': 1, 'waiting': 2, 'complete': 3}
+    jobs.sort(key=lambda row: order[row['state']])
+    return dict(enabled=enabled, online=online, jobs=jobs[:10], waiting=max(0, len(blogs)-1))
+
+
+def desktop_label(job):
+    step = job['step']
+    if not job.get('started'):
+        return 'Queued · ' + label(job)
+    if step in ('copy', 'hero', 'plate'):
+        if job.get('lease'):
+            if not job.get('sent') and step == 'hero':
+                return 'Loading framed reference'
+            return {'copy': 'Checking story and email copy', 'hero': 'Checking and uploading image',
+                    'plate': 'Checking frame image'}[step]
+        if job.get('sent'):
+            return {'copy': 'Waiting for ChatGPT copy', 'hero': 'Generating framed image',
+                    'plate': 'Generating black frame'}[step]
+        return 'Preparing ' + ('copy brief' if step == 'copy' else 'image brief')
+    if step == 'save' and job.get('reserved'):
+        return 'Checking Shopify receipt'
+    return label(job)
+
+
+def remember_result(state, job):
+    # Presentation only. Retries remove the previous result without touching worker queues.
+    recent = state.setdefault('recent', [])
+    stamp = time.time()
+    recent[:] = [r for r in recent if r['id'] != job['id'] and r['expires'] > stamp][:5]
+    mail = job.get('email') or {}
+    pin = job.get('pinterest') or {}
+    failed = (job.get('error') or mail.get('reason') or
+              (pin.get('note') if not mail else '') or 'Review this step in SEO Companion.')
+    problem = (job.get('error') or mail.get('attention') or mail.get('phase') == 'blocked'
+               or pin.get('status') in ('failed', 'blocked'))
+    if not problem and (job['step'] != 'done' or (pin and not mail and job.get('distribution'))):
+        return
+    if mail and not mail.get('finished'):
+        return
+    title = (job.get('copy') or {}).get('headline') or job.get('idea', {}).get('title', 'Journal')
+    recent.insert(0, dict(id=job['id'], title=title, updated_at=job['updated_at'],
+                          stage=list(STEPS).index(job['step']), state='failed' if problem else 'complete',
+                          label=('Needs review · ' if problem else '') + label(job),
+                          detail=failed if problem else '', percent=0 if problem else 100,
+                          expires=stamp + (86400 if problem else 900)))
 
 
 def label(job):
@@ -69,6 +122,7 @@ def label(job):
 def put(cur, state, job):
     job['updated_at'] = now()
     _put(cur, PREFIX + job['id'], job)
+    remember_result(state, job)
     email = job.get('email')
     pin = job.get('pinterest')
     if pin and job.get('distribution'):
@@ -77,6 +131,7 @@ def put(cur, state, job):
         if not email and pin['status'] not in ('failed', 'blocked'):
             waiting.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
                                 stage=len(STEPS)-1, label=pin['label'], percent=pin['percent'],
+                                review=pin['status']=='review', detail=pin.get('note') or 'Shopify live · Email waiting',
                                 due=pin['due'], updated_at=job['updated_at']))
     if email:
         work = state.setdefault('draft_jobs' if job.get('distribution') == 'trial' else 'email_jobs', [])
@@ -84,6 +139,9 @@ def put(cur, state, job):
         if not email.get('finished'):
             work.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
                              stage=len(STEPS)-1, label=email['label'], percent=email['percent'],
+                             detail='Retrying email check' if email.get('attempts') else (
+                                 'Sandbox Pin confirmed · Draft only' if job.get('distribution') == 'trial'
+                                 else 'Pin confirmed' if pin else 'Shopify live'),
                              sending=email['phase']=='sending', due=email['due'], updated_at=job['updated_at']))
     if job.get('refresh'):
         state[REFRESH][job['id']] = 'error' if job.get('error') else job['step']
@@ -98,7 +156,8 @@ def put(cur, state, job):
         i = len(items)
     if not job.get('error') and job['step'] != 'done':
         stage = list(STEPS).index(job['step'])
-        items.insert(i, dict(id=job['id'], title=job['idea']['title'], label=label(job),
+        items.insert(i, dict(id=job['id'], title=job['idea']['title'], label=desktop_label(job),
+                             started=job.get('started', 0),
                              stage=stage, percent=PROGRESS[job['step']], updated_at=job['updated_at']))
 
 
@@ -204,7 +263,7 @@ def dashboard(user):
     with connect() as conn, conn.cursor() as cur:
         state = _setting(cur, KEY)
         cur.execute("""SELECT value - 'prompt' - 'photos' - 'ref' - 'studio' AS job FROM app_settings
-                       WHERE key LIKE %s ORDER BY (value->>'step'='done'), updated_at DESC LIMIT 40""",
+                       WHERE key LIKE %s ORDER BY updated_at DESC LIMIT 40""",
                     (PREFIX+'%',))
         return state, [r['job'] for r in cur.fetchall()]
 

@@ -20,7 +20,9 @@ def distribution_status(user, job):
         st.progress(pin['percent'], text=pin['label'] + ' · Email waiting')
         if pin.get('attempts'):
             st.caption(f"Pinterest attempts · {pin['attempts']}")
-        if pin.get('note'):
+        if pin['status'] in ('blocked', 'failed', 'review'):
+            st.error(pin.get('note') or pin['label'])
+        elif pin.get('note'):
             st.caption(pin['note'])
         if pin['status'] == 'review':
             st.warning('Check publishing history in Social Media → Pinterest to recover the Pin receipt.')
@@ -41,6 +43,10 @@ def email_status(user, job):
         return
     if not mail['finished']:
         st.progress(mail['percent'], text=mail['label'])
+        if mail.get('attempts'):
+            st.caption(f"Retrying email check · {mail['attempts']} unsuccessful attempts")
+    elif mail['phase'] == 'draft':
+        st.success(mail['label'])
     if mail.get('segment'):
         st.caption(mail['segment'] + ' · All locations · 16-hour Smart Sending')
     if 'submitted' in mail:
@@ -51,7 +57,7 @@ def email_status(user, job):
     if mail.get('attention'):
         st.warning('Check delivery details in Email OS.')
     if mail['phase'] == 'blocked':
-        st.warning(mail['reason'])
+        st.error(mail['reason'])
         retry_label = 'Retry draft' if job.get('distribution') == 'trial' else 'Retry email and send'
         if st.button(retry_label, key='email-'+job['id']):
             from seo_sales_email import retry
@@ -121,7 +127,7 @@ def controls(user, *, manage=False):
                         else:
                             st.link_button('Review Shopify draft', job['url'], type='primary')
                     elif job['error']:
-                        st.warning(job['error'])
+                        st.error(job['error'])
                         if job['step'] == 'hero' and not job.get('file'):
                             st.caption('If ChatGPT already generated the image, keep its tab open and collect it here. Retry step starts a new image.')
                             if st.button('Collect existing image', key='collect-'+job['id']):
@@ -132,7 +138,9 @@ def controls(user, *, manage=False):
                             st.rerun()
                     else:
                         st.progress(queue.PROGRESS[job['step']],
-                                    text=queue.label(job) if job['started'] else 'Queued')
+                                    text=queue.desktop_label(job))
+                    if job.get('updated_at'):
+                        st.caption('Last update · ' + job['updated_at'][:19].replace('T', ' ') + ' UTC')
         status()
 
 

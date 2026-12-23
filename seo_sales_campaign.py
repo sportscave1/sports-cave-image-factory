@@ -96,7 +96,9 @@ def segment(shop, store, job):
 def document(job, url, hero, name, segment_id, namespace):
     copy = job['copy']
     title, alt = copy['headline'], copy['alt']
-    if any('{{' in text or '}}' in text for text in (title, alt, copy['description'], *copy['story'])):
+    subject = copy.get('email_subject', title)
+    preview = copy.get('email_preview', copy['description'])
+    if any('{{' in text or '}}' in text for text in (title, alt, subject, preview, *copy['story'])):
         raise Review('Check the Journal text for email template placeholders.')
     paragraphs = ''.join(
         f'<p style="margin:0 0 16px;font-family:Georgia,serif;font-size:18px;line-height:28px;color:#efece4">{escape(p)}</p>'
@@ -119,7 +121,7 @@ def document(job, url, hero, name, segment_id, namespace):
                tags=['Journal', name], send_timing={'mode': 'now'}, content_mode='HTML',
                custom_html=markup, middle_sections=[dict(id='journal', type='html', html_number=1,
                                                          visible=True, html=markup, name='Journal story')])
-    doc['content'].update(subject=title, headline=title, preheader=copy['description'],
+    doc['content'].update(subject=subject, headline=title, preheader=preview,
                           body='\n\n'.join(copy['story']), hero_url=hero, hero_alt=alt,
                           cta_label=cta, cta_url=url)
     return doc

@@ -82,6 +82,8 @@ def test_live_page_then_one_pin_then_matched_email(workflow, mode):
     if mode == 'trial':
         assert current['email']['phase']=='draft' and current['email']['finished']
         assert not sales._setting(sql,sales.KEY).get('email_jobs')
+        result, = sales.header(sales._setting(sql, sales.KEY))['jobs']
+        assert result['state'] == 'complete' and 'no email sent' in result['label']
         poll(job)
         email.preparation.lookup.assert_not_called()
         email.preparation.accept.assert_not_called()
@@ -103,6 +105,8 @@ def test_unverified_pin_never_releases_campaign(workflow, fault):
                 'failed':{'status':'failed'},'wrong_sport':{'sport':'Football'}}[fault])
     sales._put(sql,key,row)
     current = poll(job)
+    result, = sales.header(sales._setting(sql, sales.KEY))['jobs']
+    assert result['state'] == 'failed' and result['detail']
     if fault == 'wrong_sport':
         assert current['email']['phase']=='blocked'
     else:
