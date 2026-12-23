@@ -141,7 +141,7 @@ def fingerprint(doc, cfg):
 
 
 def journal_colours(html):
-    """Match the surrounding Email OS templates to the white Journal edition.
+    """Match only the Journal story content to the white Journal edition.
     Only touch colour attributes, never links, copy or the stored shared templates.
     """
     def colours(match):
@@ -187,6 +187,8 @@ def render_campaign(doc, cfg=None, *, images_off=False, unsubscribe_url=None, pr
         else:
             imported,plain,_=import_html(doc.get('custom_html',''),images_off=images_off,campaign_key=doc.get('campaign_key',''))
         body='<tr><td>'+imported+'</td></tr>'
+    if 'html_sections' not in doc and doc.get('campaign_key', '').startswith('sc_journal_product_'):
+        body = journal_colours(body)
     unsubscribe='Unsubscribe — production link not activated (layout/test only).'
     footer='<tr><td style="padding:24px;border-top:1px solid #ded8ca;background:#f4f1e9;color:#333;font:13px/1.6 Arial"><strong>'+e(cfg['business'])+'</strong><br>'+e(cfg['postal'] or 'Business postal address not configured — TEST ONLY')+'<br>'
     if https(cfg['website']):footer+='<a style="color:#333" href="'+e(cfg['website'])+'">'+e(cfg['website'])+'</a><br>'
@@ -217,8 +219,6 @@ def render_campaign(doc, cfg=None, *, images_off=False, unsubscribe_url=None, pr
     text='\n\n'.join(['CAMPAIGN TEST / PREVIEW — live marketing disabled',c['preheader'],plain,cfg['business'],cfg['postal'] or 'Business postal address not configured',cfg['website'],cfg['contact'],'You’re receiving this marketing email because you subscribed to Sports Cave updates.',unsubscribe])
     if 'html_sections' in doc:
         text='\n\n'.join(['CAMPAIGN TEST / PREVIEW — live marketing disabled',c['preheader'],plain])
-    if doc.get('campaign_key', '').startswith('sc_journal_product_'):
-        html = journal_colours(html)
     if production:
         if not unsubscribe_url:raise ValueError('Production unsubscribe URL required.')
         # Only system test markers/tracking change. Authored content and the shared

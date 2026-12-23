@@ -40,6 +40,9 @@ def import_sections(doc, *, images_off=False, campaign_key='', cfg=None, unsubsc
             header=header.replace('href="https://www.sportscaveshop.com"','href="'+escape(url,quote=True)+'"')
     from crm_middle_sections import render_middle
     body, body_text, checks = render_middle(doc, images_off=images_off, campaign_key=campaign_key)
+    if campaign_key.startswith('sc_journal_product_'):
+        from crm_campaign_content import journal_colours
+        body = journal_colours(body)
     if cfg is None:
         from crm_campaign_content import settings
         cfg=settings()

@@ -36,6 +36,34 @@ class SectionTests(unittest.TestCase):
         self.assertTrue(preflight(doc, ENV)['test_ready'])
         self.assertFalse(preflight(doc, ENV)['live_ready'])
 
+    def test_journal_white_story_preserves_shared_branding_in_preview_and_delivery(self):
+        doc = sectioned()
+        doc['campaign_key'] = 'sc_journal_product_fixture'
+        doc['custom_html'] = '<table bgcolor="#222222"><tr><td style="color:#eeeeee">Journal story</td></tr></table>'
+        cfg = settings(ENV)
+        cfg['email_defaults'] = {
+            'header': '<table bgcolor="#151515"><tr><td>Shared header</td></tr></table>',
+            'footer': '<table bgcolor="#151515"><tr><td style="color:#ffffff"><a href="https://www.instagram.com/sportscaveshop/"><img src="https://cdn.shopify.com/s/files/icon.png" alt="Instagram" width="32"></a><a href="{{UNSUBSCRIBE_URL}}" style="color:#ffffff">Unsubscribe</a></td></tr></table>',
+        }
+        original = deepcopy(doc)
+        for production in (False, True):
+            result = render_campaign(doc, cfg, production=production, test_tracking=True,
+                                     unsubscribe_url=TEST_UNSUBSCRIBE_URL)
+            html = result['html']
+            self.assertEqual(html.count('bgcolor="#151515"'), 2)
+            self.assertIn('bgcolor="#ffffff"', html)
+            self.assertIn('color:#000000', html)
+            self.assertIn('color:#ffffff', html)
+            self.assertIn('alt="Instagram"', html)
+            self.assertIn('width="32"', html)
+            self.assertIn(TEST_UNSUBSCRIBE_URL, html)
+            self.assertEqual(html.count('>Unsubscribe<'), 1)
+            self.assertEqual(doc, original)
+        doc['campaign_key'] = 'regular_campaign_fixture'
+        html = render_campaign(doc, cfg)['html']
+        self.assertIn('bgcolor="#222222"', html)
+        self.assertIn('color:#eeeeee', html)
+
     def test_default_header_has_no_invented_asset_and_body_stays_required(self):
         doc = sectioned()
         self.assertIn('alt="Sports Cave"', doc['html_sections']['header'])
