@@ -232,18 +232,30 @@ class Store:
         return self.q('''INSERT INTO crm_marketing_events(event_id,provider_email_id,event_type,recipient_hash,occurred_at)
          VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING event_id''',(event_id,provider_id,event_type,hashed,at),True)
     def reports(self):
-        summary=self.q('''SELECT (SELECT count(*) FROM crm_marketing_sends WHERE status='ACCEPTED' AND NOT test_send) AS sends,
+        # A delivery followed by a bounce is not a successful campaign send.
+        # Keep the raw event history for non-campaign messages.
+        campaign_outcomes="""WITH failed_campaigns AS (
+          SELECT DISTINCT e.provider_email_id FROM crm_marketing_events e
+          JOIN crm_marketing_sends s ON s.provider_email_id=e.provider_email_id
+          WHERE s.campaign_id IS NOT NULL AND NOT s.test_send
+            AND e.event_type IN ('email.bounced','email.failed','email.suppressed')
+        ), report_events AS (
+          SELECT v.provider_email_id,v.event_type FROM crm_marketing_events v
+          LEFT JOIN failed_campaigns f ON f.provider_email_id=v.provider_email_id
+          WHERE f.provider_email_id IS NULL OR v.event_type NOT IN ('email.delivered','email.opened','email.clicked')
+        ) """
+        summary=self.q(campaign_outcomes+'''SELECT (SELECT count(*) FROM crm_marketing_sends WHERE status='ACCEPTED' AND NOT test_send) AS sends,
          count(DISTINCT provider_email_id) FILTER(WHERE event_type='email.delivered') AS delivered,
          count(DISTINCT provider_email_id) FILTER(WHERE event_type='email.opened') AS opened,
          count(DISTINCT provider_email_id) FILTER(WHERE event_type='email.clicked') AS clicked,
          count(DISTINCT provider_email_id) FILTER(WHERE event_type='email.bounced') AS bounces,
          count(DISTINCT provider_email_id) FILTER(WHERE event_type='email.complained') AS complaints,
          (SELECT count(*) FROM crm_suppressions WHERE active=true AND reason IN ('unsubscribe','manual_unsubscribe','provider_unsubscribe')) AS unsubscribes
-         FROM crm_marketing_events WHERE provider_email_id IN (SELECT provider_email_id FROM crm_marketing_sends WHERE NOT test_send)''',one=True)
-        campaigns=self.q('''SELECT c.name,count(DISTINCT s.id) AS recipients,count(DISTINCT s.id) FILTER(WHERE s.status='ACCEPTED') AS sent,
+         FROM report_events WHERE provider_email_id IN (SELECT provider_email_id FROM crm_marketing_sends WHERE NOT test_send)''',one=True)
+        campaigns=self.q(campaign_outcomes+'''SELECT c.name,count(DISTINCT s.id) AS recipients,count(DISTINCT s.id) FILTER(WHERE s.status='ACCEPTED') AS sent,
          count(DISTINCT s.id) FILTER(WHERE v.event_type='email.delivered') AS delivered,count(DISTINCT s.id) FILTER(WHERE v.event_type='email.opened') AS opened,
          count(DISTINCT s.id) FILTER(WHERE v.event_type='email.clicked') AS clicked FROM crm_campaigns c
-         LEFT JOIN crm_marketing_sends s ON s.campaign_id=c.id AND NOT s.test_send LEFT JOIN crm_marketing_events v ON v.provider_email_id=s.provider_email_id GROUP BY c.id,c.name''')
+         LEFT JOIN crm_marketing_sends s ON s.campaign_id=c.id AND NOT s.test_send LEFT JOIN report_events v ON v.provider_email_id=s.provider_email_id GROUP BY c.id,c.name''')
         automations=self.q('''SELECT a.name,count(DISTINCT e.id) AS entered,count(DISTINCT s.id) FILTER(WHERE s.status='ACCEPTED') AS sent,
          count(DISTINCT s.id) FILTER(WHERE v.event_type='email.delivered') AS delivered,count(DISTINCT s.id) FILTER(WHERE v.event_type='email.opened') AS opened,
          count(DISTINCT s.id) FILTER(WHERE v.event_type='email.clicked') AS clicked,count(DISTINCT e.id) FILTER(WHERE e.status='RECOVERED') AS recovered,

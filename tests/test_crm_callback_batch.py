@@ -65,6 +65,7 @@ class CallbackBatchTests(unittest.TestCase):
         from crm_campaign_home_data import rows
         from crm_campaign_home import row_html
         from threading import Event
+        baseline=self.store.reports()[0]
         campaign,sends=self.recipients(4)
         self.store.q("UPDATE crm_campaigns SET sent_at=now()-interval '20 minutes' WHERE id=%s",(campaign,))
         ids=[r['provider_email_id'] for r in sends]
@@ -90,6 +91,11 @@ class CallbackBatchTests(unittest.TestCase):
         self.assertEqual((item['delivered'],item['undeliverable'],item['unconfirmed']),(1,1,2))
         self.assertIn('2 awaiting confirmation',row_html(item))
         self.assertIn('1 undeliverable',row_html(item))
+        summary,campaigns,_=self.store.reports()
+        report=next(r for r in campaigns if r['name']==item['name'])
+        self.assertEqual(report['delivered'],1)
+        self.assertEqual(summary['delivered']-baseline['delivered'],1)
+        self.assertEqual(summary['bounces']-baseline['bounces'],1)
         self.assertEqual([s['attempts'] for s in self.fixture.sends(campaign)],[1]*4)
 
     def queue_rows(self):
