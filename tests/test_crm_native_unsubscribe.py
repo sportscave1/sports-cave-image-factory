@@ -57,9 +57,20 @@ class NativeUnsubscribeTests(unittest.TestCase):
             c=self.customer();c['defaultEmailAddress']['marketingUnsubscribeUrl']=bad
             self.assertEqual(native_unsubscribe_url(c),'')
             with self.assertRaisesRegex(ValueError,'Missing Shopify'):
-                verified_native_audience({'recipients':[{'id':c['id']}],'profiles':{c['id']:c}})
+                verified_native_audience({'complete':True,'eligible':1,
+                    'recipients':[{'id':c['id'],'hash':recipient_hash(c['email'])}],'profiles':{c['id']:c}})
         c=self.customer();c['defaultEmailAddress']['emailAddress']='other@example.test'
         self.assertFalse(native_unsubscribe_url(c));self.assertFalse(eligibility(c)[0])
+
+    def test_valid_link_cannot_authorize_incomplete_or_duplicate_recipients(self):
+        c=self.customer()
+        recipient={'id':c['id'],'hash':recipient_hash(c['email'])}
+        for complete,eligible,rows in ((False,1,[recipient]),(True,2,[recipient]),
+                                       (True,1,[{'id':c['id']}]),(True,2,[recipient,recipient]),
+                                       (True,2,[recipient,dict(recipient,id='another')])):
+            with self.assertRaisesRegex(ValueError,'Incomplete or duplicate'):
+                verified_native_audience({'complete':complete,'eligible':eligible,
+                    'recipients':rows,'profiles':{c['id']:c}})
 
     def test_restrictive_consent_and_local_suppression(self):
         c=self.customer();self.assertFalse(eligibility(c,True)[0])
