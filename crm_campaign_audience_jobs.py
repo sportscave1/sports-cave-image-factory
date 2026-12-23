@@ -68,11 +68,36 @@ def expired(job, at):
             or (next_release is not None and at >= next_release))
 
 
+def cached(conn, key, at):
+    """One read-only snapshot for the common poll. Mutations still serialize in request."""
+    row=conn.execute("""SELECT j.value,src.value AS revision,
+        CASE WHEN j.value->>'status'='ready' THEN
+          EXISTS(SELECT FROM crm_marketing_sends WHERE NOT test_send AND status='ACCEPTED'
+              AND provider_email_id IS NOT NULL AND updated_at>=to_timestamp(
+                coalesce(j.value->>'started',j.value->>'finished')::double precision))
+          OR EXISTS(SELECT FROM crm_suppressions WHERE updated_at>=to_timestamp(
+                coalesce(j.value->>'started',j.value->>'finished')::double precision))
+        ELSE false END AS changed
+        FROM crm_runtime_state j LEFT JOIN crm_runtime_state src ON src.key='cache_version'
+        WHERE j.key=%s""",(key,)).fetchone()
+    if not row:return None
+    job=row['value']
+    if job.get('status') in ('queued','running') and at<=job['due']+LEASE:return job
+    if (job.get('status')=='ready' and job.get('revision')==(row['revision'] or {})
+            and not row['changed'] and not expired(job,at)):
+        return job
+    return None
+
+
 def request(store, key, doc, refresh=False):
     """Serialize the short read/transition only. Never hold a lock across Shopify."""
+    if not refresh and store.connect is None:
+        from supabase_backend import read_connection
+        with read_connection() as reader:
+            known=cached(reader,key,time.time())
+        if known is not None:return known
     with store.db() as conn:
-        conn.execute("SET LOCAL lock_timeout='2s'")
-        conn.execute("SET LOCAL statement_timeout='5s'")
+        conn.execute("SELECT set_config('lock_timeout','2s',true),set_config('statement_timeout','5s',true)")
         conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (key,))
         row = conn.execute('SELECT value FROM crm_runtime_state WHERE key=%s FOR UPDATE', (key,)).fetchone()
         job = row['value'] if row else {}
@@ -177,7 +202,7 @@ def bounded_audience(shop, store, doc, *, calculate=None):
     return task.result(timeout=LEASE-10)
 
 
-def tick(store, shop, index=None):
+def tick(store, shop, index=None, *, background_store=None):
     item = claim(store, shop, refresh_holds=bool(index and index.view))
     if not item: return False
     key, job = item
@@ -189,9 +214,9 @@ def tick(store, shop, index=None):
         indexed = summary is not None
         if summary is None and index and doc.get('market_audience') and not doc.get('campaign_key','').startswith('sc_journal_'):
             from crm_campaign_audience_index import cold_count
-            summary=bounded_audience(shop,store,doc,calculate=cold_count)
+            summary=bounded_audience(shop,background_store or store,doc,calculate=cold_count)
         if summary is None:
-            state = bounded_audience(shop, store, doc)
+            state = bounded_audience(shop, background_store or store, doc)
             summary = {k:state[k] for k in ('members','eligible','excluded','checked_at','complete')}
             if not summary['complete'] or summary['eligible'] != len(state['recipients']):
                 raise ValueError('Incomplete audience')
@@ -217,14 +242,26 @@ def run(store, shop, stop):
     threading.Thread(target=index.run,args=(copy(shop),drafts,stop),
                      name='campaign-audience-index',daemon=True).start()
     LOG.setLevel(logging.INFO)
-    while not stop.is_set():
-        try:
-            worked = tick(drafts, shop, index)
-        except Exception as exc:
-            LOG.warning('campaign_audience_worker_unavailable type=%s', type(exc).__name__)
-            stop.wait(10)
-        else:
-            if not worked: stop.wait(1)
+    # One dedicated transport for the serial claim/count/finish loop. Every
+    # transaction still ends before waiting. Pool tasks and index rebuilds must
+    # never borrow the connection owned by the polling thread.
+    connection=None
+    if store.connect is None:
+        from crm_publication_connection import Connection
+        from supabase_backend import connect
+        connection=Connection(connect)
+    jobs=CampaignStore(connection) if connection else drafts
+    try:
+        while not stop.is_set():
+            try:
+                worked = tick(jobs, shop, index, background_store=drafts)
+            except Exception as exc:
+                LOG.warning('campaign_audience_worker_unavailable type=%s', type(exc).__name__)
+                stop.wait(5)
+            else:
+                if not worked: stop.wait(.5)
+    finally:
+        if connection:connection.close()
 
 
 class Display:
@@ -271,7 +308,7 @@ class Display:
         with self.lock:
             if row.get('pending') is not token: return
             if not job.get('summary'): job['summary'] = row['job'].get('summary')
-            row.update(job=job, pending=None, next=time.monotonic()+(8 if job['status']=='ready' else .75))
+            row.update(job=job, pending=None, next=time.monotonic()+(8 if job['status']=='ready' else .35))
 
 
 DISPLAY = Display()

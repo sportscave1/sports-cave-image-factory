@@ -5,6 +5,7 @@ import json
 import os
 import time
 import uuid
+from crm_campaign_audience_jobs import cached
 from unittest.mock import Mock,patch
 
 import pytest
@@ -200,17 +201,23 @@ def test_persisted_receipts_and_local_optouts_invalidate_ready_selection():
         assert tick(db,shop,idx)
         job=request(db,key,doc)
         assert job['status']=='ready' and job['summary']['eligible']==8
+        with db.db() as conn:
+            assert cached(conn,key,time.time())==job
+            assert cached(conn,key,time.time()+301) is None
         for i,(hours,test) in enumerate([(9,False),(4,False),(1,True)]):
             db.q("""INSERT INTO crm_marketing_sends(idempotency_key,template_id,template_version,
               status,provider_email_id,first_submitted_at,test_send,recipient_hash)
               SELECT %s,template_id,version,'ACCEPTED',%s,now()-(%s*interval '1 hour'),%s,%s
               FROM crm_template_versions LIMIT 1""",(ids[i],ids[i],hours,test,address))
+        with db.db() as conn:assert cached(conn,key,time.time()) is None
         assert request(db,key,doc)['status']=='queued'
+        with db.db() as conn:assert cached(conn,key,time.time())['status']=='queued'
         assert tick(db,shop,idx)
         summary=request(db,key,doc)['summary']
         assert summary['eligible']==7 and summary['smart_release']['total']==1
         assert abs(summary['smart_release']['first']-time.time()-9*3600)<5
         db.suppress(address,None,'unsubscribe','fixture')
+        with db.db() as conn:assert cached(conn,key,time.time()) is None
         assert request(db,key,doc)['status']=='queued'
         assert tick(db,shop,idx)
         summary=request(db,key,doc)['summary']

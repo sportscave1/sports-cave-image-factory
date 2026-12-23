@@ -122,7 +122,9 @@ def verification_control(shop, store, doc, key):
             st.button('Retry verification' if state=='failed' else 'Refresh eligibility',
                       key=key+'audience-retry',on_click=st.session_state.__setitem__,args=(flag,True))
         st.caption('Sending requires a fresh recipient review.')
-    if pending:return .35 if "requested" not in job else 1
+    if pending:
+        import time
+        return .4 if time.time()-job.get('requested',time.time())<6 else 1
     if summary and state=='ready' and summary.get('smart_release'):
         import time
         return max(1,min(10,summary['smart_release']['first']-time.time()))
