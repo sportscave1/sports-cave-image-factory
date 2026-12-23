@@ -51,7 +51,7 @@ def enqueue(cur, job, *, retry=False):
             or mode != api.mode(cur) or account.get('mode') != mode
             or (mode == 'standard' and not account.get('enabled'))):
         job['pinterest'] = dict(status='blocked', label='Pinterest on hold', percent=0,
-                                 note='Check access, connection and publishing settings. Email has not started.')
+                                 note='Check access, connection and publishing settings.')
         return
     item.update(generation=account['generation'], mode=mode, journal_test=mode == 'trial')
     key = PREFIX + item['article']
@@ -73,7 +73,7 @@ def retry_pin(user, source):
     with sales.locked() as (cur, state):
         job = _setting(cur, SALES + source)
         if (job.get('pinterest', {}).get('status') not in ('failed','blocked')
-                or job.get('email') or not receipt(job)):
+                or (job.get('email') and not sales.daily_send(job)) or not receipt(job)):
             return
         cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (api.ACCOUNT,))
         enqueue(cur, job, retry=True)

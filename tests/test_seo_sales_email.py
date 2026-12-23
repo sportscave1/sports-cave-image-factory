@@ -154,8 +154,8 @@ def test_empty_audience_or_changed_draft_never_sent(monkeypatch):
 
 
 @pytest.mark.skipif(os.getenv('CRM_TEST_POSTGRES')!='1', reason='Disposable PostgreSQL required')
-@pytest.mark.parametrize('direct', [False, True])
-def test_durable_send_and_replayed_receipts(monkeypatch, direct):
+@pytest.mark.parametrize('direct, daily', [(False, False), (True, False), (True, True)])
+def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
     from crm_campaign_dispatch import dispatch
     from crm_engine import Engine
     from crm_resend import Config
@@ -171,6 +171,12 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct):
     job['pinterest'] = dict(status='published', mode='standard', source=job['id'],
                             article=job['url'].split('/')[-1], sport='Cricket', pin_id='999',
                             pin_url='https://www.pinterest.com/pin/999/')
+    if daily:
+        job.update(distribution='trial', daily_date='2026-12-23', email_trigger='shopify',
+                   pinterest=dict(status='failed'))
+        email.start(job)
+        assert 'email' not in job
+        job['shopify_verified_at'] = queue.now()
     email.start(job)
     mail = job['email']
     cid = mail['id']

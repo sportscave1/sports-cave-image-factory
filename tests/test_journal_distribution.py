@@ -56,6 +56,34 @@ def workflow(database, monkeypatch):
     return submit, poll, store, sql
 
 
+def test_daily_parallel_confirmation_and_completion(workflow):
+    submit, poll, store, sql = workflow
+    job, _ = submit('trial', direct=True)
+    job.update(daily_date='2026-12-23', email_trigger='shopify', shopify_verified_at=sales.now())
+    email.start(job)
+    with sales.locked() as (cur, state):
+        sales.put(cur, state, job)
+    current = poll(job)
+    assert current['email']['phase'] == 'create' and current['email']['segment'] == 'Cricket Buyers'
+    assert current['pinterest']['status'] == 'queued'
+    assert pins.process_one()
+    current = poll(job)
+    assert current['pinterest']['status'] == 'published'
+    assert current['email']['phase'] == 'review'
+    store.save.assert_called_once()
+    with sales.locked() as (cur, state):
+        current['email'].update(finished=True, phase='result', sent=True, submitted=3, label='Campaign sent')
+        sales.put(cur, state, current)
+        assert not state['pin_jobs'] and not state['email_jobs']
+        item, = sales.header(state)['jobs']
+        assert item['milestones'] == 'Blog✓ Pin✓ Email✓' and item['state'] == 'complete'
+        assert item['expires'] > sales.time.time() + 23 * 3600
+        current['email'].update(attention=True)
+        sales.put(cur, state, current)
+        item, = sales.header(state)['jobs']
+        assert item['milestones'] == 'Blog✓ Pin✓ Email!' and item['state'] == 'failed'
+
+
 @pytest.mark.parametrize('mode', ['trial','standard'])
 def test_live_page_then_one_pin_then_matched_email(workflow, mode):
     submit, poll, store, sql = workflow

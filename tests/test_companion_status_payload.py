@@ -16,7 +16,7 @@ def fixture():
 
 
 def test_seo_server_stage_projection():
-    row = dict(title='Journal', server_step=True, state='failed', detail='Check receipt', label='Pin on hold')
+    row = dict(title='Journal', milestones='Blog✓ Pin! Email✓', server_step=True, state='failed', detail='Check receipt', label='Pin on hold')
     result = payload(dict(queues=dict(seo=dict(jobs=[dict(row, email=True, prompt='internal', lease='internal')]))))
     assert result['queues']['seo']['jobs'] == [row]
 

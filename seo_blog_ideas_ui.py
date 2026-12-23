@@ -105,7 +105,7 @@ def render_blog(user, store):
     if sydney_date() > day:
         st.caption("Showing the last successful delivery. No new idea has arrived today.")
     if batch.get("job_id"):
-        st.info("Automatically queued on delivery. Follow progress and retries in SEO Companion.")
+        st.info("Automatically queued. After Shopify publishes, Pinterest and eligible buyer emails run independently. Follow progress in SEO Companion.")
     elif not model.local_mode():
         mode = seo_sales_ui.publication_mode(user)
     for rank, idea in enumerate(batch["ideas"], 1):

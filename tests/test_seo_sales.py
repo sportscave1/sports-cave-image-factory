@@ -211,12 +211,19 @@ def test_retry_after_lost_response(database, monkeypatch, trial, daily):
     with pytest.raises(blog.Review):
         shop.verify(rows[0],dict(saved[0],isPublished=False, publishedAt=None))
     if trial:
-        assert queue.label(rows[0]) == 'Published · Pinterest queued'
+        if not daily:
+            assert queue.label(rows[0]) == 'Published · Pinterest queued'
         assert len(state['pin_jobs']) == 1
         assert queue._setting(sql,'pinterest:pin:55')['journal_test']
     else:
         assert queue.label(rows[0]) == 'Published · Pinterest on hold'
-    assert 'email' not in rows[0] and not state.get('email_jobs')
+    if daily:
+        assert len(state['email_jobs']) == 1 and not state.get('draft_jobs')
+        assert rows[0]['email']['phase'] == 'check'
+        item, = queue.header(state)['jobs']
+        assert item['milestones'] == 'Blog✓ Pin· Email·'
+    else:
+        assert 'email' not in rows[0] and not state.get('email_jobs')
     assert '/products/warne' in shop.article_input(rows[0], 'test', PRODUCT)['body']
 
 

@@ -8,8 +8,12 @@ def distribution_status(user, job):
     if not pin:
         return
     trial = job.get('distribution') == 'trial'
-    st.caption('1 · Shopify published   /   2 · Pinterest   /   3 · Email OS' +
-               ('   ·   Sandbox Pin and email draft only' if trial else ''))
+    daily = queue.daily_send(job)
+    if daily:
+        st.caption('Shopify published · Automatic buyer email · ' + ('Sandbox Pin' if trial else 'Live Pin'))
+    else:
+        st.caption('1 · Shopify published   /   2 · Pinterest   /   3 · Email OS' +
+                   ('   ·   Sandbox Pin and email draft only' if trial else ''))
     if job.get('shopify_verified_at'):
         st.caption('Shopify verified at ' + job['shopify_verified_at'][11:19] + ' UTC')
     if pin['status'] == 'published':
@@ -17,7 +21,7 @@ def distribution_status(user, job):
             st.caption('Pin confirmed at ' + pin['published'][11:19] + ' UTC')
         st.link_button('View ' + pin['sport'] + (' Sandbox Pin' if trial else ' Pin'), pin['pin_url'])
     else:
-        st.progress(pin['percent'], text=pin['label'] + ' · Email waiting')
+        st.progress(pin['percent'], text=pin['label'] + ('' if daily else ' · Email waiting'))
         if pin.get('attempts'):
             st.caption(f"Pinterest attempts · {pin['attempts']}")
         if pin['status'] in ('blocked', 'failed', 'review'):
@@ -27,7 +31,7 @@ def distribution_status(user, job):
         if pin['status'] == 'review':
             st.warning('Check publishing history in Social Media → Pinterest to recover the Pin receipt.')
         if pin['status'] in ('blocked', 'failed'):
-            if st.button('Retry Pinterest and resume workflow', key='retry-pin-'+job['id']):
+            if st.button('Retry Pinterest' if daily else 'Retry Pinterest and resume workflow', key='retry-pin-'+job['id']):
                 from pinterest_queue import retry_pin
                 try:
                     retry_pin(user, job['id'])
@@ -45,7 +49,7 @@ def email_status(user, job):
         st.progress(mail['percent'], text=mail['label'])
         if mail.get('attempts'):
             st.caption(f"Retrying email check · {mail['attempts']} unsuccessful attempts")
-    elif mail['phase'] == 'draft':
+    elif mail['phase'] in ('draft', 'empty') or mail.get('sent') and not mail.get('attention'):
         st.success(mail['label'])
     if mail.get('segment'):
         st.caption(mail['segment'] + ' · All locations · 16-hour Smart Sending')
@@ -58,7 +62,7 @@ def email_status(user, job):
         st.warning('Check delivery details in Email OS.')
     if mail['phase'] == 'blocked':
         st.error(mail['reason'])
-        retry_label = 'Retry draft' if job.get('distribution') == 'trial' else 'Retry email and send'
+        retry_label = 'Retry draft' if queue.draft_only(job) else 'Retry email and send'
         if st.button(retry_label, key='email-'+job['id']):
             from seo_sales_email import retry
             retry(user, job['id'])

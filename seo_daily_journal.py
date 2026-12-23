@@ -171,10 +171,10 @@ def deliver_daily(edition, claims):
         job = queue.new_publication(user, idea, trial=mode == 'trial', hold=not ready)
         if queue._setting(cur, queue.PREFIX + job['id']):
             raise Review('This story has already been queued.')
-        job.update(daily_date=batch['date'], gid=product['id'], product_handle=product['handle'],
+        job.update(daily_date=batch['date'], email_trigger='shopify', gid=product['id'], product_handle=product['handle'],
                    avoid=list(dict.fromkeys(avoid + [a['title'] for a in articles[-8:]])))
         queue.put(cur, status, job)
-        batch.update(job_id=job['id'], distribution=mode if ready else 'hold')
+        batch.update(job_id=job['id'], email_trigger='shopify', distribution=mode if ready else 'hold')
         excluded = [dict(title=r['title'], question=r['question']) for r in previous.get('ideas', [])]
         queue._put(cur, ideas.KEY, dict(current=batch, exclusions=(excluded + state.get('exclusions', []))[:60]))
     return dict(destination='seo_blog', current=batch)

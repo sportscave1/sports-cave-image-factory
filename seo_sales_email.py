@@ -18,7 +18,11 @@ LOG = logging.getLogger(__name__)
 
 def eligible(job):
     # Pre-rollout emails already in flight keep their existing delivery contract.
-    if 'distribution' in job:
+    if queue.daily_send(job):
+        if not (job.get('shopify_verified_at') and job.get('gid') and job.get('product_handle')
+                and job.get('product_destination') is True and not job.get('error')):
+            return False
+    elif 'distribution' in job:
         pin = job.get('pinterest') or {}
         if (job['distribution'] not in ('standard', 'trial') or pin.get('status') != 'published'
                 or pin.get('mode') != job['distribution'] or pin.get('source') != job['id']
@@ -68,10 +72,14 @@ def check_pin(cur, state, item):
     elif status == 'published':
         progress.update({k: pin.get(k) for k in ('source','article','mode','pin_id','pin_url','sport','published')})
         progress.update(status='published', label='Pinterest published', percent=100, note='')
-        if eligible(job) and progress['pin_url'] == 'https://www.pinterest.com/pin/' + str(progress['pin_id']) + '/':
-            start(job)
-        else:
+        if (not progress.get('sport') or not str(progress.get('pin_id') or '').isdigit()
+                or progress['pin_url'] != 'https://www.pinterest.com/pin/' + str(progress['pin_id']) + '/'):
             progress.update(status='blocked', label='Incomplete Pin receipt', note='Check publishing history.')
+        elif not queue.daily_send(job):
+            if eligible(job):
+                start(job)
+            else:
+                progress.update(status='blocked', label='Incomplete Pin receipt', note='Check publishing history.')
     else:
         if status in ('queued', 'checking', 'sending'):
             cur.execute("SELECT value->>'generation' AS generation FROM app_settings WHERE key='pinterest:account'")
@@ -94,7 +102,8 @@ def monitor(store, mail):
     stage(mail, 'sending', row['title'], 60 + int(39*row['percent']), delay=12,
           attention=row['attention'], **counts)
     if row['complete'] or row['status'] in ('FAILED', 'CANCELLED'):
-        mail.update(finished=True, phase='result', percent=100)
+        mail.update(finished=True, phase='result', percent=100, sent=row['complete'],
+                    attention=row['attention'] or not row['complete'])
 
 
 def advance(store, shop, job, guard, env=None):
@@ -106,13 +115,13 @@ def advance(store, shop, job, guard, env=None):
         raise Review('Check the original publication request.')
     user = queue.authorize(job)
     require(user, 'crm_campaigns_manage')
-    trial = job.get('distribution') == 'trial'
+    trial = queue.draft_only(job)
     if not trial and preparation.lookup(store, user, cid):
         stage(mail, 'sending', 'Campaign queued', 60)
         return
     if mail['phase'] == 'check':
         url, hero, name, sid = campaign.delivery_details(shop, store, job)
-        if 'distribution' in job:
+        if 'distribution' in job and not queue.daily_send(job):
             sport = job['pinterest']['sport']
             if name != ('Combat Sports' if sport == 'Combat' else sport) + ' Buyers':
                 raise Review('Pinterest sport and buyer segment differ. Check the featured edition.')
@@ -163,7 +172,18 @@ def tick(store, shop, env=None):
         if state.get('enabled', True):
             waiting = next((r for r in state.get('pin_jobs', []) if r['due'] <= time.time()), None)
             if waiting:
-                check_pin(cur, state, waiting)
+                # A damaged Pinterest receipt must not starve independent campaign work.
+                cur.execute('SAVEPOINT journal_pin_receipt')
+                try:
+                    check_pin(cur, state, waiting)
+                except Exception as exc:
+                    cur.execute('ROLLBACK TO SAVEPOINT journal_pin_receipt')
+                    LOG.warning('journal_pin_receipt_failed type=%s', type(exc).__name__)
+                    state.clear()
+                    state.update(queue._setting(cur, queue.KEY))
+                    row = next(r for r in state['pin_jobs'] if r['id'] == waiting['id'])
+                    row.update(due=time.time()+60, review=True, label='Check Pinterest receipt')
+                cur.execute('RELEASE SAVEPOINT journal_pin_receipt')
         work = [*state.get('email_jobs', []), *state.get('draft_jobs', [])]
         item = next((r for r in work if r['due'] <= time.time()
                      and (state.get('enabled', True) or r.get('sending'))), None)

@@ -41,6 +41,32 @@ def locked(token=None):
             _put(cur, KEY, state)
 
 
+def daily_send(job):
+    # Set server-side only on new daily submissions. Never upgrade old trials or manual tests.
+    return bool(job.get('daily_date') and job.get('email_trigger') == 'shopify')
+
+
+def draft_only(job):
+    return job.get('distribution') == 'trial' and not daily_send(job)
+
+
+def milestones(job):
+    if not daily_send(job):
+        return {}
+    pin = job.get('pinterest') or {}
+    mail = job.get('email') or {}
+    blog = '✓' if job.get('shopify_verified_at') else '!' if job.get('error') else '·'
+    status = pin.get('status')
+    pin_mark = '✓' if status == 'published' else '!' if status in ('failed', 'blocked', 'review') else '·'
+    if mail.get('attention') or mail.get('phase') == 'blocked':
+        email = '!'
+    elif mail.get('sent') and mail.get('submitted'):
+        email = '✓'
+    else:
+        email = '–' if mail.get('phase') == 'empty' else '·'
+    return dict(milestones=f'Blog{blog} Pin{pin_mark} Email{email}')
+
+
 def header(state, *, history=True):
     state = state or {}
     stamp = time.time()
@@ -51,8 +77,10 @@ def header(state, *, history=True):
     for index, row in enumerate(blogs[:4]):
         waiting = index or not enabled or not online or row.get('started') == 0
         jobs.append(dict(row, state='waiting' if waiting else 'running'))
-    for group in ('pin_jobs', 'draft_jobs', 'email_jobs'):
+    for group in ('email_jobs', 'pin_jobs', 'draft_jobs'):
         for row in state.get(group, [])[:4]:
+            if any(job['id'] == row['id'] for job in jobs):
+                continue
             status = 'running' if enabled or row.get('sending') else 'waiting'
             jobs.append(dict(row, server_step=True, state='failed' if row.get('review') else status))
     if history:
@@ -89,19 +117,24 @@ def remember_result(state, job):
     mail = job.get('email') or {}
     pin = job.get('pinterest') or {}
     failed = (job.get('error') or mail.get('reason') or
-              (pin.get('note') if not mail else '') or 'Review this step in SEO Companion.')
+              pin.get('note') or 'Review this step in SEO Companion.')
     problem = (job.get('error') or mail.get('attention') or mail.get('phase') == 'blocked'
                or pin.get('status') in ('failed', 'blocked'))
     if not problem and (job['step'] != 'done' or (pin and not mail and job.get('distribution'))):
         return
+    if daily_send(job) and pin.get('status') in ('queued', 'checking', 'sending', 'review'):
+        return
     if mail and not mail.get('finished'):
         return
     title = (job.get('copy') or {}).get('headline') or job.get('idea', {}).get('title', 'Journal')
-    recent.insert(0, dict(id=job['id'], title=title, updated_at=job['updated_at'],
+    outcome = label(job)
+    if daily_send(job) and not problem and mail.get('sent') and mail.get('submitted'):
+        outcome = 'Complete · ' + str(mail['submitted']) + ' accepted'
+    recent.insert(0, dict(id=job['id'], title=title, updated_at=job['updated_at'], **milestones(job),
                           stage=list(STEPS).index(job['step']), state='failed' if problem else 'complete',
-                          label=('Needs review · ' if problem else '') + label(job),
+                          label=('Needs review · ' if problem else '') + outcome,
                           detail=failed if problem else '', percent=0 if problem else 100,
-                          expires=stamp + (86400 if problem else 900)))
+                          expires=stamp + (86400 if problem or daily_send(job) else 900)))
 
 
 def label(job):
@@ -128,19 +161,22 @@ def put(cur, state, job):
     if pin and job.get('distribution'):
         waiting = state.setdefault('pin_jobs', [])
         waiting[:] = [r for r in waiting if r['id'] != job['id']]
-        if not email and pin['status'] not in ('failed', 'blocked'):
+        if (not email or daily_send(job)) and pin['status'] not in ('failed', 'blocked', 'published'):
             waiting.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
                                 stage=len(STEPS)-1, label=pin['label'], percent=pin['percent'],
-                                review=pin['status']=='review', detail=pin.get('note') or 'Shopify live · Email waiting',
+                                review=pin['status']=='review', **milestones(job),
+                                detail=pin.get('note') or ('Shopify live' if daily_send(job) else 'Shopify live · Email waiting'),
                                 due=pin['due'], updated_at=job['updated_at']))
     if email:
-        work = state.setdefault('draft_jobs' if job.get('distribution') == 'trial' else 'email_jobs', [])
+        work = state.setdefault('draft_jobs' if draft_only(job) else 'email_jobs', [])
         work[:] = [item for item in work if item['id'] != job['id']]
         if not email.get('finished'):
             work.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
                              stage=len(STEPS)-1, label=email['label'], percent=email['percent'],
+                             **milestones(job), review=bool(email.get('attention')),
                              detail='Retrying email check' if email.get('attempts') else (
-                                 'Sandbox Pin confirmed · Draft only' if job.get('distribution') == 'trial'
+                                 pin['label'] if daily_send(job) and pin else
+                                 'Sandbox Pin confirmed · Draft only' if draft_only(job)
                                  else 'Pin confirmed' if pin else 'Shopify live'),
                              sending=email['phase']=='sending', due=email['due'], updated_at=job['updated_at']))
     if job.get('refresh'):
@@ -157,7 +193,7 @@ def put(cur, state, job):
     if not job.get('error') and job['step'] != 'done':
         stage = list(STEPS).index(job['step'])
         items.insert(i, dict(id=job['id'], title=job['idea']['title'], label=desktop_label(job),
-                             started=job.get('started', 0),
+                             started=job.get('started', 0), **milestones(job),
                              stage=stage, percent=PROGRESS[job['step']], updated_at=job['updated_at']))
 
 
@@ -453,6 +489,9 @@ def tick(token, event, data=b''):
             if job.get('email_on_publish'):
                 job.setdefault('distribution', 'standard')
                 job['shopify_verified_at'] = now()
+                if daily_send(job):
+                    from seo_sales_email import start
+                    start(job)
             # A Pinterest failure must never roll back the Shopify receipt.
             cur.execute('SAVEPOINT pinterest_outbox')
             try:
@@ -462,7 +501,7 @@ def tick(token, event, data=b''):
                 cur.execute('ROLLBACK TO SAVEPOINT pinterest_outbox')
                 LOG.warning('Pinterest enqueue failed. Shopify receipt retained.')
                 job['pinterest'] = dict(status='blocked', label='Pinterest unavailable', percent=0,
-                                        note='Check Pinterest and retry this step. Email is held.')
+                                        note='Check Pinterest and retry this step.')
             cur.execute('RELEASE SAVEPOINT pinterest_outbox')
         put(cur, state, job)
     return response

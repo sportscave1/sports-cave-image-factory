@@ -988,6 +988,9 @@
     .sc-companion-title {font-size:12px;line-height:14px;font-weight:700;}
     #sc-os-design-clock {float:right;font:600 11px/12px Arial,sans-serif;font-variant-numeric:tabular-nums;color:#eac675;margin-left:5px;}
     #sc-os-design-freshness {font:11px/1.35 Arial,sans-serif;color:#eac675;padding:0 20px 6px 0;}
+    #sc-os-seo-checks {margin-left:4px;font:600 9px/12px Arial,sans-serif;letter-spacing:0;text-transform:none;white-space:nowrap;color:inherit;}
+    #sc-os-seo-status .sc-companion-name {overflow:hidden;white-space:nowrap;}
+    #sc-os-seo-status[data-state="complete"] #sc-os-seo-checks {color:#cef1c9;}
     .sc-companion-stage {font-size:11px;line-height:12px;}
     .sc-companion-details progress {display:block;width:100%;height:3px;margin-top:2px;accent-color:#d3a94e;}
     .sc-companion-details[data-state="failed"] summary {border-color:#c87872;color:#ffd3cb;}
@@ -1204,7 +1207,7 @@
       </div>
       <div id="sc-os-seo-card" class="sc-companion-card" hidden>
         <details id="sc-os-seo-status" class="sc-companion-details">
-          <summary><span class="sc-companion-name">SEO</span><span id="sc-os-seo-title" class="sc-companion-title"></span><span id="sc-os-seo-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-seo-meter" max="100" aria-label="SEO checkpoint"></progress></summary>
+          <summary><span class="sc-companion-name">SEO<span id="sc-os-seo-checks"></span></span><span id="sc-os-seo-title" class="sc-companion-title"></span><span id="sc-os-seo-stage" class="sc-companion-stage" role="status"></span><progress id="sc-os-seo-meter" max="100" aria-label="SEO checkpoint"></progress></summary>
           <div class="sc-companion-popup"><button class="sc-companion-close" id="sc-os-seo-close" type="button" aria-label="Close SEO status">×</button><div id="sc-os-seo-list"></div></div>
         </details>
       </div>
@@ -1526,6 +1529,11 @@
       if (rotating) label = `${running.length} working · ${designRotation % running.length + 1}/${running.length} · ${label}`;
       if (job?.state === 'waiting' && !control.enabled) label = 'Queued · paused';
       const serverStep = name === 'seo' && job?.server_step;
+      if (name === 'seo') {
+        const checks = elements.panel.querySelector('#sc-os-seo-checks');
+        checks.textContent = job?.milestones || '';
+        checks.title = checks.textContent.replace('Pin', 'Pinterest');
+      }
       if (name === 'seo' && jobs.some(item => item !== job && item.state === 'failed')) label += ' · Another post needs review';
       if (job && !serverStep && (name === 'editions' || ['waiting','running'].includes(job.state)) && !online) label += ' · companion offline';
       if (name==='orders' && control.automation_enabled && job?.label==='Ready for manual payment')
@@ -1766,7 +1774,7 @@
           detail.textContent=item.label + (description && description !== item.label ? ' · '+description : '');
           if ((name === 'seo' || (name === 'design' && ['complete','failed'].includes(item.state))) && Number.isFinite(Date.parse(item.updated_at))) {
             const stamp = new Date(item.updated_at).toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
-            detail.textContent = stamp+' · '+detail.textContent;
+            detail.textContent = stamp+' · '+(item.milestones ? item.milestones+' · ' : '')+detail.textContent;
           }
           detail.title=detail.textContent;
           if(name==='design') {

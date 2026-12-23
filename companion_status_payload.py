@@ -32,7 +32,7 @@ def payload(result):
             if 'jobs' in control:
                 fields = JOB_FIELDS | {'phase', 'started_at', 'last_signal', 'delivery_error'} if name == 'design' else JOB_FIELDS
                 if name == 'seo':
-                    fields = JOB_FIELDS | {'server_step'}
+                    fields = JOB_FIELDS | {'server_step', 'milestones'}
                 if name == 'editions':
                     fields = JOB_FIELDS | {'verification_retry', 'notice_at'}
                 queue['jobs'] = [pick(row, fields) for row in control['jobs']]

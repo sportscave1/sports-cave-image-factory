@@ -97,7 +97,7 @@ BRIEF_TOOLS = {
                                "for publication to Sports Cave OS Home. Compatibility for Google weekly reports: "
                                "kind=meta with edition.destination=ads_google routes only to Ads > Google, never Home. "
                                "destination=seo_blog with daily_context reads Journal exclusions. Operation daily queues one "
-                               "public Shopify story with gated Pinterest and email. Legacy context, initial and "
+                               "public Shopify story with gated Pinterest and automatic sport buyer email. Legacy context, initial and "
                                "replace are private Blog Ideas only.", BRIEF_SUBMIT),
     "get_daily_home_brief_status": (PUBLISH_SCOPE, "dashboard", "Get Home brief publication status",
                                    "Read today's publication status for one Home brief.", BRIEF_STATUS),
