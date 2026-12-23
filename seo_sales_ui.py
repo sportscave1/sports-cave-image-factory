@@ -49,7 +49,9 @@ def email_status(user, job):
         st.progress(mail['percent'], text=mail['label'])
         if mail.get('attempts'):
             st.caption(f"Retrying email check · {mail['attempts']} unsuccessful attempts")
-    elif mail['phase'] in ('draft', 'empty') or mail.get('sent') and not mail.get('attention'):
+    elif mail['phase'] == 'empty':
+        st.info(mail['label'])
+    elif mail['phase'] == 'draft' or mail.get('sent') and not mail.get('attention'):
         st.success(mail['label'])
     if mail.get('segment'):
         st.caption(mail['segment'] + ' · All locations · 16-hour Smart Sending')

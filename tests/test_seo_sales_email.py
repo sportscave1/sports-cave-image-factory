@@ -201,6 +201,80 @@ def test_renewed_smart_hold_does_not_roll_over_forever():
         email.wait_for_smart_sending(mail, mail['smart_deadline']+1)
 
 
+@pytest.mark.skipif(os.getenv('CRM_TEST_POSTGRES')!='1', reason='Disposable PostgreSQL required')
+def test_reconcile_later_send_updates_header_without_delivery(monkeypatch):
+    from tests.crm_db_fixture import connect, Connection
+    from companion_status_payload import payload
+
+    class Cursor:
+        def __init__(self, conn): self.conn = conn
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def execute(self, *args): self.result = self.conn.execute(*args)
+        def fetchone(self): return self.result.fetchone()
+
+    monkeypatch.setattr(Connection, 'cursor', lambda conn: Cursor(conn), raising=False)
+    monkeypatch.setattr(queue, 'connect', connect)
+    forbidden = Mock(side_effect=AssertionError('Status reconciliation cannot send'))
+    monkeypatch.setattr(email, 'advance', forbidden)
+    monkeypatch.setattr(email.preparation, 'accept', forbidden)
+    monkeypatch.setattr('requests.sessions.Session.request', forbidden)
+    store = email.CampaignStore(connect)
+    store.seed()
+    job = post(distribution='trial', daily_date='2026-12-24', email_trigger='shopify',
+               shopify_verified_at=queue.now(), product_destination=True,
+               pinterest=dict(status='published', label='Pin published'))
+    cid = job['email']['id']
+    doc = campaign.document(job, URL, URL+'/hero', SEGMENT['name'], SEGMENT['id'], 'fixture')
+    store.save(ADMIN, 'Fixture', doc, creation_id=cid, env=LIVE)
+    def saved():
+        with queue.locked() as (cur, state):
+            return queue._setting(cur, queue.PREFIX+job['id'])['email'], state
+    with queue.locked() as (cur, state):
+        state.update(enabled=False, pending=[], recent=[], email_jobs=[])
+        email.stage(job['email'], 'empty', 'Email skipped', 100, finished=True)
+        queue.put(cur, state, job)
+    email.reconcile(store)
+    assert saved()[0]['phase'] == 'empty'
+    store.q("""INSERT INTO crm_campaigns(id,name,segment_definition_id,template_id,template_version,status)
+               SELECT %s,'Fixture',(SELECT id FROM crm_segment_definitions LIMIT 1),id,version,'SENDING'
+               FROM crm_templates LIMIT 1""", (cid,))
+    with queue.locked() as (cur, state):
+        email.wait_for_smart_sending(job['email'], time.time()+3600)
+        queue.put(cur, state, job)
+    email.reconcile(store)
+    current, state = saved()
+    assert current['phase'] == 'sending' and 'smart_retry_at' not in current
+    assert state['email_jobs'][0]['sending'] and not state['enabled']
+    store.q("""INSERT INTO crm_marketing_sends(campaign_id,idempotency_key,template_id,template_version,
+               status,provider_email_id,first_submitted_at)
+               SELECT id,gen_random_uuid()::text,template_id,template_version,'ACCEPTED',gen_random_uuid()::text,now()
+               FROM crm_campaigns CROSS JOIN generate_series(1,304) WHERE id=%s""", (cid,))
+    store.q("UPDATE crm_campaigns SET status='SENT',sent_at=now() WHERE id=%s", (cid,))
+    with queue.locked() as (cur, state):
+        email.stage(job['email'], 'empty', 'Email skipped', 100, finished=True)
+        queue.put(cur, state, job)
+    email.reconcile(store)
+    current, state = saved()
+    assert current['sent'] and current['finished'] and current['submitted'] == 304
+    assert not state['email_jobs'] and not state['pending'] and not state['pin_jobs']
+    item, = payload(dict(queues=dict(seo=queue.header(state))))['queues']['seo']['jobs']
+    assert item['milestones'] == 'Blog✓ Pin✓ Email✓' and item['label'] == 'Email sent · 304 accepted'
+    email.reconcile(store)
+    assert saved() == (current, state)
+    forbidden.assert_not_called()
+
+
+def test_unconfirmed_or_failed_campaign_never_gets_a_success_tick():
+    from crm_campaign_progress import summarize
+    for status, counts in [('SENT', {}), ('FAILED', {'FAILED':1}), ('CANCELLED', {}),
+                           ('SENDING', {'UNCERTAIN':1}), ('SENT', {'ACCEPTED':2, 'BLOCKED':1})]:
+        job = dict(daily_date='2026-12-24', email_trigger='shopify', email=dict(reason='old failure'))
+        email.apply_progress(job['email'], summarize(dict(status=status, counts=counts)))
+        assert 'reason' not in job['email']
+        assert queue.milestones(job)['milestones'].endswith('Email!')
+
+
 def exercise_smart_hold(store, job, rows, advance):
     from crm_logic import recipient_hash
     from crm_campaign_home_data import rows as home_rows

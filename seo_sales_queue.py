@@ -129,7 +129,7 @@ def remember_result(state, job):
     title = (job.get('copy') or {}).get('headline') or job.get('idea', {}).get('title', 'Journal')
     outcome = label(job)
     if daily_send(job) and not problem and mail.get('sent') and mail.get('submitted'):
-        outcome = 'Complete · ' + str(mail['submitted']) + ' accepted'
+        outcome = 'Email sent · ' + str(mail['submitted']) + ' accepted'
     recent.insert(0, dict(id=job['id'], title=title, updated_at=job['updated_at'], **milestones(job),
                           stage=list(STEPS).index(job['step']), state='failed' if problem else 'complete',
                           label=('Needs review · ' if problem else '') + outcome,

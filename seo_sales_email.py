@@ -99,7 +99,13 @@ def check_pin(cur, state, item):
 
 def monitor(store, mail):
     cid = mail['id']
-    row = read_progress(store, [cid])[cid]
+    apply_progress(mail, read_progress(store, [cid])[cid])
+
+
+def apply_progress(mail, row):
+    # A CRM receipt supersedes any previous review failure or Smart Sending wait.
+    for key in ('reason', 'smart_deadline', 'smart_retry_at'):
+        mail.pop(key, None)
     counts = {k: row[k] for k in ('total', 'submitted', 'skipped', 'failed', 'held')}
     label = row['title']
     if row['status'] == 'SENDING' and not row['attention']:
@@ -108,8 +114,55 @@ def monitor(store, mail):
     stage(mail, 'sending', label, 60 + int(39*row['percent']), delay=12,
           attention=row['attention'], **counts)
     if row['complete'] or row['status'] in ('FAILED', 'CANCELLED'):
-        mail.update(finished=True, phase='result', percent=100, sent=row['complete'],
+        mail.update(finished=True, phase='result', percent=100, sent=bool(row['complete'] and row['submitted']),
                     attention=row['attention'] or not row['complete'])
+
+
+def reconcile(store):
+    """Follow a later Email OS send even after Companion stopped polling a draft.
+
+    No publication, review or send operation is started here. An existing
+    campaign may only move to monitoring or a recorded final result.
+    """
+    candidates = store.q("""
+        WITH visible AS (
+            SELECT DISTINCT item->>'id' AS job_id
+            FROM app_settings s CROSS JOIN LATERAL jsonb_array_elements(
+                coalesce(s.value->'recent','[]') || coalesce(s.value->'email_jobs','[]')
+                || coalesce(s.value->'pin_jobs','[]')) item
+            WHERE s.key=%s AND (item->>'expires' IS NULL OR (item->>'expires')::float8 > %s)
+        )
+        SELECT v.job_id, d.id AS campaign_id, j.value->>'updated_at' AS revision
+        FROM visible v JOIN app_settings j ON j.key=%s || v.job_id
+        JOIN crm_campaign_drafts d ON d.id::text=j.value#>>'{email,id}'
+          AND d.document->>'campaign_key' IN ('sc_journal_' || v.job_id, 'sc_journal_product_' || v.job_id)
+        WHERE (j.value#>>'{email,phase}' IN ('empty','blocked')
+               OR (j.value#>>'{email,phase}'='review' AND j.value#>>'{email,smart_retry_at}' IS NOT NULL)
+               OR (j.value#>>'{email,phase}'='result' AND j.value#>>'{email,sent}'='false'))
+          AND (EXISTS (SELECT 1 FROM crm_campaign_preparation p WHERE p.campaign_id=d.id)
+               OR EXISTS (SELECT 1 FROM crm_campaigns c WHERE c.id=d.id))
+        """, (queue.KEY, time.time(), queue.PREFIX))
+    if not candidates:
+        return
+    progress = read_progress(store, [r['campaign_id'] for r in candidates])
+    for candidate in candidates:
+        cid = str(candidate['campaign_id'])
+        row = progress.get(cid)
+        if not row:
+            continue
+        with queue.locked() as (cur, state):
+            job = queue._setting(cur, queue.PREFIX + candidate['job_id'])
+            mail = job.get('email') or {}
+            # Recheck ownership under the same lock as claims and manual retries.
+            if (job.get('id') != candidate['job_id'] or job.get('updated_at') != candidate['revision']
+                    or job.get('step') != 'done' or queue.draft_only(job)
+                    or mail.get('id') != cid or mail.get('lease')):
+                continue
+            before = dict(mail)
+            apply_progress(mail, row)
+            if mail['finished'] and {**mail, 'due': before.get('due')} == before:
+                continue
+            queue.put(cur, state, job)
 
 
 def wait_for_smart_sending(mail, retry_at):
@@ -234,6 +287,8 @@ def tick(store, shop, env=None):
         mail['due'] = time.time()+20
         if mail['phase'] == 'sending':
             mail.update(label='Checking delivery status', due=time.time()+30)
+            if mail['attempts'] >= 4:
+                mail.update(label='Delivery status unavailable · retrying', attention=True)
         elif isinstance(exc, (Review, PermissionError)) or mail['attempts'] >= (12 if isinstance(exc, campaign.Pending) else 4):
             reason = str(exc) if isinstance(exc, Review) else 'Check the live post and Email OS before retrying.'
             stage(mail, 'blocked', 'Email needs attention', mail['percent'], finished=True, reason=reason)
@@ -248,10 +303,17 @@ def tick(store, shop, env=None):
 
 def run(base_store, shop, stop):
     store = CampaignStore(base_store.connect)
+    next_check = 0
     while not stop.is_set():
         try:
             worked = tick(store, shop)
         except Exception as exc:
             worked = False
             LOG.warning('journal_email_cycle_failed type=%s', type(exc).__name__)
+        if time.monotonic() >= next_check:
+            next_check = time.monotonic() + 60
+            try:
+                reconcile(store)
+            except Exception as exc:
+                LOG.warning('journal_email_reconcile_failed type=%s', type(exc).__name__)
         stop.wait(1 if worked else 10)
