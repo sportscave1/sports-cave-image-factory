@@ -179,6 +179,8 @@ def put(cur, state, job):
                                  'Sandbox Pin confirmed · Draft only' if draft_only(job)
                                  else 'Pin confirmed' if pin else 'Shopify live'),
                              sending=email['phase']=='sending', due=email['due'], updated_at=job['updated_at']))
+            if email['phase'] == 'review' and email.get('smart_retry_at'):
+                work[-1].update(campaign_id=email['id'], smart_retry_at=email['smart_retry_at'])
     if job.get('refresh'):
         state[REFRESH][job['id']] = 'error' if job.get('error') else job['step']
     if job.get('repair'):

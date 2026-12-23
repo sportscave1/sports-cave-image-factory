@@ -163,6 +163,9 @@ def row_html(row):
     destination='?'+urlencode({'page':'CRM Campaigns','campaign':str(row['id'])})
     submission=('<small>'+format(row['submitted'],',')+' / '+format(row['planned'],',')+' submitted</small>') if row['status']=='SENDING' and row.get('submitted') is not None and row.get('planned') is not None else ''
     progress=row.get('progress')
+    if status=='Draft' and row.get('journal_wait'):
+        status='Waiting' if row['journal_wait']!='Paused' else 'Paused'
+        submission='<small>'+escape(row['journal_wait'])+'</small>' if status=='Waiting' else ''
     if progress:
         if row['status']=='PREPARING':status='Verifying' if progress.get('preparation_claimed') else 'Queued'
         detail=' · '.join(str(progress[f])+' '+f for f in ('submitted','skipped','failed','held'))

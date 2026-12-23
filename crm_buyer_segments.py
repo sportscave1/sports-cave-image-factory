@@ -75,8 +75,20 @@ def audience(shop, store, doc):
     from crm_audience import evaluate_profiles
     from crm_logic import now
     identities = member_ids(shop, store, doc)
-    profiles, conflicts, suppressed, ids, recent = selected_reads(shop, store, identities, doc.get('smart_hours', 16))
-    result = evaluate_profiles(list(profiles.values()), set(), set(), suppressed | conflicts, ids, recent, recipients=True)
+    hours = doc.get('smart_hours', 16)
+    profiles, conflicts, suppressed, ids, recent = selected_reads(shop, store, identities, hours)
+    held = set() if doc.get('campaign_key', '').startswith('sc_journal_') else None
+    result = evaluate_profiles(list(profiles.values()), set(), set(), suppressed | conflicts, ids, recent,
+                               recipients=True, smart_blocked=held)
+    if held and not result['eligible']:
+        # Recheck after the last batch clears, not when only the first few buyers
+        # are eligible. The cutoff includes equality. Only a timestamp leaves this read.
+        row = store.q("""SELECT floor(extract(epoch FROM max(first_submitted_at)))::bigint AS latest
+                         FROM crm_marketing_sends WHERE recipient_hash=ANY(%s)
+                         AND NOT test_send AND status='ACCEPTED' AND provider_email_id IS NOT NULL""",
+                      (sorted(held),), True)
+        if row and row['latest'] is not None:
+            result['smart_retry_at'] = int(row['latest']) + hours * 3600 + 1
     result.update(profiles=profiles, complete=True, checked_at=now().isoformat())
     return result
 

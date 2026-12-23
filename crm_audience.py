@@ -20,7 +20,7 @@ def validate_selection(audience):
     if not audience['include']:raise ValueError('Choose at least one included audience.')
 
 
-def evaluate_profiles(profiles,excluded_ids,excluded_hashes,suppressed_hashes,suppressed_ids,recent_hashes, *, recipients=False):
+def evaluate_profiles(profiles,excluded_ids,excluded_hashes,suppressed_hashes,suppressed_ids,recent_hashes, *, recipients=False, smart_blocked=None):
     """Exclusive primary reasons; conflicting consent never resolves to SUBSCRIBED."""
     grouped={}
     for c in profiles:
@@ -39,7 +39,9 @@ def evaluate_profiles(profiles,excluded_ids,excluded_hashes,suppressed_hashes,su
             else:
                 ok,reason=eligibility(c,h in suppressed_hashes or c['id'] in suppressed_ids)
                 if ok:
-                    if h in recent_hashes:reason='smart_sending'
+                    if h in recent_hashes:
+                        reason='smart_sending'
+                        if smart_blocked is not None:smart_blocked.add(h)
                     elif accepted:reason='duplicate'
                     else:reason='';accepted=True;allowed.append(h);selected.append({'id':c['id'],'hash':h})
             if reason:reasons[reason]=reasons.get(reason,0)+1

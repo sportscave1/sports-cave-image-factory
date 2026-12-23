@@ -135,7 +135,8 @@ def review(shop,store,editor,env=None,*,audience_job=None):
     from crm_campaign_snapshot import create
     with timed('snapshot'):
         snapshot_id=create(store,editor,doc,cfg,state,schedule) if not blockers else None
-    return {'document':doc,'counts':doc['counts'],'blockers':blockers,'snapshot_id':snapshot_id,'render_settings':cfg,'tracking_ok':tracking_ok,'email_size':email_size,'schedule':schedule}
+    return {'document':doc,'counts':doc['counts'],'blockers':blockers,'snapshot_id':snapshot_id,'render_settings':cfg,'tracking_ok':tracking_ok,'email_size':email_size,'schedule':schedule,
+            'smart_retry_at':state.get('smart_retry_at')}
 
 
 def validate_tracking(doc,cfg,campaign_id):

@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import http from 'node:http';
 const db=new PGlite();
 await db.exec('CREATE ROLE anon; CREATE ROLE authenticated;');
+await db.exec('CREATE TABLE app_settings(key text PRIMARY KEY, value jsonb, updated_at timestamptz)');
 await db.exec(readFileSync('migrations/20260927093818_crm_marketing_v1.sql','utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;',''));
 await db.exec(readFileSync('migrations/20260928020740_crm_campaign_workspace_v1.sql','utf8'));
 await db.exec(readFileSync('migrations/20260928024722_crm_campaigns_first_workspace.sql','utf8'));

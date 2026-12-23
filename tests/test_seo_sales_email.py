@@ -1,5 +1,6 @@
 """Journal to Email OS. All customers, Shopify calls and provider receipts are synthetic."""
 import os
+import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -153,6 +154,83 @@ def test_empty_audience_or_changed_draft_never_sent(monkeypatch):
         final_audience(shop, store, dict(doc,shopify_segment_ids=[]))
 
 
+def test_smart_hold_is_durable_and_rechecks_draft(database, monkeypatch):
+    jobs, sql = database
+    sql.execute('CREATE TABLE app_settings(key text PRIMARY KEY,value jsonb,updated_at timestamptz)')
+    monkeypatch.setattr(queue, 'connect', jobs.connect)
+    monkeypatch.setattr(queue, 'authorize', lambda job: ADMIN)
+    monkeypatch.setattr(queue, 'permitted', lambda user: user == ADMIN)
+    job = post()
+    shop, store = authority([]), Mock()
+    def query(statement, args, one):
+        sql.execute(statement, args)
+        return sql.fetchone()
+    store.q.side_effect = query
+    monkeypatch.setattr(email.preparation, 'lookup', Mock(return_value=None))
+    monkeypatch.setattr(email.preparation, 'accept', Mock())
+    monkeypatch.setattr(campaign, 'delivery_details', lambda *a: (URL, URL+'/hero', SEGMENT['name'], SEGMENT['id']))
+    due = int(time.time()) + 3600
+    monkeypatch.setattr(email, 'review', Mock(return_value=dict(
+        counts=dict(complete=True, eligible=0, excluded=dict(smart_sending=3, local_suppression=1)),
+        smart_retry_at=due)))
+    with queue.locked() as (cur, state):
+        queue.put(cur, state, job)
+    assert email.tick(store, shop) and email.tick(store, shop)
+    title, doc = store.save.call_args.args[1:]
+    store.draft.return_value = dict(name=title, document=doc, version=1, archived_at=None)
+    assert email.tick(store, shop)
+    item, = queue._setting(sql, queue.KEY)['email_jobs']
+    assert item['due'] == due and item['campaign_id'] == job['email']['id']
+    assert not email.tick(store, shop)
+    queue.change(ADMIN, enabled=False)
+    monkeypatch.setattr(time, 'time', lambda: due+1)
+    assert not email.tick(store, shop)
+    queue.change(ADMIN, enabled=True)
+    store.draft.return_value['version'] = 2
+    assert email.tick(store, shop)
+    assert queue._setting(sql, queue.PREFIX+job['id'])['email']['phase'] == 'blocked'
+    email.review.assert_called_once()
+    email.preparation.accept.assert_not_called()
+    store.save.assert_called_once()
+
+
+def test_renewed_smart_hold_does_not_roll_over_forever():
+    mail = {}
+    email.wait_for_smart_sending(mail, time.time()+3600)
+    with pytest.raises(campaign.Review):
+        email.wait_for_smart_sending(mail, mail['smart_deadline']+1)
+
+
+def exercise_smart_hold(store, job, rows, advance):
+    from crm_logic import recipient_hash
+    from crm_campaign_home_data import rows as home_rows
+    from crm_campaign_home import row_html
+    store.seed()
+    mail = job['email']
+    keys = []
+    # A staggered sale, a later unsubscribed buyer and an internal test.
+    for index, hours, test in [(0, 13, False), (1, 12, False), (2, 2, False), (0, 1, True)]:
+        key = str(uuid.uuid4())
+        keys.append(key)
+        store.q("""INSERT INTO crm_marketing_sends(idempotency_key,template_id,template_version,
+                 status,provider_email_id,first_submitted_at,test_send,recipient_hash)
+                 SELECT %s,template_id,version,'ACCEPTED',%s,now()-(%s*interval '1 hour'),%s,%s
+                 FROM crm_template_versions LIMIT 1""",
+                (key, key, hours, test, recipient_hash(rows[index]['email'])))
+    advance()
+    assert not mail['finished'] and mail['phase'] == 'review'
+    assert abs(mail['due'] - time.time() - 4*3600) < 10
+    assert not email.preparation.lookup(store, ADMIN, mail['id'])
+    assert not store.q('SELECT 1 FROM crm_campaign_snapshots WHERE campaign_id=%s', (mail['id'],))
+    with store.db() as conn:
+        state = dict(pending=[], enabled=True)
+        queue.put(conn, state, job)
+        queue._put(conn, queue.KEY, state)
+    item = next(r for r in home_rows(store, detail=mail['id']) if str(r['id']) == mail['id'])
+    assert 'Waiting' in row_html(item) and 'Smart Sending' in row_html(item)
+    store.q("UPDATE crm_marketing_sends SET first_submitted_at=now()-interval '17 hours' WHERE idempotency_key=ANY(%s)", (keys,))
+
+
 @pytest.mark.skipif(os.getenv('CRM_TEST_POSTGRES')!='1', reason='Disposable PostgreSQL required')
 @pytest.mark.parametrize('direct, daily', [(False, False), (True, False), (True, True)])
 def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
@@ -173,7 +251,7 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
                             pin_url='https://www.pinterest.com/pin/999/')
     if daily:
         job.update(distribution='trial', daily_date='2026-12-23', email_trigger='shopify', journal_text_version=1,
-                   pinterest=dict(status='failed'))
+                   pinterest=dict(status='failed', label='Pinterest failed'))
         email.start(job)
         assert 'email' not in job
         job['shopify_verified_at'] = queue.now()
@@ -199,6 +277,8 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
         editor = store.draft(cid)
         assert editor['version'] == 1 and len(store.history(cid)) == 1
         assert editor['document']['shopify_segment_ids'] == [SEGMENT['id']]
+        if daily:
+            exercise_smart_hold(store, job, rows, advance)
         advance()
         assert mail['phase'] == 'sending' and mail['total'] == 2
         assert SEGMENT['query'] in shop.campaign_member_ids.call_args.args[0]
@@ -208,6 +288,8 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
         advance()
         assert not mail['finished']
         email.preparation.tick(store, shop, env=LIVE)
+        # Simulate the dispatcher's heartbeat on this isolated database.
+        store.set_state('campaign-dispatch-completed', dict(completed=queue.now(), enabled=True))
         advance()
         assert mail['label'] == 'Queued · 2 eligible'
         store.q("UPDATE crm_marketing_sends SET due_at=now()-interval '1 second' WHERE campaign_id=%s",(cid,))

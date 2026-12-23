@@ -55,6 +55,8 @@ def retry(user, key):
         if not eligible(job) or job['email']['phase'] != 'blocked':
             return
         job.update(owner=user['id'], session=str(user.get('session_version') or 1))
+        job['email'].pop('smart_deadline', None)
+        job['email'].pop('smart_retry_at', None)
         stage(job['email'], 'check', 'Checking live post', 10, reason='')
         queue.put(cur, state, job)
 
@@ -110,6 +112,19 @@ def monitor(store, mail):
                     attention=row['attention'] or not row['complete'])
 
 
+def wait_for_smart_sending(mail, retry_at):
+    # Persist the next review in the existing queue. Never carry forward a
+    # recipient list or a snapshot, and don't roll a daily story over indefinitely.
+    now = time.time()
+    deadline = mail.setdefault('smart_deadline', now + 86400)
+    due = max(now + 10, retry_at or now + 300)
+    if due > deadline:
+        raise Review('Smart Sending still holds this audience. Review the Journal before retrying.')
+    stamp = time.strftime('%d %b %H:%M UTC', time.gmtime(due))
+    stage(mail, 'review', 'Smart Sending · Auto recheck ' + stamp, 45, smart_retry_at=due)
+    mail['due'] = due
+
+
 def advance(store, shop, job, guard, env=None):
     mail = job['email']
     cid = mail['id']
@@ -123,6 +138,8 @@ def advance(store, shop, job, guard, env=None):
     if not trial and preparation.lookup(store, user, cid):
         stage(mail, 'sending', 'Campaign queued', 60)
         return
+    if mail.get('smart_deadline') and time.time() > mail['smart_deadline']:
+        raise Review('The automatic email window expired. Review the Journal before retrying.')
     if mail['phase'] == 'check':
         url, hero, name, sid = campaign.delivery_details(shop, store, job)
         if 'distribution' in job and not queue.daily_send(job):
@@ -150,6 +167,9 @@ def advance(store, shop, job, guard, env=None):
     result = review(shop, store, editor, env)
     counts = result['counts']
     if counts['complete'] and not counts['eligible']:
+        if counts.get('excluded', {}).get('smart_sending'):
+            wait_for_smart_sending(mail, result.get('smart_retry_at'))
+            return
         stage(mail, 'empty', 'Email skipped · no eligible subscribers', 100, finished=True)
         return
     if result['blockers'] or not result['snapshot_id']:

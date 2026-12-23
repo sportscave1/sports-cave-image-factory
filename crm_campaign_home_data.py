@@ -143,6 +143,13 @@ def rows(store, *, tab='All campaigns', search='', market='All', status='All', o
       SELECT a.campaign_id,count(*) AS orders
       FROM crm_order_attribution a JOIN selected c ON c.id=a.campaign_id WHERE a.eligible GROUP BY a.campaign_id
     ) SELECT c.*,("""+ELIGIBLE.replace('c.status','c.delivery_status')+""") AS deletable,d.document->'content'->>'subject' AS subject,
+      CASE WHEN c.delivery_status IS NULL AND d.archived_at IS NULL AND d.version=1
+          AND starts_with(d.document->>'campaign_key','sc_journal_') THEN (
+        SELECT CASE WHEN a.value->>'enabled'='false' THEN 'Paused' ELSE job->>'label' END
+        FROM app_settings a CROSS JOIN LATERAL jsonb_array_elements(a.value->'email_jobs') job
+        WHERE a.key='seo-sales:status' AND job->>'campaign_id'=d.id::text AND job->>'smart_retry_at' IS NOT NULL
+        LIMIT 1
+      ) END AS journal_wait,
       jsonb_path_query_first(d.document,'$.middle_sections[*] ? (@.type == "catalogue" && @.visible == true).products[*].image') #>> '{}' AS thumbnail,
       CASE WHEN delivery_status IS NOT NULL THEN COALESCE(final_recipient_count,t.planned,0) END AS recipients,
       COALESCE(t.submitted,0) AS submitted,COALESCE(t.planned,0) AS planned,
