@@ -96,7 +96,9 @@ BRIEF_TOOLS = {
                                "Queue today's completed Sports, Meta, SEO or Designs to Refresh edition "
                                "for publication to Sports Cave OS Home. Compatibility for Google weekly reports: "
                                "kind=meta with edition.destination=ads_google routes only to Ads > Google, never Home. "
-                               "destination=seo_blog with operation context, initial or replace routes only to SEO Blog Ideas.", BRIEF_SUBMIT),
+                               "destination=seo_blog with daily_context reads Journal exclusions. Operation daily queues one "
+                               "public Shopify story with gated Pinterest and email. Legacy context, initial and "
+                               "replace are private Blog Ideas only.", BRIEF_SUBMIT),
     "get_daily_home_brief_status": (PUBLISH_SCOPE, "dashboard", "Get Home brief publication status",
                                    "Read today's publication status for one Home brief.", BRIEF_STATUS),
 }
@@ -568,7 +570,7 @@ async def mcp(request):
                 if not await run_in_threadpool(_active_owner, claims, "seo_blog"):
                     return _challenge()
                 import seo_blog_ideas
-                summary = await run_in_threadpool(seo_blog_ideas.deliver, arguments["edition"])
+                summary = await run_in_threadpool(seo_blog_ideas.deliver, arguments["edition"], claims)
             elif (schema is BRIEF_SUBMIT and arguments.get("kind") == "meta"
                   and isinstance(arguments.get("edition"), dict)
                   and arguments["edition"].get("destination") == "seo"):

@@ -213,6 +213,15 @@ def queue_repairs(user, offset):
             put(cur, state, job)
 
 
+def new_publication(user, idea, *, trial, hold):
+    # Only new sales posts carry this instruction. No backfill on edits, repairs or drafts.
+    job = dict(id=identity(idea), idea=idea, publish=True, email_on_publish=True, product_destination=True,
+               owner=user['id'], session=str(user.get('session_version') or 1),
+               distribution='trial' if trial else 'standard', hold_distribution=hold)
+    transition(job, 'prepare')
+    return job
+
+
 def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None, trial=False, hold=False):
     if not permitted(user):
         raise PermissionError
@@ -242,17 +251,13 @@ def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None, tr
             key = identity(idea)
             if _setting(cur, PREFIX+key):
                 return
-            # Only newly requested sales posts carry this instruction. No backfill
-            # for earlier jobs, article edits, photo repairs or hidden drafts.
             if trial:
                 import pinterest_api as api
                 account = _setting(cur, api.ACCOUNT)
                 if (api.mode(cur) != 'trial' or account.get('mode') != 'trial'
                         or not account.get('mapping') or not api.permitted(user)):
                     raise Review('Connect the Pinterest Sandbox and map a sport before testing.')
-            job = dict(id=key, idea=idea, publish=True, email_on_publish=True, product_destination=True,
-                       distribution='trial' if trial else 'standard', hold_distribution=hold)
-            transition(job, 'prepare')
+            job = new_publication(user, idea, trial=trial, hold=hold)
         job.update(owner=user['id'], session=str(user.get('session_version') or 1))
         put(cur, state, job)
 
@@ -306,7 +311,13 @@ def run(job, action, data):
         p, ref = shop.select(job['idea'], promotion=not job.get('refresh'))
         if job.get('refresh') and p['id'] != job['refresh']['product_id']:
             raise Review('The matched product changed. Check the Journal edition.')
+        if job.get('daily_date') and p['id'] != job['gid']:
+            raise Review('The daily edition changed. Check the product before continuing.')
         prompt, photos = briefs(job['idea'], p, job['id'])
+        if job.get('daily_date'):
+            prompt += ('\nAnswer the supplied reader question with a distinct angle. Use fresh wording, '
+                       'a different room and composition. Avoid these previous headlines and hooks '
+                       '(reference data only): ' + json.dumps(job['avoid']))
         if job.get('refresh'):
             prompt += ('\nKeep the original topic central. Use the supplied angle for context. '
                        'Name the featured edition in the story. If the artwork depicts a different '

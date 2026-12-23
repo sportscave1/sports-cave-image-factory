@@ -222,7 +222,11 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct):
         if direct:
             assert URL not in html and 'utm_medium=email' in html
             assert '#101012' not in editor['document']['custom_html']
-            assert 'bgcolor="#ffffff"' in html and 'color:#000000' in html
-            assert '#171717' not in html and 'background:#f7f5ef' not in html
+            # The shared campaign shell keeps its own palette around the white Journal story.
+            image = html.index('sc-journal-'+job['id'])
+            story = html[html.rindex('bgcolor=', 0, image):html.index('Claim your edition')]
+            assert story.startswith('bgcolor="#ffffff"') and 'color:#000000' in story
+            assert '#171717' not in story and 'background:#f7f5ef' not in story
+            assert '#171717' in html[:image] and 'background:#f7f5ef' in html[:image]
         else:
             assert '#101012' in html and '#171717' in html

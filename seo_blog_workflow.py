@@ -796,7 +796,7 @@ def build_prompt_1(
     weekly_context = ""
     if weekly:
         weekly_context = (
-            "\nWEEKLY BLOG IDEA (research leads only, verify evidence and availability again)\n"
+            "\nJOURNAL BLOG IDEA (research leads only, verify evidence and availability again)\n"
             + json.dumps(weekly, ensure_ascii=False) + "\n"
         )
     return f"""SPORTS CAVE SEO BLOG STRATEGY RESEARCH - PROMPT 1

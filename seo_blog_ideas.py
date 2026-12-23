@@ -1,4 +1,4 @@
-"""Private weekly Blog Ideas. Companion owns the schedule and evidence research."""
+"""Blog Ideas and the daily Journal handoff. Companion owns the schedule and evidence research."""
 import json
 import re
 
@@ -30,13 +30,15 @@ def _identity(value):
 
 def _validate(edition, today):
     if (set(edition) != {"destination", "operation", "date", "ideas", "source_gaps"}
-            or edition.get("operation") not in ("initial", "replace")
+            or edition.get("operation") not in ("initial", "replace", "daily")
             or (edition["operation"] == "replace" and today.weekday() != 4)
             or edition.get("date") != today.isoformat()):
-        raise ValueError("Supply the current Sydney Friday edition.")
+        raise ValueError("Supply today's Sydney date and a supported Blog Ideas operation.")
     rows, gaps = edition["ideas"], edition["source_gaps"]
     if not isinstance(rows, list) or len(rows) > 5 or not isinstance(gaps, list) or len(gaps) > 12:
         raise ValueError("Supply up to five ranked Blog ideas and twelve coverage gaps.")
+    if edition["operation"] == "daily" and len(rows) != 1:
+        raise ValueError("Supply exactly one verified daily idea.")
     ideas = []
     for row in rows:
         if (not isinstance(row, dict) or set(row) != set(LIMITS) | {"format", "target_url", "available"}
@@ -76,15 +78,18 @@ def _project_titles(cur):
     if not cur.fetchone()["ready"]:
         return []
     cur.execute("""SELECT title FROM seo_blog_projects_v2
-                   WHERE workspace_key=%s AND title <> '' ORDER BY updated_at DESC LIMIT 200""",
+                   WHERE workspace_key=%s AND title <> '' ORDER BY updated_at DESC""",
                 (blog.WORKSPACE_KEY,))
     return [row["title"] for row in cur.fetchall()]
 
 
-def deliver(edition):
+def deliver(edition, claims=None):
     """Owner-only connector entry. Atomically swap the list and retain compact exclusions."""
     if not isinstance(edition, dict) or edition.get("destination") != "seo_blog":
         raise ValueError("Expected Blog Ideas.")
+    if edition.get("operation") in ("daily", "daily_context"):
+        from seo_daily_journal import deliver_daily
+        return deliver_daily(edition, claims)
     batch = None if edition == CONTEXT else _validate(edition, sydney_date())
     with connect() as conn, conn.cursor() as cur:
         if batch is not None:
@@ -101,7 +106,7 @@ def deliver(edition):
         if edition["operation"] == "initial" and previous:
             raise ValueError("Initial delivery is only available before the first shortlist.")
         if previous.get("date", "") >= batch["date"]:
-            raise ValueError("A different Blog shortlist is already saved for this week.")
+            raise ValueError("A different Blog shortlist is already saved for this date.")
         excluded = [{"title": r["title"], "question": r["question"]}
                     for r in previous.get("ideas", [])] + exclusions
         seen = {_identity(text) for row in excluded for text in row.values()}

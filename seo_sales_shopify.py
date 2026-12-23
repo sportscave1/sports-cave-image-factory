@@ -316,6 +316,9 @@ def save(job, reserve):
         reserve(original)
         result = gql(UPDATE, id=original['id'], article=changes)['articleUpdate']
     else:
+        if job.get('daily_date'):
+            from seo_daily_journal import check_before_publish
+            check_before_publish(job)
         reserve()
         result = gql(CREATE, article=payload)['articleCreate']
     if result['userErrors'] and not result.get('article'):

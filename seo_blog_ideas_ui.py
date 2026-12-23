@@ -1,5 +1,5 @@
 """The existing SEO Blog route, with a lightweight Ideas view before the project editor."""
-from datetime import date, timedelta
+from datetime import date
 import html
 import uuid
 
@@ -36,7 +36,7 @@ def _start(user, store, idea, day):
         "owner_name": seo_page._actor_name(user), "status": "Idea", "title": idea["title"],
         "brief": brief, "opportunity_snapshot": {"query": idea["gsc_query"]} if idea["gsc_query"] else {},
     })
-    seo_page._blog_activity(projects, created, user, "seo_blog_brief_created", "Blog brief from weekly Ideas")
+    seo_page._blog_activity(projects, created, user, "seo_blog_brief_created", "Blog brief from Ideas")
     return created["project_id"]
 
 
@@ -82,7 +82,7 @@ def render_blog(user, store):
     if not model.local_mode():
         import seo_sales_ui
         seo_sales_ui.controls(user)
-    st.caption("Fridays at 3:00 am Sydney time · Up to five ideas, ranked by reader interest and fit for collectors.")
+    st.caption("Daily at 3:00 am Sydney time · One fresh, verified idea goes straight to SEO Companion.")
     try:
         if model.local_mode():
             batch = store.load().get("settings", {}).get("weekly_blog_ideas")
@@ -94,17 +94,19 @@ def render_blog(user, store):
                 return
             batch = context['ideas']
     except Exception:
-        st.warning("Weekly ideas couldn’t be loaded. Your Blog projects are still available.")
+        st.warning("Blog ideas couldn’t be loaded. Your Blog projects are still available.")
         return
     if not batch:
-        st.info("The first shortlist will appear here after Companion delivers it.")
+        st.info("The first idea will appear here after Companion delivers it.")
         return
 
     day = date.fromisoformat(batch["date"])
-    st.caption(f"Week of {day.day} {day:%B %Y} · Briefs you start stay in Blog projects.")
-    if sydney_date() >= day + timedelta(days=(4 - day.weekday()) % 7 or 7):
-        st.warning("Showing the last successful review while the next shortlist is pending.")
-    if not model.local_mode():
+    st.caption(f"{day.day} {day:%B %Y}")
+    if sydney_date() > day:
+        st.caption("Showing the last successful delivery. No new idea has arrived today.")
+    if batch.get("job_id"):
+        st.info("Automatically queued on delivery. Follow progress and retries in SEO Companion.")
+    elif not model.local_mode():
         mode = seo_sales_ui.publication_mode(user)
     for rank, idea in enumerate(batch["ideas"], 1):
         with st.container(border=True):
@@ -114,6 +116,8 @@ def render_blog(user, store):
             copy.write(idea["question"])
             copy.caption(idea["evidence"])
             copy.link_button(idea["target_title"], idea["target_url"])
+            if batch.get("job_id"):
+                continue
             if not model.local_mode():
                 seo_sales_ui.create_button(action, user, idea, mode)
             if action.button("Start brief", key=f"seo-idea-{day}-{rank}"):
@@ -124,7 +128,7 @@ def render_blog(user, store):
                 else:
                     st.rerun()
     if not batch["ideas"]:
-        st.info("No new ideas had enough evidence and an available edition or collection this week.")
+        st.info("No new ideas had enough evidence and an available edition or collection that day.")
     if batch["source_gaps"]:
         with st.expander("Source coverage"):
             for gap in batch["source_gaps"]:

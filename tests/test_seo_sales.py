@@ -121,8 +121,8 @@ def test_handoff():
         blog.parse_copy(json.dumps(dict(COPY, headline='<script>bad</script>')))
 
 
-@pytest.mark.parametrize('trial', [False, True])
-def test_retry_after_lost_response(database, monkeypatch, trial):
+@pytest.mark.parametrize('trial, daily', [(False, False), (True, False), (True, True)])
+def test_retry_after_lost_response(database, monkeypatch, trial, daily):
     jobs, sql = database
     token = 'x'*43
     user = {'id':'owner'}
@@ -144,8 +144,20 @@ def test_retry_after_lost_response(database, monkeypatch, trial):
         monkeypatch.setattr(api, 'permitted', lambda u: u == user)
         monkeypatch.setattr(api, 'mode', lambda cur: 'trial')
         queue._put(sql, api.ACCOUNT, dict(mode='trial', mapping={'Cricket':'22'}, generation='test'))
-    queue.change(user,idea=row(),trial=trial)
-    queue.change(user,idea=row(),trial=trial)
+    idea = row()
+    if daily:
+        import seo_daily_journal
+        from tests.test_seo_daily_journal import submission, OWNER, DAY
+        monkeypatch.setattr(seo_blog_ideas, 'connect', jobs.connect)
+        monkeypatch.setattr(seo_daily_journal, 'sydney_date', lambda: DAY)
+        monkeypatch.setattr(seo_daily_journal, 'journal', lambda: [])
+        queue._put(sql, seo_blog_ideas.KEY, {})
+        receipt = seo_blog_ideas.deliver(submission(), OWNER)
+        assert receipt == seo_blog_ideas.deliver(submission(), OWNER)
+        idea = receipt['current']['ideas'][0]
+    else:
+        queue.change(user,idea=idea,trial=trial)
+        queue.change(user,idea=idea,trial=trial)
     poll = lambda:queue.tick(token,dict(action='poll'))
     assert poll()['active']
     assert queue.dashboard(user)[0]['access'] == 'Shopify ready'
@@ -192,7 +204,7 @@ def test_retry_after_lost_response(database, monkeypatch, trial):
             indexed.extend(saved)
         queue.change(user,retry=event['id'])
         poll()
-    queue.change(user,idea=row())
+    queue.change(user,idea=idea)
     state,rows=queue.dashboard(user)
     assert rows[0]['product_destination'] is True
     assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
