@@ -479,15 +479,18 @@ def list_archives(
     return rows
 
 
-def get_archive(user, archive_id):
+def get_archive(user, archive_id, *, csv_only=False):
     _require_reporting_access(user)
     require_schema(read_only=True)
     backend = _backend()
+    # CSV downloads need neither rendered snapshots nor decoded staff histories.
+    # Keep the same authorisation, schema check and fresh primary-key lookup.
+    columns = "csv_filename, csv_content" if csv_only else "*"
     with backend.connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
-                SELECT *
+                f"""
+                SELECT {columns}
                 FROM activity_report_archives
                 WHERE id=%s
                 LIMIT 1
@@ -498,7 +501,7 @@ def get_archive(user, archive_id):
 
 
 def archive_csv(user, archive_id):
-    archive = get_archive(user, archive_id)
+    archive = get_archive(user, archive_id, csv_only=True)
     if not archive:
         raise ReportingStoreError("The archived report was not found.")
     return {

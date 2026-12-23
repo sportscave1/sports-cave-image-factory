@@ -91,7 +91,7 @@ class ReportingStoreTests(unittest.TestCase):
         self.assertIn("_require_reporting_access(user)", source)
         self.assertIn("LIMIT %s OFFSET %s", source)
         self.assertIn("_safe_limit(page_size)", source)
-        self.assertIn("get_archive(user, archive_id)", csv_source)
+        self.assertIn("get_archive(user, archive_id, csv_only=True)", csv_source)
 
     def test_production_digest_does_not_write_user_activity_log(self):
         production_source = inspect.getsource(
