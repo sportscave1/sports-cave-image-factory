@@ -5,12 +5,10 @@ history, creates an order, pays, submits, or manufactures a human approval.
 """
 from copy import deepcopy
 from datetime import datetime,timezone
-import hashlib,io,math,os,tempfile
+import math,os,tempfile
 import prodigi_preparation as prep
 
 POLICY='prodigi-draft-print-qa-v1'
-MISSING_ICC='The JPG has no embedded colour profile; a verified colour policy is required.'
-INVALID_ICC='The JPG colour profile is invalid; a verified colour policy is required.'
 
 
 def enabled():return os.getenv('SPORTS_CAVE_PRODIGI_FULL_QA_ENABLED','true').lower()=='true'
@@ -52,8 +50,7 @@ def approve(snapshot,provider,asset_id):
 def approve_original(snapshot,provider,*,require_native=True):
     """Existing archive/native/encoding checks, independent of supplier metadata."""
     import auto_editions_runtime as runtime
-    import auto_editions as ae
-    from PIL import Image,ImageCms,JpegImagePlugin
+    from PIL import Image,JpegImagePlugin
     from prodigi_artwork import fetch
     job,_=runtime.job_for(snapshot['allocation_id'])
     if job['id']!=snapshot['job_id']:raise ValueError('The approved layout/source changed. Generate the current edition again.')
@@ -79,39 +76,26 @@ def approve_original(snapshot,provider,*,require_native=True):
         with Image.open(path) as image:
             # Generation already decoded and verified these checksum-pinned
             # bytes. Read encoded metadata without allocating the large canvas again.
-            icc=image.info.get('icc_profile',b'')
             if (image.format!='JPEG' or image.mode!='RGB' or list(image.size)!=snapshot['dimensions'] or
                 list(image.info.get('dpi',()))!=[300,300] or JpegImagePlugin.get_sampling(image)!=0 or
                 not image.quantization or any(v!=1 for t in image.quantization.values() for v in t)):
                 raise ValueError('JPEG encoding, colour mode, dimensions or quality differ from the generated print file.')
-            icc_sha,colour_blocker=colour_evidence(icc)
-            if colour_blocker:blockers.append(colour_blocker)
     return dict(policy=POLICY,job_id=snapshot['job_id'],sha256=snapshot['output']['sha256'],sku=sku,
         dimensions=snapshot['dimensions'],number=snapshot['number'],total=snapshot['total'],
-        source_ppi=ppi,required_ppi=dpi,physical_mm=physical,icc_sha256=icc_sha,
+        source_ppi=ppi,required_ppi=dpi,physical_mm=physical,
         resolution_basis='native' if require_native else 'final-print-jpg',advisories=[native_warning] if native_warning and not require_native else [],
         layout_pixel_proofs_verified=True,number_verified=True,
         print_ready=not blockers,blockers=blockers,checked_at=prep.now(),basis='Approved layout and numbering, exact archived JPEG encoding, native resolution and supplier print-area requirements')
 
 
-def colour_evidence(icc):
-    from PIL import ImageCms
-    if not icc:return None,MISSING_ICC
-    try:ImageCms.ImageCmsProfile(io.BytesIO(icc))
-    except Exception:return None,INVALID_ICC
-    return hashlib.sha256(icc).hexdigest(),None
-
-
-def check_draft_colour(snapshot):
-    """Draft exports can retain an untagged source. Check without granting approval."""
+def check_draft_jpeg(snapshot):
+    """Check the archived file format without imposing a second colour policy."""
     from PIL import Image
     from prodigi_artwork import fetch
-    with tempfile.TemporaryDirectory(prefix='sc-draft-colour-') as folder:
+    with tempfile.TemporaryDirectory(prefix='sc-draft-jpeg-') as folder:
         with Image.open(fetch(snapshot,folder)) as image:
             if image.format!='JPEG':
                 raise ValueError('Expected a numbered JPEG before supplier upload.')
-            _,blocker=colour_evidence(image.info.get('icc_profile'))
-            if blocker:raise ValueError('Before supplier upload: '+blocker)
 
 
 def approval_matches(approval,snapshot):

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import orders_diagnostics as diagnostics
-import prodigi_full_qa
+import orders_artwork_recovery as recovery
 import prodigi_preparation as prep
 from recovery_signals import checkpoint
 
@@ -39,7 +39,7 @@ def feed(monkeypatch, **updates):
 @pytest.mark.parametrize("profile, expected", [(b"", "Missing embedded ICC"),
                                                (b"bad", "Invalid embedded ICC")])
 def test_profile_failure(monkeypatch, profile, expected):
-    _, message = prodigi_full_qa.colour_evidence(profile)
+    message = recovery.INVALID if profile else recovery.COLOUR
     labels = feed(monkeypatch, stage="dashboard_qa", verified=True,
                   qa_failure=message + " private-fixture", diagnostic=message)
     assert labels == ["Colour profile check", expected, "Supplier original verified"]

@@ -14,7 +14,7 @@ def approved_api():
     value['browser'].update(api_artwork=True,original_sha256=snap['output']['sha256'])
     proof=dict(policy=api.QUALITY_POLICY,print_ready=True,blockers=[],job_id=snap['job_id'],sha256=snap['output']['sha256'],
         sku=snap['mapping']['prodigi_code'],dimensions=snap['dimensions'],number=snap['number'],total=snap['total'],
-        layout_pixel_proofs_verified=True,number_verified=True,icc_sha256='c'*64,source_ppi=[171,171],required_ppi=300,physical_mm=[297,420],resolution_basis='final-print-jpg')
+        layout_pixel_proofs_verified=True,number_verified=True,source_ppi=[171,171],required_ppi=300,physical_mm=[297,420],resolution_basis='final-print-jpg')
     value['api_artwork']=dict(phase='verified',source_sha256=snap['output']['sha256'],quality=proof)
     evidence['quality']=api.QUALITY_EVIDENCE
     return value,snap,provider,evidence
@@ -34,7 +34,7 @@ def test_api_quality_requires_bound_original_and_final_print_resolution(change):
     if change=='nan':proof['source_ppi'][0]=float('nan')
     if change=='not_ready':proof['print_ready']=False
     checks=qa.item_checks(value,snap,provider.data,provider.data['items'][0],evidence,identity_verified=True)
-    assert checks['image_quality'] is (change is None)
+    assert checks['image_quality'] is (change in (None,'colour'))
     assert checks['artwork_upload'] and checks['edition_number']
 
 

@@ -21,9 +21,11 @@ import prodigi_submission as submission
 import orders_api_artwork as worker
 from recovery_companion import CONTROL, STATE
 
-COLOUR = 'Before supplier upload: ' + full.MISSING_ICC
+# Historical failures only, for recovery of already blocked drafts.
+COLOUR = 'Before supplier upload: The JPG has no embedded colour profile; a verified colour policy is required.'
+INVALID = 'Before supplier upload: The JPG colour profile is invalid; a verified colour policy is required.'
 EMPTY = 'Supplier original repeatedly differs from the archived JPG; automatic writes stopped.'
-LABELS = {COLOUR: 'Missing embedded ICC', EMPTY: 'Empty supplier original'}
+LABELS = {COLOUR: 'Missing embedded ICC', INVALID: 'Invalid embedded ICC', EMPTY: 'Empty supplier original'}
 
 
 def observations(state, now):
@@ -80,11 +82,9 @@ def eligible(value, result, auth):
             or result.get('sha256') != output.get('sha256') or not re.fullmatch('[0-9a-f]{64}',output.get('sha256',''))
             or not 0 < output.get('bytes',0) <= 128 * 1024**2):
         return False
-    if value['message'] == COLOUR:
-        # No previous API intent may be changed by a colour correction.
-        return (not set(receipt) - {'retry_at','recoveries','edit_window_recovery_policy'}
-                and not result.get('icc_sha256') and 'archive_repair' not in result
-                and result.get('colour_profile') == 'Unspecified')
+    if value['message'] in (COLOUR, INVALID):
+        # Historical pre-upload failures can resume only before any API intent.
+        return not set(receipt) - {'retry_at','recoveries','edit_window_recovery_policy'}
     reads = receipt.get('readback_history') or []
     mismatch = receipt.get('original_read_mismatch') or {}
     return (receipt.get('phase') == 'ingest_intent' and receipt.get('policy') == api.POLICY
@@ -153,10 +153,9 @@ def candidates(q):
             yield v,row['result'],check['incident']
 
 
-def prepare(original, result, incident):
+def prepare(original, incident):
     from prodigi_initial_artwork import current_permission
     from prodigi_artwork import fetch
-    from orders_archive_colour import correct
     value = deepcopy(original)
     provider = api.Adapter()
     snap, order, item = api.guard(value,provider,prep.resolve)
@@ -166,22 +165,18 @@ def prepare(original, result, incident):
                    for k in ('status','stage','fromStatus','toStatus'))):
         raise ValueError('Unchanged, unsubmitted owner draft required.')
     api.authorised(value,snap,order,item)
-    job, assets = runtime.job_for(value['allocation_id'])
+    job, _ = runtime.job_for(value['allocation_id'])
     if (job['id'] != snap['job_id'] or job['identity'] != snap['identity'] or job.get('production')
             or job['number'] != snap['number'] or job['total'] != snap['total']):
         raise ValueError('Approved allocation changed.')
     record = 'orders_artwork_history:' + str(value['allocation_id']) + ':' + incident
-    replacement = None
     with tempfile.TemporaryDirectory(prefix='orders-artwork-') as folder:
         path = fetch(snap,folder)
         if editions.file_hash(path) != snap['output']['sha256'] or path.stat().st_size != snap['output']['bytes']:
             raise ValueError('Archived bytes changed.')
-        if value['message'] == COLOUR:
-            replacement = correct(job,assets,result,path)
-            snap['output'] = replacement['output']
-            value['fingerprint'] = prep.digest(snap)
+        if value['message'] in (COLOUR, INVALID):
             value.pop('api_artwork',None)  # Scheduler backoff only, never an upload intent.
-            action = 'approved_profile_embedded'
+            action = 'archived_original_requeued'
         else:
             receipt = value['api_artwork']
             if item.get('assets') != [] or not api.unchanged(receipt['before'],order):
@@ -205,7 +200,7 @@ def prepare(original, result, incident):
     value.pop('last_failure')
     value.update(status='API artwork waiting', message='Archived artwork checked. Waiting for supplier verification and full QA.')
     value.setdefault('history',[]).append(dict(event=action,at=prep.now(),archive=record))
-    return value, replacement, record
+    return value, record
 
 
 def enabled():
@@ -215,7 +210,6 @@ def enabled():
 
 def reserve_read(incident):
     # Bound expensive checks per signed incident and avoid starving other cases.
-    # Only an immutable add can precede the final compare-and-swap transaction.
     with prep.connect() as conn, conn.cursor() as q:
         q.execute("""INSERT INTO app_settings AS a(key,value,updated_at)
             VALUES(%s,'{"attempt":1}'::jsonb,now()) ON CONFLICT(key) DO UPDATE
@@ -235,7 +229,7 @@ def recover(actor):
         if not reserve_read(incident):
             continue
         try:
-            value, replacement, record = prepare(original,result,incident)
+            value, record = prepare(original,incident)
         except api.ReadUnavailable:
             raise  # The scheduler honours its own backoff and the per-incident limit.
         except (ValueError, KeyError, TypeError, PermissionError) as error:
@@ -253,12 +247,6 @@ def recover(actor):
                 return False
             q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())',
                       (record,json.dumps(original)))
-            if replacement:
-                q.execute("""UPDATE auto_edition_jobs SET result=%s::jsonb,updated_at=now()
-                    WHERE id=%s AND status='Ready' AND result=%s::jsonb RETURNING id""",
-                    (json.dumps(replacement),original['snapshot']['job_id'],json.dumps(result)))
-                if not q.fetchone():
-                    raise prep.PreparationChanged('Source changed during repair.')
             if not prep.save(q,value,expected=original):
                 raise prep.PreparationChanged('Draft changed during repair.')
         return True

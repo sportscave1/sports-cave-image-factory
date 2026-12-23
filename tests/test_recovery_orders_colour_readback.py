@@ -11,6 +11,7 @@ import auto_editions as editions
 import orders_diagnostics as diagnostics
 import prodigi_api_artwork as api
 import prodigi_full_qa as qa
+import orders_artwork_recovery as recovery
 import prodigi_preparation as prep
 from recovery_signals import checkpoint
 from test_auto_editions import package
@@ -35,18 +36,25 @@ def test_draft_checks_exact_archive_before_ingest(prepared, tmp_path, monkeypatc
     value['fingerprint'] = prep.digest(snap)
     monkeypatch.setattr('prodigi_artwork.fetch', lambda source, _: path if source['output'] == snap['output'] else None)
     link = MagicMock(side_effect=RuntimeError('stop before capability issuance'))
-    with pytest.raises(RuntimeError if profile == 'valid' else ValueError,
-                       match={'missing': 'no embedded', 'invalid': 'profile is invalid', 'valid': 'stop before'}[profile]) as stop:
+    with pytest.raises(RuntimeError, match='stop before'):
         api.run(value, supplier, lambda _: deepcopy(snap), link, persist)
-    assert link.call_count == int(profile == 'valid')
+    link.assert_called_once_with(snap)
     assert supplier.writes == [] and editions.file_hash(path) == snap['output']['sha256']
     assert 'submission' not in value and not value.get('write_intent')
-    if profile != 'valid':
-        assert not value.get('api_artwork')
-        value.update(status='Needs review', message=str(stop.value), api_artwork=dict(recoveries=1))
-        prep.record_failure(value, 'api.artwork', value['message'], 'ValueError')
-        result, _ = report(monkeypatch, value)
-        assert result['evidence'] == ['Colour profile check', profile.capitalize() + ' embedded ICC']
+    assert value['api_artwork']['phase'] == 'prepared'
+
+
+def test_non_jpeg_draft_still_rejected(prepared, tmp_path, monkeypatch):
+    value, supplier, _, persist = prepared
+    path = tmp_path / 'wrong.png'
+    Image.new('RGB', (200, 100)).save(path)
+    snap = value['snapshot']
+    snap['draft_preparation'] = True
+    value['fingerprint'] = prep.digest(snap)
+    monkeypatch.setattr('prodigi_artwork.fetch', lambda *_: path)
+    with pytest.raises(ValueError, match='Expected a numbered JPEG'):
+        api.run(value, supplier, lambda _: deepcopy(snap), None, persist)
+    assert not supplier.writes and not value.get('api_artwork')
 
 
 @pytest.mark.parametrize('phase', ['prepared', 'ingest_intent', 'verified'])
@@ -60,7 +68,7 @@ def test_restart_preserves_existing_intent_and_verification(prepared, monkeypatc
                    name='fixture', attempts=0)
     value['api_artwork'] = receipt
     check = MagicMock(side_effect=ValueError('blocked'))
-    monkeypatch.setattr(qa, 'check_draft_colour', check)
+    monkeypatch.setattr(qa, 'check_draft_jpeg', check)
     link = MagicMock(side_effect=AssertionError('unexpected link'))
     def run():
         api.run(value, supplier, lambda _: deepcopy(snap), link, persist)
@@ -110,7 +118,7 @@ def report(monkeypatch, value):
 
 @pytest.mark.parametrize('icc, label', [(b'', 'Missing embedded ICC'), (b'bad', 'Invalid embedded ICC')])
 def test_current_qa_blocker_only(monkeypatch, icc, label):
-    blocker = qa.colour_evidence(icc)[1]
+    blocker = recovery.INVALID if icc else recovery.COLOUR
     monkeypatch.setattr(qa, 'approve_original', lambda *a, **kw: dict(blockers=[blocker]))
     value = dict(status='Needs review', api_artwork=dict(phase='verified', source_sha256='a'))
     with pytest.raises(ValueError) as stop:

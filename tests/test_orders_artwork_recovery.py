@@ -135,37 +135,24 @@ def setup(pipeline, monkeypatch, tmp_path):
     return p
 
 
-def test_profile_dispatch_correct_requeue_then_normal_upload(setup,monkeypatch):
+@pytest.mark.parametrize('kind',[repair.COLOUR, repair.INVALID])
+def test_historical_profile_failure_requeues_same_archive(setup,monkeypatch,kind):
     p=setup
-    p.seed(repair.COLOUR)
-    pending=deepcopy(p.v)
-    pending.update(status='Awaiting browser upload',message='')
-    pending.pop('last_failure')
-    pending.pop('api_artwork')
-    p.sql.execute("UPDATE app_settings SET value=%s::jsonb WHERE key='prodigi_prepare:1'",(json.dumps(pending),))
+    p.seed(kind)
     monkeypatch.setattr(archive,'issue',lambda _:'https://example.invalid')
-    assert not repair.worker.tick()
-    assert prep.read(1)['message']==repair.COLOUR
-    assert not p.provider.writes
+    assert not repair.eligible(dict(p.v,api_artwork=dict(phase='ingest_intent')),p.result,p.auth)
     assert not p.repair()
     sent=p.dispatch()
-    assert 'Missing embedded ICC' in sent['sent']['evidence']
+    assert repair.LABELS[kind] in sent['sent']['evidence']
     assert p.repair() and not p.repair()
     current=prep.read(1)
     assert current['status']=='API artwork waiting' and 'last_failure' not in current
-    assert len(p.assets.writes)==1 and p.assets.closed and not p.provider.writes
-    new=p.assets.writes[0]
-    idx=new.index(b'\xff\xe2')
-    assert new[:idx]+new[idx+2+int.from_bytes(new[idx+2:idx+4],'big'):]==p.jpg
+    assert not p.assets.writes and not p.assets.closed and not p.provider.writes
     p.sql.execute('SELECT result FROM auto_edition_jobs WHERE id=%s',(p.job['id'],))
-    result=p.sql.fetchone()['result']
-    assert result['output']==current['snapshot']['output'] and result['archive_repair']['previous']['output']==p.result['output']
-    assert result['test_only'] and not result['print_ready']
-    assert prep.digest(current['snapshot'])==current['fingerprint']
+    assert p.sql.fetchone()['result']==p.result
+    assert current['snapshot']==p.v['snapshot'] and current['fingerprint']==p.v['fingerprint']
     assert not p.poll()['dispatch']
     p.provider.ingest=with_dimensions(p.provider.ingest)
-    # A real resolver now sees the updated job.
-    monkeypatch.setattr(prep,'resolve',lambda _:deepcopy(current['snapshot']))
     assert repair.worker.tick(), prep.read(1)['message']
     current=prep.read(1)
     assert p.provider.writes==['ingest','patch']
@@ -247,11 +234,11 @@ def test_pause_submission_and_concurrent_change_win(setup,monkeypatch):
         p.sql.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',(key,json.dumps(body)))
         assert not p.repair() and not p.assets.writes
         p.sql.execute('DELETE FROM app_settings WHERE key=%s',(key,))
-    publish=p.assets.publish_colour_copy
+    fetch=archive.fetch
     def race(*args):
         p.sql.execute("UPDATE app_settings SET updated_at=now() WHERE key='prodigi_prepare:1'")
-        return publish(*args)
-    monkeypatch.setattr(p.assets,'publish_colour_copy',race)
+        return fetch(*args)
+    monkeypatch.setattr(archive,'fetch',race)
     assert not p.repair()
     assert prep.read(1)==p.v
     p.sql.execute('SELECT result FROM auto_edition_jobs WHERE id=%s',(p.job['id'],))

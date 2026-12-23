@@ -492,8 +492,6 @@ def approve(snapshot,provider,asset_id):
                 or list(image.info.get('dpi',()))!=[300,300] or JpegImagePlugin.get_sampling(image)!=0
                 or not image.quantization or any(v!=1 for t in image.quantization.values() for v in t)):
                 raise ValueError('The certificate print encoding changed.')
-            icc_sha,colour_blocker=qa.colour_evidence(image.info.get('icc_profile',b''))
-            if colour_blocker:blockers.append(colour_blocker)
     validation=provider.validate_asset(asset_id,sku)
     valid=validation.get('valid') is True and validation.get('status')=='valid' and not validation.get('issues')
     if not valid:blockers.append('Supplier artwork validation requires review.')
@@ -501,7 +499,7 @@ def approve(snapshot,provider,asset_id):
     return dict(policy=POLICY,job_id=snapshot['job_id'],sha256=snapshot['output']['sha256'],sku=sku,
         dimensions=snapshot['dimensions'],number=snapshot['number'],total=snapshot['total'],
         source_sha256=snapshot['certificate_evidence']['source_sha256'],source_ppi=ppi,required_ppi=dpi,
-        physical_mm=physical,icc_sha256=icc_sha,certificate_source_verified=True,number_verified=True,
+        physical_mm=physical,certificate_source_verified=True,number_verified=True,
         supplier_asset_validated=valid,print_ready=not blockers,blockers=blockers,checked_at=prep.now(),
         basis='Current A4 certificate presentation, original issued identity, archived print encoding and supplier validation')
 

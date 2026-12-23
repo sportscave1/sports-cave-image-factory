@@ -27,13 +27,14 @@ def test_print_area_uses_real_supplier_dimensions_and_native_resolution():
         full.print_area({'printAreas':[{'name':'default'}]},[100,80])
 
 
-def test_api_preserves_final_jpg_policy_with_native_advisory(tmp_path,monkeypatch):
+@pytest.mark.parametrize('profile',[None,b'invalid-profile','valid'])
+def test_api_preserves_final_jpg_policy_with_native_advisory(tmp_path,monkeypatch,profile):
     from PIL import Image,ImageCms
     from types import SimpleNamespace
     snap=source();snap['dimensions']=[600,420]
     image=tmp_path/'print.jpg'
     Image.new('RGB',(600,420)).save(image,quality=100,subsampling=0,dpi=(300,300),
-        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes())
+        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes() if profile=='valid' else profile)
     job=dict(id=snap['job_id'],preparation_hash='fixture',number=snap['number'],total=snap['total'],manifest={'source_dimensions':[342,239]})
     proofs=[dict(outside_number_exact=True),*[dict(number=n,pixel_exact=True) for n in (1,snap['total'])]]
     monkeypatch.setattr('auto_editions_runtime.job_for',lambda _: (job,None))
@@ -43,11 +44,12 @@ def test_api_preserves_final_jpg_policy_with_native_advisory(tmp_path,monkeypatc
     strict=full.approve_original(snap,provider)
     assert not strict['print_ready'] and 'Native source resolution' in strict['blockers'][0]
     production=full.approve_original(snap,provider,require_native=False)
+    assert 'icc_sha256' not in production
     assert production['print_ready'] and production['resolution_basis']=='final-print-jpg'
     assert production['advisories'] and min(production['source_ppi'])<172
     snap['dimensions']=[300,210]
     Image.new('RGB',(300,210)).save(image,quality=100,subsampling=0,dpi=(300,300),
-        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes())
+        icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes() if profile=='valid' else profile)
     assert not full.approve_original(snap,provider,require_native=False)['print_ready']
 
 
@@ -73,16 +75,6 @@ def test_quality_warning_does_not_hide_successful_independent_checks():
     qa=evaluate(snap,o,item,prep.digest('https://fixture/art'))
     assert all(qa['checks'][k] for k in ('artwork_upload','size','frame','shipping','certificate','packing_slip','edition_number','sent_to_production'))
     assert not qa['checks']['production_approval'] and not qa['checks']['final_check']
-
-
-def test_colour_evidence_blocks_missing_invalid_profiles_without_guessing():
-    from PIL import ImageCms
-    for value in (b'',b'invalid-profile'):
-        digest,blocker=full.colour_evidence(value)
-        assert digest is None and 'verified colour policy' in blocker
-    profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
-    digest,blocker=full.colour_evidence(profile)
-    assert len(digest)==64 and blocker is None
 
 
 @pytest.fixture

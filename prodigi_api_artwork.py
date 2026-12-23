@@ -38,7 +38,6 @@ def quality_matches(value,snap):
         and proof.get('sku')==snap['mapping']['prodigi_code'] and proof.get('dimensions')==snap['dimensions']
         and proof.get('number')==snap['number'] and proof.get('total')==snap['total']
         and proof.get('layout_pixel_proofs_verified') is True and proof.get('number_verified') is True
-        and isinstance(proof.get('icc_sha256'),str) and re.fullmatch(r'[a-f0-9]{64}',proof['icc_sha256'])
         and isinstance(ppi,list) and len(ppi)==2 and type(required) in (int,float) and math.isfinite(required) and required>=300
         and proof.get('resolution_basis')=='final-print-jpg'
         and all(type(n) in (int,float) and math.isfinite(n) and n>0 for n in ppi)
@@ -275,7 +274,7 @@ def stable_read(value,kind,read,persist):
 
 def run(value,provider,resolver,link,persist):
     """One recoverable pass. persist must commit with source/lease CAS fencing."""
-    from prodigi_full_qa import check_draft_colour
+    from prodigi_full_qa import check_draft_jpeg
     snap,order,item=guard(value,provider,resolver)
     receipt=value.get('api_artwork')
     if receipt and not receipt.get('phase'):
@@ -288,9 +287,8 @@ def run(value,provider,resolver,link,persist):
     fresh=not receipt
     if fresh:
         authorised(value,snap,order,item)
-        # Production exports have already passed verify_output. Draft exports
-        # defer print QA, so reject an unusable profile before reserving a write.
-        if snap.get('draft_preparation'):check_draft_colour(snap)
+        # Auto Editions owns colour management. Confirm the draft is a JPEG.
+        if snap.get('draft_preparation'):check_draft_jpeg(snap)
         receipt=dict(value.get('api_artwork') or {},policy=POLICY,phase='prepared',source_sha256=snap['output']['sha256'],
             order_id=value['order_id'],item_id=value['item_id'],before=deepcopy(order),
             editable_state=dict(status=order.get('status'),actions=list(order.get('allowedActions') or []),
@@ -329,7 +327,7 @@ def run(value,provider,resolver,link,persist):
                 receipt['asset_id']=rows[0]['id'];persist(value)
         if not receipt.get('asset_id'):
             # Older checkpoints must reconcile uncertain ingestion first.
-            if not fresh and snap.get('draft_preparation'):check_draft_colour(snap)
+            if not fresh and snap.get('draft_preparation'):check_draft_jpeg(snap)
             url=link(snap)
             if isinstance(url,tuple):url=url[0]
             receipt.update(phase='ingest_intent',ingest_at=prep.now());persist(value)
