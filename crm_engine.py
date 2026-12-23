@@ -43,13 +43,26 @@ class Engine:
             self.refresh_automation_capabilities()
             from crm_campaign_schedule import activate_due
             activate_due(self.store)
+        # Reviewed batches already have a frozen audience. Run their final checks
+        # before slower enrollment lookups and individual provider round trips.
+        from crm_campaign_dispatch import dispatch
+        dispatch_error = None
+        try:
+            dispatch(self)
+            self.complete_campaigns()
+        except Exception as exc:
+            # A campaign failure must not starve unrelated automation work.
+            # Recheck ownership before doing anything else and preserve the failure.
+            self.hold_lease()
+            dispatch_error = exc
+        if self.config.enabled:
+            self.hold_lease()
             self.advance_due()
         for _ in range(5):
             self.hold_lease()
             if not self.send_one():break
-        from crm_campaign_dispatch import dispatch
-        dispatch(self)
-        self.complete_campaigns()
+        if dispatch_error is not None:
+            raise dispatch_error
         # Persist only after completed delivery work and a renewed lease. This
         # is separate from the full-cycle/analytics completion timestamp.
         self.hold_lease()

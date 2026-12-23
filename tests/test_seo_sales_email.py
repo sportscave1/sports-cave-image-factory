@@ -209,7 +209,7 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
         assert not mail['finished']
         email.preparation.tick(store, shop, env=LIVE)
         advance()
-        assert mail['label'] == 'Sending campaign'
+        assert mail['label'] == 'Queued · 2 eligible'
         store.q("UPDATE crm_marketing_sends SET due_at=now()-interval '1 second' WHERE campaign_id=%s",(cid,))
         transport = Transport()
         # Production dispatch uses the base worker store, not the editor's CampaignStore.

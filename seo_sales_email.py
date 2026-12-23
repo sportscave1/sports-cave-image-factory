@@ -99,7 +99,11 @@ def monitor(store, mail):
     cid = mail['id']
     row = read_progress(store, [cid])[cid]
     counts = {k: row[k] for k in ('total', 'submitted', 'skipped', 'failed', 'held')}
-    stage(mail, 'sending', row['title'], 60 + int(39*row['percent']), delay=12,
+    label = row['title']
+    if row['status'] == 'SENDING' and not row['attention']:
+        label = (f"Sending · {row['submitted']}/{row['total']} accepted" if row.get('worker_started_at') or row['submitted']
+                 else f"Queued · {row['total']} eligible")
+    stage(mail, 'sending', label, 60 + int(39*row['percent']), delay=12,
           attention=row['attention'], **counts)
     if row['complete'] or row['status'] in ('FAILED', 'CANCELLED'):
         mail.update(finished=True, phase='result', percent=100, sent=row['complete'],

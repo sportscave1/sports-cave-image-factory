@@ -6,6 +6,26 @@ from crm_engine import Engine
 
 
 class CompletionOrderTests(unittest.TestCase):
+    def test_ready_campaign_precedes_individual_work_and_errors_remain_visible(self):
+        engine=Engine(Mock(),Mock(),config=Mock(enabled=True))
+        engine.owner='fixture'
+        engine.hold_lease=Mock()
+        engine.refresh_automation_capabilities=Mock()
+        order=[]
+        engine.advance_due=lambda:order.append('enrollments')
+        engine.send_one=lambda:order.append('individual')
+        engine.complete_campaigns=lambda:order.append('complete')
+        with patch('crm_campaign_schedule.activate_due'), patch('crm_campaign_dispatch.dispatch') as batch:
+            batch.side_effect=lambda e:order.append('batch')
+            engine.delivery_checkpoint(force=True)
+            self.assertEqual(order,['batch','complete','enrollments','individual'])
+            order.clear()
+            batch.side_effect=ValueError('unavailable')
+            with self.assertRaises(ValueError):
+                engine.delivery_checkpoint(force=True)
+            self.assertEqual(order,['enrollments','individual'])
+
+
     def test_delivery_checkpoint_finalizes_before_returning_to_maintenance(self):
         engine=Engine(Mock(),Mock());engine.owner='fixture';engine.hold_lease=Mock()
         engine.config.enabled=False;engine.send_one=Mock(return_value=False)
