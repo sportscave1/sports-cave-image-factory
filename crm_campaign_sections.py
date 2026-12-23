@@ -1,5 +1,6 @@
 """Optional campaign HTML sections. Legacy documents remain on their original path."""
 from html import escape
+import re
 from crm_campaign_html import import_html
 
 from crm_campaign_footer import LEGACY_TOKEN as FOOTER_TOKEN, DEFAULT_FOOTER, render_footer
@@ -25,6 +26,30 @@ def section_defaults(cfg):
     return {'header':Path(__file__).with_name('templates').joinpath('email_shared_header.html').read_text(encoding='utf-8'), 'footer':DEFAULT_FOOTER}
 
 
+def journal_text(header, body, footer, target, unsubscribe_url):
+    """Retain the authored words. Use one product link and keep the signed opt-out exact."""
+    # Only the versioned Journal layout has two links to the same product.
+    # Keep custom middle sections and the branding renderer's body marker intact.
+    link = re.compile(r'https://[^\s<>]+')
+    product = [m[0] for m in link.finditer(body) if m[0].split('?')[0] == target]
+    if len(product) == 2:
+        body = body.replace(product[0], '', 1).replace(product[1], '', 1).strip()
+        body += '\n' + product[1]
+    header = link.sub('', header).strip()
+    # Retain disclosures, contact details, privacy and unsubscribe. Decorative
+    # navigation and social icons should not turn into a wall of tracking URLs.
+    def footer_link(match):
+        url = match[0]
+        if url == unsubscribe_url or 'unsubscribe' in url.split('?')[0].lower():
+            return url
+        if 'privacy' in url.split('?')[0].lower():
+            return url.split('?')[0]
+        return ''
+    footer = link.sub(footer_link, footer)
+    return tuple('\n\n'.join(line.strip() for line in part.splitlines() if line.strip())
+                 for part in (header, body, footer))
+
+
 def import_sections(doc, *, images_off=False, campaign_key='', cfg=None, unsubscribe_url=None):
     """Balance and sanitize each authored section without adding footer content."""
     sections = doc['html_sections']
@@ -47,6 +72,9 @@ def import_sections(doc, *, images_off=False, campaign_key='', cfg=None, unsubsc
         from crm_campaign_content import settings
         cfg=settings()
     footer, footer_text, footer_checks = render_footer(sections['footer'],cfg,images_off=images_off,unsubscribe_url=unsubscribe_url)
+    if doc.get('journal_text_version') == 1 and campaign_key.startswith('sc_journal_product_'):
+        header_text, body_text, footer_text = journal_text(
+            header_text, body_text, footer_text, doc['content']['cta_url'], unsubscribe_url)
     for label in checks:
         if label != 'HTML content present':
             checks[label] = checks[label] and header_checks.get(label,True) and footer_checks.get(label,True)

@@ -60,8 +60,10 @@ def validate_document(doc):
     from crm_collector_images import configurations
     configurations(doc)
     optional={'blocks','tags','campaign_key','smart_hours','template_ref','content_mode','custom_html','html_sections','middle_sections','send_timing','market_audience','recovery_discount','discount_association_version'}
-    optional.update({'shopify_segment_ids', 'shopify_segment_store'})
+    optional.update({'shopify_segment_ids', 'shopify_segment_store', 'journal_text_version'})
     if not isinstance(doc, dict) or set(doc)-set(new_document())-optional or set(new_document())-optional-set(doc): raise ValueError('Invalid campaign structure.')
+    if 'journal_text_version' in doc and doc['journal_text_version'] != 1:
+        raise ValueError('Unsupported Journal email text version.')
     from crm_buyer_segments import validate_ids
     validate_ids(doc.get('shopify_segment_ids', []))
     if 'shopify_segment_store' in doc and (not isinstance(doc['shopify_segment_store'], str) or len(doc['shopify_segment_store']) > 300):

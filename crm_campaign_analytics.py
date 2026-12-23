@@ -10,7 +10,8 @@ def sent_page(store,offset=0,limit=25,*,archived=False):
       ORDER BY c.sent_at DESC NULLS LAST,c.id LIMIT %s OFFSET %s
     ), recipients AS (
       SELECT s.campaign_id,s.id,
-        bool_or(e.event_type='email.delivered') AS delivered,
+        bool_or(e.event_type='email.delivered') AND NOT bool_or(e.event_type IN
+          ('email.bounced','email.failed','email.suppressed')) AS delivered,
         bool_or(e.event_type='email.opened') AS opened,
         bool_or(e.event_type='email.clicked') AS clicked,
         bool_or(e.event_type='email.bounced') AS bounced,

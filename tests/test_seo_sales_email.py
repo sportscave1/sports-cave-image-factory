@@ -172,7 +172,7 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
                             article=job['url'].split('/')[-1], sport='Cricket', pin_id='999',
                             pin_url='https://www.pinterest.com/pin/999/')
     if daily:
-        job.update(distribution='trial', daily_date='2026-12-23', email_trigger='shopify',
+        job.update(distribution='trial', daily_date='2026-12-23', email_trigger='shopify', journal_text_version=1,
                    pinterest=dict(status='failed'))
         email.start(job)
         assert 'email' not in job
@@ -225,6 +225,12 @@ def test_durable_send_and_replayed_receipts(monkeypatch, direct, daily):
         assert html.index('sc-journal-'+job['id']) < html.index(COPY['headline']) < html.index(COPY['story'][0]) < html.index('Claim your edition')
         assert 'unsubscribe' in html.lower()
         destination = PRODUCT['onlineStoreUrl'] if direct else URL
+        if daily:
+            plain = messages[0]['text']
+            assert plain.count(destination + '?') == 1
+            assert COPY['headline'] in plain and COPY['story'][0] in plain
+            assert 'utm_medium=email' in plain and 'unsubscribe' in plain.lower()
+            assert 'Claim your edition' in plain
         assert html.count('href="'+destination+'?') == 2
         assert editor['document']['custom_html'].count('href="'+destination+'"') == 2
         if direct:

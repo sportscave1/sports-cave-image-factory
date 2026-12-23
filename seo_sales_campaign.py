@@ -131,6 +131,12 @@ def document(job, url, hero, name, segment_id, namespace):
 <a href="{escape(url)}" style="display:inline-block;padding:15px 24px;font-family:Arial,sans-serif;font-size:16px;font-weight:bold;color:{button_text};text-decoration:none">{cta}</a>
 </td></tr></table></td></tr></table>'''
     doc = new_document()
+    if job.get('journal_text_version') == 1 and job.get('product_destination'):
+        doc['journal_text_version'] = 1
+        # Keep the product identifiable when the email client blocks images.
+        markup = markup.replace('style="display:block;width:100%;height:auto;border:0"',
+                                'style="display:block;width:100%;height:auto;border:0;color:#000000;'
+                                'font-family:Arial,sans-serif;font-size:16px;line-height:24px"')
     prefix = 'sc_journal_product_' if job.get('product_destination') else 'sc_journal_'
     doc.update(type='Collector Newsletter', objective='Purchase', campaign_key=prefix+job['id'],
                market='Global', market_audience=True, audience=audience('Global'),

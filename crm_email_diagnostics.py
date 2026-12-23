@@ -58,7 +58,9 @@ def campaign_status(store,identity):
       (SELECT count(*) FROM crm_marketing_sends WHERE campaign_id=c.id AND NOT test_send AND status='ACCEPTED'
         AND provider_email_id IS NOT NULL) AS accepted,
       (SELECT count(DISTINCT e.send_id) FROM crm_delivery_events e JOIN crm_marketing_sends s ON s.id=e.send_id
-        WHERE s.campaign_id=c.id AND NOT s.test_send AND e.event_type='email.delivered') AS delivered,
+        WHERE s.campaign_id=c.id AND NOT s.test_send AND e.event_type='email.delivered'
+          AND NOT EXISTS (SELECT 1 FROM crm_delivery_events f WHERE f.send_id=s.id
+            AND f.event_type IN ('email.bounced','email.failed','email.suppressed'))) AS delivered,
       (SELECT count(DISTINCT e.send_id) FROM crm_delivery_events e JOIN crm_marketing_sends s ON s.id=e.send_id
         WHERE s.campaign_id=c.id AND NOT s.test_send AND e.event_type IN ('email.bounced','email.failed','email.suppressed','email.complained')) AS delivery_problems
       FROM crm_campaigns c JOIN crm_template_versions v ON v.template_id=c.template_id AND v.version=c.template_version

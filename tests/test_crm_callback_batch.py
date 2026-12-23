@@ -36,6 +36,62 @@ class CallbackBatchTests(unittest.TestCase):
         received=receive_resend(self.store,event,payload,defer=True)
         if event not in self.events:self.events.append(event)
         return event,received
+    def test_batch_ingress_deduplicates_a_whole_campaign_burst(self):
+        from crm_webhooks import queue_resend_batch, resend_event
+        from crm_logic import now
+        events=[]
+        for _ in range(216):
+            provider=str(uuid.uuid4())
+            for kind in ('email.sent','email.delivered'):
+                key='evt_'+uuid.uuid4().hex
+                self.events.append(key)
+                events.append(resend_event(key,dict(type=kind,created_at=now().isoformat(),
+                                                     data=dict(email_id=provider))))
+        try:
+            for offset in range(0,len(events),100):
+                chunk=events[offset:offset+100]
+                self.assertEqual(queue_resend_batch(self.store,chunk+chunk[:3]),len(chunk))
+                self.assertEqual(queue_resend_batch(self.store,chunk),0)
+            self.assertEqual(len(self.queue_rows()),432)
+            self.assertEqual(sum(worker.run_once(self.store) for _ in range(5)),432)
+            self.assertTrue(all(row['status']=='DONE' for row in self.queue_rows()))
+        finally:
+            self.store.q("DELETE FROM crm_webhook_events WHERE provider='resend' AND event_id=ANY(%s)",(self.events,))
+            self.store.q("DELETE FROM crm_delivery_events WHERE event_id=ANY(%s)",(self.events,))
+            self.events.clear()
+
+    def test_lookup_requires_delivery_proof_and_never_resends(self):
+        from crm_delivery_recovery import check
+        from crm_campaign_home_data import rows
+        from crm_campaign_home import row_html
+        from threading import Event
+        campaign,sends=self.recipients(4)
+        self.store.q("UPDATE crm_campaigns SET sent_at=now()-interval '20 minutes' WHERE id=%s",(campaign,))
+        ids=[r['provider_email_id'] for r in sends]
+        self.enqueue(ids[0])
+        self.enqueue(ids[0],event_type='email.bounced')
+        worker.run_once(self.store)
+        provider=Mock()
+        def lookup(method,path):
+            self.assertEqual(method,'GET')
+            key=path.split('/')[-1]
+            self.assertNotEqual(key,ids[0])
+            return dict(id=ids[1] if key==ids[2] else key,
+                        last_event='sent' if key==ids[3] else 'delivered')
+        provider.request.side_effect=lookup
+        self.events.append('resend_lookup_delivered_'+ids[1])
+        self.assertEqual(check(self.store,provider,Event()),1)
+        self.assertEqual(check(self.store,provider,Event()),0)
+        worker.run_once(self.store)
+        self.enqueue(ids[1])  # Late signed event after lookup counts once.
+        worker.run_once(self.store)
+        provider.send.assert_not_called()
+        item=next(r for r in rows(self.store,detail=campaign) if str(r['id'])==str(campaign))
+        self.assertEqual((item['delivered'],item['undeliverable'],item['unconfirmed']),(1,1,2))
+        self.assertIn('2 awaiting confirmation',row_html(item))
+        self.assertIn('1 undeliverable',row_html(item))
+        self.assertEqual([s['attempts'] for s in self.fixture.sends(campaign)],[1]*4)
+
     def queue_rows(self):
         return self.store.q("SELECT event_id,status,attempts,error_code FROM crm_webhook_events WHERE provider='resend' AND event_id=ANY(%s) ORDER BY event_id",(self.events,))
     def revision(self):return self.store.state('resend_callback_revision').get('revision')

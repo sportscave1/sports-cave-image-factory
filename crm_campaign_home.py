@@ -198,6 +198,11 @@ def row_html(row):
         if date(progress['next_due_at'])>now():
             from crm_campaign_countdown import markup,local_markup
             submission+='<small>'+format(progress['pending'],',')+' waiting for scheduled time</small>'+markup(progress['next_due_at'],progress.get('server_now'))+local_markup(progress['next_due_at'])
+    if row['status']=='SENT':
+        if row.get('unconfirmed'):
+            submission+='<small>'+format(row['unconfirmed'],',')+' awaiting confirmation</small>'
+        if row.get('undeliverable'):
+            submission+='<small>'+format(row['undeliverable'],',')+' undeliverable</small>'
     cells=['<div class="sc-home-identity">'+thumbnail(row)+'<div><a href="'+escape(destination,quote=True)+'" target="_self"><strong>'+escape(row['name'])+'</strong></a><small>'+escape(row.get('subject') or '')+'</small><small class="sc-home-mobile-summary">'+escape(metric('delivered')+' delivered · '+metric('clicks')+' clicked')+'</small></div></div>',
       escape(row.get('market') or '—'),stamp.strftime('%d %b %Y')+'<small>'+stamp.strftime('%H:%M UTC')+'</small>' if stamp else '—',
       metric('recipients'),metric('delivered','delivery_rate'),metric('opens','open_rate'),metric('clicks','click_rate'),metric('orders'),

@@ -87,6 +87,9 @@ def main(argv=None):
         preparation_thread.start()
         # Run public-page and segment lookups independently of delivery and
         # campaign preparation. All work and leases live in the SEO queue.
+        from crm_delivery_recovery import run as recover_deliveries
+        threading.Thread(target=recover_deliveries, args=(store, stop),
+                         name='campaign-delivery-status', daemon=True).start()
         from seo_sales_email import run as journal_email_run
         threading.Thread(target=journal_email_run, args=(store, Shopify(), stop),
                          name='journal-email-poll', daemon=True).start()

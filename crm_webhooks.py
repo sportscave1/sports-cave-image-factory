@@ -1,5 +1,6 @@
 """Minimal CRM webhook processing. Never persists raw Shopify/Resend payloads."""
 import hashlib
+import json
 import re
 import uuid
 from crm_logic import date,now,email,recipient_hash
@@ -47,8 +48,8 @@ def receive_shopify(store,topic,event_id,payload,occurred_at,shop_domain=None):
         return persist(store,event_id,topic,object_id,customer_id,at,normalized)
     return store.webhook('shopify',event_id,topic,object_id,customer_id,at,normalized=normalized)
 
-def receive_resend(store,event_id,payload,*,defer=False):
-    from crm_workspace_store import WorkspaceRecords
+def resend_event(event_id,payload):
+    """Normalize a verified callback before admission. Retain no raw body or address."""
     if not isinstance(event_id,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,200}',event_id) or not isinstance(payload,dict):raise ValueError('Invalid event envelope.')
     event_type=payload.get('type','');data=payload.get('data')
     allowed={'email.sent','email.delivered','email.delivery_delayed','email.opened','email.clicked','email.bounced','email.complained','email.failed','email.suppressed','email.scheduled'}
@@ -61,20 +62,40 @@ def receive_resend(store,event_id,payload,*,defer=False):
     bounce=data.get('bounce') or {}
     if not isinstance(bounce,dict):raise ValueError('Invalid bounce metadata.')
     hard=event_type=='email.bounced' and bounce.get('type')=='Permanent'
-    records=WorkspaceRecords(store.connect)
     from crm_tracking import event_link
     click=data.get('click') or {}
     clicked_url=event_link(click.get('link')) if isinstance(click,dict) and event_type=='email.clicked' else None
-    values=(event_id,provider_id,event_type,occurred,hard,clicked_url)
-    if defer:
-        # Acknowledgement requires BOTH facts and retry work to be committed.
-        # No raw payload, address or customer-provided campaign tags are stored.
-        with records.db() as conn:
-            result=conn.execute('INSERT INTO crm_delivery_events(event_id,provider_id,event_type,occurred_at,hard_bounce,clicked_url) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING event_id',values).fetchone()
-            conn.execute("INSERT INTO crm_webhook_events(provider,event_id,topic,object_id,occurred_at) SELECT 'resend',event_id,event_type,provider_id,occurred_at FROM crm_delivery_events WHERE event_id=%s ON CONFLICT DO NOTHING",(event_id,))
-        from crm_resend_event_worker import log
-        log('queued' if result else 'duplicate_ignored',event_id=event_id)
-        return bool(result)
+    return dict(event_id=event_id,provider_id=provider_id,event_type=event_type,
+                occurred_at=occurred.isoformat(),hard_bounce=hard,clicked_url=clicked_url)
+
+
+def queue_resend_batch(store,events):
+    """Commit both ledger and queue rows before any HTTP acknowledgment."""
+    from crm_workspace_store import WorkspaceRecords
+    records=WorkspaceRecords(store.connect)
+    with records.db() as conn:
+        inserted=conn.execute("""
+            INSERT INTO crm_delivery_events(event_id,provider_id,event_type,occurred_at,hard_bounce,clicked_url)
+            SELECT event_id,provider_id,event_type,occurred_at,hard_bounce,clicked_url
+            FROM jsonb_to_recordset(%s::jsonb) AS batch(event_id text,provider_id text,event_type text,
+                occurred_at timestamptz,hard_bounce boolean,clicked_url text)
+            ORDER BY event_id ON CONFLICT DO NOTHING RETURNING event_id
+        """,(json.dumps(events),)).fetchall()
+        conn.execute("""INSERT INTO crm_webhook_events(provider,event_id,topic,object_id,occurred_at)
+            SELECT 'resend',event_id,event_type,provider_id,occurred_at FROM crm_delivery_events
+            WHERE event_id=ANY(%s) ORDER BY event_id ON CONFLICT DO NOTHING""",
+            ([row['event_id'] for row in events],))
+    return len(inserted)
+
+
+def receive_resend(store,event_id,payload,*,defer=False):
+    from crm_workspace_store import WorkspaceRecords
+    event=resend_event(event_id,payload)
+    if not event:return False
+    if defer:return bool(queue_resend_batch(store,[event]))
+    records=WorkspaceRecords(store.connect)
+    provider_id=event['provider_id']
+    values=(event_id,provider_id,event['event_type'],event['occurred_at'],event['hard_bounce'],event['clicked_url'])
     result=records.q('INSERT INTO crm_delivery_events(event_id,provider_id,event_type,occurred_at,hard_bounce,clicked_url) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING event_id',values,True)
     # Store minimal unmatched events for race recovery. They cannot count as CRM
     # delivery or suppress anyone until a locally stored provider receipt matches.

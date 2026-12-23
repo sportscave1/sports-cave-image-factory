@@ -3,7 +3,6 @@ import logging
 import threading
 from time import perf_counter
 
-admission=threading.BoundedSemaphore(4)
 _stop=threading.Event()
 _thread=None
 BATCH_SIZE=100
