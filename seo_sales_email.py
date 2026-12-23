@@ -17,6 +17,14 @@ LOG = logging.getLogger(__name__)
 
 
 def eligible(job):
+    # Pre-rollout emails already in flight keep their existing delivery contract.
+    if 'distribution' in job:
+        pin = job.get('pinterest') or {}
+        if (job['distribution'] not in ('standard', 'trial') or pin.get('status') != 'published'
+                or pin.get('mode') != job['distribution'] or pin.get('source') != job['id']
+                or pin.get('article') != job.get('url', '').rsplit('/', 1)[-1]
+                or not str(pin.get('pin_id', '')).isdigit() or not pin.get('sport')):
+            return False
     return (job.get('email_on_publish') is True and job.get('publish') is True
             and job.get('step') == 'done' and bool(job.get('url'))
             and not job.get('refresh') and not job.get('repair'))
@@ -47,6 +55,38 @@ def retry(user, key):
         queue.put(cur, state, job)
 
 
+def check_pin(cur, state, item):
+    """Release email work once, under the SEO queue lock, from a matching persisted receipt."""
+    job = queue._setting(cur, queue.PREFIX + item['id'])
+    article = job['url'].rsplit('/', 1)[-1]
+    pin = queue._setting(cur, 'pinterest:pin:' + article)
+    progress = job['pinterest']
+    status = pin.get('status')
+    if (pin.get('source') != job['id'] or pin.get('article') != article
+            or pin.get('mode') != job['distribution']):
+        progress.update(status='blocked', label='Pinterest receipt mismatch', note='Check publishing history.')
+    elif status == 'published':
+        progress.update({k: pin.get(k) for k in ('source','article','mode','pin_id','pin_url','sport','published')})
+        progress.update(status='published', label='Pinterest published', percent=100, note='')
+        if eligible(job) and progress['pin_url'] == 'https://www.pinterest.com/pin/' + str(progress['pin_id']) + '/':
+            start(job)
+        else:
+            progress.update(status='blocked', label='Incomplete Pin receipt', note='Check publishing history.')
+    else:
+        if status in ('queued', 'checking', 'sending'):
+            cur.execute("SELECT value->>'generation' AS generation FROM app_settings WHERE key='pinterest:account'")
+            if (cur.fetchone() or {}).get('generation') != pin.get('generation'):
+                status = 'blocked'
+        label, percent = {
+            'queued': ('Pinterest queued', 5), 'checking': ('Checking live Journal', 30),
+            'sending': ('Posting to Pinterest', 70), 'review': ('Check Pinterest receipt', 80),
+            'failed': ('Pinterest failed', 0), 'blocked': ('Pinterest connection changed', 0)
+        }.get(status, ('Check Pinterest', 0))
+        progress.update(status=status, label=label, percent=percent, note=pin.get('note', ''),
+                        attempts=pin.get('attempts', 0), due=time.time() + (60 if status == 'review' else 10))
+    queue.put(cur, state, job)
+
+
 def monitor(store, mail):
     cid = mail['id']
     row = read_progress(store, [cid])[cid]
@@ -66,16 +106,27 @@ def advance(store, shop, job, guard, env=None):
         raise Review('Check the original publication request.')
     user = queue.authorize(job)
     require(user, 'crm_campaigns_manage')
-    if preparation.lookup(store, user, cid):
+    trial = job.get('distribution') == 'trial'
+    if not trial and preparation.lookup(store, user, cid):
         stage(mail, 'sending', 'Campaign queued', 60)
         return
     if mail['phase'] == 'check':
         url, hero = campaign.live_post(job)
         name, sid = campaign.segment(shop, store, job)
+        if 'distribution' in job:
+            sport = job['pinterest']['sport']
+            if name != ('Combat Sports' if sport == 'Combat' else sport) + ' Buyers':
+                raise Review('Pinterest sport and buyer segment differ. Check the featured edition.')
         stage(mail, 'create', 'Creating email', 25, url=url, hero=hero, segment=name, segment_id=sid)
         return
     doc = campaign.document(job, mail['url'], mail['hero'], mail['segment'], mail['segment_id'], shop.namespace)
-    title = ('Journal · '+job['copy']['headline'])[:150]
+    title = (('TEST · Journal · ' if trial else 'Journal · ') + job['copy']['headline'])[:150]
+    if trial:
+        if mail['phase'] != 'create':
+            raise Review('Sandbox tests can only create a draft.')
+        store.save(user, title, doc, creation_id=cid, env=env)
+        stage(mail, 'draft', 'Test draft ready · no email sent', 100, campaign=title, finished=True)
+        return
     if mail['phase'] == 'create':
         store.save(user, title, doc, creation_id=cid, env=env)
         stage(mail, 'review', 'Checking email and audience', 45, campaign=title)
@@ -107,10 +158,16 @@ def advance(store, shop, job, guard, env=None):
 
 def tick(store, shop, env=None):
     if not store.q("""SELECT 1 FROM app_settings WHERE key=%s
-                      AND jsonb_array_length(value->'email_jobs')>0""", (queue.KEY,), True):
+                      AND (jsonb_array_length(value->'email_jobs')>0 OR jsonb_array_length(value->'pin_jobs')>0
+                           OR jsonb_array_length(value->'draft_jobs')>0)""", (queue.KEY,), True):
         return False
     with queue.locked() as (cur, state):
-        item = next((r for r in state.get('email_jobs', []) if r['due'] <= time.time()
+        if state.get('enabled', True):
+            waiting = next((r for r in state.get('pin_jobs', []) if r['due'] <= time.time()), None)
+            if waiting:
+                check_pin(cur, state, waiting)
+        work = [*state.get('email_jobs', []), *state.get('draft_jobs', [])]
+        item = next((r for r in work if r['due'] <= time.time()
                      and (state.get('enabled', True) or r.get('sending'))), None)
         if not item:
             return False

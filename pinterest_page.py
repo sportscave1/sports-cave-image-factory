@@ -35,7 +35,7 @@ def mapping_panel(info, boards):
 
 def trial_panel(info, boards, history):
     st.subheader('Trial Pin')
-    trial = next((row for row in history if row['mode'] == 'trial'), None)
+    trial = next((row for row in history if row['mode'] == 'trial' and not row.get('journal_test')), None)
     if trial and trial['status'] != 'failed':
         if trial['status'] == 'published':
             st.success('Trial Pin created. Check the image and Journal link on Pinterest.')

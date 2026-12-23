@@ -41,17 +41,43 @@ def receipt(job):
                 created=now(), status='queued', attempts=0, due=0)
 
 
-def enqueue(cur, job):
-    """Called only on the new publication transition. Never scan old jobs for delivery."""
+def enqueue(cur, job, *, retry=False):
+    """Persist the Pin in the same transaction as the new Journal receipt."""
     item = receipt(job)
-    if not item or api.mode(cur) != 'standard':
-        return
+    mode = job.get('distribution', 'standard')
     account = _setting(cur, api.ACCOUNT)
-    if account.get('mode') != 'standard' or not account.get('enabled'):
+    if (not item or (job.get('hold_distribution') and not retry)
+            or mode != api.mode(cur) or account.get('mode') != mode
+            or (mode == 'standard' and not account.get('enabled'))):
+        job['pinterest'] = dict(status='blocked', label='Pinterest on hold', percent=0,
+                                 note='Check access, connection and publishing settings. Email has not started.')
         return
-    item.update(generation=account['generation'], mode='standard')
+    item.update(generation=account['generation'], mode=mode, journal_test=mode == 'trial')
+    key = PREFIX + item['article']
     cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now())
-                   ON CONFLICT DO NOTHING""", (PREFIX + item['article'], json.dumps(item)))
+                   ON CONFLICT DO NOTHING""", (key, json.dumps(item)))
+    cur.execute('SELECT value FROM app_settings WHERE key=%s FOR UPDATE', (key,))
+    existing = cur.fetchone()['value']
+    if (existing['source'], existing['mode']) != (job['id'], mode):
+        raise api.Problem('Another request already owns this article.')
+    if retry and existing['status'] in ('failed', 'queued') and not existing.get('pin_id'):
+        _put(cur, key, item)
+    job['pinterest'] = dict(status='queued', label='Pinterest queued', percent=5, due=0)
+
+
+def retry_pin(user, source):
+    import seo_sales_queue as sales
+    if not sales.permitted(user) or not api.permitted(user) or not re.fullmatch('[a-f0-9]{32}', source):
+        raise PermissionError
+    with sales.locked() as (cur, state):
+        job = _setting(cur, SALES + source)
+        if (job.get('pinterest', {}).get('status') not in ('failed','blocked')
+                or job.get('email') or not receipt(job)):
+            return
+        cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (api.ACCOUNT,))
+        enqueue(cur, job, retry=True)
+        sales.put(cur, state, job)
+    WAKE.set()
 
 
 def candidates():
@@ -76,11 +102,20 @@ def article_sport(tags, job, shop, trial_sport=None):
                 sports = {s for s in SPORTS if TAGS[s] in product.get('tags', [])}
     if sports & MOTOR_CHILDREN:
         sports.discard('Motorsport')
+    if 'WWE' in sports:
+        sports.discard('Combat')
     if len(sports) == 1:
         return sports.pop()
     if trial_sport in SPORTS and (not sports or trial_sport in sports):
         return trial_sport
     raise api.Problem('No single verified sport. For a Sandbox test, select the article sport before previewing.')
+
+
+def destination(item, mapping, sport):
+    # Only an explicitly selected workflow test can reuse the sole Sandbox board.
+    if item.get('journal_test') and item.get('mode') == 'trial' and len(set(mapping.values())) == 1:
+        return next(iter(mapping.values()))
+    return mapping.get(sport)
 
 
 def prepare(item, mapping, *, trial_sport=None):
@@ -105,12 +140,22 @@ def prepare(item, mapping, *, trial_sport=None):
                                                                'sportscaveshop.com', 'sportscave-nb.myshopify.com')
             or not parsed.path.endswith('/sc-journal-' + job['id'] + '.webp')):
         raise api.Problem('The article or approved Journal hero no longer matches the receipt.')
+    if job.get('distribution'):
+        # A Shopify mutation receipt can precede storefront availability.
+        from seo_sales_campaign import verify_storefront, Pending
+        try:
+            verify_storefront(job, row)
+        except Pending:
+            raise api.Problem('Waiting for the Journal page and hero to go live.', retry=45) from None
+        except shop.Review:
+            raise api.Problem('The published Journal no longer matches its approved content.') from None
     sport = article_sport(row['tags'], job, shop, trial_sport)
-    if sport not in mapping:
+    board = destination(item, mapping, sport)
+    if not board:
         raise api.Problem('Map a board for ' + sport + ' first.')
     target = ORIGIN + '/blogs/news/' + row['handle'] + '?' + urlencode(dict(
         utm_source='pinterest', utm_medium='organic_social', utm_campaign='journal', utm_content=item['article']))
-    payload = dict(board_id=mapping[sport], title=row['title'].strip()[:100],
+    payload = dict(board_id=board, title=row['title'].strip()[:100],
                    description=job['copy']['description'].strip()[:500],
                    alt_text=(image.get('altText') or job['copy']['alt']).strip()[:500],
                    link=target, media_source=dict(source_type='image_url', url=url))
@@ -142,10 +187,10 @@ def claim():
         if not account or account['mode'] != api.mode(cur):
             return None
         cur.execute("""SELECT key,value FROM app_settings WHERE (key LIKE %s OR key=%s)
-            AND value->>'generation'=%s AND value->>'status' IN ('queued','checking','sending','published')
+            AND value->>'generation'=%s AND value->>'mode'=%s AND value->>'status' IN ('queued','checking','sending','published')
             AND (value->>'due')::double precision <= %s
             ORDER BY (value->>'status'='published'),(value->>'due')::double precision LIMIT 1""",
-                    (PREFIX+'%', api.TRIAL, account['generation'], time.time()))
+                    (PREFIX+'%', api.TRIAL, account['generation'], account['mode'], time.time()))
         row = cur.fetchone()
         if not row:
             return None
@@ -176,16 +221,16 @@ def analytics(key, item):
 
 def publish(key, item, mapping):
     try:
-        manual = item['preview'][0] if item['mode'] == 'trial' else None
+        manual = item['preview'][0] if key == api.TRIAL else None
         sport, payload = prepare(item, mapping, trial_sport=manual)
-        if item['mode'] == 'trial' and item['preview'] != [sport, payload]:
+        if key == api.TRIAL and item['preview'] != [sport, payload]:
             raise api.Problem('Article or board changed. Preview again.')
         with api.locked() as (cur, account):
             api.check(cur, account, item['generation'])
             current = _setting(cur, key)
             if current['attempts'] != item['attempts'] or current['status'] != 'checking':
                 return
-            if (account['mapping'].get(sport) != payload['board_id']
+            if (destination(item, account['mapping'], sport) != payload['board_id']
                     or (item['mode'] == 'standard' and not account['enabled'])):
                 raise api.Problem('Publishing paused or mapping changed.')
             # Commit before POST. Never reclaim this state for a second create.
@@ -237,7 +282,7 @@ def reconcile(generation, item):
                and row.get('board_id') == item['board'] and str(row.get('id', '')).isdigit()]
     if len(matches) != 1:
         raise api.Problem('No unique match on the board. The Pin remains on hold.')
-    key = api.TRIAL if item['mode'] == 'trial' else PREFIX + item['article']
+    key = api.TRIAL if item['mode'] == 'trial' and not item.get('journal_test') else PREFIX + item['article']
     with api.locked() as (cur, account):
         api.check(cur, account, generation)
         current = _setting(cur, key)

@@ -29,7 +29,8 @@ def test_handoff():
         blog.parse_copy(json.dumps(dict(COPY, headline='<script>bad</script>')))
 
 
-def test_retry_after_lost_response(database, monkeypatch):
+@pytest.mark.parametrize('trial', [False, True])
+def test_retry_after_lost_response(database, monkeypatch, trial):
     jobs, sql = database
     token = 'x'*43
     user = {'id':'owner'}
@@ -46,8 +47,13 @@ def test_retry_after_lost_response(database, monkeypatch):
     monkeypatch.setattr(shop,'upload',lambda job,raw:'media')
     with pytest.raises(PermissionError):
         queue.tick('z'*43,dict(action='poll'))
-    queue.change(user,idea=row())
-    queue.change(user,idea=row())
+    if trial:
+        import pinterest_api as api
+        monkeypatch.setattr(api, 'permitted', lambda u: u == user)
+        monkeypatch.setattr(api, 'mode', lambda cur: 'trial')
+        queue._put(sql, api.ACCOUNT, dict(mode='trial', mapping={'Cricket':'22'}, generation='test'))
+    queue.change(user,idea=row(),trial=trial)
+    queue.change(user,idea=row(),trial=trial)
     poll = lambda:queue.tick(token,dict(action='poll'))
     assert poll()['active']
     assert queue.dashboard(user)[0]['access'] == 'Shopify ready'
@@ -99,8 +105,13 @@ def test_retry_after_lost_response(database, monkeypatch):
     assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
     with pytest.raises(blog.Review):
         shop.verify(rows[0],dict(saved[0],isPublished=False, publishedAt=None))
-    assert queue.label(rows[0]) == 'Published · Checking live post'
-    assert len(state['email_jobs']) == 1 and queue.header(state)['jobs'][0]['email']
+    if trial:
+        assert queue.label(rows[0]) == 'Published · Pinterest queued'
+        assert len(state['pin_jobs']) == 1
+        assert queue._setting(sql,'pinterest:pin:55')['journal_test']
+    else:
+        assert queue.label(rows[0]) == 'Published · Pinterest on hold'
+    assert 'email' not in rows[0] and not state.get('email_jobs')
     assert '/products/warne' in shop.article_input(rows[0], 'test', PRODUCT)['body']
 
 

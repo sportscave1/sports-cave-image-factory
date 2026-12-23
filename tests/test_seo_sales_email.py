@@ -154,7 +154,11 @@ def test_durable_send_and_replayed_receipts(monkeypatch):
     store = email.CampaignStore(connect)
     cfg = dict(CFG, email_defaults=store.default_sections(CFG), shared_branding_policy=1)
     monkeypatch.setattr(store, 'render_settings', lambda env: cfg)
-    job = post()
+    job = post(distribution='standard')
+    job['pinterest'] = dict(status='published', mode='standard', source=job['id'],
+                            article=job['url'].split('/')[-1], sport='Cricket', pin_id='999',
+                            pin_url='https://www.pinterest.com/pin/999/')
+    email.start(job)
     mail = job['email']
     cid = mail['id']
     storefront(job, monkeypatch)

@@ -44,7 +44,8 @@ def locked(token=None):
 def header(state):
     state = state or {}
     blogs = state.get('pending', [])
-    pending = [*blogs[:1], *state.get('email_jobs', []), *blogs[1:]]
+    pending = [*blogs[:1], *state.get('pin_jobs', []), *state.get('draft_jobs', []),
+               *state.get('email_jobs', []), *blogs[1:]]
     return dict(enabled=state.get('enabled', True), online=time.time()-state.get('seen', 0)<105,
                 jobs=[dict(j, state='waiting' if i and not j.get('email') else 'running') for i,j in enumerate(pending[:4])],
                 waiting=max(0,len(blogs)-1))
@@ -53,6 +54,8 @@ def header(state):
 def label(job):
     if job.get('email'):
         return 'Published · ' + job['email']['label']
+    if job.get('pinterest'):
+        return 'Published · ' + job['pinterest']['label']
     if job.get('refresh') and job['step'] == 'save':
         return 'Updating live post'
     if job.get('publish') is True:
@@ -67,8 +70,16 @@ def put(cur, state, job):
     job['updated_at'] = now()
     _put(cur, PREFIX + job['id'], job)
     email = job.get('email')
+    pin = job.get('pinterest')
+    if pin and job.get('distribution'):
+        waiting = state.setdefault('pin_jobs', [])
+        waiting[:] = [r for r in waiting if r['id'] != job['id']]
+        if not email and pin['status'] not in ('failed', 'blocked'):
+            waiting.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
+                                stage=len(STEPS)-1, label=pin['label'], percent=pin['percent'],
+                                due=pin['due'], updated_at=job['updated_at']))
     if email:
-        work = state.setdefault('email_jobs', [])
+        work = state.setdefault('draft_jobs' if job.get('distribution') == 'trial' else 'email_jobs', [])
         work[:] = [item for item in work if item['id'] != job['id']]
         if not email.get('finished'):
             work.append(dict(id=job['id'], email=True, title=job['copy']['headline'],
@@ -143,7 +154,7 @@ def queue_repairs(user, offset):
             put(cur, state, job)
 
 
-def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None):
+def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None, trial=False, hold=False):
     if not permitted(user):
         raise PermissionError
     with locked() as (cur, state):
@@ -174,7 +185,14 @@ def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None):
                 return
             # Only newly requested sales posts carry this instruction. No backfill
             # for earlier jobs, article edits, photo repairs or hidden drafts.
-            job = dict(id=key, idea=idea, publish=True, email_on_publish=True)
+            if trial:
+                import pinterest_api as api
+                account = _setting(cur, api.ACCOUNT)
+                if (api.mode(cur) != 'trial' or account.get('mode') != 'trial'
+                        or not account.get('mapping') or not api.permitted(user)):
+                    raise Review('Connect the Pinterest Sandbox and map a sport before testing.')
+            job = dict(id=key, idea=idea, publish=True, email_on_publish=True,
+                       distribution='trial' if trial else 'standard', hold_distribution=hold)
             transition(job, 'prepare')
         job.update(owner=user['id'], session=str(user.get('session_version') or 1))
         put(cur, state, job)
@@ -286,9 +304,6 @@ def run(job, action, data):
         if url:
             job['url'] = url
             transition(job, 'done')
-            if job.get('email_on_publish'):
-                from seo_sales_email import start
-                start(job)
     return {'active': job['step'] != 'done'}
 
 
@@ -363,8 +378,11 @@ def tick(token, event, data=b''):
         if step == 'prepare' and job['step'] == 'copy':
             state.update(access='Shopify ready', checked=time.time())
         job.update(lease='', until=0)
-        put(cur, state, job)
-        if step == 'save' and job['step'] == 'done' and job.get('publish') is True:
+        if (step == 'save' and job['step'] == 'done' and job.get('publish') is True
+                and not job.get('refresh') and not job.get('repair')):
+            if job.get('email_on_publish'):
+                job.setdefault('distribution', 'standard')
+                job['shopify_verified_at'] = now()
             # A Pinterest failure must never roll back the Shopify receipt.
             cur.execute('SAVEPOINT pinterest_outbox')
             try:
@@ -373,7 +391,10 @@ def tick(token, event, data=b''):
             except Exception:
                 cur.execute('ROLLBACK TO SAVEPOINT pinterest_outbox')
                 LOG.warning('Pinterest enqueue failed. Shopify receipt retained.')
+                job['pinterest'] = dict(status='blocked', label='Pinterest unavailable', percent=0,
+                                        note='Check Pinterest and retry this step. Email is held.')
             cur.execute('RELEASE SAVEPOINT pinterest_outbox')
+        put(cur, state, job)
     return response
 
 

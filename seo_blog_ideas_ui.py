@@ -104,6 +104,8 @@ def render_blog(user, store):
     st.caption(f"Week of {day.day} {day:%B %Y} · Briefs you start stay in Blog projects.")
     if sydney_date() >= day + timedelta(days=(4 - day.weekday()) % 7 or 7):
         st.warning("Showing the last successful review while the next shortlist is pending.")
+    if not model.local_mode():
+        mode = seo_sales_ui.publication_mode(user)
     for rank, idea in enumerate(batch["ideas"], 1):
         with st.container(border=True):
             copy, action = st.columns([4, 1], vertical_alignment="center")
@@ -113,7 +115,7 @@ def render_blog(user, store):
             copy.caption(idea["evidence"])
             copy.link_button(idea["target_title"], idea["target_url"])
             if not model.local_mode():
-                seo_sales_ui.create_button(action, user, idea)
+                seo_sales_ui.create_button(action, user, idea, mode)
             if action.button("Start brief", key=f"seo-idea-{day}-{rank}"):
                 try:
                     st.session_state[OPEN] = _start(user, store, idea, day.isoformat())

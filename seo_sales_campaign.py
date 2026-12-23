@@ -36,6 +36,18 @@ class Storefront(HTMLParser):
 def live_post(job):
     article_id = 'gid://shopify/Article/' + job['url'].rsplit('/', 1)[-1]
     row = articles.gql(articles.ORIGINAL, id=article_id).get('article')
+    url, image = verify_storefront(job, row)
+    # Use the final Shopify-hosted artwork (including Photoshop recoveries).
+    params = [(k, v) for k, v in parse_qsl(image.query) if k == 'v']
+    hero = image._replace(query=urlencode(params + [('width', '1000'), ('format', 'jpg')]), fragment='').geturl()
+    asset = requests.get(hero, timeout=15, allow_redirects=False, headers={'Accept':'image/jpeg'})
+    if asset.status_code != 200 or not asset.content.startswith(b'\xff\xd8\xff'):
+        raise Pending()
+    return url, hero
+
+
+def verify_storefront(job, row):
+    article_id = 'gid://shopify/Article/' + job['url'].rsplit('/', 1)[-1]
     if not row or articles.verify(job, row) != job['url'] or row['id'] != article_id:
         raise Review('Check the published article and linked edition.')
     copy = job['copy']
@@ -57,14 +69,7 @@ def live_post(job):
     proof.feed(page.text)
     if page.status_code != 200 or not proof.canonical or not proof.hero:
         raise Pending()
-    # Use the final Shopify-hosted artwork (including Photoshop recoveries).
-    # The email renderer already supports Shopify's uncropped JPEG derivative.
-    params = [(k, v) for k, v in parse_qsl(image.query) if k == 'v']
-    hero = image._replace(query=urlencode(params + [('width', '1000'), ('format', 'jpg')]), fragment='').geturl()
-    asset = requests.get(hero, timeout=15, allow_redirects=False, headers={'Accept':'image/jpeg'})
-    if asset.status_code != 200 or not asset.content.startswith(b'\xff\xd8\xff'):
-        raise Pending()
-    return url, hero
+    return url, image
 
 
 def segment(shop, store, job):
