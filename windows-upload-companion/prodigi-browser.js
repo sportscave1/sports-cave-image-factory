@@ -102,7 +102,7 @@ async function prodigiRestoreOwnedWindow(tab,orderUrl) {
     throw Object.assign(Error('The worker order tab changed before wake-up.'),{prodigiOwnershipLost:true});
   await chrome.windows.update(current.windowId,{state:'normal',focused:false});
 }
-async function prodigiWakeOwnedTab(tab,orderUrl) {
+async function prodigiWakeOwnedTab(tab,orderUrl,foreground=false) {
   // Waking is not navigation or supplier authority. Recheck ownership and URL.
   const saved=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
   const current=await chrome.tabs.get(tab.id);
@@ -111,6 +111,16 @@ async function prodigiWakeOwnedTab(tab,orderUrl) {
     throw Object.assign(Error('The worker order tab changed before wake-up.'),{prodigiOwnershipLost:true});
   await prodigiRestoreOwnedWindow(tab,orderUrl);
   await chrome.tabs.update(tab.id,{active:true,autoDiscardable:false});
+  if(foreground){
+    // An occluded window can acknowledge tab activation yet never render.
+    // Escalate once, only for the active, still-owned QA inspection.
+    const owners=(await chrome.storage.local.get('ordersWorkerTabs')).ordersWorkerTabs||{};
+    const latest=await chrome.tabs.get(tab.id);
+    if(owners[orderUrl]!==tab.id||latest.active!==true||!Number.isInteger(latest.windowId)||
+       latest.windowId!==current.windowId||latest.url!==orderUrl||!foreground())
+      throw Error('The worker order tab changed before foreground inspection.');
+    await chrome.windows.update(latest.windowId,{focused:true});
+  }
 }
 function prodigiUploadWake(plan,tab) {
   // One wake after processing has stalled, without navigation, another upload,
@@ -375,7 +385,10 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(message?.type==='prodigi:inspect-wake'&&job.plan.kind==='qa'&&!job.plan.item_only&&
      sender.url===job.plan.order_url&&job.stage==='inserts'){
     // Only the current top frame can wake its own pinned supplier tab.
-    prodigiWakeOwnedTab({id:job.tab},job.plan.order_url).then(
+    const foreground=message.foreground===true&&!job.insertForegroundUsed;
+    if(foreground)job.insertForegroundUsed=true;
+    prodigiWakeOwnedTab({id:job.tab},job.plan.order_url,foreground&&
+      (()=>job===prodigiBrowserTransfer&&job.stage==='inserts')).then(
       ()=>reply({ready:job===prodigiBrowserTransfer&&job.stage==='inserts'}),
       ()=>reply({ready:false}));
     return true;

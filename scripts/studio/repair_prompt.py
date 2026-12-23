@@ -1,6 +1,6 @@
 """One visible repair request for the signed monitor and Edition PSD handoff."""
 
-NAMES = {'editions': 'Auto Editions', 'design': 'Designs', 'upload': 'Product Uploads',
+NAMES = {'editions': 'Auto Editions', 'design': 'Designs', 'upload': 'Product Uploads', 'seo': 'SEO',
          'ads': 'Ads', 'orders': 'Orders'}
 
 REQUEST = (

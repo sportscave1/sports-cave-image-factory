@@ -79,6 +79,26 @@ def test_orders_release_requires_fresh_checkpoint_and_new_desktop(store,monkeypa
     assert tick(6)['incidents']==0
 
 
+def test_parallel_order_slot_requires_matching_incident_and_groups_siblings(store,monkeypatch):
+    now=int(time.time())
+    raw=dict(stage='Grouped draft QA',state='failed',updated_at=datetime.now(timezone.utc).isoformat())
+    feeds={k:dict(enabled=True,online=True,jobs=[]) for k in signals.LANES}
+    feeds['editions']['jobs']=[signals.checkpoint('editions', dict(raw,id='gid://shopify/Product/1'))]
+    monkeypatch.setattr(server,'snapshot',lambda *_:feeds)
+    def tick(i,**body):
+        return server.tick(store,dict(order_diagnostics=True,order_release=False,**body),now+i,now+i)['dispatch']
+    first=tick(1,ready=True)
+    feeds['orders']['jobs']=[signals.checkpoint('orders',dict(raw,id=str(i),qa_group='a'*32,
+        order_evidence=['Grouped draft QA','Saved inserts supplier control timeout'])) for i in (1,2)]
+    assert not tick(2,parallel_with='wrong')
+    second=tick(3,parallel_with=first['incident'],prompt_version=1)
+    assert second['lane']=='orders' and not second['order_release']
+    assert second['prompt_fields']['failure']=='QA inserts: The expected Prodigi control did not finish loading.'
+    assert not tick(4,parallel_with=first['incident'])
+    tick(5,result=dict(incident=second['incident'],ok=False))
+    assert not tick(6,parallel_with=first['incident'])
+
+
 def test_insert_close_handoff_is_informational_and_never_replays(store,monkeypatch):
     now=int(time.time())
     labels=['Saved inserts dialog close timeout','Before QA permit','Supplier original verified',

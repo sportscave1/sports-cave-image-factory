@@ -19,6 +19,37 @@ def broken(store):
     sql.execute("UPDATE auto_edition_onboarding SET status='Needs PSD Repair',reason='Exactly one visible, editable edition-number layer is required.' WHERE product_gid=%s",(PID,))
     return d,sql
 
+def test_blocked_handoff_rearms_same_record_only_after_new_matching_review(broken,monkeypatch,tmp_path):
+    import auto_editions as ae
+    import auto_editions_role_evidence as roles
+    d,sql=broken
+    source=ae.source_identity(PID,asset())
+    sql.execute("UPDATE auto_edition_onboarding SET priority=2,source=%s::jsonb WHERE product_gid=%s RETURNING updated_at",
+                (json.dumps(source),PID))
+    at=sql.fetchone()['updated_at'].isoformat()
+    req=repair.request(d.connect,PID,'auto-editions-repair',str(uuid.uuid4()))
+    with d.connect() as conn,conn.cursor() as cur:record=repair.latest(cur,PID)
+    repair.checkpoint(d.connect,record,'Codex queued')
+    handoff=repair.claim(d.connect)
+    repair.returned(d.connect,PID,req['request_id'],handoff['handoff_token'],False,'Blocked')
+    registry=tmp_path/'roles.json'
+    monkeypatch.setattr(roles,'REGISTRY',registry)
+    def proof(checkpoint):
+        registry.write_text(json.dumps(dict(resolutions=[dict(source=source,exact_role_ids=True,recovery_checkpoint=checkpoint)])))
+    with patch('auto_editions_recovery.native_runtime'),patch('auto_editions_recovery.resize_fix_available') as ready:
+        ready.return_value=True
+        proof('2020-01-01T00:00:00+00:00')
+        assert not repair._resume_reviewed_handoff(sql)
+        proof(at)
+        ready.return_value=False
+        assert not repair._resume_reviewed_handoff(sql)
+        ready.return_value=True
+        assert repair._resume_reviewed_handoff(sql)==1
+        assert not repair._resume_reviewed_handoff(sql)
+        current=repair.latest(sql,PID)
+        assert current['id']==record['id'] and current['detail']['state']=='Queued'
+
+
 def test_request_duplicate_is_durable_and_preserves_all_artwork_and_ledger(broken):
     d,sql=broken
     protected={t:deepcopy(rows(sql,t)) for t in ('edition_products','product_psd_mappings','auto_edition_onboarding','auto_edition_preparations','auto_edition_layouts')}

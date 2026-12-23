@@ -104,9 +104,10 @@ def current(value,provider,resolver):
 
 
 INSERT_CLOSE = 'QA inserts: Saved inserts dialog did not close.'
+INSERT_TIMEOUT = 'QA inserts: The expected Prodigi control did not finish loading.'
 
 
-def recover_waiting_item_qa(user,*,page_supported=False,close_supported=False,wake_supported=False):
+def recover_waiting_item_qa(user,*,page_supported=False,close_supported=False,wake_supported=False,visibility_supported=False):
     """Retire known pre-permit UI waits; preserve independently saved artwork."""
     prep.require_user(user)
     from companion_poll_transaction import connection
@@ -128,6 +129,10 @@ def recover_waiting_item_qa(user,*,page_supported=False,close_supported=False,wa
                           CASE WHEN value->>'message'='Interrupted QA; recheck the saved order without repeating an upload.'
                             OR value->>'message' LIKE 'QA open: %%' THEN 'fresh-owned-context-v1' ELSE 'nonblocking-telemetry-v1' END
                           OR COALESCE((value->>'qa_prepermit_recoveries')::int,0)<2
+                          OR (%s AND value->>'message'=%s AND NOT value ? 'qa_insert_visibility_recovered'
+                              AND value->>'qa_prepermit_recoveries'='2'
+                              AND value#>>'{dashboard_qa,lease_required}'='true'
+                              AND value#>>'{dashboard_qa,item_only}'='false')
                           OR (%s AND value->>'message'=%s AND NOT value ? 'qa_insert_wake_recovered'
                               AND (NOT value ? 'qa_insert_close_recovered' OR
                                    (%s AND value->'qa_insert_close_recovered'='true'::jsonb
@@ -139,9 +144,11 @@ def recover_waiting_item_qa(user,*,page_supported=False,close_supported=False,wa
                   AND COALESCE((value->>'qa_tax_readback_recoveries')::int,0)<1))
             AND value->'browser'->>'verified'='true'
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
-            ORDER BY updated_at LIMIT 2""",(page_supported,close_supported,INSERT_CLOSE,wake_supported))
+            ORDER BY updated_at LIMIT 2""",(page_supported,visibility_supported and wake_supported and close_supported,
+                                          INSERT_TIMEOUT,close_supported,INSERT_CLOSE,wake_supported))
         keys=[row['key'] for row in cur.fetchall()]
-    return recover_colour_plans(user)+sum(_recover_item_qa(key,page_supported=page_supported,close_supported=close_supported,wake_supported=wake_supported) for key in keys)
+    return recover_colour_plans(user)+sum(_recover_item_qa(key,page_supported=page_supported,close_supported=close_supported,
+        wake_supported=wake_supported,visibility_supported=visibility_supported) for key in keys)
 
 
 def canonical_colour(snapshot):
@@ -205,9 +212,13 @@ def _recover_colour_plan(key):
         return True
 
 
-def _recover_insert_close(cur,value,provider,resolver,*,wake_supported=False):
-    """One fresh full QA pass on a capable client. Retire the whole unused claim atomically."""
+def _recover_insert_batch(cur,value,provider,resolver,*,close_upgrade=False,wake_supported=False,visibility_upgrade=False):
+    """Retire an unused insert claim only if every member qualifies for the same retry."""
     receipt=value['dashboard_qa']
+    message=value['message']
+    if (message not in (INSERT_CLOSE,INSERT_TIMEOUT) or (close_upgrade and message!=INSERT_CLOSE)
+            or (visibility_upgrade and (message!=INSERT_TIMEOUT or not wake_supported))):
+        return False
     ids=receipt.get('batch')
     if (not isinstance(ids,list) or not 1<=len(ids)<=100 or not receipt.get('token_hash')
             or any(type(i) is not int or i<=0 for i in ids) or len(ids)!=len(set(ids))
@@ -216,12 +227,23 @@ def _recover_insert_close(cur,value,provider,resolver,*,wake_supported=False):
     # A previously spent check can migrate only once, on a paired
     # foreground-capable worker. Never reset the ordinary retry budget.
     legacy='qa_insert_close_recovered' in value
-    if legacy and not wake_supported:return False
+    if legacy and not (close_upgrade and wake_supported or visibility_upgrade):return False
+    allowed_counts=(2,) if close_upgrade or visibility_upgrade else (0,1)
     units=[]
     for aid in ids:
         unit=browser.read(cur,prep.PREFIX+str(aid)) or {}
         other=unit.get('dashboard_qa') or {}
-        if legacy:
+        count=unit.get('qa_prepermit_recoveries',0) if unit.get('qa_prepermit_recovery_policy')==RECOVERY_POLICY else 0
+        if type(count) is not int or count not in allowed_counts:
+            return False
+        if visibility_upgrade:
+            if (other.get('lease_required') is not True or not receipt.get('claimed_at')
+                    or other.get('claimed_at')!=receipt['claimed_at']
+                    or (unit.get('browser') or {}).get('full_image_fit_verified') is not True
+                    or (unit.get('api_artwork') or {}).get('phase')!='verified'
+                    or unit.get('qa_insert_wake_recovered')!=value.get('qa_insert_wake_recovered')):
+                return False
+        elif legacy:
             history=unit.get('dashboard_qa_history')
             if (unit.get('qa_insert_close_recovered') is not True
                     or not isinstance(history,list) or not history or not isinstance(history[-1],dict)
@@ -230,52 +252,60 @@ def _recover_insert_close(cur,value,provider,resolver,*,wake_supported=False):
                 return False
         failure=unit.get('last_failure') or {}
         if (unit.get('allocation_id')!=aid or unit.get('order_id')!=value['order_id']
-                or unit.get('status')!='Needs review' or unit.get('message')!=INSERT_CLOSE
-                or failure.get('stage')!='dashboard_qa' or failure.get('message')!=INSERT_CLOSE
+                or unit.get('status')!='Needs review' or unit.get('message')!=message
+                or failure.get('stage')!='dashboard_qa' or failure.get('message')!=message
                 or 'submission' in unit or unit.get('hidden') or unit.get('merge_pending')
-                or unit.get('qa_prepermit_recovery_policy')!=RECOVERY_POLICY
-                or unit.get('qa_prepermit_recoveries')!=2 or 'qa_insert_wake_recovered' in unit
+                or 'qa_insert_visibility_recovered' in unit
+                or ('qa_insert_wake_recovered' in unit and not visibility_upgrade)
                 or ('qa_insert_close_recovered' in unit)!=legacy
                 or other.get('batch')!=ids or other.get('token_hash')!=receipt['token_hash']
                 or other.get('policy')!=POLICY or other.get('item_only') is not False
                 or other.get('started') is not False or other.get('verified') is not False
                 or not other.get('before')):
             return False
-        units.append(unit)
+        units.append((unit,count))
     order=provider.order(value['order_id'])
     resolver=stages.resolver_once(resolver)
-    for unit in units:
+    for unit,_ in units:
         current_for_order(unit,order,resolver)
         before=unit['dashboard_qa']['before']
         if (pinned_order(before)!=pinned_order(order)
                 or clean(before.get('shippingMethod'))!=clean(order.get('shippingMethod'))):
             return False
-    if len(order['items'])!=len(ids) or {str(u['item_id']) for u in units}!={str(i['id']) for i in order['items']}:
+    if len(order['items'])!=len(ids) or {str(u['item_id']) for u,_ in units}!={str(i['id']) for i in order['items']}:
         return False
-    for unit in units:
+    for unit,count in units:
         old=unit.pop('dashboard_qa')
-        unit.setdefault('dashboard_qa_history',[]).append(dict(event='insert_close_recheck',
-            claimed_at=old.get('claimed_at'),failure_at=unit.pop('last_failure').get('at')))
-        if wake_supported:unit['qa_insert_wake_recovered']=True
-        unit.update(status=WAITING,qa_insert_close_recovered=True,
-                    message='Rechecking saved inserts and full QA with verified artwork retained.')
+        failure=unit.pop('last_failure')
+        if visibility_upgrade:
+            event=dict(event='insert_visibility_recheck',claimed_at=old['claimed_at'],failure_at=failure.get('at'))
+            unit['qa_insert_visibility_recovered']=True
+        elif close_upgrade:
+            event=dict(event='insert_close_recheck',claimed_at=old.get('claimed_at'),failure_at=failure.get('at'))
+            if wake_supported:unit['qa_insert_wake_recovered']=True
+            unit['qa_insert_close_recovered']=True
+        else:
+            event={k:old.get(k) for k in ('claimed_at','checked_at','verified','item_only')}
+            unit.update(qa_prepermit_recoveries=count+1,qa_prepermit_recovery_policy=RECOVERY_POLICY)
+        unit.setdefault('dashboard_qa_history',[]).append(event)
+        unit.update(status=WAITING,message='Rechecking saved inserts and full QA with verified artwork retained.')
         browser.save(cur,prep.PREFIX+str(unit['allocation_id']),unit)
     return True
 
 
 @stages.stale_result(False)
-def _recover_item_qa(key,*,page_supported=False,close_supported=False,wake_supported=False):
+def _recover_item_qa(key,*,page_supported=False,close_supported=False,wake_supported=False,visibility_supported=False):
     provider,resolver,_,_=browser.context(key)
     with stages.edit(browser.LOCK) as cur:
         value=browser.read(cur,key);receipt=value.get('dashboard_qa') or {}
         page_wait=(value.get('message')=='Interrupted QA; recheck the saved order without repeating an upload.' or value.get('message','').startswith('QA open: '))
         if page_wait and not page_supported:return False
         prepermit=value.get('message') in ('QA shipping: The exact draft or shipping quotes changed before QA.',
-            'QA inserts: The expected Prodigi control did not finish loading.',
+            INSERT_TIMEOUT,
             'QA inserts: Saved inserts button did not become ready.',
             'QA inserts: Saved inserts dialog did not open after two attempts.',
             'QA inserts: Saved insert names did not finish loading.',
-            'QA inserts: Saved inserts dialog did not close.',
+            INSERT_CLOSE,
             'Interrupted QA; recheck the saved order without repeating an upload.') or value.get('message','').startswith('QA open: ')
         tax_readback=(value.get('message')=='QA tax-declaration: The expected Prodigi control did not finish loading.'
                       and receipt.get('started') is True and receipt.get('tax_policy')==TAX_POLICY
@@ -288,8 +318,14 @@ def _recover_item_qa(key,*,page_supported=False,close_supported=False,wake_suppo
         recoveries=value.get('qa_prepermit_recoveries',0) if value.get('qa_prepermit_recovery_policy')==recovery_policy else 0
         try:
             if prepermit and recoveries>=2:
+                if value.get('message')==INSERT_TIMEOUT and visibility_supported and close_supported and wake_supported:
+                    return _recover_insert_batch(cur,value,provider,resolver,visibility_upgrade=True,wake_supported=True)
                 return bool(close_supported and value.get('message')==INSERT_CLOSE
-                            and _recover_insert_close(cur,value,provider,resolver,wake_supported=wake_supported))
+                            and _recover_insert_batch(cur,value,provider,resolver,close_upgrade=True,wake_supported=wake_supported))
+            if value.get('message') in (INSERT_TIMEOUT,INSERT_CLOSE):
+                # A single waiting member can trigger a new claim for the entire draft.
+                if 'batch' in receipt or len(receipt['before'].get('items',[]))>1:
+                    return _recover_insert_batch(cur,value,provider,resolver)
             _,order,_=current(value,provider,resolver)
             if tax_readback:
                 # Some provider reads omit this dashboard-only flag. Missing is

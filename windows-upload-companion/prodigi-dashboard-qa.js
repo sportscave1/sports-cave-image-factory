@@ -78,13 +78,31 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
     if(all.length!==1)return null;
     return Array.from(all[0].querySelectorAll('h1,h2')).some(h=>text(h)==='Inserts on this order')?all[0]:null;
   }
-  async function wakeInspection(plan){
-    pin(plan);
-    if(!document.hidden)return;
-    const wake=await chrome.runtime.sendMessage({type:'prodigi:inspect-wake'});
-    if(!wake?.ready)throw Error('Could not wake the owned saved-inserts page.');
-    await wait(()=>!document.hidden,5000);
-    pin(plan);
+  const controlTimeout=error=>['The expected QA control did not finish loading.','The expected Prodigi control did not finish loading.'].includes(error.message);
+  async function wakeInspection(plan,inspection){
+    let closed=false;
+    const ready=()=>{
+      if(inspection){
+        // A dialog seen after an observed gap is a new editor, even if
+        // the application reused its ID and saved rows.
+        if(!inspection())closed=true;
+        else if(closed)throw Error('Saved inserts inspection changed before closing.');
+      }else{
+        pin(plan);
+        if(dialogs().length)throw Error('Close the existing order editor before QA.');
+      }
+      return !document.hidden && (closed?'closed':'visible');
+    };
+    // Tab activation can be acknowledged while Edge still reports a hidden
+    // document. Recheck ownership through the worker once, without replaying QA.
+    for(let attempt=0;attempt<2;attempt++){
+      const state=ready();
+      if(state)return state;
+      const wake=await chrome.runtime.sendMessage({type:'prodigi:inspect-wake',foreground:attempt===1});
+      if(!wake?.ready)throw Error('Could not wake the owned saved-inserts page.');
+      try{return await wait(ready,attempt===0?5000:10000);}
+      catch(error){if(attempt||!controlTimeout(error))throw error;}
+    }
   }
   async function closeInspection(plan,original,saved){
     const id=original.id,rows=JSON.stringify(saved);
@@ -104,6 +122,7 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
     const closed=()=>{
       const modal=inspection();
       if(!modal)return true;
+      if(document.hidden)return false;
       if(modal.getAttribute('data-state')==='closed'){
         // Finish only the pinned dialog's own finite exit animation.
         for(const animation of modal.getAnimations?.()||[]){
@@ -122,7 +141,7 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
     };
     for(const timeout of [5000,10000]){
       if(!inspection())return;
-      await wakeInspection(plan);
+      if(await wakeInspection(plan,inspection)==='closed')return;
       const modal=inspection();
       if(!modal)return;
       if(modal.getAttribute('data-state')!=='closed'){
@@ -132,7 +151,7 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
         escapePending=timeout===10000&&typeof KeyboardEvent==='function';
       }
       if(await wait(closed,timeout).catch(error=>{
-        if(!['The expected QA control did not finish loading.','The expected Prodigi control did not finish loading.'].includes(error.message))throw error;
+        if(!controlTimeout(error))throw error;
         return false;
       }))return;
     }
@@ -162,9 +181,12 @@ if(typeof module!=='undefined')module.exports={prodigiShippingQuotes,prodigiChea
       if(dialogs().length)throw Error('Close the existing order editor before QA.');
       for(let attempt=0;!modal&&attempt<2;attempt++){
         const edit=await wait(findEdit,15000).catch(()=>{throw Error('Saved inserts button did not become ready.');});
-        pin(plan);modal=insertDialog();
+        // Only a previous click in this inspection can have opened a late dialog.
+        pin(plan);modal=attempt?insertDialog():null;
         if(!modal){
+          if(document.hidden)await wakeInspection(plan);
           if(dialogs().length)throw Error('Close the existing order editor before QA.');
+          if(findEdit()!==edit)throw Error('Saved inserts button did not become ready.');
           prodigiOpenInsertInspection(edit);modal=await wait(insertDialog,8000).catch(()=>null);
         }
       }

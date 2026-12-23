@@ -49,6 +49,11 @@ def resume(connect, watch):
         raise ValueError('Orders diagnostics cannot resume supplier actions.')
     job = watch['latest']
     key, stamp = job['id'], job['updated']
+    if watch['lane'] == 'seo':
+        from seo_recovery import resume_preflight
+        if not job.get('recoverable') or job.get('state')!='failed':
+            raise ValueError('SEO step requires review.')
+        return resume_preflight(key,stamp)
     if watch['lane'] == 'editions':
         if job.get('technical_at'):
             from auto_editions_technical import Technical
@@ -96,8 +101,8 @@ def browser_idle(feeds):
     def busy(job):
         return (job['state'] in ('waiting', 'running') or
                 job['state'] == 'review' and not job.get('staged_edit_hold'))
-    return all(not feeds[k].get('unavailable') and not any(map(busy, feeds[k]['jobs']))
-               for k in ('design', 'upload', 'ads'))
+    return all(k in feeds and not feeds[k].get('unavailable') and not any(map(busy, feeds[k]['jobs']))
+               for k in ('design', 'upload', 'ads', 'seo') if k != 'seo' or k in feeds)
 
 
 def placement_idle(feeds, target):
@@ -229,6 +234,7 @@ def tick(connect, body, stamp, now):
             continue
         current = (enabled and w['seen'] == now and not w['held']
                 and w['latest']['id'] == w['sent']['id']
+                and (not w['sent'].get('qa_group') or w['latest'].get('qa_group')==w['sent']['qa_group'])
                 and w['latest']['dispatch'] == w['sent']['dispatch']
                 and w['latest']['stage'] == w['sent']['stage']
                 and w['latest'].get('review_warning') == w['sent'].get('review_warning')
@@ -335,8 +341,17 @@ def tick(connect, body, stamp, now):
     if enabled and not retry and not body.get('check'):
         retry = reviewed_role_retry(connect, state, now)
     dispatch = None
-    if not busy and not result and state['ready'] and not body.get('check'):
-        w = candidate(state, now, orders=body.get('order_diagnostics') is True)
+    # A long PSD diagnosis must not block Orders. Pair one non-publishing
+    # Orders investigation with one other lane, never two release workers.
+    active = [w for w in state['watches'].values() if w.get('status')=='Diagnosing']
+    lanes = None
+    if (busy and len(active)==1 and active[0]['lane'] in LANES
+            and body.get('parallel_with') == active[0].get('incident') and body.get('parallel_with')
+            and body.get('order_release') is False and not active[0].get('order_release')):
+        lanes = set(LANES)-{'orders'} if active[0]['lane']=='orders' else {'orders'}
+    if ((not busy and state['ready'] or lanes) and not result and not body.get('check')):
+        w = candidate(state, now, orders=body.get('order_diagnostics') is True,
+                      seo=body.get('seo_diagnostics') is True, allowed_lanes=lanes)
         if w:
             w.update(status='Diagnosing', sent_at=now, sent=w['latest'])
             if w['lane'] == 'orders':
@@ -348,8 +363,14 @@ def tick(connect, body, stamp, now):
             if w['lane'] == 'exercise':
                 w['probe_revision'] = state['self_test']['revision']
             dispatch = w
-            if body.get('prompt_version') == 1 and w['lane'] == 'editions':
-                fields = feeds['editions'].get('display', {}).get(w['sent']['id'])
+            if body.get('prompt_version') == 1 and w['lane']=='orders':
+                # Use only known companion strings, never customer or provider text.
+                from orders_diagnostics import INSERT_GUARDS
+                failure = next((msg for msg,label in INSERT_GUARDS.items() if label in w['sent']['evidence']), None)
+                if failure:
+                    dispatch = dict(w, prompt_fields=dict(failure=failure))
+            if body.get('prompt_version') == 1 and w['lane'] in ('editions','seo','design','ads','upload'):
+                fields = feeds[w['lane']].get('display', {}).get(w['sent']['id'])
                 if fields:
                     dispatch = dict(w, prompt_fields=fields)
     # A signed dispatch identifies a failure. Only the normal leased worker
@@ -449,7 +470,7 @@ def render_page(user):
         st.error('Administrator access required.')
         return
     st.title('Recovery & Fix')
-    st.caption('This computer watches five queues. Orders sends diagnostics to Codex. Supplier actions and approvals remain under your control.')
+    st.caption('Monitoring ' + ', '.join(LANES.values()) + '. Supplier actions and approvals keep their existing checks.')
 
     def local(value):
         return datetime.fromtimestamp(value, ZoneInfo('Australia/Sydney')).strftime('%d %b · %H:%M:%S')

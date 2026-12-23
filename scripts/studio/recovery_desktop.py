@@ -12,7 +12,7 @@ from uuid import UUID
 PROJECT = Path("C:/Dev/AI Agent/Sports Cave OS AI worktree")
 REPORTS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SportsCave/RecoveryFix"
 STATE = Path(__file__).resolve().parents[2] / ".local-data/recovery-desktop"
-LANES = {"orders", "editions", "design", "ads", "upload"}
+LANES = {"orders", "editions", "design", "ads", "upload", "seo"}
 
 
 def canonical(value):

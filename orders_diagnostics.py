@@ -192,6 +192,10 @@ def feed(connect, tracked, *, editions=None):
                      AND value#>>'{last_failure,message}'=value->>'message'
                      THEN left(value#>>'{last_failure,message}',240) END AS qa_failure,
                 value#>>'{dashboard_qa,started}' AS qa_started,
+                CASE WHEN value#>>'{dashboard_qa,started}'='false'
+                     AND value#>>'{dashboard_qa,token_hash}' IS NOT NULL AND NOT value ? 'submission'
+                     THEN md5(jsonb_build_array(value->'order_id',value#>'{dashboard_qa,token_hash}',
+                         value#>'{dashboard_qa,batch}',value->'message')::text) END AS qa_group,
                 CASE WHEN jsonb_typeof(value#>'{dashboard_qa,batch}')='array'
                      THEN jsonb_array_length(value#>'{dashboard_qa,batch}') END AS qa_size,
                 value->>'qa_prepermit_recovery_policy' AS qa_retry_policy,
@@ -425,6 +429,7 @@ def feed(connect, tracked, *, editions=None):
             signals.append('Submission uncertain')
         jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' or lookup else
                          'PSD recovery' if problem else failure_stage,
+                         **(dict(qa_group=row['qa_group']) if row.get('qa_group') and 'Grouped draft QA' in signals else {}),
                          percent=percent,
                          attempts=lookup['count'] if lookup else 0,
                          dispatch_id=row['lookup_id'] if lookup else None,

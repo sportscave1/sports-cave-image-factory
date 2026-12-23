@@ -80,6 +80,7 @@ async function ordersQueueTick() {
         'X-Sports-Cave-Orders-Artwork-Hold':'1',
         'X-Sports-Cave-Orders-API-Quality':'1',
         'X-Sports-Cave-Orders-Lease':'1',
+        'X-Sports-Cave-Orders-Insert-Visibility':'1',
         ...(!step&&!signinWaiting?{'X-Sports-Cave-Orders-Channel-Sync':'1'}:{}),
         ...(signinWaiting?{'X-Sports-Cave-Orders-Signin-Waiting':'1'}:{}),
         ...(typeof preferred==='string'&&/^[A-Za-z0-9-]{1,100}$/.test(preferred)?{'X-Sports-Cave-Orders-Continue':preferred}:{}),

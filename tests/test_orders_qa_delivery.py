@@ -72,15 +72,20 @@ def test_paired_poll_forwards_insert_capability_to_exact_group_recovery(pair,sto
     headers['X-Sports-Cave-Orders-Insert-Close']='1'
     assert poll()==1 and poll()==0
     assert all(prep.read(i)['status']==qa.WAITING for i in [1,2])
-    def fail_again():
+    def fail_again(message=qa.INSERT_CLOSE):
         next_plan=qa.claim(tax_supported=True,exact_item_supported=True,batch_supported=True,lease_supported=True)
-        qa.finish(next_plan['key'],next_plan['token'],None,error=qa.INSERT_CLOSE)
+        qa.finish(next_plan['key'],next_plan['token'],None,error=message)
     fail_again()
     assert poll()==0
     headers['X-Sports-Cave-Orders-Insert-Wake']='1'
     assert poll()==1 and poll()==0
     assert all(prep.read(i)['qa_insert_wake_recovered'] for i in (1,2))
-    fail_again()
+    fail_again(qa.INSERT_TIMEOUT)
+    assert poll()==0
+    headers['X-Sports-Cave-Orders-Insert-Visibility']='1'
+    assert poll()==1 and poll()==0
+    assert all(prep.read(i)['qa_insert_visibility_recovered'] for i in (1,2))
+    fail_again(qa.INSERT_TIMEOUT)
     assert poll()==0
     assert not p.writes and not p.submits
 

@@ -149,11 +149,67 @@ def handoff(connect,record,row,message):
         return checkpoint(connect,record,'Needs help',message)
     return checkpoint(connect,record,'Codex queued',message,prompt=prompt(row,record['detail']))
 
+def _layer_proof(entry):
+    import hashlib
+    keys = ('source','exact_role_ids','number','plaque','native_filter_layer','filter_backing')
+    proof = {k:entry[k] for k in keys if k in entry}
+    return hashlib.sha256(json.dumps(proof,sort_keys=True).encode()).hexdigest()
+
+
+def _resume_reviewed_handoff(cur):
+    """Rearm only the original blocked record when a matching reviewed fix goes live."""
+    from auto_editions_role_evidence import REGISTRY, reviewed_checkpoint, resolution
+    from auto_editions_recovery import native_runtime, resize_fix_available
+    candidates = [r['source']['product_gid'] for r in json.loads(REGISTRY.read_text())['resolutions']
+                  if r.get('exact_role_ids') and r.get('recovery_checkpoint')]
+    if not candidates:
+        return 0
+    cur.execute("""SELECT q.*,a.id AS repair_id,a.detail FROM auto_edition_onboarding q
+      JOIN product_psd_mappings m ON m.shopify_product_gid=q.product_gid AND m.dropbox_file_id=q.file_id
+      JOIN auto_edition_onboarding_audit a ON a.id=(SELECT max(id) FROM auto_edition_onboarding_audit
+          WHERE product_gid=q.product_gid AND event=%s)
+      WHERE q.product_gid=ANY(%s::text[]) AND q.status='Needs PSD Repair' AND q.priority>0
+        AND q.preparation_hash IS NULL AND (q.lease_until IS NULL OR q.lease_until<now())
+        AND a.actor_id='auto-editions-repair' AND a.detail->>'state'='Needs help'
+        AND a.detail->'source'=q.source AND a.detail->>'file_id'=q.file_id
+        AND a.detail->>'product_gid'=q.product_gid AND a.detail ? 'handoff_started'
+        AND a.detail ? 'handoff_message' AND a.detail ? 'handoff_proof'
+        AND NOT (a.detail ?| ARRAY['reviewed_resume','jpg_blocked'])
+        AND NOT EXISTS(SELECT FROM auto_edition_preparations p WHERE p.manifest->'source'->>'product_gid'=q.product_gid)
+        AND NOT EXISTS(SELECT FROM auto_edition_layouts l WHERE l.product_gid=q.product_gid)
+        AND NOT EXISTS(SELECT FROM auto_edition_onboarding_audit newer WHERE newer.product_gid=q.product_gid
+             AND newer.created_at>q.updated_at AND newer.event IN ('retry','claimed','worker_health_queue_request'))
+      FOR UPDATE OF q,a SKIP LOCKED""",(EVENT,candidates))
+    for row in cur.fetchall():
+        d = row['detail']
+        entry = resolution(row['source']) or {}
+        # Require a new reviewed mapping for this checkpoint or the addition
+        # of a reviewed filter backing to the same previously pinned source.
+        if (d.get('handoff_checkpoint')!=row['updated_at'].isoformat()
+                or d['handoff_proof']==_layer_proof(entry)
+                or row.get('replacement') or row.get('reset_cancellation')
+                or not (reviewed_checkpoint(row) or (entry.get('exact_role_ids')
+                    and entry.get('native_filter_layer') and entry.get('filter_backing')
+                    and d.get('awaiting_filter_backing') is True))
+                or datetime.fromisoformat(d['handoff_started']) < row['updated_at']
+                or not resize_fix_available(native_runtime(cur))):
+            continue
+        updated = dict(d, state='Queued',changed_at=datetime.now(timezone.utc).isoformat(),
+            reviewed_resume=dict(at=d['changed_at'], message=d.get('message'), checkpoint=str(row['updated_at'])),
+            message='Reviewed source fix installed. Rechecking the original preparation.')
+        updated.pop('next_check',None)
+        cur.execute('UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s',
+                    (encode(updated),row['repair_id']))
+        return 1
+    return 0
+
+
 def admit(connect,limit=3):
     """Retain one repair intent per failed source/checkpoint; no blind retry loop."""
     with connect() as conn,conn.cursor() as cur:
         from worker_health import control
         if control(cur)['paused']:return 0
+        resumed=_resume_reviewed_handoff(cur)
         from auto_editions_role_evidence import reviewed_checkpoint
         cur.execute("""SELECT q.product_gid,q.updated_at,q.source,q.file_id,q.priority,q.status,
                  q.preparation_hash,q.replacement,q.reset_cancellation FROM auto_edition_onboarding q
@@ -177,7 +233,7 @@ def admit(connect,limit=3):
                 row['product_gid']+str(row['updated_at']))))
         except ValueError:
             continue # A concurrently changed mapping/reset is never guessed.
-    return len(rows)
+    return len(rows)+resumed
 
 def order_jpgs(connect,record,pid,preparation_hash=None):
     """Repair the product once, then resume all its valid outstanding units."""
@@ -387,7 +443,7 @@ def run_one(connect):
 
 def claim(connect):
     with connect() as conn,conn.cursor() as cur:
-        cur.execute("""SELECT a.id,a.actor_id,a.detail,q.reason,
+        cur.execute("""SELECT a.id,a.actor_id,a.detail,q.reason,q.updated_at,
           (SELECT product_title FROM edition_products WHERE shopify_product_gid=q.product_gid LIMIT 1) AS product_title
           FROM auto_edition_onboarding_audit a
           JOIN auto_edition_onboarding q ON q.product_gid=a.product_gid AND q.file_id=a.detail->>'file_id'
@@ -401,6 +457,11 @@ def claim(connect):
         if not str(record['detail'].get('prompt', '')).startswith('AUTO EDITIONS '):
             record['detail']['prompt'] = prompt(record, record['detail'])
         d={**record['detail'],'state':'Codex repairing','handoff_token':str(uuid.uuid4()),'handoff_started':datetime.now(timezone.utc).isoformat(),'message':'Edition Companion submitted the PSD diagnosis to Codex.'}
+        from auto_editions_role_evidence import resolution
+        entry = resolution(d.get('source')) or {}
+        d.update(handoff_checkpoint=record['updated_at'].isoformat(), handoff_proof=_layer_proof(entry),
+                 awaiting_filter_backing=bool(entry.get('exact_role_ids') and not entry.get('filter_backing')
+                    and 'neural filter' in str(record['reason']).lower()))
         cur.execute('UPDATE auto_edition_onboarding_audit SET detail=%s::jsonb WHERE id=%s',(encode(d),record['id']))
         return {k:d[k] for k in ('request_id','product_gid','prompt','handoff_token')}
 

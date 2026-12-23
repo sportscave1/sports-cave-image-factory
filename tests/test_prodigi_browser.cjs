@@ -693,3 +693,19 @@ test('only the current top-frame QA inspection wakes its owned order without a p
  context.job.stage='shipping';assert.equal(send({},assert.fail),undefined);
  assert.deepEqual(updates,[[9,true]]);assert.equal(calls.length,0);
 });
+
+test('hidden insert inspection can foreground the pinned window only once',async()=>{
+ const {context,listeners,storage,calls}=setup(),url='https://dashboard.prodigi.com/orders/99/detail';
+ const focused=[];
+ context.chrome.tabs.get=async()=>({id:9,url,active:true,windowId:4});
+ context.chrome.tabs.update=async()=>{};
+ context.chrome.windows={get:async()=>({state:'normal'}),update:async(id,opts)=>focused.push([id,opts.focused])};
+ storage.ordersWorkerTabs={[url]:9};
+ context.job={plan:{kind:'qa',order_url:url},tab:9,stage:'inserts'};
+ vm.runInContext('prodigiBrowserTransfer=job',context);
+ const send=()=>new Promise(reply=>listeners[0]({type:'prodigi:inspect-wake',foreground:true},
+    {frameId:0,tab:{id:9},url},reply));
+ assert.equal((await send()).ready,true);
+ assert.equal((await send()).ready,true);
+ assert.deepEqual(focused,[[4,true]]);assert.equal(calls.length,0);
+});

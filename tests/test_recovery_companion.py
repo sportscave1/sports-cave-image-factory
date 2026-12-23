@@ -20,7 +20,7 @@ KEY = str(uuid4())
 
 
 def job(state='failed', lane='upload', **changes):
-    row = dict(id='gid://shopify/Product/123' if lane == 'editions' else '123' if lane == 'orders' else KEY, state=state,
+    row = dict(id=dict(editions='gid://shopify/Product/123', orders='123', seo=KEY.replace('-', '')).get(lane, KEY), state=state,
                updated_at=datetime.fromtimestamp(NOW, timezone.utc).isoformat())
     row.update(changes)
     return signals.checkpoint(lane, row)

@@ -254,7 +254,10 @@ def repair_constraints(folder, watch, root, task, read_only):
         "Never claim these steps yourself. Keep the result free of private data.",
     ]
     if read_only:
-        if lane == 'ads':
+        if lane == 'seo':
+            rules.append("Read-only SEO diagnosis. Only a recoverable failed prepare step before any send "
+                         "may return resume and retry true. Never repeat a send, upload or publication. No reload.")
+        elif lane == 'ads':
             rules.append("Read only. Only a saved pre-permit staged Ads checkpoint with no send uncertainty "
                          "may request resume with retry true for guarded Edge inspection only. Otherwise blocked. No reload.")
         else:
@@ -300,7 +303,7 @@ def diagnose(folder, watch, binary, root, task):
         raise ValueError('Staged edit requires review')
     contact_lost = lane == 'upload' and sent.get('room_contact_lost')
     review = lane == 'design' and sent.get('review_warning')
-    read_only = contact_lost or review or (lane == 'ads' and sent.get('cover_issue'))
+    read_only = lane == 'seo' or contact_lost or review or (lane == 'ads' and sent.get('cover_issue'))
     if review:
         atomic(folder/'review.json', review_observation(sent))
     if lane == 'upload' and sent.get('placement_stalled'):
@@ -787,6 +790,11 @@ def investigate(folder, watch, binary):
             with (root/PROBE).open('x', encoding='utf8') as source:
                 source.write(PROBE_SOURCE)
         answer = diagnose(folder, watch, binary, root, task)
+        if lane == 'seo':
+            require(answer['outcome'] in ('blocked','resume') and not answer.get('reload')
+                    and (answer['outcome']=='blocked' and not answer.get('retry')
+                         or answer['outcome']=='resume' and answer.get('retry') and watch['sent'].get('recoverable')),
+                    'SEO publication or send cannot be replayed')
         if lane == 'design' and watch.get('sent', {}).get('review_warning'):
             require(answer['outcome'] == 'blocked' and not answer.get('retry') and not answer.get('reload'),
                     'Review warning is diagnostic only')
@@ -895,8 +903,8 @@ def monitor():
     import msvcrt
     lock = (HOME/'watch.lock').open('a+b')
     msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-    worker = ThreadPoolExecutor(max_workers=1)
-    pending = None
+    worker = ThreadPoolExecutor(max_workers=2)
+    pending = {}
     # A single-use restart request can only continue a tested, already pushed
     # placement. No checkout, new prompt, push or business retry is possible.
     request = HOME/'resume-placement.request'
@@ -909,7 +917,7 @@ def monitor():
                 if (folder/'recheck'/'prior.json').exists():
                     target = 'edge-request'
                 request.rename(folder/'recheck'/target)
-                pending = worker.submit(resume_placement, folder)
+                pending['placement'] = worker.submit(resume_placement, folder)
         except (ValueError, OSError):
             pass
     binary = executable()
@@ -918,9 +926,10 @@ def monitor():
     prior_build = ''
     while True:
         try:
-            if pending and pending.done():
-                done, pending = pending, None
-                done.result()
+            for key, done in list(pending.items()):
+                if done.done():
+                    del pending[key]
+                    done.result()
             receipt = next(HOME.glob('*/result.json'), None)
             if not binary or not Path(binary).is_file():
                 binary = executable()
@@ -937,11 +946,12 @@ def monitor():
             except (OSError, TypeError, ValueError):
                 exercise = None
             build = edge_build()
+            parallel = next(iter(pending)) if len(pending)==1 and binary and not receipt else None
             stable = build if build == prior_build and not pending else ''
             prior_build = build
-            value = poll(ready=ready, prompt_version=1, order_diagnostics=True, order_release=False, self_test=exercise,
+            value = poll(ready=ready, prompt_version=1, order_diagnostics=True, seo_diagnostics=True, order_release=False, self_test=exercise,
                          photoshop_probe=True, photoshop_ready=check_photoshop and photoshop_ready(),
-                         edge_target=stable,
+                         edge_target=stable, parallel_with=parallel,
                          result=json.loads(receipt.read_text()) if receipt else None)
             check_photoshop = value.get('check_photoshop') is True
             if exercise and value.get('exercise') == exercise['id']:
@@ -956,7 +966,7 @@ def monitor():
                 folder = HOME/str(uuid.UUID(watch['incident']))
                 folder.mkdir()
                 atomic(folder/'report.json', watch)
-                pending = worker.submit(investigate, folder, watch, binary)
+                pending[watch['incident']] = worker.submit(investigate, folder, watch, binary)
             atomic(HOME/'health.json', dict(value, at=time.time(), codex=bool(binary), busy=bool(pending), prompt_version=1))
         except Exception as exc:
             atomic(HOME/'health.json', dict(at=time.time(), error=type(exc).__name__,

@@ -3,7 +3,7 @@ import logging
 import re
 from datetime import datetime
 
-LANES = dict(design='Designs', upload='Uploads', ads='Ads', editions='Auto Editions', orders='Orders')
+LANES = dict(design='Designs', upload='Uploads', ads='Ads', editions='Auto Editions', orders='Orders', seo='SEO')
 # Durable checkpoints use only fixed technical terms. Display fields for a
 # single signed dispatch are kept separate from detection and retry state.
 TERMS = (
@@ -74,7 +74,7 @@ def checkpoint(lane, job):
     terms = [t for t in terms if t in TERMS or t.isdigit() or t in (
         'timeouterror', 'valueerror', 'connectionerror', 'typeerror', 'keyerror', 'oserror')]
     identity = str(job['id'])
-    pattern = dict(editions=r'gid://shopify/Product/\d+', orders=r'[1-9][0-9]{0,18}').get(lane, r'[a-f0-9-]{36}')
+    pattern = dict(editions=r'gid://shopify/Product/\d+', orders=r'[1-9][0-9]{0,18}', seo=r'[a-f0-9]{32}').get(lane, r'[a-f0-9-]{36}')
     if not re.fullmatch(pattern, identity):
         raise ValueError('Unexpected job identity')
     state = job['state']
@@ -106,6 +106,7 @@ def checkpoint(lane, job):
         state = 'dependency'
     issue = job.get('cover_issue') if lane == 'ads' and state == 'running' else None
     return dict(id=identity, state=state,
+                **(dict(qa_group=job['qa_group']) if lane=='orders' and job.get('qa_group') else {}),
                 **(dict(reviewed_roles=True, lease_valid=job.get('lease_valid', True))
                    if lane == 'editions' and job.get('reviewed_roles') and state == 'failed'
                    and 'PLAQUE_AMBIGUOUS' in evidence else {}),
@@ -185,7 +186,10 @@ def snapshot(connect, tracked):
     for lane in LANES:
         ids = tracked.get(lane, [])[:32]
         try:
-            if lane == 'orders':
+            if lane == 'seo':
+                from seo_recovery import recovery_feed
+                source = recovery_feed(connect, ids)
+            elif lane == 'orders':
                 from orders_diagnostics import feed
                 source = feed(connect, ids, editions=editions)
             elif lane == 'editions':
@@ -201,10 +205,12 @@ def snapshot(connect, tracked):
                 raise RuntimeError('Unavailable')
             result[lane] = dict(enabled=source['enabled'], online=source['online'],
                                 jobs=[checkpoint(lane, j) for j in source['jobs']])
-            if lane == 'editions':
+            if lane in ('editions','seo','upload','design','ads'):
                 from auto_editions_repair import prompt_fields
                 result[lane]['display'] = {
-                    str(j['id']): prompt_fields(j.get('title'), j.get('failure'), j['label'])
+                    str(j['id']): prompt_fields(j.get('title') if lane in ('editions','seo') else '',
+                        j.get('failure') or (j.get('detail') if lane!='editions' else None),
+                        j.get('label') or 'Needs attention')
                     for j in source['jobs'] if j['state'] in ('failed', 'running', 'waiting')
                 }
         except Exception:
@@ -283,7 +289,8 @@ def observe(state, feeds, now):
             if not watch:
                 watch = watches[key] = dict(lane=lane, since=now, trail=[])
             previous = watch.get('latest', {})
-            change = any(job.get(k) != previous.get(k) for k in
+            new_qa = bool(previous.get('qa_group') and job.get('qa_group') and previous['qa_group']!=job['qa_group'])
+            change = new_qa or any(job.get(k) != previous.get(k) for k in
                          ('stage', 'state', 'percent', 'step', 'dispatch', 'terms', 'evidence'))
             if change:
                 watch['since'] = now
@@ -324,7 +331,7 @@ def observe(state, feeds, now):
                 history.insert(0, dict(watch, status='Order checkpoint changed', closed=now))
                 watch = watches[key] = dict(lane=lane, since=now, trail=watch['trail'], latest=job,
                     seen=now, eligible=False, held=False, online=feed['online'], waiting=len(waiting))
-            if (lane == 'orders' and watch.get('status') == 'Needs human review'
+            if (lane == 'orders' and not new_qa and watch.get('status') == 'Needs human review'
                     and all(job.get(k) == watch.get('sent', {}).get(k) for k in ('stage','evidence'))):
                 # Heartbeats or repeated writes of one failure must not relaunch Codex.
                 summary = 'Needs human review'
@@ -346,7 +353,7 @@ def observe(state, feeds, now):
                 # Ads has already waited 180s and verified the stage and saved conversation.
                 reason = f"Message {job['cover_issue']['message']}/4 stalled"
             elif current == 'failed':
-                if lane in ('orders','editions','design'):
+                if lane in ('orders','editions','design','seo'):
                     summary = 'Needs attention'
                 if lane == 'upload' and (watch.get('incident') or job.get('room_contact_lost')):
                     summary = 'Needs attention'
@@ -363,7 +370,7 @@ def observe(state, feeds, now):
             elif job['error'] and elapsed >= 60:
                 reason = 'Blocked'
             elif elapsed >= (180 if current == 'waiting' else
-                             dict(upload=600, design=1200, ads=1200, editions=1800, orders=1800)[lane]):
+                             dict(upload=600, design=1200, ads=1200, editions=1800, orders=1800, seo=1200)[lane]):
                 reason = 'No progress'
             if reason:
                 # Only re-open an old controller's explicit pre-launch refusal.
@@ -430,10 +437,17 @@ def observe(state, feeds, now):
     del history[20:]
 
 
-def candidate(state, now, *, orders=True):
+def candidate(state, now, *, orders=True, seo=True, allowed_lanes=None):
     if not state.get('enabled', True):
         return None
+    # One pre-permit draft receipt has one owner even when both lines fail.
+    # Keep each line visible and eligible for normal reconciliation.
+    inspected = {w['sent']['qa_group'] for w in state['watches'].values()
+                 if w['lane']=='orders' and (w.get('sent') or {}).get('qa_group')}
     queue = [w for w in state['watches'].values() if w.get('status') == 'Queued'
              and (orders or w['lane'] != 'orders')
+             and (seo or w['lane'] != 'seo')
+             and (allowed_lanes is None or w['lane'] in allowed_lanes)
+             and w['latest'].get('qa_group') not in inspected
              and w.get('eligible') and w['seen'] == now]
     return min(queue, key=lambda w: w['opened'], default=None)
