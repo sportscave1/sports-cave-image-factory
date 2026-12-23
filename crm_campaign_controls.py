@@ -54,19 +54,7 @@ def market_control(shop,store,doc,key):
         stamp=next(iter(options.values()))['checked_at']
         stale=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()>300
         st.caption(('Stale Shopify sync: ' if stale else 'Last Shopify sync: ')+datetime.fromisoformat(stamp).strftime('%d %b %H:%M UTC'))
-    # Reuse session-owned background preparation; never fetch membership in render.
-    from crm_campaign_audience_prepare import prepare_session
-    job=prepare_session(st.session_state,shop,store,{'document':doc},key)
-    summary=job.display()
-    if summary:
-        st.caption(('Verified estimate: ' if job.valid() else 'Stale estimate: ')+str(summary['members'])+
-            ' unique customers · '+str(summary['eligible'])+' eligible, deduplicated recipients · '+
-            str(sum(summary['excluded'].values()))+' excluded')
-    elif job.future.done():
-        st.caption('Audience verification unavailable. Sending is blocked until it succeeds.')
-        if st.button('Retry audience verification',key=key+'audience-retry'):
-            st.session_state.pop(key+'audience_job',None);st.rerun(scope='fragment')
-    else:st.caption('Calculating unique recipients and current eligibility…')
+    pending = verification_control(shop, store, doc, key)
     if state['error']:st.caption('Audience refresh delayed. Last available counts are shown; sending still requires current eligibility.')
     if doc['market']!=previous:
         doc['copy_reviewed']=False
@@ -79,7 +67,43 @@ def market_control(shop,store,doc,key):
     st.html('<style>.st-key-'+poll+'{display:none}</style>')
     with st.container(key=poll):st.button('Refresh segment counts',key=poll+'-tick')
     from crm_campaign_home import arm_home_poll
-    arm_home_poll(key=poll,seconds=2 if state.get('pending') else 10)
+    arm_home_poll(key=poll,seconds=2 if pending or state.get('pending') else 10)
+
+
+def verification_control(shop, store, doc, key):
+    from crm_campaign_audience_jobs import DISPLAY, ERRORS, ATTEMPTS
+    from crm_logic import date as parse_date
+    # The button event reruns its own widget owner, including on full app loads.
+    flag = key+'audience-refresh'
+    job = DISPLAY.read(shop,store,doc,refresh=st.session_state.pop(flag,False))
+    summary = job.get('summary')
+    state = job['status']
+    pending = state in ('queued','running')
+    with st.container(border=True):
+        title = 'Ready' if state=='ready' else 'Failed' if state=='failed' else 'Calculating'
+        if summary:
+            stale = state!='ready'
+            st.markdown(f"**{summary['eligible']:,} eligible** · {'Stale · ' if stale else ''}{title}")
+            checked = parse_date(summary['checked_at']).strftime('%d %b %Y, %H:%M UTC')
+            st.caption(f"{summary['members']:,} members · {sum(summary['excluded'].values()):,} excluded")
+            st.caption('Last checked '+checked)
+            if summary['excluded']:
+                with st.expander('Exclusion details'):
+                    for reason, count in sorted(summary['excluded'].items()):
+                        st.caption(f"{reason.replace('_',' ').capitalize()} · {count:,}")
+        else:
+            st.markdown('**Audience verification · '+title+'**')
+        if pending:
+            if job.get('attempt'):
+                st.caption(f"Checking eligibility · Attempt {job['attempt']} of {ATTEMPTS}")
+            else: st.caption('Checking consent, suppressions and duplicate addresses…')
+        if job.get('error'):
+            st.caption(ERRORS.get(job['error'],ERRORS['service']))
+        if not pending:
+            st.button('Retry verification' if state=='failed' else 'Refresh eligibility',
+                      key=key+'audience-retry',on_click=st.session_state.__setitem__,args=(flag,True))
+        st.caption('Sending requires a fresh recipient review.')
+    return pending
 
 
 def timing_control(doc,key,*,schedule_only=False):

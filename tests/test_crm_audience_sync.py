@@ -18,7 +18,10 @@ class MemoryStore:
     def state(self,key):return deepcopy(self.values.get(key,{}))
     def set_state(self,key,value):self.values[key]=deepcopy(value)
     def invalidate(self):self.version+=1;self.set_state('cache_version',{'version':self.version})
-    def webhook(self,*args):self.events.append(args);self.invalidate();return True
+    def db(self):
+        from contextlib import nullcontext
+        return nullcontext(Mock())
+    def webhook(self,*args,normalized=None):self.events.append(args);self.invalidate();return True
     def active_suppression_hashes(self):return self.suppressed,set()
     def recent_marketing_hashes(self,hours):return set()
 

@@ -21,6 +21,9 @@ CAMPAIGN_SUBSCRIBERS = '''query CrmCampaignSubscribers($after:String) {
  id email validEmailAddress emailMarketingConsent { marketingState } '''+EMAIL_ADDRESS_FIELDS+'''
  defaultAddress { countryCodeV2 provinceCode timeZone }
  } '''+PAGE+' } }'
+CAMPAIGN_IDENTITY_PAGE = CAMPAIGN_SUBSCRIBERS.replace(
+    'CrmCampaignSubscribers', 'CrmEligibilityPage').replace(
+    'sortKey:UPDATED_AT,reverse:true', 'sortKey:ID').replace('provinceCode timeZone', 'provinceCode zip timeZone')
 CUSTOMER = 'query CrmCustomer($id:ID!) { customer(id:$id) { '+CUSTOMER_FIELDS+' } }'
 UNSUBSCRIBE = '''mutation CrmUnsubscribe($input:CustomerEmailMarketingConsentUpdateInput!) {
  customerEmailMarketingConsentUpdate(input:$input) {
@@ -190,6 +193,10 @@ class Shopify:
 
     def campaign_subscribers(self, after=None):
         return self.query(CAMPAIGN_SUBSCRIBERS,{'after':after},'campaign subscribers',0,True)['customers']
+
+    def campaign_identity_page(self, after=None):
+        # Stable order across consent changes. Include unsubscribed duplicates.
+        return self.query(CAMPAIGN_IDENTITY_PAGE, {'after':after}, 'campaign eligibility', 0, True)['customers']
 
     def campaign_email_profiles(self, addresses):
         """Fresh, paginated OR searches for relevant email identities only.

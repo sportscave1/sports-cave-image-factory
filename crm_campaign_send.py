@@ -38,10 +38,26 @@ def final_audience(shop,store,doc,*,clock=time.monotonic):
     return verified_native_audience(state)
 
 def verified_native_audience(state):
+    verify_recipients(state, state['recipients'])
     from crm_native_unsubscribe import native_unsubscribe_url
     if any(not native_unsubscribe_url(state['profiles'].get(r['id'])) for r in state['recipients']):
         raise ValueError('Missing Shopify marketing unsubscribe URL. No campaign was queued; review recipient data.')
     return state
+
+
+def verify_recipients(counts, recipients):
+    """A display estimate can never substitute for a complete, unique snapshot."""
+    size = len(recipients)
+    if (counts.get('complete') is not True or counts.get('eligible') != size
+            or any(not r.get('id') or not r.get('hash') for r in recipients)
+            or len({r['id'] for r in recipients}) != size
+            or len({r['hash'] for r in recipients}) != size):
+        raise ValueError('Incomplete or duplicate recipient snapshot. Review again.')
+
+
+def eligible_pairs(shop, store, doc):
+    """Fresh remove-only filter. New customers cannot enter a confirmed snapshot."""
+    return {(r['id'], r['hash']) for r in final_audience(shop, store, doc)['recipients']}
 
 
 def production_checks(doc,cfg,env=None,*,reviewed_audience=False,email_size=None):
@@ -170,6 +186,14 @@ def queue_campaign(shop,store,user,editor,operation_id,*,env=None,snapshot_id=No
     reviewed=load(store,identity,snapshot_id)
     if reviewed['campaign_version']!=saved['version']:raise ValueError('Campaign changed; review again.')
     doc=reviewed['document'];state={'recipients':reviewed['recipients']}
+    from crm_campaign_audience_jobs import selection
+    from crm_logic import date, now
+    counts = doc.get('counts', {})
+    verify_recipients(counts, state['recipients'])
+    checked = date(counts.get('checked_at'))
+    if (selection(doc) != selection(saved['document']) or reviewed.get('counts',counts) != counts
+            or not checked or not 0 <= (now()-checked).total_seconds() <= 300):
+        raise ValueError('Audience verification expired or changed. Review again.')
     _check_edition(doc)
     from crm_campaign_contract import capture,validate
     cfg=validate(reviewed['render_settings'],capture(store.render_settings(env),env))
@@ -195,18 +219,17 @@ def queue_campaign(shop,store,user,editor,operation_id,*,env=None,snapshot_id=No
     from crm_email_size import REPRESENTATIVE_UNSUBSCRIBE
     blocked_recipients={}
     delivery_recipients={}
-    current_members = None
-    if doc.get('shopify_segment_ids'):
-        from crm_buyer_segments import member_ids
-        current_members = member_ids(shop, store, doc)
     from crm_campaign_review_reads import bounded_reads,batches
     verification_deadline=time.monotonic()+120
     # Signed consent changes arriving during verification must remain visible to
     # native dispatch. A commit-time cutoff would miss that whole interval.
     verification_started=store.q('SELECT clock_timestamp() AS at',one=True)['at']
+    consent_only = {'field':'consent','op':'eq','value':'SUBSCRIBED'}
+    simple = not doc.get('market_audience') and doc.get('audience',{}).get('kind')=='Rules' and doc['audience']['rules']==consent_only
+    current_members = None if simple else eligible_pairs(shop,store,doc)
     with timed('queue_suppression_reads'):
         suppressed=store.q('''SELECT recipient_hash,shopify_customer_id FROM crm_suppressions
-          WHERE recipient_hash=ANY(%s) OR shopify_customer_id=ANY(%s)''',
+          WHERE active AND (recipient_hash=ANY(%s) OR shopify_customer_id=ANY(%s))''',
           ([r['hash'] for r in state['recipients']],[r['id'] for r in state['recipients']])) or []
         hashes={s['recipient_hash'] for s in suppressed};ids={s['shopify_customer_id'] for s in suppressed}
     def fresh_batch(batch):
@@ -232,7 +255,7 @@ def queue_campaign(shop,store,user,editor,operation_id,*,env=None,snapshot_id=No
             for recipient in batch:
                 customer=profiles.get(recipient['id'])
                 valid,reason=eligibility(customer,recipient['hash'] in hashes or recipient['id'] in ids)
-                if current_members is not None and recipient['id'] not in current_members:reason='buyer_membership_changed'
+                if valid and current_members is not None and (recipient['id'],recipient['hash']) not in current_members:reason='buyer_membership_changed'
                 if valid and recipient_hash(customer.get('email'))!=recipient['hash']:reason='recipient_changed'
                 if valid and not reason and 'policy_version' in doc.get('send_timing',{}):
                     from crm_campaign_segments import COUNTRIES

@@ -82,7 +82,7 @@ if st.button('Open review'):
  review_dialog(None,None,{},st.session_state.campaign_editor,'uuid_fixture_')
 ''')
         result={'counts':{'eligible':3,'excluded':{}},'blockers':[],'snapshot_id':'one','tracking_ok':True}
-        with patch('crm_campaign_review.review',return_value=result) as review,patch('crm_campaign_review.save_checkpoint') as save,patch('crm_campaign_send_ui.queue_campaign',side_effect=AssertionError('Never send')) as send:
+        with patch('crm_campaign_review.review',return_value=result) as review,patch('crm_campaign_review.save_checkpoint') as save,patch('crm_campaign_preparation.accept',side_effect=AssertionError('Never send')) as send:
             app.run();app.button[0].click().run()
             self.assertFalse(app.exception)
             job=app.session_state['uuid_fixture_review_job'];job.future.result(3)
@@ -140,7 +140,8 @@ if st.button('Open review'):
         self.assertIn("result.get('snapshot_id')",source)
         self.assertIn('event.stopImmediatePropagation()',source)
         self.assertIn('button[aria-label="Close"]',source)
-        self.assertIn("st.rerun(scope='fragment')",source)
+        self.assertNotIn("st.rerun(scope=",source)
+        self.assertNotIn("st.rerun(scope=",Path('crm_campaign_controls.py').read_text(encoding='utf-8'))
         self.assertNotIn('run_every=',source)
         self.assertNotIn('review_dialog(',Path('crm_campaign_page.py').read_text(encoding='utf-8'))
 
@@ -172,7 +173,9 @@ review_finalization(None,None,{},st.session_state.editor,'test_',st.session_stat
         with patch('crm_campaign_review.start_review',return_value=replacement) as retry,patch('streamlit.rerun') as rerun:
             next(b for b in app.button if b.label=='Retry').click().run()
             retry.assert_called_once()
-            rerun.assert_called_once_with(scope='fragment')
+            rerun.assert_not_called()
+            self.assertTrue(any(b.label=='Check review status' for b in app.button))
+            self.assertTrue(next(b for b in app.button if b.label=='Send now').disabled)
         app.run()  # AppTest does not simulate fragment-scoped timer reruns.
         self.assertFalse(app.exception)
         self.assertFalse(next(b for b in app.button if b.label=='Send to 3 recipients').disabled)

@@ -151,7 +151,8 @@ def synchronize(shop, store):
 
 def display_snapshot(shop, store, hours=16):
     # SegmentCounts supplies bounded async scheduling/backoff and account scope.
-    result = synchronize(shop, store)
+    # The CRM worker owns synchronization. A cold browser never rescans 28 segments.
+    result = store.state(snapshot_key(shop)) or {}
     return {identity: {'subscribed': len(row['members']), 'name': row['name'],
                        'checked_at': result['checked_at'], 'missing': result['missing']}
             for identity, row in result.get('segments', {}).items()}

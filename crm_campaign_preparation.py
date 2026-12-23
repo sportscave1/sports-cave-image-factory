@@ -55,10 +55,14 @@ def accept(store,user,editor,operation_id,*,snapshot_id,confirmed=False,env=None
         if not draft or draft['archived_at'] or draft['version']!=editor['version'] or draft['document']!=editor['document']:
             raise ValueError('Campaign changed. Save and review again.')
         reviewed=conn.execute('''SELECT campaign_version,counts,document->'send_timing' AS timing,
-          jsonb_array_length(recipients) AS recipients,created_at>clock_timestamp()-interval '5 minutes' AS fresh
+          jsonb_array_length(recipients) AS recipients,
+          created_at>clock_timestamp()-interval '5 minutes' AND
+          (counts->>'checked_at')::timestamptz BETWEEN clock_timestamp()-interval '5 minutes' AND clock_timestamp() AS fresh
           FROM crm_campaign_snapshots WHERE id=%s AND campaign_id=%s''',(snapshot_id,identity)).fetchone()
         if not reviewed or reviewed['campaign_version']!=draft['version'] or not reviewed['fresh'] or not reviewed['recipients'] or not reviewed['counts'].get('complete'):
             raise ValueError('Review expired or changed. Review the current campaign again.')
+        if reviewed['counts'].get('eligible')!=reviewed['recipients']:
+            raise ValueError('Recipient count mismatch. Recovery can only remove reviewed recipients. Review again.')
         # Capture permission evidence, not credentials or the whole account profile.
         import os_accounts
         actor={'id':str(user.get('id','')),'role':user.get('role'),'active':True,

@@ -147,10 +147,15 @@ def attempt(engine,transport,key,state,content):
     engine.hold_lease();engine.config.require_send(False)
     from crm_buyer_segments import dispatch_exclusions
     audience_blocked=set()
+    if '_verified_pairs' in content:
+        rows=engine.store.q('SELECT shopify_customer_id,recipient_hash FROM crm_marketing_sends WHERE id=ANY(%s)',(state['recipient_ids'],))
+        if len(rows)!=len(state['recipient_ids']):raise ValueError('Frozen recipient identities are incomplete.')
+        audience_blocked={r['recipient_hash'] for r in rows
+                          if (r['shopify_customer_id'],r['recipient_hash']) not in content['_verified_pairs']}
     if content['document'].get('shopify_segment_ids'):
         recipients=engine.store.q('SELECT shopify_customer_id,recipient_hash FROM crm_marketing_sends WHERE id=ANY(%s)',(state['recipient_ids'],))
         if len(recipients)!=len(state['recipient_ids']):raise ValueError('Frozen recipient identities are incomplete.')
-        audience_blocked=dispatch_exclusions(engine,content['document'],
+        audience_blocked |= dispatch_exclusions(engine,content['document'],
             [{'id':r['shopify_customer_id'],'hash':r['recipient_hash']} for r in recipients])
         engine.hold_lease()
     # Commit attempts/timestamps before external I/O. Frozen payload and key
@@ -238,8 +243,17 @@ def dispatch(engine):
     previous_calls=getattr(transport,'api_calls',None)
     provider_blocked=transport.suppressed_hashes()
     engine.hold_lease()
+    # A schedule, backlog or restart may outlive queue verification. Recheck
+    # eligibility once per due group, never add recipients to its frozen manifest.
+    verified = date(campaign.get('locked_at'))
+    if content.get('schedule') or not verified or (engine.clock()-verified).total_seconds()>=60:
+        from crm_campaign_send import eligible_pairs
+        from crm_campaign_store import CampaignStore
+        fresh = eligible_pairs(engine.shop, CampaignStore(engine.store.connect), content['document'])
+        engine.hold_lease()
+        content = dict(content, _verified_pairs=fresh)
     prepared=time.monotonic();plans=prepare(engine,campaign,content,provider_blocked)
-    shopify_reads='fresh_buyer_checks' if content['document'].get('shopify_segment_ids') else 0
+    shopify_reads='fresh_eligibility' if '_verified_pairs' in content else 'fresh_buyer_checks' if content['document'].get('shopify_segment_ids') else 0
     LOG.info('campaign_dispatch campaign_id=%s batch_prepare_ms=%.1f payload_prepare_ms=%.1f batch_count=%s shopify_calls_during_dispatch=%s individual_email_calls=0',campaign['id'],(time.monotonic()-prepared)*1000,sum(s.get('_prepare_ms',0) for _,s in plans),len(plans),shopify_reads)
     calls=0;accepted=0
     with ThreadPoolExecutor(max_workers=2,thread_name_prefix='crm-batch') as executor:

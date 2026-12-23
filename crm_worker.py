@@ -90,6 +90,9 @@ def main(argv=None):
         from crm_buyer_segments import run as buyer_sync_run
         buyer_thread=threading.Thread(target=buyer_sync_run,args=(store,Shopify(),stop),name='buyer-segment-sync',daemon=True)
         buyer_thread.start()
+        from crm_campaign_audience_jobs import run as verify_audiences
+        threading.Thread(target=verify_audiences, args=(store, Shopify(), stop),
+                         name='campaign-audience-verification',daemon=True).start()
         preparation_thread=threading.Thread(target=preparation_run,args=(store,Shopify(),stop),name='campaign-preparation-poll',daemon=True)
         preparation_thread.start()
         # Run public-page and segment lookups independently of delivery and

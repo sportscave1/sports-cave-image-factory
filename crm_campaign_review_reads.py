@@ -34,12 +34,46 @@ def timed(stage):
                  (time.monotonic() - started) * 1000)
 
 
+def page_profiles(shop, identities, deadline):
+    """One ID-ordered pass. Retain only selected profiles and consent by address hash."""
+    profiles = {}
+    states = {}
+    cursor = None
+    cursors = set()
+    seen = set()
+    while True:
+        if time.monotonic() >= deadline: raise TimeoutError('Shopify profile verification timed out.')
+        page = shop.campaign_identity_page(after=cursor)
+        info = page.get('pageInfo', {})
+        if page.get('complete') is False or type(info.get('hasNextPage')) is not bool:
+            raise ValueError('Shopify customer pagination is incomplete.')
+        for customer in page['nodes']:
+            identity = customer['id']
+            if identity in seen: raise ValueError('Shopify customer pagination changed.')
+            seen.add(identity)
+            if identity in identities: profiles[identity] = customer
+            if email(customer.get('email')):
+                states.setdefault(recipient_hash(customer['email']),set()).add(marketing_state(customer))
+        if len(seen)>50000: raise ValueError('Shopify profile verification limit reached.')
+        if not info['hasNextPage']: break
+        cursor = info.get('endCursor')
+        if not cursor or cursor in cursors or not page['nodes']:
+            raise ValueError('Shopify customer pagination is incomplete.')
+        cursors.add(cursor)
+    if profiles.keys()!=identities: raise ValueError('Shopify member profiles are incomplete.')
+    if time.monotonic() >= deadline: raise TimeoutError('Shopify profile verification timed out.')
+    return {k:profiles[k] for k in sorted(profiles)}, {h for h,values in states.items() if len(values)>1}
+
+
 def selected_profiles(shop, identities):
     identities = sorted(set(identities))
     if len(identities) > 20000:
         raise ValueError('Audience calculation limit reached.')
     profiles = {}
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 80
+    if len(identities) >= 500 and callable(getattr(type(shop), 'campaign_identity_page', None)):
+        with timed('bulk_profile_verification'):
+            return page_profiles(shop, set(identities), deadline)
     with timed('profile_fetch'):
         chunks=batches(identities,50)
         def fetch(batch):

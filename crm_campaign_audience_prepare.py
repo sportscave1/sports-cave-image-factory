@@ -61,6 +61,8 @@ class AudienceJob:
         self.completed_at = None
         self.previous = previous.display() if previous and previous.identity == self.identity else None
         doc = audience_inputs(document)
+        self._store = store
+        self._revision = None
         def work():
             if not self.future.set_running_or_notify_cancel(): return
             started = time.monotonic()
@@ -69,7 +71,10 @@ class AudienceJob:
                 return
             try:
                 measured_shop,measured_store,reads=measured_reads(shop,store)
+                self._revision = measured_store.state('cache_version')
                 state = final_audience(measured_shop, measured_store, doc)
+                if self._revision != measured_store.state('cache_version'):
+                    raise ValueError('Audience changed during verification. Review again.')
                 # Retain only frozen IDs/hashes/counts and scheduling evidence.
                 # No customer mirror, full profiles, email lists or tokens.
                 state['profiles'] = {identity: {'defaultAddress': {k:v for k,v in (c.get('defaultAddress') or {}).items()
@@ -101,7 +106,8 @@ class AudienceJob:
 
     def result(self):
         state = self.future.result(timeout=90)
-        if not self.valid(): raise ValueError('Audience verification expired. Review again.')
+        if not self.valid() or self._revision != self._store.state('cache_version'):
+            raise ValueError('Audience verification expired. Review again.')
         LOG.info('audience_prepare cache_hit=true snapshot_age_ms=%.1f', (time.monotonic()-self.completed_at)*1000)
         return deepcopy(state)
 

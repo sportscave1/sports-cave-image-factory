@@ -26,7 +26,8 @@ stack=st.session_state.setdefault('fixture-patches',ExitStack())
 if True:
     stack.enter_context(patch('crm_segment_counts.COUNTS.display',return_value={'counts':{},'pending':False,'error':False}))
     stack.enter_context(patch('crm_buyer_segments.CATALOGUE.display',return_value={'snapshot':options,'pending':False,'error':False}))
-    stack.enter_context(patch('crm_campaign_audience_prepare.prepare_session',return_value=job))
+    stack.enter_context(patch('crm_campaign_audience_jobs.DISPLAY.read',return_value={
+        'status':'ready','summary':dict(job.display(),checked_at='2026-12-23T01:02:00+00:00')}))
     stack.enter_context(patch('crm_campaign_home.arm_home_poll'))
     stack.enter_context(patch('crm_campaign_recovery.flush_current'))
     st.title('Campaign fixture')

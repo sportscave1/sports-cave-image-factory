@@ -191,7 +191,7 @@ def _review_finalization(shop,store,user,editor,key,job,delivery,summary_slot,cf
         try:known=recovery_receipt(editor,lookup(store,user,editor['id']))
         except Exception:
             st.warning('Acceptance status unavailable. No replacement operation will be created.')
-            if st.button('Check acceptance',key=key+'check_acceptance'):st.rerun(scope='fragment')
+            st.button('Check acceptance',key=key+'check_acceptance')
             return
         st.session_state.pop(key+'acceptance_uncertain',None)
         if known:_accepted_navigation(known,editor);return
@@ -231,7 +231,7 @@ def _review_finalization(shop,store,user,editor,key,job,delivery,summary_slot,cf
                     audience_job=prepare_session(st.session_state,shop,store,editor,key,cfg)
                 replacement=start_review(None,shop,store,user,editor,st.session_state.get('campaign_saved'),getattr(job,'requested_settings',None),audience_job)
                 st.session_state[key+'review_job']=replacement
-                st.rerun(scope='fragment')
+                pending=True  # The same one-shot poll renders the replacement, even on a full app run.
         elif result:
             counts=result['counts']
             from crm_campaign_schedule import summary as timing_summary
@@ -301,9 +301,9 @@ def _review_finalization(shop,store,user,editor,key,job,delivery,summary_slot,cf
                 return
             if not sent:
                 st.error('Campaign was not accepted. '+safe_error(exc))
-                if not isinstance(exc,(ValueError,PermissionError)) and st.button('Retry acceptance',key=key+'retry_acceptance'):
-                    st.session_state[key+'acceptance_retry']=True
-                    st.rerun(scope='fragment')
+                if not isinstance(exc,(ValueError,PermissionError)):
+                    st.button('Retry acceptance',key=key+'retry_acceptance',
+                              on_click=st.session_state.__setitem__,args=(key+'acceptance_retry',True))
                 return
         finally:st.session_state[key+'queue_busy']=False
         # Nothing below owns delivery; the receipt exists only after commit.

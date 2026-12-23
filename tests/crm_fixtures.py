@@ -50,7 +50,10 @@ class ShopifyFixture:
         self.calls.append((doc,v.copy()))
         if self.fail:raise self.fail
         if doc.startswith('query CrmCampaignCounts('):return {f'm{i}':{'totalCount':len(segment_rows(self.customers,query))} for i,query in enumerate(v.values())}
-        if doc==q.CAMPAIGN_SUBSCRIBERS:return {'customers':page([native_customer(c) for c in self.customers],v.get('after'),250)}
+        if doc in (q.CAMPAIGN_SUBSCRIBERS,q.CAMPAIGN_IDENTITY_PAGE):
+            result=page(self.customers,v.get('after'),250)
+            result['nodes']=[native_customer(c) for c in result['nodes']]
+            return {'customers':result}
         if doc.startswith('query CrmCampaignEmailProfiles'):
             addresses=set(re.findall(r'email:"([^"\\]+)"',v['query']))
             return {'customers':page([native_customer(c) for c in self.customers if c['email'].casefold() in addresses],v.get('after'),250)}
