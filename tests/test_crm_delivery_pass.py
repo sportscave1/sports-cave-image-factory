@@ -130,6 +130,19 @@ def test_day_19_native_invitation():
     render_invitation(banner_flow())
 
 
+def test_native_banner_comparison_tracks_visible_edits_not_legacy_cta():
+    from crm_automation_publish_state import effective
+    from reviews_submission import review_destination
+    draft=banner_flow()
+    saved=deepcopy(draft)
+    step=saved['emails'][2]
+    doc=step['document']
+    doc['content']['cta_url']=review_destination(doc,step['review_request'])
+    assert effective(draft)==effective(saved)
+    doc['middle_sections'][0]['html']=doc['middle_sections'][0]['html'].replace('25%','20%')
+    assert effective(draft)!=effective(saved)
+
+
 def test_mixed_visible_destinations_are_rejected():
     from reviews_submission import review_destination,TRUSTPILOT_URL
     step=banner_flow()['emails'][2]

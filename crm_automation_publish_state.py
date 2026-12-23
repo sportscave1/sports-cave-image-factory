@@ -34,6 +34,15 @@ def effective(flow,reference=None):
         step.setdefault('enabled',True)
         step.setdefault('name','Email '+str(index+1))
         step['document']=document(step['document'],reference.get(step['step_id']))
+        request=step.get('review_request') or flow.get('review_request')
+        if request:
+            # Match the publication resolver without changing either source.
+            # Invalid/unfinished drafts must remain editable and distinguishable.
+            from reviews_submission import review_destination,TRUSTPILOT_URL
+            try:destination=review_destination(step['document'],request)
+            except (ValueError,KeyError):continue
+            if destination!=TRUSTPILOT_URL:
+                step['document']['content']['cta_url']=destination
     return flow
 
 

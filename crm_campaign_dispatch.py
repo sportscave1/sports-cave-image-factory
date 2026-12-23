@@ -20,6 +20,7 @@ LOG=logging.getLogger(__name__)
 MAX_ATTEMPTS=5
 RETRY_WINDOW=timedelta(hours=23)  # Provider keys expire after 24 hours.
 MAX_BATCHES=12
+DISPATCH_SECONDS=120
 
 
 def payload(common,recipient,config):
@@ -281,6 +282,12 @@ def dispatch(engine):
                 LOG.warning('campaign_progress read_failure=%s',type(exc).__name__)
             index+=width
             if any(state.get('status')=='RETRY' for _,state in wave):break
+            # Yield only after every in-flight request has a persisted outcome.
+            # Unattempted manifests keep their original payloads and keys. The
+            # next lease owner repeats stop checks before any provider call.
+            if index<len(plans) and time.monotonic()-started>=DISPATCH_SECONDS:
+                LOG.info('campaign_dispatch_yield completed_batches=%s remaining=%s',index,len(plans)-index)
+                break
     elapsed=time.monotonic()-started
     total_calls=transport.api_calls-previous_calls if previous_calls is not None else calls
     LOG.info('campaign_dispatch campaign_send_id=%s recipient_total=%s total_batches=%s total_resend_calls=%s batch_email_calls=%s individual_email_calls=0 shopify_calls_during_dispatch=%s accepted_count=%s total_dispatch_ms=%.1f emails_per_second=%.2f',campaign['campaign_send_id'],campaign['final_recipient_count'],len(plans),total_calls,calls,shopify_reads,accepted,elapsed*1000,accepted/max(elapsed,.001))

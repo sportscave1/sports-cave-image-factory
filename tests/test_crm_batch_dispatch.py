@@ -105,6 +105,18 @@ class DispatchTests(unittest.TestCase):
                 self.assertFalse(dispatch(self.engine))
                 self.assertEqual(len(self.transport.calls),expected)
         self.shop.customer.assert_not_called()
+    def test_long_campaign_yields_between_committed_waves_without_replay(self):
+        identity=self.queue(201)
+        with patch('crm_campaign_dispatch.DISPATCH_SECONDS',0):
+            self.assertTrue(dispatch(self.engine))
+        batches=[entry['value'] for entry in self.states(identity)]
+        self.assertEqual([b['attempt_count'] for b in batches],[1,1,0])
+        self.assertEqual(sum(r['status']=='ACCEPTED' for r in self.sends(identity)),200)
+        dispatch(Engine(self.store,self.shop,self.provider,self.config))
+        self.assertCountEqual([k for k,_ in self.transport.calls],[b['idempotency_key'] for b in batches])
+        self.assertEqual(sum(r['status']=='ACCEPTED' for r in self.sends(identity)),201)
+        self.assertFalse(dispatch(self.engine))
+
     def test_429_retry_same_payload_key_and_successful_batch_never_replayed(self):
         identity=self.queue(101)
         send_id=self.store.q('SELECT campaign_send_id FROM crm_campaigns WHERE id=%s',(identity,),True)['campaign_send_id']
