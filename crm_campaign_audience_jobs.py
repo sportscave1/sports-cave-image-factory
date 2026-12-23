@@ -61,6 +61,13 @@ def save(conn, key, value):
         (key, json.dumps(value)))
 
 
+def expired(job, at):
+    summary=job.get('summary') or {}
+    next_release=summary.get('smart_release',{}).get('first')
+    return (at >= min(job['finished'],summary.get('source_at',job['finished'])) + TTL
+            or (next_release is not None and at >= next_release))
+
+
 def request(store, key, doc, refresh=False):
     """Serialize the short read/transition only. Never hold a lock across Shopify."""
     with store.db() as conn:
@@ -77,7 +84,14 @@ def request(store, key, doc, refresh=False):
             save(conn, key, job)
             active = False
         same = job.get('revision') == source
-        fresh = same and job.get('status') == 'ready' and now - job['finished'] < TTL
+        fresh = same and job.get('status') == 'ready' and not expired(job,now)
+        if fresh:
+            # Receipts and suppressions change independently of Shopify notifications.
+            fresh=not conn.execute("""SELECT 1 WHERE EXISTS(SELECT FROM crm_marketing_sends
+                WHERE NOT test_send AND status='ACCEPTED' AND provider_email_id IS NOT NULL
+                  AND updated_at>=to_timestamp(%s))
+                OR EXISTS(SELECT FROM crm_suppressions WHERE updated_at>=to_timestamp(%s))""",
+                (job.get('started',job['finished']),)*2).fetchone()
         # A burst of clicks from multiple browsers can only produce one refresh.
         force = refresh and (job.get('status')=='failed' or now - job.get('requested', 0) >= 3)
         if not active and (force or (job.get('status') != 'failed' and not fresh)
@@ -88,24 +102,31 @@ def request(store, key, doc, refresh=False):
         return job
 
 
-def claim(store, shop):
+def claim(store, shop, *, refresh_holds=False):
     scope = prefix(shop)
     with store.db() as conn:
         # Locale-aware collations can sort '~' before hexadecimal digits.
         # Match the literal namespace without depending on punctuation order.
         row = conn.execute("""SELECT key,value FROM crm_runtime_state
-            WHERE starts_with(key,%s) AND value->>'status' IN ('queued','running')
-            AND (value->>'due')::double precision <= %s
-            ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""",
-            (scope, time.time())).fetchone()
+            WHERE starts_with(key,%s) AND (
+              (value->>'status' IN ('queued','running') AND (value->>'due')::double precision <= %s)
+              OR (%s AND value->>'status'='ready'
+                AND (value#>>'{summary,smart_release,first}')::double precision <= %s
+                AND (value->>'requested')::double precision > %s))
+            ORDER BY value->>'status'='ready',updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""",
+            (scope, time.time(), refresh_holds, time.time(), time.time()-TTL)).fetchone()
         if not row:
             return None
         job = row['value']
+        # Only recently requested selections renew themselves. Explicit jobs
+        # win priority and the same SQL lock fences concurrent expiry refreshes.
+        if job['status']=='ready':
+            job.update(attempt=0,error=None,due=job['summary']['smart_release']['first'])
         if job['attempt'] >= ATTEMPTS or time.time() > job['requested'] + 3*LEASE + 60:
             job.update(status='failed', error='timeout', token=None)
             save(conn, row['key'], job)
             return None
-        job.update(status='running', attempt=job['attempt']+1, token=str(uuid.uuid4()),
+        job.update(status='running', started=time.time(), enqueued=job['due'], attempt=job['attempt']+1, token=str(uuid.uuid4()),
                    due=time.time()+LEASE, revision=revision(conn))
         save(conn, row['key'], job)
         return row['key'], job
@@ -142,13 +163,13 @@ _WORK = ThreadPoolExecutor(max_workers=2, thread_name_prefix='eligibility')
 _SLOTS = threading.BoundedSemaphore(2)
 
 
-def bounded_audience(shop, store, doc):
+def bounded_audience(shop, store, doc, *, calculate=None):
     # A timed-out read has no access to the claim or publication path. Bound
     # even abandoned calls so a provider outage cannot grow an unbounded queue.
     if not _SLOTS.acquire(blocking=False):
         raise TimeoutError('Verification busy')
     try:
-        task = _WORK.submit(final_audience, shop, store, doc)
+        task = _WORK.submit(calculate or final_audience, shop, store, doc)
     except Exception:
         _SLOTS.release()
         raise
@@ -156,36 +177,54 @@ def bounded_audience(shop, store, doc):
     return task.result(timeout=LEASE-10)
 
 
-def tick(store, shop):
-    item = claim(store, shop)
+def tick(store, shop, index=None):
+    item = claim(store, shop, refresh_holds=bool(index and index.view))
     if not item: return False
     key, job = item
+    started = time.monotonic()
     try:
         doc = job['selection']
         if key != key_for(shop, doc): raise ValueError('Selection changed')
-        state = bounded_audience(shop, store, doc)
-        summary = {k:state[k] for k in ('members','eligible','excluded','checked_at','complete')}
-        if not summary['complete'] or summary['eligible'] != len(state['recipients']):
-            raise ValueError('Incomplete audience')
+        summary = index.count(shop,store,doc,job['revision']) if index else None
+        indexed = summary is not None
+        if summary is None and index and doc.get('market_audience') and not doc.get('campaign_key','').startswith('sc_journal_'):
+            from crm_campaign_audience_index import cold_count
+            summary=bounded_audience(shop,store,doc,calculate=cold_count)
+        if summary is None:
+            state = bounded_audience(shop, store, doc)
+            summary = {k:state[k] for k in ('members','eligible','excluded','checked_at','complete')}
+            if not summary['complete'] or summary['eligible'] != len(state['recipients']):
+                raise ValueError('Incomplete audience')
+        if not summary['complete'] or summary['members']!=summary['eligible']+sum(summary['excluded'].values()):
+            raise ValueError('Incomplete audience breakdown')
     except Exception as exc:
         finish(store, key, job, None, failure(exc))
     else:
         finish(store, key, job, summary)
+        LOG.info('audience_verification indexed=%s members=%d eligible=%d queue_ms=%d work_ms=%d',
+                 indexed, summary['members'], summary['eligible'],
+                 max(0, round((job['started']-job['enqueued'])*1000)),
+                 round((time.monotonic()-started)*1000))
     return True
 
 
 def run(store, shop, stop):
     from crm_campaign_store import CampaignStore
+    from crm_campaign_audience_index import Index
+    from copy import copy
     drafts = CampaignStore(store.connect)
+    index = Index()
+    threading.Thread(target=index.run,args=(copy(shop),drafts,stop),
+                     name='campaign-audience-index',daemon=True).start()
     LOG.setLevel(logging.INFO)
     while not stop.is_set():
         try:
-            worked = tick(drafts, shop)
+            worked = tick(drafts, shop, index)
         except Exception as exc:
             LOG.warning('campaign_audience_worker_unavailable type=%s', type(exc).__name__)
             stop.wait(10)
         else:
-            if not worked: stop.wait(2)
+            if not worked: stop.wait(1)
 
 
 class Display:
@@ -211,14 +250,15 @@ class Display:
             if row.get('pending') and now-row['started'] > 12:
                 row.update(pending=None, next=now+10, job=dict(row['job'],status='failed',error='storage'))
             if refresh: row['refresh'] = True
-            if not row.get('pending') and (row.get('refresh') or now >= row['next']):
+            outdated = row['job']['status']=='ready' and expired(row['job'],time.time())
+            if not row.get('pending') and (row.get('refresh') or outdated or now >= row['next']):
                 token = object()
                 row.update(pending=token, started=now)
                 force = row.pop('refresh', False)
                 if force: row['job'] = dict(row['job'],status='queued',error=None)
                 self.pool.submit(self._load, row, token, store, key, doc, force)
             result = deepcopy(row['job'])
-            if result['status']=='ready' and time.time()-result['finished']>=TTL:
+            if result['status']=='ready' and expired(result,time.time()):
                 result['status']='queued'
             return result
 
@@ -231,7 +271,7 @@ class Display:
         with self.lock:
             if row.get('pending') is not token: return
             if not job.get('summary'): job['summary'] = row['job'].get('summary')
-            row.update(job=job, pending=None, next=time.monotonic()+(8 if job['status']=='ready' else 1))
+            row.update(job=job, pending=None, next=time.monotonic()+(8 if job['status']=='ready' else .75))
 
 
 DISPLAY = Display()

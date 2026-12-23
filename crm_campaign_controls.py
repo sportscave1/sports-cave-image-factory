@@ -54,7 +54,7 @@ def market_control(shop,store,doc,key):
         stamp=next(iter(options.values()))['checked_at']
         stale=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()>300
         st.caption(('Stale Shopify sync: ' if stale else 'Last Shopify sync: ')+datetime.fromisoformat(stamp).strftime('%d %b %H:%M UTC'))
-    pending = verification_control(shop, store, doc, key)
+    delay = verification_control(shop, store, doc, key)
     if state['error']:st.caption('Audience refresh delayed. Last available counts are shown; sending still requires current eligibility.')
     if doc['market']!=previous:
         doc['copy_reviewed']=False
@@ -67,7 +67,24 @@ def market_control(shop,store,doc,key):
     st.html('<style>.st-key-'+poll+'{display:none}</style>')
     with st.container(key=poll):st.button('Refresh segment counts',key=poll+'-tick')
     from crm_campaign_home import arm_home_poll
-    arm_home_poll(key=poll,seconds=2 if pending or state.get('pending') else 10)
+    arm_home_poll(key=poll,seconds=min(delay,2) if state.get('pending') else delay)
+
+
+def release_forecast(release, stale):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    zone=ZoneInfo('Australia/Sydney')
+    def local(stamp):
+        return datetime.fromtimestamp(stamp,zone).strftime('%d %b, %I:%M:%S %p %Z')
+    if stale:
+        st.caption('Updating Smart Sending times…')
+        return
+    st.caption(f"Smart Sending · {release['hours']}-hour window")
+    st.caption(f"Up to {release['total']:,} more eligible by {local(release['last'])}")
+    with st.expander('Upcoming eligibility'):
+        for stamp,count in release['upcoming']:
+            st.caption(f"{local(stamp)} · +{count:,}")
+        st.caption('Sydney time. New sends, opt-outs and suppressions can change this forecast.')
 
 
 def verification_control(shop, store, doc, key):
@@ -87,6 +104,8 @@ def verification_control(shop, store, doc, key):
             checked = parse_date(summary['checked_at']).strftime('%d %b %Y, %H:%M UTC')
             st.caption(f"{summary['members']:,} members · {sum(summary['excluded'].values()):,} excluded")
             st.caption('Last checked '+checked)
+            if summary.get('smart_release'):
+                release_forecast(summary['smart_release'],stale)
             if summary['excluded']:
                 with st.expander('Exclusion details'):
                     for reason, count in sorted(summary['excluded'].items()):
@@ -103,7 +122,11 @@ def verification_control(shop, store, doc, key):
             st.button('Retry verification' if state=='failed' else 'Refresh eligibility',
                       key=key+'audience-retry',on_click=st.session_state.__setitem__,args=(flag,True))
         st.caption('Sending requires a fresh recipient review.')
-    return pending
+    if pending:return .35 if "requested" not in job else 1
+    if summary and state=='ready' and summary.get('smart_release'):
+        import time
+        return max(1,min(10,summary['smart_release']['first']-time.time()))
+    return 10
 
 
 def timing_control(doc,key,*,schedule_only=False):

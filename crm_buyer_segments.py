@@ -127,6 +127,7 @@ def synchronize(shop, store):
         row = conn.execute('SELECT value FROM crm_runtime_state WHERE key=%s', (key,)).fetchone()
         previous = row['value'] if row else {}
         if previous and time.time() - previous.get('timestamp', 0) < TTL: return previous
+        source_at = time.time()
         catalogue = definitions(shop)
         # Remember IDs across renames; never replace a deleted saved ID by name.
         bindings = dict(previous.get('bindings', {}))
@@ -141,7 +142,7 @@ def synchronize(shop, store):
             if identity not in catalogue: continue
             definition = catalogue[identity]
             rows[identity] = {**definition, 'members': sorted(shop.campaign_member_ids(definition['query']))}
-        result = {'bindings': bindings, 'segments': rows, 'timestamp': time.time(),
+        result = {'bindings': bindings, 'segments': rows, 'timestamp': time.time(), 'source_at': source_at,
                   'checked_at': datetime.now(timezone.utc).isoformat(),
                   'missing': [n for n in BUYER_NAMES if bindings.get(n) not in rows]}
         conn.execute('''INSERT INTO crm_runtime_state(key,value) VALUES(%s,%s::jsonb)

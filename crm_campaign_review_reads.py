@@ -34,10 +34,8 @@ def timed(stage):
                  (time.monotonic() - started) * 1000)
 
 
-def page_profiles(shop, identities, deadline):
-    """One ID-ordered pass. Retain only selected profiles and consent by address hash."""
-    profiles = {}
-    states = {}
+def identity_stream(shop, deadline):
+    """Validate one ID-ordered pass, retaining no full profile between pages."""
     cursor = None
     cursors = set()
     seen = set()
@@ -51,17 +49,26 @@ def page_profiles(shop, identities, deadline):
             identity = customer['id']
             if identity in seen: raise ValueError('Shopify customer pagination changed.')
             seen.add(identity)
-            if identity in identities: profiles[identity] = customer
-            if email(customer.get('email')):
-                states.setdefault(recipient_hash(customer['email']),set()).add(marketing_state(customer))
+            yield customer
         if len(seen)>50000: raise ValueError('Shopify profile verification limit reached.')
         if not info['hasNextPage']: break
         cursor = info.get('endCursor')
         if not cursor or cursor in cursors or not page['nodes']:
             raise ValueError('Shopify customer pagination is incomplete.')
         cursors.add(cursor)
-    if profiles.keys()!=identities: raise ValueError('Shopify member profiles are incomplete.')
     if time.monotonic() >= deadline: raise TimeoutError('Shopify profile verification timed out.')
+
+
+def page_profiles(shop, identities, deadline):
+    """One ID-ordered pass. Retain only selected profiles and consent by address hash."""
+    profiles = {}
+    states = {}
+    for customer in identity_stream(shop, deadline):
+        identity = customer['id']
+        if identity in identities: profiles[identity] = customer
+        if email(customer.get('email')):
+            states.setdefault(recipient_hash(customer['email']),set()).add(marketing_state(customer))
+    if profiles.keys()!=identities: raise ValueError('Shopify member profiles are incomplete.')
     return {k:profiles[k] for k in sorted(profiles)}, {h for h,values in states.items() if len(values)>1}
 
 
