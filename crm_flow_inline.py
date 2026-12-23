@@ -118,7 +118,8 @@ def publication_status(store,user,row,sid):
         from crm_automation_analytics_ui import arm
         arm('flow-email-publish-refresh-'+sid,5 if age>=30 else 2)
     elif phase=='FAILED':
-        st.html('<span class="sc-email-publication failed" role="status">Publish failed · '+escape(publication.get('error') or 'Review the saved draft and retry.')+'</span>')
+        from crm_automation_publication import last_failure
+        st.html('<span class="sc-email-publication failed" role="status">'+escape(last_failure(publication))+'</span>')
         if st.button('Retry',key='flow-email-publish-retry-'+sid,help='Retry publishing this saved email only.'):
             try:
                 fresh=store.flow(row['id'])

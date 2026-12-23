@@ -44,6 +44,15 @@ class PublicationUiTests(unittest.TestCase):
         from crm_campaign_send import review
         self.assertIn("doc['copy_reviewed']=True",inspect.getsource(review))
 
+    def test_show_previous_failure_without_claiming_current_blocker(self):
+        from crm_automation_publication import last_failure
+        for error in ('Publication validation failed. Review the email content and delivery settings before retrying.',
+                      'Automation publication not ready: CRM delivery worker unavailable or stale: 580s ago'):
+            self.assertIn('Retry to run the current checks',last_failure({'error':error}))
+        for reason in ('Add the review request link before publishing.', 'Keep the native review invitation separate from Trustpilot.'):
+            self.assertEqual(safe_reason(ValueError(reason)),reason)
+            self.assertNotIn('secret',safe_reason(ValueError(reason+' secret')))
+
     def test_status_labels_and_safe_errors(self):
         from crm_automation_home import status_html,status_region
         for category,pub,label in [('Draft',{},'Draft'),('Active',{},'Live'),('Paused',{},'Paused'),

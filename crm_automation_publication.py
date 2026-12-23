@@ -258,10 +258,19 @@ def publish_direct(store,user,identity,revision,env=None):
     return result
 
 
+def last_failure(publication):
+    error=publication.get('error') or ''
+    if error.startswith('Publication validation failed.') or 'worker unavailable or stale:' in error:
+        return 'Last publish attempt failed. Retry to run the current checks.'
+    return 'Last publish attempt failed. '+(error or 'Retry publishing.')
+
+
 def safe_reason(exc):
     # Persist only allowlisted operator messages; never raw provider/DB errors.
     text=str(exc).lower()
     if text.startswith('automation publication not ready:'):return str(exc)
+    if text=='add the review request link before publishing.':return 'Add the review request link before publishing.'
+    if text=='keep the native review invitation separate from trustpilot.':return 'Keep the native review invitation separate from Trustpilot.'
     if 'discount_not_selected:' in text:return 'Select a Shopify discount for every email using discount variables, or remove those variables, then publish again.'
     if 'discount_variable_in_url:' in text:return 'Use discount variables in offer text, not links. The recovery button applies the selected code.'
     if 'discount_' in text:return 'Review the selected Shopify discount and its offer text before publishing. The previous live version remains active.'

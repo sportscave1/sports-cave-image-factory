@@ -196,10 +196,18 @@ def toolbar(store,user,identity,*,editor=None,key='',cfg=None,flow_view=False):
         if flow_view and st.session_state.pop('flow-period-dirty',False):
             from crm_flow_page import refresh_control
             refresh_control('flow-analytics-refresh')
-        if publication.get('state')=='FAILED' and not (flow_view and publication.get('step_id')):st.html('<span role="status" style="font-size:12px;color:#9c3c36">Publishing failed · '+escape(publication.get('error') or 'Retry publishing.')+'</span>')
+        if publication.get('state')=='FAILED' and publication.get('step_id')==selected:
+            from crm_automation_publication import last_failure
+            st.html('<span role="status" style="font-size:12px;color:#9c3c36">'+escape(last_failure(publication))+'</span>')
         if blockers:
             with st.popover('Publication requirements',icon=':material/warning:'):
                 for reason in blockers:st.caption(reason)
+            if not archived and any('worker unavailable or stale:' in reason for reason in blockers):
+                # A worker recovery does not change the draft or its updated_at.
+                # Refresh only this fragment. Never submit or modify the draft.
+                from crm_automation_home import arm_section
+                st.caption('Waiting for completed worker checks. Publish will refresh automatically.')
+                arm_section('automation-readiness-refresh',10)
         if busy and not (flow_view and publication.get('step_id')):
             from crm_automation_publication import progress,progress_text
             try:st.caption(progress_text(progress(store,identity)))
