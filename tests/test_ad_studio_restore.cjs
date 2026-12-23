@@ -55,3 +55,43 @@ for(const [reason,change] of Object.entries({
   assert.equal(await f.restore(),false);
   assert.notEqual(f.saved.get('publishAdJob')?.id,f.job.id);
 });
+
+test('split Ads after extension restart reclaims only a unique verified room',async()=>{
+  const f=fixture(), c=f.context;
+  let owner;
+  c.groupRole='ads'; c.groupPaused=false;
+  c.groupSession={get:async()=>owner||{},set:async value=>{owner=value;}};
+  c.navigator={locks:{request:async (key,fn)=>fn()}};
+  c.setTimeout=setTimeout; c.clearTimeout=clearTimeout;
+  c.chrome.tabs={query:async()=>[f.tab,f.tab],sendMessage:c.companionMessage};
+  c.groupTabs.get=async()=>owner?.['groupTab:6']==='ads'?f.tab:null;
+  assert.equal(await f.restore(),false);
+  assert.equal(owner,undefined);
+  c.chrome.tabs.query=async()=>[f.tab];
+  assert.equal(await f.restore(),true);
+  assert.equal(owner['groupTab:6'],'ads');
+  assert.equal(f.messages.some(m=>m.type.includes('send')),false);
+});
+
+test('deferred journal needs matching committed turn and no later Send',async()=>{
+  const f=fixture(), c=f.context, route=f.job.studio_resume;
+  f.journal.retired=true;
+  delete f.journal.protocol; delete f.journal.chatUrl;
+  route.protocol={version:2,stages:['a','d','b','e'].map((ch,i)=>{
+    const id=ch.repeat(64);
+    const marker=i<3?'SC_AD_STAGE: '+id:'Sports Cave automatic ad job '+f.job.id;
+    return {id,marker,complete:'SC_AD_GENERATED: '+id,prompt:marker+'\nfixture',text_only:i===3};
+  })};
+  c.keyFor=id=>id===route.receipt?'receipt':id;
+  const next=route.protocol.stages[3].id;
+  f.saved.set(next,{state:'uncertain'});
+  assert.equal(await f.restore(),false);
+  f.saved.delete(next);
+  assert.equal(await f.restore(),false);
+  const probe=c.companionMessage;
+  c.companionMessage=async (id,m)=>m.type==='project:room-state'?
+    {owned:true,chat_url:route.chat,sent:true,providerRejected:true,unavailable:true}:probe(id,m);
+  assert.equal(await f.restore(),true);
+  assert.equal(f.saved.get('journal').retired,false);
+  assert.equal(f.saved.get('journal').index,2);
+});

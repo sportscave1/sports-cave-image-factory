@@ -3,6 +3,7 @@
 const adProject = 'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/project';
 const adStorage = 'publishAdJob';
 let adTickRunning = false;
+let studioContact;
 let adHeartbeatRunning = false;
 let adFollowupTimer = null;
 function followUpAdTransfer(outcome) {
@@ -356,6 +357,32 @@ async function ownedAdTab(owner) {
   return adTabMatches(owner,await chrome.tabs.get(owner.tab).catch(()=>null));
 }
 
+// A browser extension restart drops session ownership. Reclaim only the
+// pinned tab after the exact chat, stage and room all answer a read-only probe.
+async function reconnectStudioTab(pin, messages) {
+  if(typeof groupSession==='undefined' || groupRole!=='ads' || groupPaused)return false;
+  const key='groupTab:'+pin.tab;
+  return navigator.locks.request(key,async()=>{
+    const exact=async()=>{
+      const matches=await chrome.tabs.query({url:pin.chat_url});
+      return matches.length===1 && adTabMatches(pin,matches[0]) &&
+        !matches[0].discarded && matches[0].status==='complete';
+    };
+    if((await groupSession.get(key))[key] || !await exact())return false;
+    for(const message of messages) {
+      let timer;
+      const result=await Promise.race([
+        chrome.tabs.sendMessage(pin.tab,message,{frameId:0}).catch(()=>null),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve(null),8000);})
+      ]).finally(()=>clearTimeout(timer));
+      if(message.type==='studio:bind' ? !result?.ok : result?.state!=='bound')return false;
+    }
+    if(groupPaused || !await exact() || (await groupSession.get(key))[key])return false;
+    await groupSession.set({[key]:groupRole});
+    return true;
+  });
+}
+
 // Recover a saved placement after a later ad took the current-job slot.
 // No new tab, prompt, or Send permit. The next tick rechecks ownership.
 async function restoreAdStudio(job, local) {
@@ -367,29 +394,55 @@ async function restoreAdStudio(job, local) {
       !/^SC_STUDIO_[a-f0-9]{32}_[123]_\d+$/.test(route.marker) ||
       local?.stopRequested || local?.transfer || local?.repair || pending.size)return false;
   const {receipt,chat,marker,index}=route;
+  const waiting=reason=>{
+    studioContact={id:job.id,reason};
+    if(typeof adNote==='function')adNote('Reconnecting saved Photoshop room · '+reason);
+  };
+  waiting('journal');
   const pin=await staffRead('adOwner:'+receipt);
   const key=uploadStagesKey(receipt);
   const record=await staffRead(key);
   if(!pin || pin.id!==job.id || pin.chat_url!==chat || !record || record.job!==job.id ||
-      record.retired || record.chatUrl!==chat || record.state!=='submitted' ||
-      record.index!==index || record.protocol?.version!==2 || !record.providerRejected ||
-      record.protocol.stages[index]?.id!==route.stage ||
-      record.protocol.stages[index]?.marker!=='SC_AD_STAGE: '+route.stage ||
+      record.state!=='submitted' || record.index!==index ||
       (await staffRead(keyFor(receipt)))?.state!=='submitted')return false;
   if(typeof groupTabs!=='undefined' && await staffRead('receiptOwner:'+receipt)!=='ads')return false;
-  const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
-  const tab=await tabs.get(pin.tab).catch(()=>null);
-  if(!adTabMatches(pin,tab) || tab.discarded || tab.status!=='complete')return false;
-  const stage=record.protocol.stages[index].marker;
+  let journal=record;
+  if(record.retired) {
+    // Only restore legacy deferred submissions. Never revive a final export,
+    // an uncertain send or a job which has already started its next turn.
+    if(record.protocol || !validAdStages(route.protocol,job.id) ||
+       await staffRead(keyFor(route.protocol.stages[index+1].id)))return false;
+    journal={...record,retired:false,protocol:route.protocol,chatUrl:chat};
+  }
+  if(journal.chatUrl!==chat || journal.protocol?.version!==2 ||
+      journal.protocol.stages[index]?.id!==route.stage ||
+      journal.protocol.stages[index]?.marker!=='SC_AD_STAGE: '+route.stage)return false;
+  const stage=journal.protocol.stages[index].marker;
   const adRooms={[step.id]:{stage,marker,chat,order:0}};
+  const messages=[{type:'studio:bind',chat,rooms:adRooms},{type:'studio:room',op:'check',chat,stage,marker}];
+  const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
+  waiting('tab');
+  let tab=await tabs.get(pin.tab).catch(()=>null);
+  if(!tab && await reconnectStudioTab(pin,messages))tab=await tabs.get(pin.tab).catch(()=>null);
+  if(!adTabMatches(pin,tab) || tab.discarded || tab.status!=='complete')return false;
+  waiting('room');
   const probe=message=>companionMessage(pin.tab,message,{frameId:0}).catch(()=>null);
-  if(!(await probe({type:'studio:bind',chat,rooms:adRooms}))?.ok ||
-      (await probe({type:'studio:room',op:'check',chat,stage,marker}))?.state!=='bound')return false;
+  if(!(await probe(messages[0]))?.ok || (await probe(messages[1]))?.state!=='bound')return false;
+  if(record.retired || !journal.providerRejected) {
+    waiting('stage');
+    const proof=await probe({type:'project:room-state',chatUrl:chat,marker:stage,
+      complete:journal.protocol.stages[index].complete,anchor:journal.protocol.stages[0].marker});
+    if(!proof?.owned || !proof.sent || proof.chat_url!==chat || proof.generating || proof.complete ||
+       !proof.providerRejected || !proof.unavailable)return false;
+    journal={...journal,providerRejected:true,unavailable:true};
+  }
   const fresh=await staffRead(adStorage), current=await staffRead(key);
   if(fresh?.id!==local?.id || fresh?.receipt!==local?.receipt || fresh?.stopRequested ||
-      fresh?.transfer || fresh?.repair || pending.size || !current || current.retired ||
-      current.job!==job.id || current.index!==index || current.time!==record.time ||
+      fresh?.transfer || fresh?.repair || pending.size || !current || current.retired!==record.retired ||
+      current.state!=='submitted' || current.job!==job.id || current.index!==index || current.time!==record.time ||
       !adTabMatches(pin,await tabs.get(pin.tab).catch(()=>null)))return false;
+  studioContact=undefined;
+  if(journal!==record)await staffWrite(key,journal);
   await staffWrite(adStorage,{id:job.id,receipt,tab:pin.tab,windowId:pin.windowId,chat_url:chat,staged:true,adRooms});
   return true;
 }
@@ -457,7 +510,7 @@ async function adQueueTick() {
     if(matched && local.chat_url!==progress.chat_url)
       await staffWrite(adStorage,{...local,chat_url:progress.chat_url});
     const response = await pollAdCheckpoint(token, {
-                          staged_ads:true, ad_outcomes:true, cover_stage:proof,
+                          staged_ads:true, ad_outcomes:true, cover_stage:proof, restore_stages:!journal || !!journal.retired, studio_contact:studioContact,
                           id:local?.id, creative_refresh_reference:true, product_upload_reference:true,
                           state:matched && progress.blocked && !journal?.providerRejected ? 'blocked' : report.state,
                           reason:matched && progress.reason || report.reason, chat_url:matched ? progress.chat_url : undefined,
@@ -467,7 +520,16 @@ async function adQueueTick() {
                           repair_id:local?.repair?.id,repair_seen:repairStatus?.found?local.repair.id:undefined,
     });
     if (!response.ok) return;
-    const {job, busy, stop} = await response.json();
+    const {job, busy, stop, defer} = await response.json();
+    if(defer && local && defer.id===local.id && !pending.size && !local.stopRequested) {
+      await chrome.storage.local.remove(adStorage);
+      return;
+    }
+    if(!busy && job?.studio_resume && (job.id!==local?.id || routePending || !matched ||
+        !journal?.providerRejected || journal.retired || !local.adRooms?.[job.studio.id])) {
+      if(await restoreAdStudio(job,local))followUpAdTransfer('cover-settling');
+      return;
+    }
     if(stop?.id===local?.id && local) {
       const operation=pending.get(local.receipt);if(operation)operation.cancelled=true;
       if(!routePending && local.tab)await companionMessage(local.tab,{type:'project:cancel'},{frameId:0}).catch(()=>null);
@@ -483,10 +545,6 @@ async function adQueueTick() {
     }
     else if (job.stage === 'opening') await startAd(job);
     else if (job.studio) {
-      if(job.studio_resume && job.id!==local?.id) {
-        if(await restoreAdStudio(job,local))followUpAdTransfer('cover-settling');
-        return;
-      }
       if(staged && matched && job.id===local.id && job.studio.ad===local.id &&
           journal?.job===local.id && !journal.retired && journal.providerRejected && !progress.generating)
         await runAdStudio(token,job.studio,staged,journal);

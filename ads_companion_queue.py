@@ -97,7 +97,19 @@ def prepare(value):
     image = black.get('original_black_image_url')
     if not image:
         raise ValueError('No verified original Black-frame image is available for this product.')
-    reference = f"""Retrieve the original Black-frame product image at this exact verified Shopify image URL:
+    reference = frozen_reference(value, black)
+    dbx = Dropbox()
+    root = dbx.context['root_path']
+    folder = destination(dbx.api, root, result) + '/new-ads-' + value['upload']
+    dbx.api.ensure_folder_path(dbx.token, folder, root_path=root)
+    return dict(stage='opening', folder=folder, reference=black,
+                prompt=companion.delivery_prompt(result, reference, folder, value['upload']))
+
+
+def frozen_reference(value, black):
+    result, pid = value["result"], value["product_gid"]
+    image = black["original_black_image_url"]
+    return f"""Retrieve the original Black-frame product image at this exact verified Shopify image URL:
 {json.dumps(image)}
 Product: {json.dumps(result['product_name'])}; Shopify ID: {pid}.
 Black variant: {black['variant_id']}; verification page: {black['variant_url']}.
@@ -105,9 +117,3 @@ Use the full-resolution image itself as the reference for all three covers. Insp
 before generating and preserve its exact artwork and Black frame. Do not substitute
 a page screenshot, thumbnail, another product or another frame. If this image cannot
 be retrieved or verified, report SC_AD_BLOCKED and do not invent replacement artwork."""
-    dbx = Dropbox()
-    root = dbx.context['root_path']
-    folder = destination(dbx.api, root, result) + '/new-ads-' + value['upload']
-    dbx.api.ensure_folder_path(dbx.token, folder, root_path=root)
-    return dict(stage='opening', folder=folder, reference=black,
-                prompt=companion.delivery_prompt(result, reference, folder, value['upload']))

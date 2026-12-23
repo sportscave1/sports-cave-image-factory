@@ -31,6 +31,24 @@ def test_ad_room_size(size):
     assert (result == data) == (size == (1024, 1024))
 
 
+def test_rebuild_deferred_stages_from_the_original_new_ads_brief():
+    import ads_studio
+    import time
+    value = fixture('USA')
+    value.update(stage='generating', cover_index=0, resume_token='resume', last_chat_activity_at=time.time(),
+                 product_gid='gid://shopify/Product/123', folder='/fixture', chat_url='original',
+                 reference=dict(variant_id='456', variant_url='fixture', original_black_image_url='fixture-original'),
+                 ad_studio=dict(id='a'*32, version='v', rooms=[{}], index=0, sent=True, marker='room', planned=True))
+    del value['prompt']
+    assert 'protocol' not in ads_studio.checkpoint(value, {})['studio_resume']
+    route = ads_studio.checkpoint(value, {'restore_stages':True})['studio_resume']
+    assert route['protocol']['stages'][0]['id'] == route['stage']
+    assert 'fixture-original' in route['protocol']['stages'][1]['prompt']
+    assert 'prompt' not in value
+    value['source'] = 'creative_refresh'
+    assert 'protocol' not in ads_studio.checkpoint(value, {'restore_stages':True})['studio_resume']
+
+
 @pytest.mark.parametrize('prior_rejection', [False, True])
 def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection):
     from starlette.applications import Starlette

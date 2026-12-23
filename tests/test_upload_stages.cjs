@@ -641,6 +641,24 @@ test('Ads final export skips only locally placed slots and retains all copy rows
 });
 
 
+test('Three saved Photoshop covers request just the CSV with the original contract',async()=>{
+  const f=await workerFixture({ads:true}),{context,records,sent}=f;
+  const local={...records.publishAdJob,chatTab:10,adJob:job};
+  records['uploadStages:'+receipt].protocol.stages[3].prompt+=' Export the available JPEGs and the three-row ad_copy.csv. Export each cover as 1024 x 1024. Exact column order: frozen columns. Save the three JPEGs and populated ad_copy.csv individually. Attach the same four files together. Only when all three verified JPEGs and the verified CSV are downloadable';
+  for(let i=0;i<3;i++){
+    if(i===1)f.setComplete();else f.setUnavailable();
+    await context.observeUploadStage(local);f.advance();
+    await context.observeUploadStage(local);
+    await context.continueUploadStages(local,{version:2,index:i+1,placed:i===2?['0','1','2']:['0']});
+  }
+  assert.equal(sent.length,4);
+  assert.match(sent[3].prompt,/Attach only ad_copy.csv/);
+  assert.match(sent[3].prompt,/Exact column order: frozen columns/);
+  assert.doesNotMatch(sent[3].prompt,/JPEG|four files/);
+  assert.match(sent[3].prompt,/all three rows of ad_copy.csv/);
+});
+
+
 test('Staged Ads collection waits for the original tab even before any Photoshop placement',async()=>{
   const {context,records,chat,opened}=await workerFixture({ads:true});
   const owner=records.publishAdJob;

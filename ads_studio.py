@@ -84,6 +84,26 @@ def checkpoint(value, event):
         from design_publish_ad import _source_token
         reply['studio_resume'] = dict(receipt=_source_token(value['upload']), chat=value['chat_url'],
                                       marker=job['marker'], stage=stage_id(value['upload'], index), index=index)
+        if value.get('resume_token') and not bound:
+            value['detail'] = (f"Image {job['index']+1} · Waiting for Companion to reconnect the saved Photoshop room"
+                               if not event.get('chat_url') else
+                               f"Image {job['index']+1} · Checking original Ads stage before Photoshop")
+        contact = event.get('studio_contact')
+        if isinstance(contact, dict) and contact.get('id') == value['upload']:
+            reason = contact.get('reason')
+            if reason in ('journal', 'tab', 'room', 'stage'):
+                value['detail'] = f"Image {job['index']+1} · Reconnecting saved Photoshop room · {reason}"
+        # Older clients retired deferred journals like cancelled jobs. Supply
+        # only the frozen New Ads assignments for an explicit desktop repair.
+        if (event.get('restore_stages') is True and value.get('resume_token')
+                and value.get('source') == 'new_ads' and value.get('reference')
+                and not value.get('posting_id') and job.get('planned')):
+            from ads_companion_queue import frozen_reference
+            from ads_companion_stages import build
+            from design_publish_ad import delivery_prompt
+            original = frozen_reference(value, value['reference'])
+            prompt = delivery_prompt(value['result'], original, value['folder'], value['upload'])
+            reply['studio_resume']['protocol'] = build(dict(value, prompt=prompt))
     return reply
 
 

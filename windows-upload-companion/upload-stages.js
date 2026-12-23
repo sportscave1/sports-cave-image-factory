@@ -242,10 +242,18 @@ async function continueUploadStages(local, status) {
     if (stageStopped(local)) return;
     let prompt=!local.adJob && index===3 && status.recovered?.length ? status.recovery_finish : stage.prompt;
     if(local.adJob && index===3 && status.placed?.length){
-      const slots=status.placed.map(i=>Number(i)+1).join(', ');
-      prompt=prompt.replace('Export the approved JPEGs and the three-row ad_copy.csv.',
-        'The Companion already saved image slot(s) '+slots+' in Photoshop. Skip those JPEGs entirely. Export only the other approved JPEGs and all three rows of ad_copy.csv. Do not report locally saved slots as blocked or missing.')
-        .replace('all three verified JPEGs','all requested chat JPEGs');
+      const placed=new Set(status.placed);
+      const slots=[...placed].map(i=>Number(i)+1).join(', ');
+      const remaining=['collector-hallway.jpg','architectural-wall.jpg','man-cave.jpg'].filter((_,i)=>!placed.has(String(i)));
+      const files=[...remaining,'ad_copy.csv'].join(', ');
+      prompt=prompt.replace(/Export the (?:approved|available) JPEGs and the three-row ad_copy\.csv\./,
+        'The Companion already saved image slot(s) '+slots+' in Photoshop. Export only '+files+', including all three rows of ad_copy.csv. Never regenerate or attach locally saved images.')
+        .replace(/Export each cover as [\s\S]*?(?=Exact column order:)/,
+          remaining.length?'Export only these 1024 × 1024 sRGB JPEGs from the original successful slots: '+remaining.join(', ')+'\n\n':'')
+        .replace(/Label JPEG links [^\n]+\n*/, '')
+        .replace('Save the three JPEGs and populated ad_copy.csv','Save only '+files)
+        .replace('Attach the same four files together','Attach only '+files)
+        .replace('all three verified JPEGs and the verified CSV','all requested files ('+files+')');
     }
     if(notes.length) {
       const lines=prompt.split('\n');

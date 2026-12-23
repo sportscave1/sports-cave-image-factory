@@ -894,9 +894,9 @@ def tick(token, event, *, studio_event=None):
               AND NOT EXISTS (SELECT 1 FROM app_settings c
                   WHERE c.key='ads_job_control:' || (a.value->>'upload')
                     AND c.value->>'action' IN ('cancel','delete'))''', (PREFIX+'%', key))
-        cur.execute('''SELECT 1 FROM app_settings WHERE key=%s
+        cur.execute('''SELECT value ? 'ad_studio' AS studio FROM app_settings WHERE key=%s
             AND value->>'stage'='waiting' AND value ? 'resume_stage' ''', (PREFIX+reported,))
-        deferred_report = reported != value['upload'] and cur.fetchone() is not None
+        deferred_report = cur.fetchone() if reported != value['upload'] else None
         recovering = False
         if value['stage'] == 'waiting':
             _check_receipts(cur, [value])
@@ -921,6 +921,10 @@ def tick(token, event, *, studio_event=None):
         from ads_companion_controls import stopped
         if stopped(value['upload']): return {}
         if deferred_report:
+            # Deferring a saved Studio placement must not cancel its chat or
+            # destroy the remaining stage journal on the desktop.
+            if deferred_report['studio']:
+                return {'defer': {'id': reported}}
             return {'stop': {'id': reported}}
         if value['stage'] in ('complete', 'failed'):
             return {}
@@ -940,9 +944,13 @@ def tick(token, event, *, studio_event=None):
             return {'studio': result}
         delivered = event if event.get('id') == value['upload'] and not recovering else {}
         delivered = {**delivered, 'ad_outcomes': event.get('ad_outcomes') is True,
-                     'staged_ads': event.get('staged_ads') is True, 'product_upload_reference': event.get('product_upload_reference') is True}
+                     'staged_ads': event.get('staged_ads') is True,
+                     'restore_stages': event.get('restore_stages') is True, 'product_upload_reference': event.get('product_upload_reference') is True}
         if value.get('source') == 'creative_refresh':
             delivered = {**delivered, 'creative_refresh_reference': event.get('creative_refresh_reference') is True}
+        contact = event.get('studio_contact')
+        if isinstance(contact, dict) and contact.get('id') == value['upload']:
+            delivered['studio_contact'] = contact
         response = {'job': _step(key, value, job, delivered, age)}
         if value.pop('dependency_failed_at', None) is not None:
             write(key, value)

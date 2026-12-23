@@ -77,6 +77,18 @@ def test_legacy_overlaps_are_queued_without_rotating(queued_store, monkeypatch):
     assert read(queued_store, second)['stage'] == 'waiting'
 
 
+def test_waiting_photoshop_job_keeps_its_journal(queued_store, monkeypatch):
+    token, first, second = enqueue_pair(monkeypatch)
+    ads.tick(token, {})
+    value = read(queued_store, second)
+    value.update(stage='waiting', resume_stage='generating', ad_studio={'id':'room'})
+    ads.write(ads.PREFIX+second, value)
+    assert ads.tick(token, {'id': second}) == {'defer': {'id': second}}
+    assert read(queued_store, second)['ad_studio'] == {'id':'room'}
+    controls.action(USER, second, 'cancel')
+    assert ads.tick(token, {'id': second}) == {'stop': {'id': second}}
+
+
 def test_concurrent_ticks_only_run_one_step(queued_store, monkeypatch):
     token, first, second = enqueue_pair(monkeypatch)
     entered, finish = Event(), Event()
