@@ -49,6 +49,45 @@ def test_rebuild_deferred_stages_from_the_original_new_ads_brief():
     assert 'protocol' not in ads_studio.checkpoint(value, {'restore_stages':True})['studio_resume']
 
 
+@pytest.mark.parametrize('planned', [False, True])
+def test_retry_verified_room_transfer_only_twice(monkeypatch, planned):
+    import ads_studio
+    monkeypatch.setattr(studio, 'admin', lambda _: None)
+    room = dict(id='room', content_hash='a'*64)
+    job = dict(id='studio', version='first', rooms=[room], sent=True, planned=planned,
+               index=2, name=list(ads.COVERS.values())[2])
+    value = dict(stage='generating', upload='ad', ad_studio=job, cover_index=2,
+                 artifacts={'collector-hallway.jpg': {'id':'kept'}})
+
+    def pause():
+        event = dict(action='pause', ad='ad', id=job['id'], version=job['version'], reason='transfer')
+        assert ads_studio.transfer(value, {}, event, b'') == {}
+        return event
+
+    for attempt in (1, 2):
+        stale = pause()
+        assert value['stage'] == 'generating' and job['placement_retries'] == attempt
+        assert not job['planned'] and job['rooms'] == [room] and job['sent']
+        assert value['cover_index'] == 2 and value['artifacts']['collector-hallway.jpg']['id'] == 'kept'
+        with pytest.raises(ValueError, match='already changed'):
+            ads_studio.transfer(value, {}, dict(stale, action='output', slot=2), b'')
+    pause()
+    assert value['stage'] == 'failed' and job['placement_retries'] == 2
+
+
+@pytest.mark.parametrize('case', ['no_room','review','review_opened','source'])
+def test_no_automatic_retry_on_unverified_input_or_manual_review(monkeypatch, case):
+    import ads_studio
+    monkeypatch.setattr(studio, 'admin', lambda _: None)
+    job = dict(id='s', version='v', rooms=[] if case == 'no_room' else [{}], sent=True,
+               index=0, name=list(ads.COVERS.values())[0], planned=True,
+               review=case == 'review', review_opened=case == 'review_opened')
+    value = dict(stage='generating', upload='ad', ad_studio=job, cover_index=0)
+    event = dict(action='pause', ad='ad', id='s', version='v', reason='source' if case == 'source' else 'transfer')
+    assert ads_studio.transfer(value, {}, event, b'') == {}
+    assert value['stage'] == 'failed' and 'placement_retries' not in job
+
+
 @pytest.mark.parametrize('prior_rejection', [False, True])
 def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection):
     from starlette.applications import Starlette

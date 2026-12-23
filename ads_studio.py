@@ -97,7 +97,7 @@ def checkpoint(value, event):
         # only the frozen New Ads assignments for an explicit desktop repair.
         if (event.get('restore_stages') is True and value.get('resume_token')
                 and value.get('source') == 'new_ads' and value.get('reference')
-                and not value.get('posting_id') and job.get('planned')):
+                and not value.get('posting_id')):
             from ads_companion_queue import frozen_reference
             from ads_companion_stages import build
             from design_publish_ad import delivery_prompt
@@ -148,6 +148,7 @@ def transfer(value, requester, event, data):
         plan = studio._plan(job, single=True)
         plan['ad_frame'] = True
         job['planned'] = True
+        value['detail'] = f'Photoshop · placing the approved master in image {index+1}'
         return plan
     if action == 'send' and not job['rooms'] and not job['sent']:
         job.update(sent=True, sent_at=int(time.time()))
@@ -186,12 +187,18 @@ def transfer(value, requester, event, data):
             job['review'] = True
             message = ('Could not verify all four inner frame edges. '
                        'Press Play to align the saved room on the paired desktop.')
-        if reason in ('photoshop', 'host') and job.get('planned') and not job.get('review'):
+        # A transient plan, poll or output transfer can fail before the
+        # desktop receives an acknowledgement. Never replay a room request.
+        # Rotate the version so a late response cannot occupy a retried slot.
+        saved_room = job.get('sent') and len(job['rooms']) == 1
+        retryable = reason == 'transfer' or (reason in ('photoshop', 'host') and job.get('planned'))
+        if saved_room and retryable and not job.get('review') and not job.get('review_opened'):
             retries = job.get('placement_retries', 0)
             if retries < 2:
+                operation = 'transfer' if reason == 'transfer' else 'placement'
                 job.update(placement_retries=retries+1, planned=False, version=uuid4().hex)
                 value.update(last_chat_activity_at=time.time(),
-                             detail=f'Image {index+1} · Retrying saved Photoshop placement ({retries+1}/2)')
+                             detail=f'Image {index+1} · Retrying saved Photoshop {operation} ({retries+1}/2)')
                 return {}
         if reason == 'transfer' and not job['rooms']:
             message = 'Room transfer or image validation failed. Keep the room chat open to retry.'
