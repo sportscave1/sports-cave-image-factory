@@ -356,6 +356,44 @@ async function ownedAdTab(owner) {
   return adTabMatches(owner,await chrome.tabs.get(owner.tab).catch(()=>null));
 }
 
+// Recover a saved placement after a later ad took the current-job slot.
+// No new tab, prompt, or Send permit. The next tick rechecks ownership.
+async function restoreAdStudio(job, local) {
+  const route=job.studio_resume, step=job.studio;
+  if(!route || !step || step.rooms!==1 || step.ad!==job.id || !queueId.test(job.id) ||
+      !suppliedReceipt.test(route.receipt) || !adChat.test(route.chat) ||
+      !/^[a-f0-9]{32}$/.test(step.id) || ![0,1,2].includes(route.index) ||
+      !route.marker?.startsWith('SC_STUDIO_'+step.id+'_') ||
+      !/^SC_STUDIO_[a-f0-9]{32}_[123]_\d+$/.test(route.marker) ||
+      local?.stopRequested || local?.transfer || local?.repair || pending.size)return false;
+  const {receipt,chat,marker,index}=route;
+  const pin=await staffRead('adOwner:'+receipt);
+  const key=uploadStagesKey(receipt);
+  const record=await staffRead(key);
+  if(!pin || pin.id!==job.id || pin.chat_url!==chat || !record || record.job!==job.id ||
+      record.retired || record.chatUrl!==chat || record.state!=='submitted' ||
+      record.index!==index || record.protocol?.version!==2 || !record.providerRejected ||
+      record.protocol.stages[index]?.id!==route.stage ||
+      record.protocol.stages[index]?.marker!=='SC_AD_STAGE: '+route.stage ||
+      (await staffRead(keyFor(receipt)))?.state!=='submitted')return false;
+  if(typeof groupTabs!=='undefined' && await staffRead('receiptOwner:'+receipt)!=='ads')return false;
+  const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
+  const tab=await tabs.get(pin.tab).catch(()=>null);
+  if(!adTabMatches(pin,tab) || tab.discarded || tab.status!=='complete')return false;
+  const stage=record.protocol.stages[index].marker;
+  const adRooms={[step.id]:{stage,marker,chat,order:0}};
+  const probe=message=>companionMessage(pin.tab,message,{frameId:0}).catch(()=>null);
+  if(!(await probe({type:'studio:bind',chat,rooms:adRooms}))?.ok ||
+      (await probe({type:'studio:room',op:'check',chat,stage,marker}))?.state!=='bound')return false;
+  const fresh=await staffRead(adStorage), current=await staffRead(key);
+  if(fresh?.id!==local?.id || fresh?.receipt!==local?.receipt || fresh?.stopRequested ||
+      fresh?.transfer || fresh?.repair || pending.size || !current || current.retired ||
+      current.job!==job.id || current.index!==index || current.time!==record.time ||
+      !adTabMatches(pin,await tabs.get(pin.tab).catch(()=>null)))return false;
+  await staffWrite(adStorage,{id:job.id,receipt,tab:pin.tab,windowId:pin.windowId,chat_url:chat,staged:true,adRooms});
+  return true;
+}
+
 async function originalAdRoute(local,job,matched) {
   const route=job.recovery_chat, url=route?.url;
   const record=await staffRead(uploadStagesKey(local.receipt));
@@ -445,6 +483,10 @@ async function adQueueTick() {
     }
     else if (job.stage === 'opening') await startAd(job);
     else if (job.studio) {
+      if(job.studio_resume && job.id!==local?.id) {
+        if(await restoreAdStudio(job,local))followUpAdTransfer('cover-settling');
+        return;
+      }
       if(staged && matched && job.id===local.id && job.studio.ad===local.id &&
           journal?.job===local.id && !journal.retired && journal.providerRejected && !progress.generating)
         await runAdStudio(token,job.studio,staged,journal);

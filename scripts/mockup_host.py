@@ -90,6 +90,7 @@ def process(plan, root):
     if (height > width) != plan['portrait'] or not height or not width:
         raise ValueError('Orientation mismatch')
     ratio = width/height
+    single_ad = plan.get('ad_frame') is True and plan['first'] == 2 and plan['rooms'][:2] == [None, None]
     for index in range(plan['first'], 3):
         if read() != {'next': index}:
             return
@@ -99,9 +100,17 @@ def process(plan, root):
             if abs(im.width-im.height) > 1 or not 768 <= im.width <= 4096:
                 raise ValueError('Wrong image size')
             suffix = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}[im.format]
-            points = corners.detect(np.asarray(im.convert('L')), ratio)
+            gray = np.asarray(im.convert('L'))
+            if single_ad:
+                import ad_frame
+                points = ad_frame.locate(gray, ratio, corners)
+            else:
+                points = corners.detect(gray, ratio)
         room = raw.with_suffix(suffix)
         raw.rename(room)
+        if single_ad and points is None and not plan['review']:
+            send(type='error', reason='glass')
+            return
         if points is None or plan['review']:
             send(type='review', slot=index)
             if read() != {'review': index}:
@@ -113,6 +122,8 @@ def process(plan, root):
         output = root/f'finished-{index}.jpg'
         try:
             render(psd, room, output, points)
+            if single_ad:
+                ad_frame.verify_output(room, output, points)
         except Exception:
             send(type='error', reason='photoshop')
             return

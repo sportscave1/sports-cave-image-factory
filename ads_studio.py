@@ -77,7 +77,14 @@ def checkpoint(value, event):
     if time.time() - value['last_chat_activity_at'] > 3600:
         raise ValueError('Check the saved room and Photoshop before resuming this cover.')
     value['cover_alert'] = f"Image {job['index']+1} of 3 · Photoshop fallback"
-    return dict(id=value['upload'], stage='generating', studio=_step(value))
+    reply = dict(id=value['upload'], stage='generating', studio=_step(value))
+    if job['rooms'] and job.get('sent'):
+        # Another queued ad can replace the desktop's current-job pointer.
+        # Restore observation only from the pinned tab and its own journal.
+        from design_publish_ad import _source_token
+        reply['studio_resume'] = dict(receipt=_source_token(value['upload']), chat=value['chat_url'],
+                                      marker=job['marker'], stage=stage_id(value['upload'], index), index=index)
+    return reply
 
 
 def _ad_room(data):
@@ -119,6 +126,7 @@ def transfer(value, requester, event, data):
         return _step(value)
     if action == 'plan':
         plan = studio._plan(job, single=True)
+        plan['ad_frame'] = True
         job['planned'] = True
         return plan
     if action == 'send' and not job['rooms'] and not job['sent']:
@@ -128,11 +136,13 @@ def transfer(value, requester, event, data):
         job['rooms'].append(studio._file(job, _ad_room(data), False))
         value['detail'] = f'Photoshop · placing the approved master in image {index+1}'
     elif action == 'review' and job.get('planned'):
+        job['review_opened'] = True
         value['detail'] = f'Check the frame corners for image {index+1} on the paired desktop'
     elif action == 'output' and job.get('planned') and event.get('slot') == 2:
         with Image.open(BytesIO(data)) as output:
             if output.size != (1024, 1024) or output.format != 'JPEG':
                 raise ValueError('Invalid Photoshop cover.')
+            output.load()
         digest = content_hash(data)
         if (not data or digest == job['rooms'][0]['content_hash']
                 or any(r['hash'] == digest for r in value.get('artifacts', {}).values())
@@ -151,7 +161,19 @@ def transfer(value, requester, event, data):
         return {}
     elif action == 'pause' and event.get('reason') in studio.ERRORS:
         message = studio.ERRORS[event['reason']]
-        if event['reason'] == 'transfer' and not job['rooms']:
+        reason = event['reason']
+        if reason == 'glass' and job.get('planned') and not job.get('review_opened'):
+            job['review'] = True
+            message = ('Could not verify all four inner frame edges. '
+                       'Press Play to align the saved room on the paired desktop.')
+        if reason in ('photoshop', 'host') and job.get('planned') and not job.get('review'):
+            retries = job.get('placement_retries', 0)
+            if retries < 2:
+                job.update(placement_retries=retries+1, planned=False, version=uuid4().hex)
+                value.update(last_chat_activity_at=time.time(),
+                             detail=f'Image {index+1} · Retrying saved Photoshop placement ({retries+1}/2)')
+                return {}
+        if reason == 'transfer' and not job['rooms']:
             message = 'Room transfer or image validation failed. Keep the room chat open to retry.'
         value.update(stage='failed', recovery_checked_version=1,
                      detail=f"Image {index+1} · " + message)

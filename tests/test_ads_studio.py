@@ -128,6 +128,18 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     plan = send(room,'plan')
     assert plan['first'] == 2 and plan['rooms'][:2] == [None,None]
     assert plan['rooms'][2]['hash'] == receipts.content_hash(image('black'))
+    assert plan['ad_frame'] is True
+    resume = poll(1,**blocked)['studio_resume']
+    assert resume == dict(receipt=ads._source_token(job),chat=chat,marker=sent['marker'],
+                          stage=stages.stage_id(job,1),index=1)
+    for reason in ('photoshop', 'host'):
+        assert send(room,'pause',reason=reason) == {}
+        send(room,'output',image('red'),slot=2,status=409)
+        current = poll(1,**blocked)['studio']
+        assert current['version'] != room['version'] and current['id'] == room['id']
+        assert current['rooms'] == 1 and 'prompt' not in current
+        room = current
+        assert send(room,'plan') == plan
     review = send(room,'review')
     send(review,'output',image('black'),slot=2,status=409)
     send(review,'output',image('red'),slot=1,status=409)
@@ -163,3 +175,25 @@ def test_frozen_room_prompt_by_market(country):
         assert 'Shopify' not in scene and 'GLAZING:' not in scene
         if 'glazing requirement using ' in visual:
             assert visual.split('glazing requirement using ')[1].split(', consistent with')[0] in scene
+
+
+@pytest.mark.parametrize('reason,reviewed,expected', [
+    ('glass', False, 'Could not verify all four'),
+    ('glass', True, 'Corner review closed'),
+    ('photoshop', False, 'Photoshop could not verify'),
+])
+def test_pause_after_exhaustion_preserves_room(monkeypatch, reason, reviewed, expected):
+    from ads_studio import transfer
+    monkeypatch.setattr(studio, 'admin', lambda _: None)
+    room = dict(id='room')
+    job = dict(index=2, id='studio', version='v', name=list(ads.COVERS.values())[2],
+               planned=True, rooms=[room], review_opened=reviewed, placement_retries=2)
+    value = dict(stage='generating', upload='job', cover_index=2, ad_studio=job)
+    event = dict(id='studio', version='v', ad='job', action='pause', reason=reason)
+    assert transfer(value, {}, event, b'') == {}
+    assert value['stage']=='failed' and expected in value['detail']
+    assert job['rooms']==[room] and value['cover_index']==2
+    if reason=='glass' and not reviewed:
+        assert job['review'] is True
+    with pytest.raises(ValueError):
+        transfer(value, {}, event, b'')
