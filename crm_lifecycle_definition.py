@@ -1,6 +1,6 @@
 """Editable lifecycle starter content, using the existing document contract."""
 from copy import deepcopy
-from crm_automation_definition import new_flow, email_step
+from crm_automation_definition import new_flow, email_step, pos_delay
 from crm_campaign_content import new_document
 from crm_html_workspace import html_document
 
@@ -57,4 +57,10 @@ def is_lifecycle(row):
 def timing_label(step):
     labels = {'subscription':'confirmed subscription', 'payment':'verified payment',
               'fulfilment':'verified fulfilment', 'delivery':'confirmed delivery (or configured fulfilment fallback)', 'last_purchase':'latest qualifying purchase'}
-    return ' after ' + labels[step['anchor']]
+    label = ' after ' + labels[step['anchor']]
+    pos = pos_delay(step)
+    if pos is not None:
+        from crm_automation_timing import delay_controls
+        amount, unit = delay_controls(pos)
+        label += f' online · POS {amount} {unit.lower()} after verified fulfilment'
+    return label

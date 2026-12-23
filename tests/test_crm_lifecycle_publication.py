@@ -35,6 +35,29 @@ class LifecyclePublicationTests(unittest.TestCase):
         for step in flow['emails']:step['document']=document()
         return self.store.save_flow(ADMIN,row['id'],row['name'],flow,1)
 
+    def test_add_and_duplicate_do_not_publish_or_enroll(self):
+        from crm_automation_definition import draft_email
+        from scripts.post_checkout_media import prepare
+        from tests.test_crm_lifecycle_add_email import checkout
+        for kind in ('welcome', 'post_purchase', 'win_back'):
+            row = self.expanded(kind)
+            self.job(row)
+            self.run_job()
+            live = self.state(row)
+            self.assertEqual(live['status'], 'ACTIVE')
+            draft = deepcopy(live['config']['draft'])
+            if kind == 'post_purchase':
+                draft = prepare(checkout())
+            draft['emails'].append(draft_email(draft, source=draft['emails'][1], duplicate=True))
+            draft['emails'].append(draft_email(draft))
+            saved = self.store.save_flow(ADMIN, row['id'], row['name'], draft, live['config']['revision'])
+            self.assertEqual(saved['config']['draft'], draft)
+            for field in ('published_version', 'published', 'published_flow'):
+                self.assertEqual(saved['config'][field], live['config'][field])
+            self.assertEqual(saved['steps'], live['steps'])
+            self.assertEqual(self.store.q('SELECT count(*) AS n FROM crm_automation_enrollments WHERE automation_id=%s',
+                                           (row['id'],), True)['n'], 0)
+
     def test_all_five_durable_publish_pause_resume_edit_and_immutable_versions(self):
         for kind in ('welcome','post_purchase','win_back','fulfilled','abandoned'):
             with self.subTest(kind=kind):

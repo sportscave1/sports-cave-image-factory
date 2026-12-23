@@ -42,7 +42,7 @@ class AutomationUiTests(unittest.TestCase):
         self.assertIn('flow_email_control(flow',settings)
         self.assertIn('add_email_controls(store,user,editor,key)',settings)
         self.assertIn("st.selectbox('Trigger'",settings)
-        self.assertIn("st.number_input('Delay",settings)
+        self.assertIn("delay_setting(step['delay_seconds']",settings)
         self.assertIn("st.selectbox('Flow email'",inspect.getsource(flow_email_control))
         self.assertIn("st.button('Duplicate email'",inspect.getsource(add_email_controls))
 
@@ -135,7 +135,7 @@ class AutomationUiTests(unittest.TestCase):
         source=Path('crm_automation_ui.py').read_text(encoding='utf-8')
         for name in ('composer_form(','toolbar(','mode=\'automation\'','composer_canvas('):self.assertIn(name,source)
         self.assertIn('test_control(',Path('crm_automation_toolbar.py').read_text(encoding='utf-8'))
-        self.assertIn('automation_size_meter(cache)',Path('crm_abandoned_checkout_ui.py').read_text(encoding='utf8'))
+        self.assertIn('size_meter(editor,key,cfg)',Path('crm_automation_toolbar.py').read_text(encoding='utf8'))
         self.assertNotIn('text_area(',source)
         self.assertNotIn('market_control(',source)
         self.assertNotIn('timing_control(',source)

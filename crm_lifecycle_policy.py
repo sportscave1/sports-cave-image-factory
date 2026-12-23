@@ -1,6 +1,7 @@
 """Deterministic eligibility and event-anchored deadlines for lifecycle drafts."""
 from datetime import timedelta
 from crm_logic import date, consent
+from crm_automation_definition import pos_delay
 
 def qualifying(order):
     return bool(order and order.get('fullyPaid') is True and not order.get('cancelledAt')
@@ -48,7 +49,9 @@ def preview(flow, customer, orders, at, *, suppressed=False, subscribed_at=None,
             if request:
                 index=request['product_index']
                 absent=index>=len((order or {}).get('review_products',[]))
-                if (order or {}).get('sourceName')=='pos':offset=(7+5*index)*86400
+            if (order or {}).get('sourceName')=='pos':
+                pos = pos_delay(step)
+                if pos is not None:offset = pos
         if kind == 'post_purchase' and step['anchor'] == 'delivery':
             base = date((order or {}).get('delivered_at'))
             if not base:
@@ -82,7 +85,7 @@ def order_from_ledger(row, events=()):
     completed = [date(f.get('createdAt') or f.get('created_at')) for f in fulfilments
                  if str(f.get('status','')).upper() == 'SUCCESS'] if fulfilled == 'FULFILLED' else []
     completed += [date(e['occurred_at']) for e in events if e['topic'] == 'orders/fulfilled' and fulfilled == 'FULFILLED']
-    result=dict(id=row['shopify_order_id'], name=row.get('order_name') or row.get('order_number'),
+    result=dict(sourceName=raw.get('sourceName') or raw.get('source_name'),id=row['shopify_order_id'], name=row.get('order_name') or row.get('order_number'),
         createdAt=row.get('created_at'), paid_at=min(paid) if paid else None,
         fullyPaid=state in ('PAID', 'PARTIALLY_REFUNDED'), displayFinancialStatus=state,
         displayFulfillmentStatus=fulfilled, cancelledAt=row.get('cancelled_at'),

@@ -7,7 +7,7 @@ import streamlit as st
 from crm_automation_analytics_ui import read,arm,state,checkout_panel
 from crm_checkout_analytics import PERIODS,window,report
 from crm_automation_home_data import step_metrics
-from crm_automation_definition import email_step,status
+from crm_automation_definition import draft_email,status
 from crm_automation_timing import delay_controls
 from crm_flow_builder import save,edit_sequence
 
@@ -250,10 +250,8 @@ def sequence(shop,store,user,identity,period):
             with st.container(width=302,key='flow-actions-'+sid):
                 controls(store,user,row,s,i)
     if status(row)!='ARCHIVED' and st.button('+ Add Email',key='flow-add-'+str(identity)):
-        draft=deepcopy(flow);step=email_step(delay_seconds=86400)
-        if flow.get('lifecycle_version'):
-            step['anchor']=flow['emails'][0]['anchor'] if flow['emails'] else {'welcome':'subscription','post_purchase':'payment','win_back':'last_purchase'}[flow['trigger']]
-        draft['emails'].append(step);commit(store,user,row,draft)
+        draft=deepcopy(flow)
+        draft['emails'].append(draft_email(flow));commit(store,user,row,draft)
     step_performance(store,identity,slots,detail_slots)
     preview=next((s for s in flow['emails'] if s['step_id']==st.session_state.get('flow_preview_step')),None)
     if preview:

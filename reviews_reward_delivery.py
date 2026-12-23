@@ -32,9 +32,23 @@ def message(row,unsubscribe):
     return {'subject':'Your Sports Cave photo/video reward','html':f'<p>Thank you for sharing your photo or video.</p><p>Your {percent}% reward code: <strong>{code}</strong></p><p>For your customer account, one purchase, expires 30 days after issue. Cannot combine with other discounts. Your reward does not depend on your star rating.</p><p><a href="{url}">Unsubscribe</a></p>',
       'text':text+'\nUnsubscribe: '+unsubscribe,'unsubscribe_url':unsubscribe}
 
+def delivery_enabled(env):
+    return env.get('REVIEW_REWARDS_DELIVERY_ENABLED','').lower()=='true'
+
+
+def delivery_configured(env=None):
+    """Report the worker gates without issuing codes or exposing provider settings."""
+    from crm_resend import MarketingDisabled
+    env=os.environ if env is None else env
+    if not delivery_enabled(env):return False
+    try:Config(env).require_send()
+    except MarketingDisabled:return False
+    return True
+
+
 def tick(store,shop=None,mailer=None,env=None):
     env=os.environ if env is None else env
-    if env.get('REVIEW_REWARDS_DELIVERY_ENABLED','').lower()!='true':return None
+    if not delivery_enabled(env):return None
     config=Config(env)
     config.require_send()
     if not store.collection_settings()['rewards_enabled']:return None

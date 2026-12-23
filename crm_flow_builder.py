@@ -2,9 +2,8 @@
 from table_design import TABLE_ROW_HEIGHT
 from copy import deepcopy
 from datetime import timedelta
-import uuid
 import streamlit as st
-from crm_automation_definition import TRIGGERS, email_step, validate
+from crm_automation_definition import TRIGGERS, draft_email, validate
 from crm_automation_timing import delay_controls
 from crm_logic import now, date
 
@@ -17,8 +16,7 @@ def edit_sequence(flow,step_id,action):
     result=deepcopy(flow);steps=result['emails']
     index=next(i for i,s in enumerate(steps) if s['step_id']==step_id)
     if action=='duplicate':
-        clone=deepcopy(steps[index]);clone['step_id']=str(uuid.uuid4())
-        clone['name']=(clone.get('name') or 'Email')+' copy';steps.insert(index+1,clone)
+        steps.insert(index+1,draft_email(result,source=steps[index],duplicate=True))
     elif action=='delete':
         if len(steps)==1:raise ValueError('Keep at least one email in the draft.')
         steps.pop(index)

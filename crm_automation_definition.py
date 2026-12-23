@@ -1,5 +1,6 @@
 """Native automation definitions around the shared email document contract."""
 from copy import deepcopy
+import json
 import uuid
 from crm_campaign_content import new_document, validate_document
 
@@ -19,6 +20,47 @@ RULE_FIELDS={'market':'Market','customer_country':'Customer country','checkout_c
 def email_step(document=None, delay_seconds=0):
     return {'step_id': str(uuid.uuid4()), 'delay_seconds': delay_seconds,
             'document': deepcopy(document or new_document())}
+
+
+LIFECYCLE_ANCHORS = {
+    'welcome': ('subscription',),
+    'post_purchase': ('payment', 'delivery', 'fulfilment'),
+    'win_back': ('last_purchase',),
+}
+
+
+def pos_delay(step):
+    """Native product slots have fixed POS timing independent of online edits."""
+    request = step.get('review_request')
+    if request and 'product_index' in request:
+        return (7 + 5 * request['product_index']) * 86400
+    return step.get('pos_delay_seconds')
+
+
+def draft_email(flow, *, source=None, duplicate=False):
+    """Build a new step without inheriting product identity or invitation links."""
+    previous = source or (flow['emails'][-1] if flow['emails'] else {})
+    lifecycle = flow.get('lifecycle_version')
+    delay = previous.get('delay_seconds', 86400) if lifecycle or source else 86400
+    doc = None
+    if duplicate and previous and not previous.get('review_request'):
+        # Invitations may also live in custom HTML, banners or compatibility mirrors.
+        encoded = json.dumps(previous['document']).lower()
+        if not any(marker in encoded for marker in ('trustpilot.com', 'sc_review_', '/reviews/request/')):
+            doc = previous['document']
+    step = email_step(doc, delay)
+    if duplicate and 'enabled' in previous:
+        step['enabled'] = previous['enabled']
+    if doc is not None:
+        step['name'] = (previous.get('name') or 'Email')[:145] + ' copy'
+    if lifecycle:
+        step['anchor'] = previous.get('anchor', LIFECYCLE_ANCHORS[flow['trigger']][0])
+        if flow['trigger'] == 'post_purchase':
+            step['requires_fulfilment'] = previous.get('requires_fulfilment', False)
+            pos = pos_delay(previous)
+            if pos is not None:
+                step['pos_delay_seconds'] = pos
+    return step
 
 
 def new_flow(trigger='welcome'):
@@ -66,7 +108,12 @@ def validate(flow, *, draft=False):
     if not isinstance(flow['emails'],list) or (not draft and not flow['emails']): raise ValueError('Add an email.')
     seen=set()
     for step in flow['emails']:
-        if not isinstance(step,dict) or set(step)-{'step_id','delay_seconds','document','name','enabled','anchor','requires_fulfilment','review_request'} or not {'step_id','delay_seconds','document'}.issubset(step): raise ValueError('Invalid email step.')
+        if not isinstance(step,dict) or set(step)-{'step_id','delay_seconds','document','name','enabled','anchor','requires_fulfilment','review_request','pos_delay_seconds'} or not {'step_id','delay_seconds','document'}.issubset(step): raise ValueError('Invalid email step.')
+        if 'pos_delay_seconds' in step:
+            pos = step['pos_delay_seconds']
+            if (not step.get('requires_fulfilment') or step.get('anchor') != 'fulfilment'
+                    or step.get('review_request') or type(pos) is not int or not 0 <= pos <= 365*86400):
+                raise ValueError('POS delays require a verified fulfilment follow-up and a delay of at most one year.')
         if step.get('review_request'):
             from reviews_journey import validate_request
             validate_request(step['review_request'],flow['trigger'])
@@ -74,7 +121,7 @@ def validate(flow, *, draft=False):
         if 'requires_fulfilment' in step and (not flow.get('lifecycle_version') or flow['trigger']!='post_purchase' or type(step['requires_fulfilment']) is not bool):
             raise ValueError('Fulfilment eligibility requires a Post Purchase lifecycle step.')
         if flow.get('lifecycle_version'):
-            allowed={'welcome':('subscription',),'post_purchase':('payment','delivery','fulfilment'),'win_back':('last_purchase',)}[flow['trigger']]
+            allowed=LIFECYCLE_ANCHORS[flow['trigger']]
             if step.get('anchor') not in allowed:raise ValueError('Choose a verified timing event for this flow.')
         elif 'anchor' in step:raise ValueError('Event anchors require a lifecycle flow.')
         if type(step.get('enabled',True)) is not bool:raise ValueError('Invalid email enabled state.')

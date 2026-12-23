@@ -55,6 +55,13 @@ def main(argv=None):
     # slow file transfers must not delay the existing email delivery cycle.
     def reviews_run():
         from reviews_worker import tick
+        from reviews_reward_delivery import delivery_configured
+        logger=logging.getLogger('reviews_worker')
+        logger.setLevel(logging.INFO)
+        try:
+            logger.info('review_reward_delivery_configured=%s',delivery_configured())
+        except Exception:
+            logger.warning('review_reward_configuration_unavailable')
         while not stop.is_set():
             try:tick()
             except Exception as exc:logging.getLogger(__name__).warning('review_worker_cycle_failed type=%s',type(exc).__name__)

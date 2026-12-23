@@ -2,7 +2,7 @@
 from copy import deepcopy
 import uuid
 import streamlit as st
-from crm_automation_definition import TRIGGERS,MARKETS,email_step,status
+from crm_automation_definition import TRIGGERS,MARKETS,draft_email,status
 from crm_automation_store import AutomationStore
 from crm_automation_read_cache import job
 from crm_store import StoreUnavailable
@@ -87,7 +87,7 @@ def add_email_controls(store,user,editor,key):
         fresh=store.flow(editor['id']);definition=deepcopy(fresh['config']['draft'])
         index=next(i for i,s in enumerate(definition['emails']) if s['step_id']==store.step_id)
         source=definition['emails'][index]
-        definition['emails'].insert(index+1,email_step(source['document'],source['delay_seconds']))
+        definition['emails'].insert(index+1,draft_email(definition,source=source,duplicate=True))
         store.save_flow(user,editor['id'],fresh['name'],definition,fresh['config']['revision']);changed()
         request_email(definition['emails'][index+1]['step_id']);st.session_state.pop('automation_editor',None);st.rerun()
     add,blank=st.columns(2)
@@ -95,10 +95,20 @@ def add_email_controls(store,user,editor,key):
         if column.button(label,key=key+str(duplicate)):
             if not flush_current(force=True):return
             current=store.flow(editor['id']);new=deepcopy(current['config']['draft'])
-            new['emails'].append(email_step(new['emails'][-1]['document'] if duplicate else None,86400))
-            saved=store.save_flow(user,editor['id'],editor['name'],new,current['config']['revision'])
+            new['emails'].append(draft_email(new,duplicate=duplicate))
+            saved=store.save_flow(user,editor['id'],current['name'],new,current['config']['revision'])
             request_email(saved['config']['draft']['emails'][-1]['step_id'])
             st.session_state.pop('automation_editor',None);changed();st.rerun()
+
+
+def delay_setting(seconds, key, label='Delay'):
+    from crm_automation_timing import delay_controls
+    initial,unit=delay_controls(seconds)
+    amount_slot,unit_slot=st.columns([2,1])
+    with amount_slot:delay=st.number_input(label,min_value=0,max_value=525600,value=initial,step=1,key=key+'delay')
+    with unit_slot:units=st.selectbox(label+' unit',['Minutes','Hours','Days'],index=['Minutes','Hours','Days'].index(unit),key=key+'delay_unit')
+    if (delay,units)==(initial,unit):return seconds
+    return int(delay)*{'Minutes':60,'Hours':3600,'Days':86400}[units]
 
 
 def settings_control(editor,key):
@@ -109,7 +119,7 @@ def settings_control(editor,key):
     anchor=step.get('anchor');fulfilment=step.get('requires_fulfilment',False)
     if flow.get('lifecycle_version') and flow['trigger']=='post_purchase':
         anchors=['payment','delivery','fulfilment']
-        anchor=st.selectbox('Timing event',anchors,index=anchors.index(anchor),disabled=bool(step.get('review_request')),key=key+'anchor')
+        anchor=st.selectbox('Timing event',anchors,index=anchors.index(anchor),disabled=bool(step.get('review_request')) or 'pos_delay_seconds' in step,key=key+'anchor')
         if step.get('review_request'):
             st.caption('Native review request for purchased product '+str(step['review_request']['product_index']+1)+' of up to 3. Online: 14 days after fulfilment, then 5-day intervals. POS: 7 days, then 5-day intervals. No reminders.')
         fulfilment=st.checkbox('Require successful fulfilment',value=fulfilment,disabled=fulfilment,key=key+'fulfilment')
@@ -141,19 +151,17 @@ def settings_control(editor,key):
     if flow.get('lifecycle_version'):
         from crm_lifecycle_definition import timing_label
         st.caption('Timing'+timing_label(step))
-    from crm_automation_timing import delay_controls
-    initial,unit=delay_controls(step['delay_seconds'])
-    amount_slot,unit_slot=st.columns([2,1])
-    with amount_slot:delay=st.number_input('Delay',min_value=0,max_value=525600,value=initial,step=1,key=key+'delay')
-    with unit_slot:units=st.selectbox('Delay unit',['Minutes','Hours','Days'],index=['Minutes','Hours','Days'].index(unit),key=key+'delay_unit')
     st.caption('Flow status · '+status(row)+' · fresh consent and suppressions checked before every email')
     desired=deepcopy(flow);desired.update(trigger=kind,rules=rules,reentry_days=days)
     desired_step=next(s for s in desired['emails'] if s['step_id']==store.step_id)
+    label='Online delay' if 'pos_delay_seconds' in step else 'Delay'
+    desired_step['delay_seconds']=delay_setting(step['delay_seconds'],key,label)
+    if 'pos_delay_seconds' in step:
+        desired_step['pos_delay_seconds']=delay_setting(step['pos_delay_seconds'],key+'pos_','POS delay')
     if step_name!=step.get('name',''):desired_step['name']=step_name
     if anchor:desired_step['anchor']=anchor
     if flow.get('lifecycle_version') and flow['trigger']=='post_purchase' and fulfilment!=step.get('requires_fulfilment',False):desired_step['requires_fulfilment']=fulfilment
     store.preview_trigger=kind
-    next(s for s in desired['emails'] if s['step_id']==store.step_id)['delay_seconds']=step['delay_seconds'] if (delay,units)==(initial,unit) else int(delay)*{'Minutes':60,'Hours':3600,'Days':86400}[units]
     if desired!=flow:
         from crm_automation_definition import validate
         try:validate(desired)
@@ -162,6 +170,8 @@ def settings_control(editor,key):
         next(s for s in desired['emails'] if s['step_id']==store.step_id)['document']=deepcopy(editor['document'])
         updated=store.save_flow(user,row['id'],editor['name'],desired,editor['version'])
         editor['version']=updated['config']['revision']
+    if step.get('review_request') or flow['emails'][-1].get('review_request'):
+        st.caption('Duplicating a review request keeps its timing and opens a blank email to avoid another invitation.')
     add_email_controls(store,user,editor,key)
 
 
