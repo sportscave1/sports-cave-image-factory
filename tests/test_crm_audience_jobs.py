@@ -96,6 +96,20 @@ def test_concurrent_sessions_one_job_reload_suppression_and_revision():
 
 
 @SQL
+def test_worker_claims_literal_store_prefix_across_hex_suffixes():
+    from crm_campaign_audience_jobs import prefix
+    shop,store,key=fixture()
+    other,_,other_key=fixture()
+    request(store,other_key,DOC)
+    for digit in '09af':
+        candidate=prefix(shop)+digit*64
+        request(store,candidate,DOC)
+        assert claim(store,shop)[0]==candidate
+    assert not claim(store,shop)
+    assert claim(store,other)[0]==other_key
+
+
+@SQL
 def test_crash_reclaim_and_late_completion_fence():
     shop,store,key = fixture()
     request(store,key,DOC)

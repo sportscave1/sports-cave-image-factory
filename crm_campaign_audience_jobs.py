@@ -91,11 +91,13 @@ def request(store, key, doc, refresh=False):
 def claim(store, shop):
     scope = prefix(shop)
     with store.db() as conn:
+        # Locale-aware collations can sort '~' before hexadecimal digits.
+        # Match the literal namespace without depending on punctuation order.
         row = conn.execute("""SELECT key,value FROM crm_runtime_state
-            WHERE key >= %s AND key < %s AND value->>'status' IN ('queued','running')
+            WHERE starts_with(key,%s) AND value->>'status' IN ('queued','running')
             AND (value->>'due')::double precision <= %s
             ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED""",
-            (scope, scope + '~', time.time())).fetchone()
+            (scope, time.time())).fetchone()
         if not row:
             return None
         job = row['value']
