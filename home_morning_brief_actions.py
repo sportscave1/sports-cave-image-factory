@@ -37,7 +37,7 @@ REVIEW_SAVE_NAMING = """**Review filename and website product title**
 
 Before saving, form the full website product title: [ARTWORK NAME] – [VERIFIED SUBJECT] Wall Art. Preserve the emotional headline, add the verified athlete/team/rivalry/event, and use one spaced en dash. Example: Forever Panda – Pablo Sandoval Wall Art. Use readable spaces, never a URL slug or headline-only filename. Keep the emotional headline on the artwork.
 
-Use that full title for the PSD stem and JSON design_title; match the JSON basename to the saved PSD, including collision suffixes. Verify filename, JSON, Dropbox ID, revision and path together. Apply the website’s 60-character title rule without truncating or inventing identity.
+Use that full title for the PSD stem and JSON design_title; match the JSON basename to the saved PSD, including collision suffixes. Verify filename, JSON, Dropbox ID, revision and path together. Aim for 60 characters or fewer without truncating or inventing identity. Continue delivery even if the title differs.
 
 """
 TEMPLATE = Path(__file__).parent / "components" / "morning_brief_actions.html"

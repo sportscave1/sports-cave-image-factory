@@ -17,7 +17,6 @@ from design_review_metadata import (
 from product_upload_dropbox import REVIEW, approved, select, within
 from product_upload_intake import Intakes, action_mode, stored_mode
 from design_review_validation import final_psd
-from product_title_rules import validate_upload_titles
 from psd_directory import REVIEW_METADATA_FOLDER
 
 _HANDOFF_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='review-handoff')
@@ -398,8 +397,6 @@ def _card(app, user, source, details, reason, key, row, *, editing=False, eager=
             # unrelated rerun must not silently retry a failed enqueue.
             st.session_state.pop(key+'-needs-sport', None)
             try:
-                if stored_mode('SMART', details) == 'LIVE':
-                    validate_upload_titles(details, filename=source['name'])
                 if clicked:
                     job_id = enqueue(user, source, title, chosen_sport or details.get('sport'))
                     text = f'Added to upload queue · {title}'
@@ -518,8 +515,6 @@ def _enqueue_selected(user, selected, fallback_sport=None):
     for source, details in selected:
         title = details.get('design_name') or PurePosixPath(source['name']).stem
         try:
-            if stored_mode('SMART', details) == 'LIVE':
-                validate_upload_titles(details, filename=source['name'])
             actual = provider.metadata_if_present(source['id'])
             if not final_psd(source) or not actual or any(actual.get(field) != source.get(field) for field in ('id', 'rev', 'path_display')):
                 raise ValueError('The PSD changed in Dropbox. Refresh before queueing it.')

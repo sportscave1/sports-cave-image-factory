@@ -141,11 +141,7 @@ def assemble(job, *, output, template, original, mask, plate):
 
 
 def product_title(job):
-    from product_title_rules import title_state
-    title = f"{job.title} – {job.subject} Wall Art"
-    if not title_state(title, require_format=True)["valid"]:
-        raise ValueError("Website title requires review")
-    return title
+    return f"{job.title} – {job.subject} Wall Art"
 
 
 def review_pair(job, bundle, metadata, occupied):

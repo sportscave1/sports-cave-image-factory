@@ -1,4 +1,4 @@
-"""Exercise title checks without creating products or running a design job."""
+"""Exercise prompt-only title guidance without creating products or running a design job."""
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -10,7 +10,7 @@ from design_delivery_upload import companion_prompt
 from design_protected_handoff import product_title
 from home_sports_morning_brief import DESIGN_LABELS
 from morning_design_queue import _suggestion_prompt, _waiting_prompt
-from product_title_rules import NO_REPEAT, TitleError, naming_valid, title_state
+from product_title_rules import TITLE_GUIDANCE
 from product_upload_identity import tag
 from product_upload_prompt_core import get_product_upload_prompt
 from product_upload_prompts import build
@@ -32,43 +32,37 @@ def upload(mode, filename="", **metadata):
     "O’Neal – Shaquille O'Neal Wall Art", "Allan-Border – Allan Border Wall Art",
     "Never Again – Never Give Up Wall Art",
 ])
-def test_duplicate_anywhere_blocks_explicit_writes(title):
-    assert not naming_valid(title)
-    assert title_state(title)["severity"] == "error"
+def test_repeated_words_do_not_block_explicit_writes(title):
     for mode in ("SMART", "LIVE", "DRAFT", "UPDATE"):
-        with pytest.raises(TitleError, match="repeats"):
-            upload(mode, customer_facing_title=title)
-    with pytest.raises(TitleError, match="repeats"):
-        get_product_upload_prompt(dict(product_name="Cricket", customer_facing_title=title))
+        assert title in upload(mode, customer_facing_title=title)
+    assert title in get_product_upload_prompt(dict(product_name="Cricket", customer_facing_title=title))
 
 
 @pytest.mark.parametrize("mode", ["SMART", "LIVE", "DRAFT"])
-def test_new_upload_validates_review_metadata_and_filename(mode):
+def test_new_upload_uses_title_guidance_without_screening_source_or_seo(mode):
     for field in ("design_name", "product_name", "seo_title"):
-        with pytest.raises(TitleError, match="repeats"):
-            upload(mode, **{field: DUPLICATE})
-    with pytest.raises(TitleError, match="repeats"):
-        upload(mode, DUPLICATE + ".psd")
-    with pytest.raises(TitleError, match="only subject names"):
-        upload(mode, design_name="Allan Border", athletes=["Allan Border"])
-    with pytest.raises(TitleError, match="only subject names"):
-        upload(mode, design_name="Messi vs Ronaldo", athletes=["Lionel Messi", "Cristiano Ronaldo"])
-    prompt = upload(mode, design_name=VALID, athletes=["Allan Border"])
-    assert "reuse the complete supplied title once" in prompt and NO_REPEAT in prompt
-    assert NO_REPEAT in upload(mode, "Cricket.psd")
+        assert DUPLICATE in upload(mode, **{field: DUPLICATE})
+    assert DUPLICATE in upload(mode, DUPLICATE + ".psd")
+    for title, athletes in (("Mark Scheifele Wall Art", ["Mark Scheifele"]),
+                            ("Messi vs Ronaldo", ["Lionel Messi", "Cristiano Ronaldo"]),
+                            (VALID, ["Allan Border"])):
+        prompt = build(mode, title + ".psd", automatic=True, companion_mapping=True,
+                       metadata=dict(design_name=title, athletes=athletes),
+                       load=lambda _, default, **kw: default)
+        assert title in prompt and TITLE_GUIDANCE in prompt
+        assert "use the verified subject followed by Wall Art" in prompt
+        assert "stop for review" not in prompt and "Reject any repeated word" not in prompt
 
 
-def test_distinct_words_and_explicit_correction_are_allowed():
-    assert naming_valid("Borderlands – Allan Border Wall Art")
+def test_protected_design_delivery_and_explicit_edit_do_not_require_a_distinct_title():
     assert product_title(SimpleNamespace(title="Captain Courageous", subject="Allan Border")) == VALID
-    with pytest.raises(ValueError, match="requires review"):
-        product_title(SimpleNamespace(title="Allan Border", subject="Allan Border"))
+    assert product_title(SimpleNamespace(title="Allan Border", subject="Allan Border")) == DUPLICATE
     assert VALID in upload("LIVE", design_name=DUPLICATE, customer_facing_title=VALID)
-    assert NO_REPEAT in upload("UPDATE", customer_facing_title=VALID)
+    assert TITLE_GUIDANCE in upload("UPDATE", customer_facing_title=VALID)
     assert "Preserve existing title" in upload("UPDATE", design_name=DUPLICATE)
 
 
-def test_companion_cannot_accept_a_repeated_shopify_title_for_new_uploads():
+def test_companion_accepts_a_repeated_shopify_title_for_the_right_publication():
     row = dict(id=str(uuid4()), data={})
     saved = dict(mode="LIVE", files=[], target=None, ready_tag="ready")
     product = dict(title=DUPLICATE, tags=[tag(row["id"]), "ready"], images=[],
@@ -76,12 +70,10 @@ def test_companion_cannot_accept_a_repeated_shopify_title_for_new_uploads():
                    online_store_url="https://example.test/fixture")
     shopify = Mock()
     shopify.fetch_catalog_page.return_value = dict(products=[product])
-    with pytest.raises(TitleError, match="Saved Shopify title"):
-        published_product(row, saved, shopify)
+    assert published_product(row, saved, shopify) == product
     assert published_product(row, dict(saved, mode="UPDATE"), shopify) == product
     row["data"]["customer_facing_title"] = VALID
-    with pytest.raises(TitleError, match="Saved Shopify title"):
-        published_product(row, dict(saved, mode="UPDATE"), shopify)
+    assert published_product(row, dict(saved, mode="UPDATE"), shopify) == product
     product["title"] = VALID
     assert published_product(row, saved, shopify) == product
 
@@ -102,5 +94,20 @@ def test_new_and_waiting_designs_keep_movie_title_through_delivery(label, sport)
         assert outbound.count(NEW_DESIGN_TITLE_GUIDANCE) == 1
         assert "His name is the enduring title" not in outbound
         assert "no repeated words" in outbound and "25–35%" in outbound
-        assert "film title is missing" in outbound and "Keep the era." in outbound
+        assert "continue delivery" in outbound and "Keep the era." in outbound
+        assert "Test [FILM TITLE]" not in outbound
         assert key in outbound
+
+
+def test_waiting_nfl_rivalry_keeps_faceoff_and_upgrades_the_title_prompt_together():
+    from design_rivalry_confrontation import RULES
+    key = str(uuid4())
+    prompt = _suggestion_prompt(key, dict(title="A vs B", subject="A vs B", sport="NFL",
+                                          recommendation="Legendary rivalry", markets=["USA"]))
+    legacy = prompt.replace(RULES + "\n\n" + NEW_DESIGN_TITLE_GUIDANCE,
+                            "**STORY-LED COLLECTOR TITLES**\n\n" + RULES + "\n\nOld rules\n")
+    assert "Old rules" in legacy
+    job = dict(id=key, title="A vs B", section="design_recommendations", stage=1, prompt=legacy)
+    updated = _waiting_prompt(job)
+    assert updated == prompt
+    assert updated.count(RULES) == updated.count(NEW_DESIGN_TITLE_GUIDANCE) == 1

@@ -1,7 +1,7 @@
 import unittest
 
 import product_upload_prompt_core as app
-from product_title_rules import apply_rules, naming_valid, title_state
+from product_title_rules import TITLE_GUIDANCE, apply_rules
 
 
 class ProductNamingConventionTests(unittest.TestCase):
@@ -12,13 +12,11 @@ class ProductNamingConventionTests(unittest.TestCase):
             'The Final Bow – Shane Warne Wall Art',
             'The Nuke – Luke Littler Wall Art',
         ):
-            self.assertTrue(naming_valid(title))
             for existing, mode in ((False, 'LIVE'), (True, 'DRAFT'), (False, 'DRAFT')):
                 metadata = {'product_name': title, 'customer_facing_title': title}
                 prompt = app.get_product_upload_prompt(metadata, update_existing=existing, publication_mode=mode)
                 self.assertIn(title, prompt)
-                self.assertIn('Artwork name always comes first', prompt)
-                self.assertIn('leave an existing title unchanged', prompt)
+                self.assertIn(TITLE_GUIDANCE, prompt)
                 self.assertIn(app.PRODUCT_UPLOAD_META_PROMPT, prompt)
                 self.assertIn(app.PRODUCT_UPLOAD_ALT_TEXT_PROMPT, prompt)
                 self.assertNotIn('Subject first, one EM DASH', prompt)
@@ -32,7 +30,7 @@ class ProductNamingConventionTests(unittest.TestCase):
             text = build(mode, metadata={'customer_facing_title': title},
                          load=lambda key, default, **kw: default + '\nKeep the approved custom instruction.')
             self.assertIn('Original edition/design name first', text)
-            self.assertIn('mandatory Wall Art suffix', text)
+            self.assertIn('verified subject and Wall Art suffix', text)
             self.assertIn(title, text)
             self.assertIn('Keep the approved custom instruction.', text)
             self.assertNotIn('Subject — Short Design Hook', text)
@@ -40,9 +38,9 @@ class ProductNamingConventionTests(unittest.TestCase):
                 self.assertIn('Never create a product', text)
                 self.assertIn('preserve title, handle, description', text)
             for invalid in ('Shane Warne — The Final Bow', 'A' * 61):
-                with self.assertRaises(ValueError):
-                    build(mode, metadata={'customer_facing_title': invalid},
-                          load=lambda key, default, **kw: default)
+                prompt = build(mode, metadata={'customer_facing_title': invalid},
+                               load=lambda key, default, **kw: default)
+                self.assertIn(invalid, prompt)
 
     def test_current_media_only_update_preserves_legacy_title(self):
         from product_upload_prompts import build
@@ -50,24 +48,21 @@ class ProductNamingConventionTests(unittest.TestCase):
                      load=lambda key, default, **kw: default)
         self.assertIn('Media-only update: preserve title', text)
         self.assertIn('Old legacy title', text)
-        self.assertNotIn('Title/H1: required format', text)
+        self.assertNotIn(TITLE_GUIDANCE, text)
 
-    def test_invalid_explicit_candidates_block_handoff(self):
+    def test_nonstandard_explicit_candidates_reach_handoff(self):
         for title in ('The Nuke — Luke Littler Wall Art', 'The Nuke – Luke Littler',
                       ' – Luke Littler Wall Art', 'The Nuke –  Wall Art',
                       'The Nuke – Luke\nLittler Wall Art', ' A – B Wall Art',
                       'A – B – C Wall Art'):
-            self.assertFalse(naming_valid(title), title)
-            self.assertFalse(title_state(title, require_format=True)['valid'])
-            with self.assertRaises(ValueError):
-                apply_rules('Preserve unrelated instructions.', {'customer_facing_title': title})
+            prompt = apply_rules('Preserve unrelated instructions.', {'customer_facing_title': title})
+            self.assertIn('Preserve unrelated instructions.', prompt)
+            self.assertIn(title.replace('\n', '\\n'), prompt)
 
     def test_blank_candidate_preserves_generation_and_media_only_workflows(self):
-        self.assertTrue(title_state('', require_format=True)['valid'])
-        self.assertFalse(naming_valid(''))
         prompt = app.get_product_upload_prompt({'product_name': 'Existing artwork'}, update_existing=True)
-        self.assertIn('media-only updates preserve the existing title', prompt)
-        self.assertIn('never rename the artwork', prompt)
+        self.assertIn('Media-only updates preserve the existing title', prompt)
+        self.assertIn('Generate a title for new products only.', prompt)
 
 
 if __name__ == '__main__':

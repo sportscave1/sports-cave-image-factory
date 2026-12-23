@@ -56,11 +56,11 @@ Choose a cinematic Sports Cave title for recognition, emotion and fit with the p
 
 Benchmarks only, never templates. The Final Bow evokes Warne tipping his hat. Papaya Pressure ties the tension to McLaren in two words.
 
-Test [FILM TITLE] – [VERIFIED SUBJECT] Wall Art in code. Require at most 60 characters and no repeated words, ignoring case, accents and punctuation. Reject headlines repeating any subject word. If none pass, choose fresh story wording before rendering. Preserve verified names.
+Write [FILM TITLE] – [VERIFIED SUBJECT] Wall Art. Aim for at most 60 characters and no repeated words. Choose headline words distinct from the subject and preserve verified names.
 
 Pick one winner in layout review. Internally form one sentence explaining its connection to the hero photo. Make the collector title the largest lettering. Set names underneath as a separate credit line at 25–35% of the headline cap height, with equal weight for rivals. Follow the hero's gesture or sightline into the dominant word. Align the original edition badge with the lettering so they read as one group at 250 px. Before generation and during final inspection, check the words against the story and photo.
 
-At 250 px the story title must read before the names. If the film title is missing, misspelled or overshadowed by names, correct the lettering before export. Use the tested full line for design_title and the PSD stem, matching the visible headline exactly.
+At 250 px make the story title read before the names. Use the full line for design_title and the PSD stem, matching the visible headline. If only the subject appears, use the subject followed by Wall Art and continue delivery.
 
 """
 

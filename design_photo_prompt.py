@@ -68,7 +68,7 @@ def creative_prompt(title, brief, market, *, sport="", label=""):
     brief = creative_brief(brief)
     addon = SPORT_CHECKS["nfl"] if is_nfl(brief, sport) else ""
     title_rule = (f'Use the exact supplied title "{title}" throughout. Keep the wording locked.'
-                  if title else f"Queue label: {label}\n{NEW_DESIGN_TITLE_GUIDANCE}")
+                  if title else f"Queue label: {label}\n\n{NEW_DESIGN_TITLE_GUIDANCE}")
     context = f"{title_rule}\nPrimary market = {market or 'unspecified'}\n{brief}"
     return HEADING + "\n\n".join(filter(None, (context, MAIN, addon)))
 
@@ -83,8 +83,12 @@ def upgrade_waiting(prompt):
         return prompt
     before, guidance, rest = prefix.partition('**STORY-LED COLLECTOR TITLES**')
     if guidance:
-        _, market, brief = rest.partition('\nPrimary market = ')
+        old_guidance, market, brief = rest.partition('\nPrimary market = ')
         if not market:
             return prompt
+        # Older rivalry prompts inserted the face-off brief inside the title section.
+        from design_rivalry_confrontation import MARKER, RULES
+        if MARKER in old_guidance and MARKER not in before:
+            before = before.rstrip() + '\n\n' + RULES + '\n\n'
         prefix = before + NEW_DESIGN_TITLE_GUIDANCE + market + creative_brief(brief)
     return prefix + '\n\n' + MAIN + '\n\n' + SPORT_CHECKS['nfl'] + receipt + tail

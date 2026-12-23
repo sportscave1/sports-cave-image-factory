@@ -23,9 +23,8 @@ or unnecessary punctuation. Use verified name spelling and accents from supplied
 research. Do not repeat the subject inside the design name. Do not automatically
 insert Framed, Limited Edition, Premium, Collector, Poster, Print or Memorabilia.
 Preserve the original approved edition/design name and the design's meaning.
-Never invent, improve or rename the edition to fit this convention. If the original
-edition name or featured subject is uncertain, leave the existing title unchanged
-and flag it for review; for a new product, request verified identity before creation.
+Never invent, improve or rename the edition to fit this convention. If a new
+edition has no separate headline, use the verified subject followed by Wall Art.
 An identification filename or existing SEO title is input evidence, not an order
 to reuse awkward wording. If subject identity is uncertain, request clarification.
 
@@ -78,8 +77,6 @@ without confirmed policy. Omit scarcity when edition facts are unavailable.
 Never imply a closed run is open. Preserve explicit edition exceptions.
 
 INTERNAL QUALITY PASS — revise before returning; do not print this reasoning
-Title: original edition name first? en dash? mandatory Wall Art suffix? verified subject? natural aloud?
-No colon, repeated subject or keyword stuffing?
 Description: around 70 words or less unless genuinely justified? strong hook?
 One central idea? fan emotion/memory? no visual narration, banned phrases, room
 lists? required ending last, with no text after it? every fact supported and scarcity authentic?

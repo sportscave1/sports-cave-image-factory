@@ -1,4 +1,4 @@
-"""Refresh publication preserves legacy titles without weakening new-title gates."""
+"""Refresh publication preserves legacy titles while allowing explicit edits."""
 from copy import deepcopy
 
 import pytest
@@ -36,20 +36,9 @@ def test_saved_failed_refresh_intake_keeps_origin_and_does_not_lose_explicit_edi
     context = context_from_row(row)
     assert 'customer_facing_title' not in publication_metadata(context)
     assert publication_metadata(context)['existing_product_title'] == title
-    # Explicit edits entered after the inherited metadata keep validation.
     row['data']['customer_facing_title'] = 'Unverified replacement title'
-    with pytest.raises(ValueError, match='verified original artwork'):
-        build('SMART', 'Approved.psd', metadata=context_from_row(row), automatic=True,
-              load=lambda _, default, **kwargs: default)
-
-
-def test_new_product_and_explicit_title_changes_still_require_verified_format_and_length():
-    for metadata in (
-        dict(customer_facing_title='Anthony Edwards Timberwolves Wall Art'),
-        dict(design_origin='designs_to_refresh', upload_intent='new_product',
-             design_name='Unformatted title', customer_facing_title='Unformatted title'),
-    ):
-        with pytest.raises(ValueError, match='verified original artwork'):
-            apply_rules('Upload', metadata)
-    with pytest.raises(ValueError, match='exceeds 60'):
-        apply_rules('Upload', dict(customer_facing_title='X' * 61))
+    prompt = build('SMART', 'Approved.psd', metadata=context_from_row(row), automatic=True,
+                   load=lambda _, default, **kwargs: default)
+    assert 'Unverified replacement title' in prompt
+    assert 'Preserve existing title' not in prompt
+    assert TARGET in prompt
