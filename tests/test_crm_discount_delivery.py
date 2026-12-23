@@ -76,7 +76,12 @@ class DiscountDeliveryTests(unittest.TestCase):
     def test_email_three_only_frozen_versions_tracking_and_no_duplicates(self):
         f=self.f;frozen=deepcopy(self.j['steps'])
         self.send_step();self.send_step();self.assertEqual(self.discounts.calls,[])
-        # A newly published selection cannot rewrite this customer's frozen journey.
+        # Submit the original offer before any change, then verify later
+        # publication cannot alter accepted receipts or replay this slot.
+        self.send_step()
+        sent=f.store.q('SELECT * FROM crm_marketing_sends WHERE enrollment_id=%s AND step_index=2',(self.j['id'],),True)
+        self.assertEqual(sent['status'],'ACCEPTED')
+        self.assertEqual(sent['template_version'],frozen[2]['template_version'])
         flow=deepcopy(self.flow)
         from crm_middle_sections import commit_middle,middle_sections
         third=flow['emails'][2]['document'];commit_middle(third,[s for s in middle_sections(third) if s['type']!='discount'])
@@ -89,9 +94,41 @@ class DiscountDeliveryTests(unittest.TestCase):
         self.assertEqual(messages[2]['subject'],'Your offer: FIXTURE5');self.assertIn('A$5 off',messages[2]['html'])
         self.assertIn('discount=FIXTURE5',messages[2]['html']);self.assertNotIn('{{',messages[2]['html'])
         self.assertIn('AN EXCLUSIVE COLLECTOR OFFER',messages[2]['html'])
-        self.assertEqual(f.store.q('SELECT steps FROM crm_automation_enrollments WHERE id=%s',(self.j['id'],),True)['steps'],frozen)
+        ledger=f.store.q('SELECT steps FROM crm_automation_enrollments WHERE id=%s',(self.j['id'],),True)['steps']
+        self.assertEqual(len(ledger),len(frozen))
+        for prior,slot in zip(frozen,ledger):
+            self.assertEqual({k:slot[k] for k in prior},prior)
+        self.assertEqual(f.store.q('SELECT * FROM crm_marketing_sends WHERE id=%s',(sent['id'],),True),sent)
         f.engine.send_one();self.assertEqual(f.provider.send.call_count,3)
         self.assertEqual(f.store.template(frozen[2]['template_id'],frozen[2]['template_version'])['document']['recovery_discount'],self.flow['emails'][2]['document']['recovery_discount'])
+
+    def test_published_change_before_third_reservation_uses_live_offer_once(self):
+        from crm_middle_sections import commit_middle,middle_sections
+        f=self.f
+        self.send_step();self.send_step()
+        advance(f.engine,f.due(self.j))
+        sql='SELECT * FROM crm_marketing_sends WHERE enrollment_id=%s AND step_index=2'
+        before=f.store.q(sql,(self.j['id'],),True)
+        self.assertEqual(before['status'],'PENDING')
+        flow=deepcopy(self.flow)
+        third=flow['emails'][2]['document']
+        commit_middle(third,[s for s in middle_sections(third) if s['type']!='discount'])
+        third['content'].update(subject='New future version',preheader='New future version')
+        saved=f.store.save_flow(ADMIN,self.a['id'],self.a['name'],flow,self.a['config']['revision'])
+        published=f.store.publish(ADMIN,saved['id'],saved['config']['revision'],env=LIVE)
+        f.engine.send_one();f.engine.send_one()
+        sent=f.store.q(sql,(self.j['id'],),True)
+        self.assertEqual(sent['status'],'ACCEPTED')
+        self.assertEqual(sent['template_version'],published['config']['published_version'])
+        for key in ('id','idempotency_key','due_at'):
+            self.assertEqual(sent[key],before[key])
+        self.assertEqual(f.provider.send.call_count,3)
+        message=f.provider.send.call_args.args[1]
+        self.assertEqual(message['subject'],'New future version')
+        self.assertNotIn('AN EXCLUSIVE COLLECTOR OFFER',message['html'])
+        self.assertIn('discount=FIXTURE5',message['html'])
+        self.assertNotIn('{{',message['html'])
+
     def test_expired_third_email_is_held_with_actionable_reason(self):
         self.send_step();self.send_step();self.discounts.node['codeDiscount']['status']='EXPIRED';self.send_step()
         self.assertEqual(self.f.provider.send.call_count,2)

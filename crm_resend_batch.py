@@ -64,7 +64,7 @@ class BatchTransport:
         self.provider=provider;self.gate=Gate();self.api_calls=0
     @property
     def concurrency(self):return self.gate.concurrency
-    def request(self,method,path,**kwargs):
+    def request(self,method,path,*,contact_lookup=False,**kwargs):
         self.gate.wait()
         with self.gate.lock:self.api_calls+=1
         try:
@@ -73,6 +73,15 @@ class BatchTransport:
                 timeout=15,allow_redirects=False,**kwargs)
         except Exception:raise BatchError() from None
         retry=self.gate.observe(response.headers,response.status_code)
+        if contact_lookup and method=='GET' and response.status_code==404:
+            # Only a recognised missing contact is equivalent to absence in
+            # the full list. Proxies, missing endpoints and bad JSON fail closed.
+            try:missing=response.json()
+            except Exception:raise BatchError(category='provider_stop_state_unavailable') from None
+            if (isinstance(missing,dict) and missing.get('name') in ('not_found','not_found_error')
+                    and str(missing.get('message','')).strip().casefold().rstrip('.') in
+                    ('contact not found','contact does not exist')):
+                return None
         if not 200<=response.status_code<300:
             raise BatchError(response.status_code,retry,'provider_rejected' if response.status_code in (400,401,403,404,405,422) else 'submission_uncertain')
         try:
@@ -81,31 +90,70 @@ class BatchTransport:
             except (TypeError,ValueError):remaining=None
             return response.json(),response.status_code,retry,remaining
         except Exception:raise BatchError() from None
-    def suppressed_hashes(self):
-        """Complete provider stop-state once per dispatch, not two calls per email.
-
-        No stale cache for consent. Pagination is bounded and fails closed.
-        Only hashes survive this read; provider customer profiles are discarded.
-        """
+    def stop_pages(self,path):
+        """Yield hashes only. A nonterminal page is never a clearance."""
         from crm_logic import recipient_hash
+        after=None
+        seen=set()
+        for _ in range(100):
+            params={'limit':100}
+            if after:params['after']=after
+            data,*_=self.request('GET',path,params=params)
+            if not isinstance(data,dict) or type(data.get('has_more')) is not bool or not isinstance(data.get('data'),list):
+                raise BatchError(category='provider_stop_state_unavailable')
+            rows=data['data']
+            blocked=set()
+            for row in rows:
+                if (not isinstance(row,dict) or not isinstance(row.get('email'),str) or not row['email'].strip()
+                        or (path=='/contacts' and type(row.get('unsubscribed')) is not bool)):
+                    raise BatchError(category='provider_stop_state_unavailable')
+                if path=='/suppressions' or row['unsubscribed']:
+                    blocked.add(recipient_hash(row['email']))
+            if not data['has_more']:
+                yield blocked,False
+                return
+            after=rows[-1].get('id') if rows else None
+            if not isinstance(after,str) or not after or after in seen:
+                raise BatchError(category='provider_stop_state_unavailable')
+            seen.add(after)
+            yield blocked,True
+        raise BatchError(category='provider_stop_state_unavailable')
+
+    def suppressed_hashes(self):
         blocked=set()
         for path in ('/suppressions','/contacts'):
-            after=None;seen=set()
-            for _ in range(100):
-                params={'limit':100}
-                if after:params['after']=after
-                data,*_=self.request('GET',path,params=params)
-                if not isinstance(data,dict) or type(data.get('has_more')) is not bool or not isinstance(data.get('data'),list):raise BatchError(category='provider_stop_state_unavailable')
-                rows=data['data']
-                for row in rows:
-                    if not isinstance(row,dict) or not row.get('email') or (path=='/contacts' and type(row.get('unsubscribed')) is not bool):raise BatchError(category='provider_stop_state_unavailable')
-                    if path=='/suppressions' or row['unsubscribed']:blocked.add(recipient_hash(row['email']))
-                if not data['has_more']:break
-                cursor=rows[-1].get('id') if rows else None
-                if not cursor or cursor in seen:raise BatchError(category='provider_stop_state_unavailable')
-                seen.add(cursor);after=cursor
-            else:raise BatchError(category='provider_stop_state_unavailable')
+            for page,_ in self.stop_pages(path):
+                blocked.update(page)
         return blocked
+
+    def first_window(self):
+        """Fully read suppressions. Use normal batches if contacts fit one page."""
+        blocked=set()
+        for page,_ in self.stop_pages('/suppressions'):
+            blocked.update(page)
+        page,more=next(self.stop_pages('/contacts'))
+        blocked.update(page)
+        # Reserve about four seconds of paced lookups. Only this first
+        # committed batch may use direct checks instead of a complete scan.
+        limit=max(1,min(8,int(4/self.gate.interval))) if more else None
+        return blocked,limit
+
+    def contact_stops(self,messages):
+        """Resolve every address in a small frozen batch before any submission."""
+        from urllib.parse import quote
+        from crm_logic import email,recipient_hash
+        blocked=set()
+        for message in messages:
+            address=email(message['to'][0])
+            response=self.request('GET','/contacts/'+quote(address,safe=''),contact_lookup=True)
+            if response is None:continue
+            row=response[0]
+            if (not isinstance(row,dict) or not isinstance(row.get('email'),str)
+                    or email(row['email'])!=address or type(row.get('unsubscribed')) is not bool):
+                raise BatchError(category='provider_stop_state_unavailable')
+            if row['unsubscribed']:blocked.add(recipient_hash(address))
+        return blocked
+
     def send(self,payloads,key):
         self.provider.config.require_send(False)
         if not 1<=len(payloads)<=BATCH_SIZE:raise ValueError('Invalid batch size.')

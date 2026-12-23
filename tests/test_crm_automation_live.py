@@ -63,8 +63,15 @@ class LiveStages(unittest.TestCase):
         self.assertEqual(payload['subject'], 'LIVE VERSION TWO')
         self.assertNotIn('PRIVATE DRAFT THREE', str(payload))
         from crm_automation_runtime import render
-        expected = render(self.store.template(sent['template_id'], 2), sent, 'https://example.test/unsubscribe/fixture')
+        # Published body and current shared branding are separate authorities.
+        # The receipt pins the exact defaults in effect at first submission.
+        content = self.store.template(sent['template_id'], 2)
+        pinned = self.store.state('flow-branding:'+str(sent['id']))
+        self.assertEqual(pinned['shared_branding_policy'], 1)
+        self.assertEqual(pinned['email_defaults'], self.store.default_sections(content['render_settings']))
+        expected = render(dict(content, render_settings=pinned), sent, 'https://example.test/unsubscribe/fixture')
         self.assertEqual(payload['html'], expected['html'])
+        self.assertEqual(payload['text'], expected['text'])
 
     def test_new_stages_three_four_five_after_exhaustion_no_reenrollment_or_replay(self):
         a = self.published(delays=(0, 0)); j = self.enroll(a)

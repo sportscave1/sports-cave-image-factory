@@ -76,11 +76,7 @@ def template_sections(store,row):
 def insert_saved_template(store,doc,identity,version):
     row=next((r for r in library_rows(store) if str(r['id'])==str(identity) and r['version']==version),None)
     if row is None:raise ValueError('Template could not be loaded.')
-    from crm_middle_sections import apply_event
-    proposed=deepcopy(doc)
-    apply_event(proposed,dict(type='add',kind='template',base=[s['id'] for s in middle_sections(doc)]),
-        resolve_insert=lambda _:dict(html=template_html(store,row),sections=template_sections(store,row),name=row['name']))
-    proposed['copy_reviewed']=False;validate_document(proposed);doc.update(proposed)
+    insert_template(doc,template_html(store,row),row,sections=template_sections(store,row))
 
 
 def save_template(store,user,name,html,row=None):
@@ -89,11 +85,15 @@ def save_template(store,user,name,html,row=None):
     doc=new_document();doc.update(content_mode='HTML',custom_html=html)
     return store.save_design(user,name,doc,row['id'] if row else None,row['version'] if row else None)
 
-def insert_template(doc,html,row):
+def insert_template(doc,html,row,*,sections=None):
     from crm_middle_sections import apply_event
     proposed=deepcopy(doc)
-    apply_event(proposed,dict(type='add',kind='template',base=[s['id'] for s in middle_sections(doc)]),
-        resolve_insert=lambda _:dict(html=html,name=row['name']))
+    # An untouched HTML document has a synthetic first section for the
+    # editor. Preserve every authored section, even an intentionally blank one.
+    if 'middle_sections' not in proposed and not proposed.get('custom_html','').strip():
+        proposed['middle_sections']=[]
+    apply_event(proposed,dict(type='add',kind='template',base=[s['id'] for s in middle_sections(proposed)]),
+        resolve_insert=lambda _:dict(html=html,sections=sections,name=row['name']))
     proposed['copy_reviewed']=False;validate_document(proposed);doc.update(proposed)
 
 

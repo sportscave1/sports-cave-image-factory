@@ -80,7 +80,7 @@ def stop_state_for_ids(conn,campaign,ids,hours,at):
       (campaign['locked_at'],at-timedelta(hours=hours),ids,campaign['id'])).fetchall()
 
 
-def prepare(engine,campaign,content,provider_blocked):
+def prepare(engine,campaign,content,provider_blocked,*,first_limit=None):
     from copy import deepcopy
     from crm_shared_branding import campaign_settings,rebrand
     content=deepcopy(content)
@@ -124,9 +124,11 @@ def prepare(engine,campaign,content,provider_blocked):
             plans.append((entry['key'],state))
         # Stable order, maximum 1,200 due recipients per tick; scheduled future
         # recipients never get pulled into a currently due batch.
+        capacity=(limit-len(plans))*BATCH_SIZE
+        if first_limit is not None:capacity=min(capacity,first_limit)
         rows=conn.execute('''SELECT * FROM crm_marketing_sends WHERE campaign_id=%s
           AND status='PENDING' AND NOT test_send AND due_at<=now() ORDER BY due_at,recipient_hash
-          FOR UPDATE SKIP LOCKED LIMIT %s''',(campaign['id'],(limit-len(plans))*BATCH_SIZE)).fetchall()
+          FOR UPDATE SKIP LOCKED LIMIT %s''',(campaign['id'],capacity)).fetchall()
         reasons={str(r['id']):r['reason'] for r in stop_state(conn,campaign,rows,content['document']['smart_hours'],at)} if rows else {}
         jobs=[];blocked=[]
         for row in rows:
@@ -331,7 +333,8 @@ def dispatch(engine):
     if not engine.config.enabled:return False
     engine.config.require_send(False);engine.hold_lease();started=time.monotonic()
     campaign=engine.store.q('''SELECT c.*, fault.value AS dispatch_fault, NOT EXISTS(SELECT 1 FROM crm_marketing_sends prior
-          WHERE prior.campaign_id=c.id AND prior.first_submitted_at IS NOT NULL) AS unstarted
+          WHERE prior.campaign_id=c.id AND prior.first_submitted_at IS NOT NULL) AS unstarted,
+          NOT EXISTS(SELECT 1 FROM crm_runtime_state WHERE key='campaign-batch:'||c.campaign_send_id::text||':0') AS fresh_manifest
       FROM crm_campaigns c JOIN crm_template_versions v
       ON v.template_id=c.template_id AND v.version=c.template_version
       LEFT JOIN crm_runtime_state fault ON fault.key='campaign-dispatch-fault:'||c.campaign_send_id::text
@@ -378,14 +381,30 @@ def dispatch_campaign(engine,campaign,started):
     if not hasattr(provider,'batch_transport'):provider.batch_transport=BatchTransport(provider)
     transport=provider.batch_transport
     previous_calls=getattr(transport,'api_calls',None)
-    provider_blocked=transport.suppressed_hashes()
+    first_limit=None
+    # Preserve the journal automation's delivery path. Recover any frozen
+    # manifest with a complete scan, even if the first direct lookup failed.
+    if (campaign.get('unstarted') and campaign.get('fresh_manifest')
+            and not content['document'].get('campaign_key','').startswith('sc_journal_')
+            and getattr(engine,'campaign_wake',None) is not None and isinstance(transport,BatchTransport)):
+        provider_blocked,first_limit=transport.first_window()
+    else:
+        provider_blocked=transport.suppressed_hashes()
     engine.hold_lease()
     # A schedule, backlog or restart may outlive queue verification. Recheck
     # eligibility before the first due wave and again after 60 seconds.
     # The frozen manifest can only lose recipients.
     verified = date(campaign.get('locked_at'))
     prepared=time.monotonic()
-    plans=prepare(engine,campaign,content,provider_blocked)
+    plans=prepare(engine,campaign,content,provider_blocked,first_limit=first_limit)
+    if first_limit is not None and plans:
+        # A restart can find a larger, already frozen manifest. Never split
+        # it or infer eligibility from the first page of contacts.
+        if len(plans)!=1 or len(plans[0][1]['_payloads'])>first_limit:
+            provider_blocked.update(transport.suppressed_hashes())
+        else:
+            provider_blocked.update(transport.contact_stops(plans[0][1]['_payloads']))
+        engine.hold_lease()
     LOG.info('campaign_dispatch campaign_id=%s batch_prepare_ms=%.1f payload_prepare_ms=%.1f batch_count=%s',campaign['id'],(time.monotonic()-prepared)*1000,sum(s.get('_prepare_ms',0) for _,s in plans),len(plans))
     pairs=None
     shopify_reads='fresh_buyer_checks' if content['document'].get('shopify_segment_ids') else 0

@@ -21,13 +21,21 @@ class SimulatedSession:
         self.keys = set()
         self.reads = 0
         self.posts = []
+        self.sizes = []
+        self.checks = set()
 
     def request(self, method, url, **kwargs):
         sleep(.075)
         if method == 'GET':
             self.reads += 1
-            offset = int(kwargs['params'].get('after', 0))
+            offset = int(kwargs.get('params',{}).get('after', 0))
             data = {'data': [], 'has_more': False}
+            if '/contacts/' in url:
+                from urllib.parse import unquote
+                email=unquote(url.rsplit('/',1)[-1])
+                self.checks.add(email)
+                return SimpleNamespace(status_code=404, json=lambda: {'name':'not_found','message':'Contact not found'},
+                    headers={'ratelimit-limit':'2','ratelimit-remaining':'1','ratelimit-reset':'1'})
             if url.endswith('/contacts'):
                 data = {
                     'data': [{'email': f'fake{n}@example.test', 'id': str(n), 'unsubscribed': False}
@@ -38,6 +46,9 @@ class SimulatedSession:
                 assert url.endswith('/suppressions')
         else:
             assert method == 'POST' and url.endswith('/emails/batch')
+            if not self.posts:
+                assert {m['to'][0] for m in kwargs['json']} == self.checks
+            self.sizes.append(len(kwargs['json']))
             self.posts.append(monotonic())
             key = kwargs['headers']['Idempotency-Key']
             assert key not in self.keys
@@ -76,9 +87,11 @@ def run():
         rows = case.sends(campaign)
         accepted = {r['recipient_hash'] for r in rows if r['status'] == 'ACCEPTED'}
         assert len(rows) == len(accepted) == 3000
-        assert len(session.keys) == len(session.posts) == 30
+        assert session.sizes[0] == 8 and max(session.sizes) == 100
+        assert len(session.keys) == len(session.posts) == 31
+        assert session.posts[0]-start < 10
         print(json.dumps(dict(simulated_requests_per_second=2, provider_reads=session.reads,
-                              unique_batches=len(session.keys), accepted=len(accepted),
+                              unique_batches=len(session.keys), first_batch=session.sizes[0], accepted=len(accepted),
                               first_receipt_seconds=round(session.posts[0]-start, 2),
                               last_receipt_seconds=round(session.posts[-1]-start, 2),
                               elapsed_seconds=round(duration, 2))))
