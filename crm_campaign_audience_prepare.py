@@ -32,8 +32,17 @@ def measured_reads(shop,store):
             instrument(store,'q','database_query_count') if isinstance(store,Store) else store,counts)
 
 
+def audience_inputs(document):
+    fields = ('market_audience', 'market', 'audience', 'smart_hours',
+              'shopify_segment_ids', 'shopify_segment_store')
+    # The estimate and review must apply the same sport guard as final delivery.
+    if document.get('campaign_key', '').startswith('sc_journal_'):
+        fields += ('campaign_key', 'tags')
+    return {k: deepcopy(document[k]) for k in fields if k in document}
+
+
 def fingerprint(shop, document, settings=None):
-    inputs = {key: document.get(key) for key in ('market_audience', 'market', 'audience', 'smart_hours', 'shopify_segment_ids', 'shopify_segment_store')}
+    inputs = audience_inputs(document)
     inputs['shop'] = str(getattr(shop, 'namespace', 'session'))
     from crm_resend_marketing import get_resend_marketing_config_status
     delivery=get_resend_marketing_config_status()
@@ -51,7 +60,7 @@ class AudienceJob:
         self._review_owners = 0
         self.completed_at = None
         self.previous = previous.display() if previous and previous.identity == self.identity else None
-        doc = {key:deepcopy(document[key]) for key in ('market_audience','market','audience','smart_hours','shopify_segment_ids','shopify_segment_store') if key in document}
+        doc = audience_inputs(document)
         def work():
             if not self.future.set_running_or_notify_cancel(): return
             started = time.monotonic()

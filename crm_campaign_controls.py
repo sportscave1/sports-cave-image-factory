@@ -20,17 +20,32 @@ def market_control(shop,store,doc,key):
     from crm_buyer_segments import CATALOGUE
     catalogue=CATALOGUE.display(shop,store)
     options=catalogue['snapshot'];old=list(doc.get('shopify_segment_ids',[]))
-    choices=list(options)+[i for i in old if i not in options]
-    current=st.multiselect('Segments',choices,default=old,
-        format_func=lambda i:options.get(i,{}).get('name','Unavailable · '+i.rsplit('/',1)[-1]),
-        placeholder='None selected · all sporting interests',key=key+'buyer-segments',disabled=advanced)
-    if current!=old:
-        doc['shopify_segment_ids']=current
-        doc['shopify_segment_store']=shop.namespace
-        doc['counts']={};doc['copy_reviewed']=False
-    if current:
-        st.caption(str(len(current))+' selected · match any selected segment')
-    if any(i not in options for i in old):st.warning('A saved segment is unavailable or still loading. Selection preserved; sending requires verification.')
+    if doc.get('campaign_key','').startswith('sc_journal_'):
+        # Catalogue hydration changes widget labels. A Journal audience is bound to
+        # its edition, so never round-trip its saved ID through a multiselect.
+        tags=doc.get('tags') or []
+        if len(old)!=1 or len(tags)!=2 or tags[0]!='Journal' or doc.get('shopify_segment_store')!=shop.namespace:
+            st.error('Journal buyer segment missing or changed. Delivery blocked.')
+        else:
+            st.text('Journal segment · '+tags[1])
+            if old[0] not in options:
+                st.caption('Saved buyer segment retained while Shopify verifies the audience.')
+            elif options[old[0]]['name']!=tags[1]:
+                st.warning('Shopify segment name changed. Check the Journal audience before delivery.')
+            else:
+                st.caption('Only buyers in this segment and the selected location are included.')
+    else:
+        choices=list(options)+[i for i in old if i not in options]
+        current=st.multiselect('Segments',choices,default=old,
+            format_func=lambda i:options.get(i,{}).get('name','Unavailable · '+i.rsplit('/',1)[-1]),
+            placeholder='None selected · all sporting interests',key=key+'buyer-segments',disabled=advanced)
+        if current!=old:
+            doc['shopify_segment_ids']=current
+            doc['shopify_segment_store']=shop.namespace
+            doc['counts']={};doc['copy_reviewed']=False
+        if current:
+            st.caption(str(len(current))+' selected · match any selected segment')
+        if any(i not in options for i in old):st.warning('A saved segment is unavailable or still loading. Selection preserved; sending requires verification.')
     if catalogue['error']:st.caption('Shopify segment sync delayed; cached options may be stale.')
     elif not options:st.caption('Loading Shopify buyer segments…')
     elif any(r.get('missing') for r in options.values()):st.warning('Some expected Shopify buyer segments are missing. Review synchronization before release.')

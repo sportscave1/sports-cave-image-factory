@@ -70,6 +70,33 @@ class HistoryPresentationTests(unittest.TestCase):
             recent_campaigns(store,'unused',{})
         home.assert_called_once_with(store,{})
 
+    def test_journal_segment_retained_during_catalogue_hydration(self):
+        script="""
+import streamlit as st
+from unittest.mock import Mock,patch
+from crm_campaign_controls import market_control
+with patch('crm_segment_counts.COUNTS.display',return_value={'counts':{},'error':False}), \\
+     patch('crm_buyer_segments.CATALOGUE.display',return_value={'snapshot':st.session_state['options'],'error':False}), \\
+     patch('crm_campaign_audience_prepare.prepare_session') as prepare:
+    prepare.return_value.display.return_value=None
+    prepare.return_value.future.done.return_value=False
+    market_control(Mock(namespace='fixture'),Mock(),st.session_state['doc'],'fixture_')
+"""
+        sid='gid://shopify/Segment/123'
+        doc=document()
+        doc.update(market_audience=True, audience=audience('AU'), campaign_key='sc_journal_fixture',
+                   shopify_segment_ids=[sid],shopify_segment_store='fixture',tags=['Journal','Ice Hockey Buyers'])
+        before=deepcopy(doc)
+        at=AppTest.from_string(script)
+        at.session_state['doc']=doc
+        for options in ({},{sid:dict(name='Ice Hockey Buyers',checked_at='2026-01-01T00:00:00+00:00')}):
+            at.session_state['options']=options
+            at.run()
+            self.assertFalse(at.exception)
+            self.assertFalse(at.multiselect)
+            self.assertIn('Ice Hockey Buyers',at.text[0].value)
+            self.assertEqual(at.session_state['doc'],before)
+
     def test_automatic_count_refresh_preserves_every_draft_field(self):
         script='''
 import streamlit as st

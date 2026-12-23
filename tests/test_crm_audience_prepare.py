@@ -48,6 +48,17 @@ class PreparationTests(unittest.TestCase):
         self.assertNotIn('defaultEmailAddress',state['profiles'][profile(1)['id']])
         state['recipients'].clear();self.assertEqual(len(job.result()['recipients']),2)
 
+    def test_journal_preparation_cannot_fall_back_to_all_subscribers(self):
+        self.doc.update(campaign_key='sc_journal_fixture', tags=['Journal', 'Ice Hockey Buyers'],
+                        shopify_segment_ids=[])
+        job=prepare(None,self.shop,self.store,self.doc,CFG,debounce=0)
+        with self.assertRaisesRegex(ValueError, 'exactly one buyer segment'):
+            job.future.result(3)
+        self.shop.campaign_member_ids.assert_not_called()
+        changed=dict(self.doc,tags=['Journal', 'Cricket Buyers'])
+        self.assertNotEqual(job.identity,fingerprint(self.shop,changed,CFG))
+        self.assertNotEqual(job.identity,fingerprint(self.shop,dict(self.doc,campaign_key='regular'),CFG))
+
     def test_audience_market_hours_account_sender_changes_invalidate(self):
         original=fingerprint(self.shop,self.doc,CFG)
         for field,value in [('market','NZ'),('smart_hours',24),('audience',{'kind':'Shopify','id':'new'})]:
@@ -283,9 +294,16 @@ class LocalSendAcceptanceTests(unittest.TestCase):
             def __exit__(self,*args):return self.connection.__exit__(*args)
             def execute(self,sql,args=()):sql_calls.append(sql);return self.connection.execute(sql,args)
         db=CampaignStore(CountConnection);shop=Shopify(transport=transport,namespace='local-acceptance')
-        with patch.object(db,'render_settings',return_value=CFG), \
+        # The historical queue reads raw settings. Supply the same synthetic
+        # delivery identity frozen by today's review for both implementations.
+        from crm_campaign_contract import capture
+        with patch.object(db,'render_settings',return_value=capture(CFG,LIVE)), \
              patch('requests.sessions.Session.request',side_effect=AssertionError('Live network forbidden')):
             editor=db.save(ADMIN,'Synthetic 1093 '+uuid.uuid4().hex,doc(),env=LIVE)
+            # Dispatch selects the oldest due campaign. Retire only this fixture's
+            # batches so subsequent Journal tests exercise their own receipts.
+            postpone = "UPDATE crm_marketing_sends SET due_at=now()+interval '1 day' WHERE campaign_id=%s"
+            self.addCleanup(db.q, postpone, (editor['id'],))
             started=time.perf_counter();job=prepare(None,shop,db,editor['document'],CFG,debounce=0);job.result()
             cold_ms=(time.perf_counter()-started)*1000;wire.calls.clear()
             started=time.perf_counter();result=review(shop,db,editor,LIVE,audience_job=job)
@@ -303,6 +321,7 @@ class LocalSendAcceptanceTests(unittest.TestCase):
             self.assertTrue(again['already_started']);self.assertEqual(len(wire.calls),queue_calls)
             self.assertEqual(queue_calls,22)
             old_editor=db.save(ADMIN,'Baseline 1093 '+uuid.uuid4().hex,doc(),env=LIVE)
+            self.addCleanup(db.q, postpone, (old_editor['id'],))
             old_review=review(shop,db,old_editor,LIVE,audience_job=job)
             baseline={}
             exec(compile(Path('tests/fixtures/crm_send_queue_baseline.py').read_text(encoding='utf-8'),'<queue baseline>','exec'),baseline)
