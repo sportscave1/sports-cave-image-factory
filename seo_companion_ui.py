@@ -3,6 +3,7 @@ import json
 import streamlit as st
 import os_accounts
 import seo_companion as jobs
+import seo_link_evidence as evidence
 
 
 def controls(user):
@@ -39,7 +40,7 @@ def controls(user):
                     st.warning(job['error'])
                 result = job.get('result')
                 if result:
-                    st.caption(f"{len(result['pages'])} pages checked · {len(result['links'])} matching link occurrences · {len(result['proposals'])} proposals · {len(result['gaps'])} coverage gaps")
+                    st.caption(f"{len(result['pages'])} pages checked · {evidence.count(result):,} matching link occurrences · {len(result['proposals'])} proposals · {len(result['gaps'])} coverage gaps")
         if not data['jobs']:
             st.info('No SEO audit has been queued yet. Publish a daily SEO report, then press Start.')
         st.link_button('Review SEO findings and proposed fixes', '/?page=seo')
@@ -82,8 +83,15 @@ def results(user):
             if target['findings']:
                 with st.expander('Technical observations · ' + target['url']):
                     st.dataframe(target['findings'], hide_index=True, width='stretch')
-        if result['links']:
-            st.dataframe(result['links'], hide_index=True, width='stretch')
+        if 'missing_pages' in result:
+            st.caption(f"{result['missing_pages']:,} missing pages · {result['broken_redirects']:,} broken redirects · See Broken Links for the affected URLs")
+        total = evidence.count(result)
+        if total:
+            pages = (total + evidence.PAGE_SIZE - 1) // evidence.PAGE_SIZE
+            number = st.number_input('Link evidence page', min_value=1, max_value=pages, step=1,
+                                     key='seo-links-' + selected['id']) if pages > 1 else 1
+            st.caption(f"{total:,} matching links · Page {number:,} of {pages:,}")
+            st.dataframe(evidence.page(result, number - 1), hide_index=True, width='stretch')
         else:
             st.info('No matching inbound links were observed in the checked HTML. This does not establish that none exist outside the recorded scope.')
         for proposal in result['proposals']:
@@ -107,7 +115,7 @@ def results(user):
             st.dataframe(result['pages'], hide_index=True, width='stretch')
             for gap in result['gaps']:
                 st.write(gap)
-        st.download_button('Download Companion audit', json.dumps(selected, indent=2),
+        st.download_button('Download Companion audit', json.dumps({**selected, 'result': evidence.expand(result)}, indent=2),
                            file_name='seo-companion-' + selected['date'] + '.json', mime='application/json',
                            key='seo-companion-audit-download')
     display()

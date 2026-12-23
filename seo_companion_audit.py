@@ -9,7 +9,7 @@ import time
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
-from requests import Timeout
+from requests import Timeout, ConnectionError as RequestConnectionError
 
 from seo_technical_audit import CrawlResponse, StorefrontCrawler, RequestBudgetExceeded, audit_html, normalize_url
 
@@ -383,7 +383,7 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             result['targets'].append({'url': target, 'status': None, 'findings': []})
             result['gaps'].append('Target could not be checked: ' + target + ' (' + type(error).__name__ + ')')
     target_keys = {page_key(url): url for url in targets}
-    seen, link_ids = set(), set()
+    seen = set()
     blocked_until = {}
     deferred = deque()
     retrying = False
@@ -417,7 +417,7 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
             else:
                 try:
                     response = crawler.fetch_step(url)
-                except (Timeout, TimeoutError, ConnectionError):
+                except (Timeout, TimeoutError, ConnectionError, RequestConnectionError):
                     if retrying:
                         raise
                     seen.remove(url)
@@ -430,7 +430,7 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                         seen.remove(url)
                         deferred.append(url)
                     continue
-                if response.status_code in (502, 503, 504) and not retrying and not (
+                if response.status_code in (408, 500, 502, 503, 504) and not retrying and not (
                         response.headers.get('Retry-After') or response.headers.get('retry-after')):
                     seen.remove(url)
                     deferred.append(url)
@@ -452,6 +452,8 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                 result['gaps'].append('HTML exceeded the page size limit: ' + url)
             parser = Links()
             parser.feed(response.text[:limit])
+            # Each source is parsed once. Limit deduplication memory to this page.
+            link_ids = set()
             for link in parser.links:
                 try:
                     if not link['href'] or link['href'].startswith('#'):
@@ -464,12 +466,11 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
                         enqueue(source_url(destination))
                 except ValueError:
                     continue
-                key = (url, destination, link['anchor'])
+                key = (destination, link['anchor'], link['href'])
                 if page_key(destination) in target_keys and key not in link_ids:
                     link_ids.add(key)
-                    if len(result['links']) < 500:
-                        result['links'].append({'source_url': url, 'anchor': link['anchor'],
-                                                'href': link['href'][:1200], 'target_url': destination})
+                    result['links'].append({'source_url': url, 'anchor': link['anchor'],
+                                            'href': link['href'][:1200], 'target_url': destination})
             if report is not None and not truncated:
                 report.parsed.add(url)
         except RequestBudgetExceeded as error:
@@ -495,15 +496,27 @@ def audit(job, *, crawler, progress=lambda value: None, stopped=lambda: False,
     result['remaining_sources'] = len(queue)
     result['sources_discovered'] = len(discovered)
     if report is not None:
+        if not report.inventory_complete and not report.gaps:
+            report.gaps.add('Shopify redirect inventory was not verified.')
         result['gaps'].extend(sorted(report.gaps))
         report.gaps.update(result['gaps'])
-        if any(not check[0] or check[0] >= 400 for check in report.checks.values()):
-            result['gaps'].append('Some pages were unavailable. See Broken Links for individual checks.')
+        # A confirmed missing destination is a finding. A blocked, failed or
+        # unvisited URL means we could not verify coverage.
+        findings = report.snapshot()['rows']
+        unknown = {row['url'] for row in findings if row['kind'] == 'unknown'}
+        unknown.update(url for url, (status, reason, _, _) in report.checks.items()
+                       if not status or status >= 400 and status not in (404, 410)
+                       or reason == 'Storefront verification challenge')
+        result['missing_pages'] = sum(row['kind'] == 'missing' for row in findings)
+        result['broken_redirects'] = sum(row['kind'] == 'redirect' for row in findings)
+        result['redirect_inventory_complete'] = report.inventory_complete
+        if unknown:
+            result['gaps'].append(f'{len(unknown):,} URLs could not be verified. See Broken Links for individual checks.')
     result['coverage_complete'] = not queue and not result['gaps']
     if queue:
         result['gaps'].append('Crawl stopped at the page, request or time limit; remaining sources are not checked.')
-    if (report is None and len(discovered) >= 2000) or len(result['links']) >= 500:
-        result['gaps'].append('Discovery or link-evidence storage limit reached; results are partial.')
+    if report is None and len(discovered) >= 2000:
+        result['gaps'].append('Discovery limit reached. Results are partial.')
         result['coverage_complete'] = False
     if report is not None:
         if queue:

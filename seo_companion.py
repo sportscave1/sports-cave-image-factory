@@ -6,6 +6,7 @@ import logging
 import uuid
 
 import os_accounts
+import seo_link_evidence as evidence
 from seo_companion_audit import CrawlerAccessError, public_url
 
 SETTINGS = 'seo_companion_settings'
@@ -121,7 +122,7 @@ def _checkpoint(job, *, progress=None, result=None, error=None, report=None, res
             current['progress'] = progress
         if result is not None:
             cur.execute('DELETE FROM app_settings WHERE key=%s', (RESUME_PREFIX + job['id'],))
-            current.update(result=result, finished_at=now(), stage='ready_for_review')
+            current.update(result=evidence.pack(result), finished_at=now(), stage='ready_for_review')
             if report is not None:
                 from seo_broken_links import REPORT_KEY, INVENTORY_KEY, pack_report
                 _put(cur, REPORT_KEY, pack_report(report.snapshot()))

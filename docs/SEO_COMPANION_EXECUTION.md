@@ -46,8 +46,19 @@ pages. The same queue handles product, collection, page, blog, article and
 localised sitemaps, HTML anchors and redirect hops. It reads Shopify
 [urlRedirects](https://shopify.dev/docs/api/admin-graphql/2026-04/queries/urlRedirects)
 with the existing Admin client and read_online_store_navigation access. When
-the inventory cannot be read, the report discloses the gap and can recheck
-the last saved paths and targets. Private paths are excluded.
+the inventory cannot be read, the report flags incomplete coverage and uses
+the last complete inventory for missing paths. Fresh targets take precedence.
+A partial scan never replaces the last complete inventory. Private paths are
+excluded. The installed Sports Cave OS app must have accepted the read scope
+in Shopify Admin. A version release alone may leave the old grant in effect.
+
+Confirmed HTTP 404 and 410 responses and redirects leading to them are findings
+under Broken Links. They count as checked URLs. Unknown responses, blocked
+requests, incomplete inventories and unfinished queues still reduce coverage.
+The Companion stores matching links in compressed blocks of 250 when there is
+more than one page, including in restart checkpoints. The audit download
+reconstructs all links. Earlier reports retain their original review revisions.
+A legacy checkpoint at the old 500-link cutoff is recrawled on retry.
 
 The full report allows up to 100 sitemap files, 6,000 unique public page URLs,
 6,120 requests and 90 minutes. Each localized collection/product path is checked

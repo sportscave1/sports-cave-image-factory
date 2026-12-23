@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from seo_companion_audit import ORIGIN, REPORT_URL_LIMIT, public_url
 from seo_technical_audit import normalize_url
+import seo_link_evidence as evidence
 
 REPORT_KEY = 'seo_broken_links'
 INVENTORY_KEY = 'seo_broken_links_inventory'
@@ -25,16 +26,23 @@ def now():
 def saved_redirects():
     from shopify_sync import graphql_request
     cursor = None
+    seen = set()
     for _ in range(100):
         data, _version = graphql_request(REDIRECT_QUERY, {'after': cursor})
         page = data['urlRedirects']
-        yield from page['nodes']
         info = page['pageInfo']
+        if type(info.get('hasNextPage')) is not bool or not isinstance(page['nodes'], list):
+            raise ValueError('Invalid redirect inventory response')
+        for row in page['nodes']:
+            if not all(isinstance(row.get(k), str) and row[k].strip() for k in ('path', 'target')):
+                raise ValueError('Invalid Shopify redirect')
+            yield row
         if not info['hasNextPage']:
             return
-        if not info['endCursor'] or info['endCursor'] == cursor:
+        if not page['nodes'] or not info['endCursor'] or info['endCursor'] in seen:
             break
         cursor = info['endCursor']
+        seen.add(cursor)
     raise ValueError('Incomplete redirect inventory')
 
 
@@ -68,14 +76,16 @@ class LinkReport:
         """Save only completed HTML work, plus the frontier and compact internal edges."""
         urls = list(self.sources)
         index = {url: i for i, url in enumerate(urls)}
-        return {'started': self.started, 'urls': urls,
+        return evidence.pack({'started': self.started, 'urls': urls,
                 'ok': {str(index[u]): self.checks[u][-1] for u in self.parsed},
                 'edges': [[index[src] for src in self.sources[u] if src in self.parsed] for u in urls],
-                'links': [link for link in links if link['source_url'] in self.parsed]}
+                'links': [link for link in links if link['source_url'] in self.parsed]})
 
     def resume(self, state):
         """Reuse this job's parsed pages only. Recheck redirects and every uncertain response."""
-        if not state:
+        # Legacy checkpoints at the former cutoff may have lost links. Parse
+        # those pages again rather than certify incomplete evidence on resume.
+        if not state or ('link_blocks_v1' not in state and len(state.get('links', [])) >= 500):
             return
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(state['started'])).total_seconds()
         if not 0 <= age <= 7200:
@@ -93,7 +103,7 @@ class LinkReport:
                 self.parsed.add(url)
         for url, incoming in zip(urls, state['edges']):
             self.sources[url].update(urls[i] for i in incoming if urls[i] in self.parsed)
-        self.prior_links = [link for link in state['links'] if link['source_url'] in self.parsed]
+        self.prior_links = [link for link in evidence.expand(state)['links'] if link['source_url'] in self.parsed]
 
     def discover(self, value, source, *, base=ORIGIN):
         url = identity(value, base)
@@ -112,32 +122,42 @@ class LinkReport:
                     self.skipped += 1
                     try:
                         target = self.discover(row['target'], 'Shopify target of excluded path')
-                        if target:
-                            self.excluded_targets.add(target)
+                        if target is None:
+                            return
+                        self.excluded_targets.add(target)
                     except ValueError:
                         pass
                     continue
                 if not url:
                     break
                 try:
-                    self.saved[url] = self.discover(row['target'], 'Shopify target of ' + url)
+                    target = self.discover(row['target'], 'Shopify target of ' + url)
+                    if target is None:
+                        return
+                    self.saved[url] = target
                 except ValueError:
                     self.saved[url] = None
             else:
                 self.inventory_complete = True
-        except Exception:
-            self.gaps.add('Shopify redirect inventory unavailable or incomplete. Check navigation read access.')
+        except Exception as error:
+            # Never persist Shopify response bodies or authentication material.
+            if 'ACCESS_DENIED' in str(error) or 'read_online_store_navigation' in str(error):
+                self.gaps.add('Shopify denied redirect access. Check read_online_store_navigation on the installed app.')
+            else:
+                self.gaps.add('Shopify redirect inventory incomplete (' + type(error).__name__ + '). Check the Admin API connection.')
 
     def inventory(self):
         return {'at': self.started, 'saved': self.saved, 'skipped': self.skipped,
                 'excluded_targets': sorted(self.excluded_targets)}
 
     def fallback(self, inventory):
-        if not inventory or self.saved:
+        if not inventory or self.inventory_complete:
             return
-        self.gaps.add('Rechecked previously saved redirect paths from ' + inventory['at'] + '.')
-        self.skipped = inventory['skipped']
+        self.gaps.add('Used saved redirect paths from ' + inventory['at'] + ' for missing records.')
+        self.skipped = max(self.skipped, inventory['skipped'])
         for url, target in inventory['saved'].items():
+            if url in self.saved:
+                continue
             self.discover(url, 'Shopify redirect')
             self.saved[url] = self.discover(target, 'Shopify target of ' + url) if target else None
         for target in inventory['excluded_targets']:
