@@ -13,21 +13,24 @@ def _prepare_campaign(store,shop,*,env=None):
     return tick(CampaignStore(store.connect),shop,env=env)
 
 
-def preparation_run(store,shop,stop):
+def preparation_run(store,shop,stop,wake=None):
     """Only publication verification belongs on this latency-sensitive loop."""
     while not stop.is_set():
         try:worked=_prepare_campaign(store,shop)
         except Exception as exc:
             worked=False
             logging.getLogger(__name__).warning('campaign_preparation_cycle_failed error_class=%s',type(exc).__name__)
+        # The preparation transaction has returned. A wake can only cause
+        # the dispatcher to reread committed, due campaign work.
+        if worked and wake is not None:wake.set()
         stop.wait(0.2 if worked else 2)
 
-def delivery_run(store,shop,stop):
-    """Only this loop can dispatch. Maintenance never certifies readiness."""
+def delivery_run(store,shop,stop,owner):
+    """Automation completion remains independent of campaign progress."""
     from crm_engine import Engine,WorkerStopping
     engine=Engine(store,shop)
     engine.stop_requested=stop.is_set
-    owner=str(uuid.uuid4())
+    engine.automation_only=True
     while not stop.is_set():
         try:
             worked=engine.delivery_pass(owner)
@@ -109,7 +112,8 @@ def main(argv=None):
         from crm_campaign_audience_jobs import run as verify_audiences
         threading.Thread(target=verify_audiences, args=(store, Shopify(), stop),
                          name='campaign-audience-verification',daemon=True).start()
-        preparation_thread=threading.Thread(target=preparation_run,args=(store,Shopify(),stop),name='campaign-preparation-poll',daemon=True)
+        campaign_wake=threading.Event()
+        preparation_thread=threading.Thread(target=preparation_run,args=(store,Shopify(),stop,campaign_wake),name='campaign-preparation-poll',daemon=True)
         preparation_thread.start()
         # Run public-page and segment lookups independently of delivery and
         # campaign preparation. All work and leases live in the SEO queue.
@@ -133,7 +137,13 @@ def main(argv=None):
         engine.store=Store(store.connect)
         engine.store.lease_key='crm_maintenance_lease'
         engine.maintenance_only=True
-        delivery_thread=threading.Thread(target=delivery_run,args=(store,Shopify(),stop),
+        from crm_campaign_dispatcher import run as dispatch_run
+        logging.getLogger('crm_campaign_dispatcher').setLevel(logging.INFO)
+        delivery_owner=str(uuid.uuid4())
+        campaign_thread=threading.Thread(target=dispatch_run,args=(store,Shopify(),stop,campaign_wake,delivery_owner),
+                                         name='crm-campaign-dispatch',daemon=True)
+        campaign_thread.start()
+        delivery_thread=threading.Thread(target=delivery_run,args=(store,Shopify(),stop,delivery_owner),
                                          name='crm-delivery',daemon=True)
         delivery_thread.start()
     while not stop.is_set():
@@ -165,7 +175,12 @@ def main(argv=None):
         if args.once:break
         stop.wait(30)
     stop.set()
-    if not args.once:delivery_thread.join(timeout=12)
+    if not args.once:
+        campaign_wake.set()
+        delivery_thread.join(timeout=12)
+        campaign_thread.join(timeout=8)
+        if not delivery_thread.is_alive() and not campaign_thread.is_alive():
+            store.release(delivery_owner)
     enrollment_thread.join(timeout=6)
     if publication_thread:publication_thread.join(timeout=6)
     if preparation_thread:preparation_thread.join(timeout=6)

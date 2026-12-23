@@ -22,6 +22,7 @@ from tests.test_crm_simple_editor import document
 st.session_state['campaign_view']='CAMPAIGN_EDITOR'
 drafts=Mock()
 drafts.html_library.return_value=[]
+drafts.state.return_value={}
 drafts.setting.return_value={'value':{'smart_hours':16}}
 drafts.render_settings.return_value=settings({})
 drafts.q.return_value=None

@@ -5,6 +5,28 @@ from contextlib import contextmanager
 
 TABLES={'segments':'crm_segment_definitions','templates':'crm_templates','automations':'crm_automations','campaigns':'crm_campaigns'}
 
+def lock_recipients(conn,hashes):
+    # Consistent order across lanes. A separate statement after the wait must
+    # read committed receipts. No transport calls while holding these locks.
+    conn.execute("""SELECT pg_advisory_xact_lock(167204, k) FROM (
+        SELECT DISTINCT hashtext(h) k FROM unnest(%s::text[]) AS t(h) ORDER BY 1
+    ) ordered_keys""",(sorted(set(hashes)),))
+
+
+def frequency_reserved(conn,row,hashed):
+    if row.get('test_send') or '_smart_hours' not in row:return False
+    lock_recipients(conn,[hashed])
+    from crm_workspace_store import WorkspaceRecords
+    if not WorkspaceRecords().frequency_blocked(hashed,row['_smart_hours'],conn=conn):return False
+    defer=bool(row.get('_defer_frequency'))
+    conn.execute("""UPDATE crm_marketing_sends SET status=%s,error_code=%s,lease_until=NULL,
+        due_at=CASE WHEN %s THEN now()+interval '1 hour' ELSE due_at END,updated_at=now()
+        WHERE id=%s AND status='CLAIMED' AND lease_token=%s""",
+        ('PENDING' if defer else 'BLOCKED','smart_sending_deferred' if defer else 'smart_sending',
+         defer,row['id'],row['lease_token']))
+    return True
+
+
 class StoreUnavailable(RuntimeError):pass
 
 class Store:
@@ -152,8 +174,10 @@ class Store:
          AND (enrollment_id IS NULL OR EXISTS(SELECT 1 FROM crm_automation_enrollments e JOIN crm_automations a ON a.id=e.automation_id
               WHERE e.id=enrollment_id AND e.status='ACTIVE' AND a.status='ACTIVE' AND e.next_due_at<=now() AND e.current_step=step_index)) RETURNING *"""
         args=(request_hash,hashed,row['id'],row['lease_token'])
-        if not row.get('enrollment_id'):return self.q(sql,args,True)
         with self.db() as conn:
+            if not row.get('enrollment_id'):
+                if frequency_reserved(conn,row,hashed):return None
+                return conn.execute(sql,args).fetchone()
             bound=conn.execute('SELECT checkout_key,shopify_customer_id FROM crm_automation_enrollments WHERE id=%s',(row['enrollment_id'],)).fetchone()
             if bound and bound['checkout_key']:
                 # Same ordering as signed ingestion/enrollment: customer guard
@@ -166,6 +190,7 @@ class Store:
             automation=conn.execute("SELECT a.* FROM crm_automations a JOIN crm_automation_enrollments e ON e.automation_id=a.id WHERE e.id=%s FOR UPDATE OF a",(row['enrollment_id'],)).fetchone()
             journey=conn.execute('SELECT * FROM crm_automation_enrollments WHERE id=%s FOR UPDATE',(row['enrollment_id'],)).fetchone()
             if not automation or not journey or automation['status']!='ACTIVE' or journey['status']!='ACTIVE':return None
+            if frequency_reserved(conn,row,hashed):return None
             if automation.get('config',{}).get('draft',{}).get('lifecycle_version'):
                 from crm_lifecycle_runtime import reserve
                 if not reserve(conn,automation,journey,row,hashed):return None

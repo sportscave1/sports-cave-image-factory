@@ -69,6 +69,28 @@ def test_only_current_owner_can_publish_and_paused_claim_yields():
     assert not fixture.provider.sent
 
 
+def test_campaign_wakeup_and_independent_automation_completion():
+    from crm_worker import preparation_run
+    from threading import Event
+    stop=Mock()
+    stop.is_set.side_effect=[False,True]
+    wake=Event()
+    with patch('crm_worker._prepare_campaign',return_value=True):
+        preparation_run(Mock(),Mock(),stop,wake)
+    assert wake.is_set()
+    engine=Engine(Mock(),Mock(),config=Config(LIVE))
+    engine.automation_only=True
+    engine.advance_due=Mock()
+    engine.send_one=Mock(return_value=True)
+    engine.refresh_automation_capabilities=Mock()
+    with patch('crm_campaign_dispatch.dispatch',side_effect=AssertionError('shared lane')),patch('crm_campaign_schedule.schedule_gate') as schedule:
+        assert engine.delivery_pass('shared-owner')
+        schedule.assert_not_called()
+        engine.store.release.assert_not_called()
+        engine.store.set_state.assert_called_once()
+        assert engine.store.set_state.call_args.args[0]=='automation_delivery_health'
+
+
 def test_budget_limits_shopify_and_resets_after_error():
     shop = Shopify(Mock())
     with shop.delivery_budget(0),pytest.raises(CapabilityUnavailable):

@@ -37,14 +37,37 @@ def payload(common,recipient,config):
             'headers':dict(recipient.get('unsubscribe_headers') or {'List-Unsubscribe':'<'+url+'>'})}
 
 
-def persist(conn,key,value):
-    conn.execute('''INSERT INTO crm_runtime_state(key,value) VALUES(%s,%s::jsonb)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()''',(key,json.dumps({k:v for k,v in value.items() if not k.startswith('_')})))
+def durable(state):
+    return {k:v for k,v in state.items() if not k.startswith('_')}
+
+
+def persist(conn,entries):
+    values=[{'key':key,'value':durable(state)} for key,state in entries]
+    conn.execute('''INSERT INTO crm_runtime_state(key,value)
+        SELECT key,value FROM jsonb_to_recordset(%s::jsonb) AS j(key text,value jsonb)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()''',(json.dumps(values),))
+
+
+def mark_submitting(conn,entries,*,reserve):
+    # Each receipt retains its own batch digest, including after remove-only filtering.
+    groups=[{'ids':s['recipient_ids'],'digest':s['request_hash']} for _,s in entries]
+    extra="attempts=attempts+1,first_submitted_at=COALESCE(first_submitted_at,now())," if reserve else ""
+    changed=conn.execute(f"""UPDATE crm_marketing_sends s SET status='SUBMITTING',request_hash=j.digest,
+        {extra} lease_until=now()+interval '5 minutes',updated_at=now()
+        FROM jsonb_to_recordset(%s::jsonb) AS j(ids uuid[],digest text)
+        WHERE s.id=ANY(j.ids) AND s.status=%s RETURNING s.id""",
+        (json.dumps(groups),'SUBMITTING' if reserve else 'PENDING')).fetchall()
+    if len(changed)!=sum(len(g['ids']) for g in groups):
+        raise ValueError('Frozen batch reservations changed.')
 
 
 def stop_state(conn,campaign,rows,hours,at):
+    return stop_state_for_ids(conn,campaign,[r['id'] for r in rows],hours,at)
+
+
+def stop_state_for_ids(conn,campaign,ids,hours,at):
     """One bounded stop-state read. Pending signed consent changes fail closed."""
-    return conn.execute('''SELECT s.id,
+    return conn.execute('''SELECT s.id,s.shopify_customer_id,s.recipient_hash,s.status,s.request_hash,s.attempts,
       CASE WHEN EXISTS(SELECT 1 FROM crm_suppressions p WHERE p.active AND
         (p.recipient_hash=s.recipient_hash OR p.shopify_customer_id=s.shopify_customer_id)) THEN 'local_suppression'
       WHEN EXISTS(SELECT 1 FROM crm_webhook_events e WHERE e.related_customer_id=s.shopify_customer_id
@@ -53,8 +76,8 @@ def stop_state(conn,campaign,rows,hours,at):
       WHEN EXISTS(SELECT 1 FROM crm_marketing_sends r WHERE r.recipient_hash=s.recipient_hash
         AND r.campaign_id IS DISTINCT FROM s.campaign_id AND NOT r.test_send
         AND r.status IN ('ACCEPTED','SUBMITTING','UNCERTAIN') AND r.first_submitted_at>=%s) THEN 'smart_sending'
-      ELSE '' END AS reason FROM crm_marketing_sends s WHERE s.id=ANY(%s)''',
-      (campaign['locked_at'],at-timedelta(hours=hours),[r['id'] for r in rows])).fetchall()
+      ELSE '' END AS reason FROM crm_marketing_sends s WHERE s.id=ANY(%s) AND s.campaign_id=%s AND NOT s.test_send FOR UPDATE OF s''',
+      (campaign['locked_at'],at-timedelta(hours=hours),ids,campaign['id'])).fetchall()
 
 
 def prepare(engine,campaign,content,provider_blocked):
@@ -74,34 +97,36 @@ def prepare(engine,campaign,content,provider_blocked):
     sender=SimpleNamespace(sender=dispatch['sender'],reply_to=dispatch['reply_to'])
     prefix='campaign-batch:'+str(campaign['campaign_send_id'])+':'
     plans=[]
+    limit=1 if campaign.get('unstarted') and getattr(engine,'campaign_wake',None) is not None else MAX_BATCHES
     with store.db() as conn:
-        current=conn.execute('SELECT status FROM crm_campaigns WHERE id=%s FOR UPDATE',(campaign['id'],)).fetchone()
-        if current['status']!='SENDING':return []
-        existing=conn.execute('SELECT key,value FROM crm_runtime_state WHERE key LIKE %s ORDER BY (value->>\'batch_index\')::integer',(prefix+'%',)).fetchall()
+        current=conn.execute('SELECT status,campaign_send_id FROM crm_campaigns WHERE id=%s FOR UPDATE',(campaign['id'],)).fetchone()
+        if current['status']!='SENDING' or current['campaign_send_id']!=campaign['campaign_send_id']:return []
+        existing=conn.execute('SELECT key,value FROM crm_runtime_state WHERE key LIKE %s ORDER BY (value->>\'batch_index\')::integer FOR UPDATE',(prefix+'%',)).fetchall()
         for entry in existing:
             state=entry['value']
             if state['status'] not in ('SUBMITTING','RETRY'):continue
+            if (state['campaign_id']!=str(campaign['id']) or state['campaign_send_id']!=str(campaign['campaign_send_id'])
+                    or entry['key']!=prefix+str(state['batch_index'])):
+                raise ValueError('Frozen batch campaign changed.')
             if (state['attempt_count'] and at-date(state['request_started_at'])>=RETRY_WINDOW) or state['attempt_count']>=MAX_ATTEMPTS:
-                state['status']='HELD';state['error']='retry_window_exhausted';persist(conn,entry['key'],state)
-                conn.execute("UPDATE crm_marketing_sends SET status='UNCERTAIN',error_code='batch_retry_exhausted',updated_at=now() WHERE id=ANY(%s)",(state['recipient_ids'],));continue
+                state['status']='HELD';state['error']='retry_window_exhausted';persist(conn,[(entry['key'],state)])
+                changed=conn.execute('''UPDATE crm_marketing_sends SET status='UNCERTAIN',
+                    error_code='batch_retry_exhausted',lease_until=NULL,updated_at=now()
+                    WHERE id=ANY(%s) AND campaign_id=%s AND status='SUBMITTING'
+                      AND provider_email_id IS NULL RETURNING id''',(state['recipient_ids'],campaign['id'])).fetchall()
+                if len(changed)!=len(state['recipient_ids']):raise ValueError('Batch receipt conflict.')
+                continue
             if date(state.get('retry_at')) and date(state['retry_at'])>at:continue
-            rows=conn.execute('SELECT * FROM crm_marketing_sends WHERE id=ANY(%s)',(state['recipient_ids'],)).fetchall()
-            if len(rows)!=len(state['recipient_ids']) or any(r['status']!='SUBMITTING' for r in rows):
-                raise ValueError('Frozen batch receipts changed.')
-            reasons=stop_state(conn,campaign,rows,content['document']['smart_hours'],at)
-            if any(r['reason'] for r in reasons) or any(r['recipient_hash'] in provider_blocked for r in rows):
-                state['status']='HELD';state['error']='stop_state_changed';persist(conn,entry['key'],state)
-                conn.execute("UPDATE crm_marketing_sends SET status='UNCERTAIN',error_code='batch_stop_state_changed',updated_at=now() WHERE id=ANY(%s)",(state['recipient_ids'],));continue
+            if len(plans)>=limit:continue
             state['_payloads']=[payload(common,r,sender) for r in state['recipients']]
             digest=hashlib.sha256(json.dumps(state['_payloads'],sort_keys=True).encode()).hexdigest()
             if digest!=state['request_hash']:raise ValueError('Frozen batch payload changed.')
             plans.append((entry['key'],state))
         # Stable order, maximum 1,200 due recipients per tick; scheduled future
         # recipients never get pulled into a currently due batch.
-        plans=plans[:MAX_BATCHES]
         rows=conn.execute('''SELECT * FROM crm_marketing_sends WHERE campaign_id=%s
           AND status='PENDING' AND NOT test_send AND due_at<=now() ORDER BY due_at,recipient_hash
-          FOR UPDATE SKIP LOCKED LIMIT %s''',(campaign['id'],(MAX_BATCHES-len(plans))*BATCH_SIZE)).fetchall()
+          FOR UPDATE SKIP LOCKED LIMIT %s''',(campaign['id'],(limit-len(plans))*BATCH_SIZE)).fetchall()
         reasons={str(r['id']):r['reason'] for r in stop_state(conn,campaign,rows,content['document']['smart_hours'],at)} if rows else {}
         jobs=[];blocked=[]
         for row in rows:
@@ -126,6 +151,7 @@ def prepare(engine,campaign,content,provider_blocked):
             conn.execute('''UPDATE crm_marketing_sends s SET status='BLOCKED',error_code=j.code,updated_at=now()
                 FROM jsonb_to_recordset(%s::jsonb) AS j(id uuid,code text) WHERE s.id=j.id''',(json.dumps(blocked),))
         offset=max((e['value']['batch_index'] for e in existing),default=-1)+1
+        new=[]
         for index,start in enumerate(range(0,len(jobs),BATCH_SIZE),offset):
             group_started=time.monotonic()
             group=jobs[start:start+BATCH_SIZE];key=prefix+str(index)
@@ -137,58 +163,115 @@ def prepare(engine,campaign,content,provider_blocked):
                 'status':'SUBMITTING','attempt_count':0,'request_started_at':at.isoformat()}
             state['request_hash']=hashlib.sha256(json.dumps(state['_payloads'],sort_keys=True).encode()).hexdigest()
             state['_prepare_ms']=sum(ms for _,_,ms,_ in group)+(time.monotonic()-group_started)*1000
-            persist(conn,key,state)
-            conn.execute("UPDATE crm_marketing_sends SET status='SUBMITTING',request_hash=%s,lease_until=now()+interval '5 minutes',updated_at=now() WHERE id=ANY(%s)",(state['request_hash'],state['recipient_ids']))
-            plans.append((key,state))
+            new.append((key,state))
+        if new:
+            persist(conn,new)
+            mark_submitting(conn,new,reserve=False)
+            plans.extend(new)
     return plans
 
 
-def attempt(engine,transport,key,state,content):
-    claim_started=time.monotonic()
-    engine.hold_lease();engine.config.require_send(False)
+def reserve_wave(engine,wave,content,provider_blocked,pairs,just_verified):
+    """Reserve at most two batches together. No API calls inside this transaction."""
+    from crm_store import lock_recipients
     from crm_buyer_segments import dispatch_exclusions
-    audience_blocked=set()
-    if '_verified_pairs' in content:
-        rows=engine.store.q('SELECT shopify_customer_id,recipient_hash FROM crm_marketing_sends WHERE id=ANY(%s)',(state['recipient_ids'],))
-        if len(rows)!=len(state['recipient_ids']):raise ValueError('Frozen recipient identities are incomplete.')
-        audience_blocked={r['recipient_hash'] for r in rows
-                          if (r['shopify_customer_id'],r['recipient_hash']) not in content['_verified_pairs']}
-    if content['document'].get('shopify_segment_ids'):
-        recipients=engine.store.q('SELECT shopify_customer_id,recipient_hash FROM crm_marketing_sends WHERE id=ANY(%s)',(state['recipient_ids'],))
-        if len(recipients)!=len(state['recipient_ids']):raise ValueError('Frozen recipient identities are incomplete.')
-        audience_blocked |= dispatch_exclusions(engine,content['document'],
-            [{'id':r['shopify_customer_id'],'hash':r['recipient_hash']} for r in recipients])
-        engine.hold_lease()
-    # Commit attempts/timestamps before external I/O. Frozen payload and key
-    # never change, including when receipt persistence fails after acceptance.
+    started=time.monotonic()
+    doc=content['document']
+    first=wave[0][1]
+    expected={i:recipient_hash(m['to'][0]) for _,s in wave for i,m in zip(s['recipient_ids'],s['_payloads'])}
+    size=sum(len(s['recipient_ids']) for _,s in wave)
+    if len(expected)!=size or len(set(expected.values()))!=size:
+        raise ValueError('Frozen recipient identities are incomplete.')
+    blocked_hashes=set(provider_blocked)
+    identities={}
+    if doc.get('shopify_segment_ids') or doc.get('campaign_key','').startswith('sc_journal_product_'):
+        # Use the complete Shopify verification only in the wave that just
+        # performed it. Later waves recheck membership and profiles together.
+        rows=engine.store.q('SELECT id,shopify_customer_id,recipient_hash FROM crm_marketing_sends WHERE id=ANY(%s)',(list(expected),))
+        identities={str(r['id']):r['shopify_customer_id'] for r in rows}
+        if identities.keys()!=expected.keys():raise ValueError('Frozen recipient identities changed.')
+        recipients=[{'id':r['shopify_customer_id'],'hash':r['recipient_hash']} for r in rows]
+        blocked_hashes.update(dispatch_exclusions(engine,doc,recipients,
+            verified_pairs=pairs if just_verified else None))
+    engine.hold_lease()
+    engine.config.require_send(False)
+    ready=[]
     with engine.store.db() as conn:
-        campaign=conn.execute('SELECT * FROM crm_campaigns WHERE id=%s FOR UPDATE',(state['campaign_id'],)).fetchone()
-        if campaign['status']!='SENDING':return None
-        rows=conn.execute('SELECT * FROM crm_marketing_sends WHERE id=ANY(%s)',(state['recipient_ids'],)).fetchall()
-        reasons={str(r['id']):r['reason'] for r in stop_state(conn,campaign,rows,content['document']['smart_hours'],engine.clock())}
-        blocked=[str(r['id']) for r in rows if reasons.get(str(r['id'])) or r['recipient_hash'] in audience_blocked]
-        if blocked:
-            if state['attempt_count']:
-                state['status']='HELD';state['error']='stop_state_changed';persist(conn,key,state)
-                conn.execute("UPDATE crm_marketing_sends SET status='UNCERTAIN',error_code='batch_stop_state_changed',lease_until=NULL,updated_at=now() WHERE id=ANY(%s)",(state['recipient_ids'],))
-                return None
-            conn.execute("UPDATE crm_marketing_sends SET status='BLOCKED',error_code='dispatch_stop_state',lease_until=NULL,updated_at=now() WHERE id=ANY(%s)",(blocked,))
-            indexes=[n for n,i in enumerate(state['recipient_ids']) if i not in blocked]
-            for field in ('recipient_ids','recipients','_payloads'):state[field]=[state[field][n] for n in indexes]
-            state['request_hash']=hashlib.sha256(json.dumps(state['_payloads'],sort_keys=True).encode()).hexdigest()
-            if not indexes:
-                state['status']='BLOCKED';persist(conn,key,state);return None
-        if not state['attempt_count']:state['request_started_at']=engine.clock().isoformat()
-        state['attempt_count']+=1;state['status']='SUBMITTING'
-        state['last_request_started_at']=engine.clock().isoformat()
-        persist(conn,key,state)
-        conn.execute("UPDATE crm_marketing_sends SET attempts=attempts+1,first_submitted_at=COALESCE(first_submitted_at,now()),lease_until=now()+interval '5 minutes',updated_at=now() WHERE id=ANY(%s)",(state['recipient_ids'],))
-    state['_claim_ms']=(time.monotonic()-claim_started)*1000
-    def send():
-        started=time.monotonic()
-        try:return transport.send(state['_payloads'],state['idempotency_key']),None,(time.monotonic()-started)*1000
-        except BatchError as exc:return None,exc,(time.monotonic()-started)*1000
-    return send
+        campaign=conn.execute('SELECT * FROM crm_campaigns WHERE id=%s FOR UPDATE',(first['campaign_id'],)).fetchone()
+        if campaign['status']!='SENDING' or str(campaign['campaign_send_id'])!=first['campaign_send_id']:return None
+        # Lock in the same order as receipt commits. No stale plan may
+        # resurrect a held, retried or completed manifest.
+        manifests=conn.execute("""SELECT key,value->>'status' AS status,value->>'request_hash' AS digest,
+            value->>'idempotency_key' AS token,(value->>'attempt_count')::integer AS attempt
+            FROM crm_runtime_state WHERE key=ANY(%s) ORDER BY key FOR UPDATE""",
+            ([k for k,_ in wave],)).fetchall()
+        saved={r['key']:(r['status'],r['digest'],r['token'],r['attempt']) for r in manifests}
+        for key,state in wave:
+            if saved.get(key)!=(state['status'],state['request_hash'],state['idempotency_key'],state['attempt_count']):
+                raise ValueError('Stale batch reservation.')
+        lock_recipients(conn,expected.values())
+        at=engine.clock()
+        rows=stop_state_for_ids(conn,campaign,list(expected),doc['smart_hours'],at)
+        current={str(r['id']):r for r in rows}
+        if current.keys()!=expected.keys():raise ValueError('Frozen batch receipts changed.')
+        for key,state in wave:
+            blocked=[]
+            for i in state['recipient_ids']:
+                r=current[i]
+                hashed=r['recipient_hash']
+                if (r['status']!='SUBMITTING' or r['request_hash']!=state['request_hash']
+                        or r['attempts']!=state['attempt_count'] or hashed!=expected[i]
+                        or (identities and identities[i]!=r['shopify_customer_id'])):
+                    raise ValueError('Frozen batch receipts changed.')
+                if (r['reason'] or hashed in blocked_hashes
+                        or (pairs is not None and (r['shopify_customer_id'],hashed) not in pairs)):
+                    blocked.append(i)
+            attempted=state['attempt_count']>0
+            expired=attempted and at-date(state['request_started_at'])>=RETRY_WINDOW
+            if attempted and (blocked or expired):
+                state['status']='HELD'
+                state['error']='retry_window_exhausted' if expired else 'stop_state_changed'
+                conn.execute("""UPDATE crm_marketing_sends SET status='UNCERTAIN',error_code=%s,
+                    lease_until=NULL,updated_at=now() WHERE id=ANY(%s)""",
+                    ('batch_retry_exhausted' if expired else 'batch_stop_state_changed',state['recipient_ids']))
+                continue
+            if blocked:
+                conn.execute("""UPDATE crm_marketing_sends SET status='BLOCKED',error_code='dispatch_stop_state',
+                    lease_until=NULL,updated_at=now() WHERE id=ANY(%s)""",(blocked,))
+                indexes=[n for n,i in enumerate(state['recipient_ids']) if i not in blocked]
+                for field in ('recipient_ids','recipients','_payloads'):
+                    state[field]=[state[field][n] for n in indexes]
+                state['request_hash']=hashlib.sha256(json.dumps(state['_payloads'],sort_keys=True).encode()).hexdigest()
+                if not indexes:
+                    state['status']='BLOCKED'
+                    continue
+            if not attempted:state['request_started_at']=at.isoformat()
+            state['attempt_count']+=1
+            state['status']='SUBMITTING'
+            state['last_request_started_at']=at.isoformat()
+            ready.append((key,state))
+        persist(conn,wave)
+        if ready:mark_submitting(conn,ready,reserve=True)
+    for _,state in ready:state['_claim_ms']=(time.monotonic()-started)*1000
+    return ready
+
+
+def submit(transport,state):
+    started=time.monotonic()
+    try:
+        result=transport.send(state['_payloads'],state['idempotency_key'])
+        return result,None,(time.monotonic()-started)*1000
+    except BatchError as exc:
+        return None,exc,(time.monotonic()-started)*1000
+
+
+def commit_outcome(conn,key,state):
+    # A delayed response must never replace the next owner's newer attempt.
+    changed=conn.execute("""UPDATE crm_runtime_state SET value=%s::jsonb,updated_at=now()
+        WHERE key=%s AND value->>'status'='SUBMITTING' AND value->>'attempt_count'=%s
+        AND value->>'request_hash'=%s AND value->>'idempotency_key'=%s RETURNING key""",
+        (json.dumps(durable(state)),key,str(state['attempt_count']),state['request_hash'],state['idempotency_key'])).fetchone()
+    if not changed:raise ValueError('Stale batch outcome.')
 
 
 def finish(engine,key,state,result,error,request_ms):
@@ -197,47 +280,100 @@ def finish(engine,key,state,result,error,request_ms):
         known=error.category=='provider_rejected'
         state['status']='FAILED' if known else 'RETRY';state['error']=error.category
         state['retry_at']=(at+timedelta(seconds=max(error.retry_after,30*2**(state['attempt_count']-1)))).isoformat()
-        with engine.store.db() as conn:
-            persist(conn,key,state)
-            conn.execute("UPDATE crm_marketing_sends SET status=%s,error_code=%s,lease_until=NULL,updated_at=now() WHERE id=ANY(%s)",('FAILED' if known else 'SUBMITTING',error.category,state['recipient_ids']))
+        state['provider_status']=error.status
     else:
         provider_ids=result['ids']
-        receipts=[{'id':i,'provider':p} for i,p in zip(state['recipient_ids'],provider_ids)]
-        state={k:v for k,v in state.items() if k not in ('_payloads','recipients')}
+        if len(provider_ids)!=len(state['recipient_ids']) or len(set(provider_ids))!=len(provider_ids):
+            raise ValueError('Incomplete batch receipts.')
+        state={k:v for k,v in state.items() if k not in ('_payloads','recipients','retry_at','provider_status')}
         state.update(status='ACCEPTED',accepted_at=at.isoformat(),provider_ids=provider_ids,error='')
-        # Batch receipt + all per-recipient receipts commit atomically.
-        with engine.store.db() as conn:
-            persist(conn,key,state)
-            conn.execute('''UPDATE crm_marketing_sends s SET status='ACCEPTED',provider_email_id=j.provider,
-                error_code='',lease_until=NULL,updated_at=now() FROM jsonb_to_recordset(%s::jsonb) AS j(id uuid,provider text)
-                WHERE s.id=j.id AND s.status='SUBMITTING' ''',(json.dumps(receipts),))
+    receipts=[{'id':i,'provider':p} for i,p in zip(state['recipient_ids'],provider_ids or [None]*len(state['recipient_ids']))]
+    # A partial write rolls back both manifest and receipts. Recovery can only
+    # retry the original payload under its original provider idempotency key.
+    with engine.store.db() as conn:
+        commit_outcome(conn,key,state)
+        status='SUBMITTING' if state['status']=='RETRY' else state['status']
+        changed=conn.execute("""UPDATE crm_marketing_sends s SET status=%s,provider_email_id=j.provider,
+            error_code=%s,lease_until=NULL,updated_at=now() FROM jsonb_to_recordset(%s::jsonb) AS j(id uuid,provider text)
+            WHERE s.id=j.id AND s.status='SUBMITTING' AND s.campaign_id=%s AND s.request_hash=%s
+              AND s.attempts=%s AND s.provider_email_id IS NULL RETURNING s.id""",
+            (status,state['error'],json.dumps(receipts),state['campaign_id'],state['request_hash'],state['attempt_count'])).fetchall()
+        if len(changed)!=len(receipts):raise ValueError('Batch receipt conflict.')
     db_ms=(time.monotonic()-started)*1000+state.get('_claim_ms',0)
     prep_ms=state.get('_prepare_ms',0)
     LOG.info('campaign_dispatch campaign_id=%s campaign_send_id=%s batch_index=%s batch_number=%s batch_size=%s attempt=%s payload_prepare_ms=%.1f resend_request_ms=%.1f status_code=%s retry_after=%s rate_limit_remaining=%s accepted_count=%s failed_count=%s db_write_ms=%.1f batch_total_ms=%.1f',
         state['campaign_id'],state['campaign_send_id'],state['batch_index'],state['batch_index']+1,len(state['recipient_ids']),state['attempt_count'],prep_ms,request_ms,
         error.status if error else result['status'],error.retry_after if error else result['retry_after'],
         None if error else result['remaining'],len(provider_ids),len(state['recipient_ids']) if error and state['status']=='FAILED' else 0,db_ms,prep_ms+request_ms+db_ms)
-    if provider_ids:
+
+
+def finish_wave(engine,pending):
+    failure=None
+    accepted=[]
+    for key,state,future in pending:
+        try:
+            result,error,duration=future.result()
+            finish(engine,key,state,result,error,duration)
+            if result:accepted.extend(result['ids'])
+        except Exception as exc:
+            # Still commit independent successes if a sibling lost its connection.
+            if failure is None:failure=exc
+    if accepted:
         try:
             from crm_workspace_store import WorkspaceRecords
-            WorkspaceRecords(engine.store.connect).reconcile_events_many(provider_ids)
+            WorkspaceRecords(engine.store.connect).reconcile_events_many(accepted,early_only=True)
         except Exception:LOG.warning('campaign_dispatch event_reconciliation_deferred')
+    if failure is not None:raise failure
+    return len(accepted)
 
 
 def dispatch(engine):
     if not engine.config.enabled:return False
     engine.config.require_send(False);engine.hold_lease();started=time.monotonic()
-    campaign=engine.store.q('''SELECT c.* FROM crm_campaigns c JOIN crm_template_versions v
-      ON v.template_id=c.template_id AND v.version=c.template_version WHERE c.status='SENDING'
+    campaign=engine.store.q('''SELECT c.*, fault.value AS dispatch_fault, NOT EXISTS(SELECT 1 FROM crm_marketing_sends prior
+          WHERE prior.campaign_id=c.id AND prior.first_submitted_at IS NOT NULL) AS unstarted
+      FROM crm_campaigns c JOIN crm_template_versions v
+      ON v.template_id=c.template_id AND v.version=c.template_version
+      LEFT JOIN crm_runtime_state fault ON fault.key='campaign-dispatch-fault:'||c.campaign_send_id::text
+      WHERE c.status='SENDING' AND (fault.key IS NULL OR (fault.value->>'paused'='false'
+          AND (fault.value->>'retry_at')::timestamptz<=now()))
       AND v.content->'dispatch'->>'version'='1'
+      AND NOT EXISTS(SELECT 1 FROM crm_runtime_state pause
+          WHERE pause.value->>'campaign_send_id'=c.campaign_send_id::text
+            AND starts_with(pause.key,'campaign-batch:'||c.campaign_send_id::text||':')
+            AND pause.value->>'status'='RETRY' AND pause.value->>'provider_status'='429'
+            AND (pause.value->>'retry_at')::timestamptz>now())
       AND c.audience_snapshot_id IS NOT NULL AND EXISTS(SELECT 1 FROM crm_marketing_sends s
-        WHERE s.campaign_id=c.id AND s.status IN ('PENDING','SUBMITTING') AND s.due_at<=now())
-      ORDER BY c.created_at LIMIT 1''',one=True)
+        WHERE s.campaign_id=c.id AND NOT s.test_send AND s.due_at<=now()
+          AND (s.status='PENDING' OR (s.status='SUBMITTING' AND EXISTS (
+            SELECT 1 FROM crm_runtime_state b WHERE b.value->>'campaign_send_id'=c.campaign_send_id::text
+              AND starts_with(b.key,'campaign-batch:'||c.campaign_send_id::text||':')
+              AND b.value->>'status' IN ('SUBMITTING','RETRY')
+              AND (b.value->>'status'='SUBMITTING' OR (b.value->>'retry_at')::timestamptz<=now())))))
+      ORDER BY unstarted DESC,c.sending_started_at NULLS LAST,c.created_at,c.id LIMIT 1''',one=True)
     if not campaign:return False
+    from crm_campaign_watch import defer,FAULT
+    from crm_engine import WorkerStopping
+    try:
+        worked=dispatch_campaign(engine,campaign,started)
+    except WorkerStopping:
+        raise
+    except Exception as exc:
+        if getattr(engine,'owner',None) and hasattr(engine,'campaign_wake'):
+            defer(engine,campaign,exc)
+        raise
+    fault=campaign.get('dispatch_fault')
+    if fault:
+        engine.store.q("DELETE FROM crm_runtime_state WHERE key=%s AND value->>'token'=%s",
+                       (FAULT+str(campaign['campaign_send_id']),fault['token']))
+    return worked
+
+
+def dispatch_campaign(engine,campaign,started):
     content=engine.store.template(campaign['template_id'],campaign['template_version'])
     if not content.get('dispatch'):
         LOG.warning('campaign_dispatch campaign_id=%s frozen_delivery_missing',campaign['id'])
-        return False  # Legacy queued snapshots require explicit safe preparation.
+        raise ValueError('Missing frozen campaign delivery.')
     provider=engine.delivery()
     if not hasattr(provider,'batch_transport'):provider.batch_transport=BatchTransport(provider)
     transport=provider.batch_transport
@@ -245,47 +381,55 @@ def dispatch(engine):
     provider_blocked=transport.suppressed_hashes()
     engine.hold_lease()
     # A schedule, backlog or restart may outlive queue verification. Recheck
-    # eligibility once per due group, never add recipients to its frozen manifest.
+    # eligibility before the first due wave and again after 60 seconds.
+    # The frozen manifest can only lose recipients.
     verified = date(campaign.get('locked_at'))
-    if content.get('schedule') or not verified or (engine.clock()-verified).total_seconds()>=60:
-        from crm_campaign_send import eligible_pairs
-        from crm_campaign_store import CampaignStore
-        fresh = eligible_pairs(engine.shop, CampaignStore(engine.store.connect), content['document'])
-        engine.hold_lease()
-        content = dict(content, _verified_pairs=fresh)
-    prepared=time.monotonic();plans=prepare(engine,campaign,content,provider_blocked)
-    shopify_reads='fresh_eligibility' if '_verified_pairs' in content else 'fresh_buyer_checks' if content['document'].get('shopify_segment_ids') else 0
-    LOG.info('campaign_dispatch campaign_id=%s batch_prepare_ms=%.1f payload_prepare_ms=%.1f batch_count=%s shopify_calls_during_dispatch=%s individual_email_calls=0',campaign['id'],(time.monotonic()-prepared)*1000,sum(s.get('_prepare_ms',0) for _,s in plans),len(plans),shopify_reads)
+    prepared=time.monotonic()
+    plans=prepare(engine,campaign,content,provider_blocked)
+    LOG.info('campaign_dispatch campaign_id=%s batch_prepare_ms=%.1f payload_prepare_ms=%.1f batch_count=%s',campaign['id'],(time.monotonic()-prepared)*1000,sum(s.get('_prepare_ms',0) for _,s in plans),len(plans))
+    pairs=None
+    shopify_reads='fresh_buyer_checks' if content['document'].get('shopify_segment_ids') else 0
+    next_progress=0.
     calls=0;accepted=0
     with ThreadPoolExecutor(max_workers=2,thread_name_prefix='crm-batch') as executor:
         index=0
         while index<len(plans):
-            engine.hold_lease()
-            current=engine.store.q('SELECT status FROM crm_campaigns WHERE id=%s',(campaign['id'],),True)
-            if current['status']!='SENDING':break
-            width=min(2,transport.concurrency)
-            wave=plans[index:index+width];pending=[]
-            for key,state in wave:
-                send=attempt(engine,transport,key,state,content)
-                if send is not None:pending.append((key,state,executor.submit(send)));calls+=1
-            for key,state,future in pending:
-                result,error,duration=future.result();finish(engine,key,state,result,error,duration)
-                if result:accepted+=len(result['ids'])
-            # Read back committed truth once per bounded wave. Diagnostics cannot
-            # change dispatch or mask an existing provider/persistence failure.
+            width=min(2,max(1,transport.concurrency))
+            wave=plans[index:index+width]
+            just_verified=False
+            if (index==0 and content.get('schedule')) or not verified or engine.clock()-verified>=timedelta(seconds=60):
+                from crm_campaign_send import eligible_pairs
+                from crm_campaign_store import CampaignStore
+                fresh=eligible_pairs(engine.shop,CampaignStore(engine.store.connect),content['document'])
+                pairs=fresh if pairs is None else pairs & fresh
+                verified=engine.clock()
+                just_verified=True
+                shopify_reads='fresh_eligibility'
+            ready=reserve_wave(engine,wave,content,provider_blocked,pairs,just_verified)
+            if ready is None:break
+            pending=[(key,state,executor.submit(submit,transport,state)) for key,state in ready]
+            calls+=len(pending)
+            accepted+=finish_wave(engine,pending)
+            index+=len(wave)
+            retry=any(state.get('status')=='RETRY' for _,state in wave)
+            wake=getattr(engine,'campaign_wake',None)
+            yielding=time.monotonic()-started>=DISPATCH_SECONDS or (wake and wake.is_set())
+            if index<len(plans) and not retry and not yielding and time.monotonic()<next_progress:
+                continue
+            # Diagnostics read committed counts at UI polling cadence and on exit.
+            next_progress=time.monotonic()+2.5
             try:
                 from crm_campaign_progress import read_progress
                 progress=read_progress(engine.store,[campaign['id']])[str(campaign['id'])]
                 LOG.info('campaign_progress campaign_id=%s send_id=%s job_status=%s total=%s processed=%s submitted=%s skipped=%s failed=%s held=%s worker_started_at=%s last_progress_at=%s completed_at=%s provider_batches=%s',
-                    campaign['id'],campaign['campaign_send_id'],progress['status'],progress['total'],progress['processed'],progress['submitted'],progress['skipped'],progress['failed'],progress['held'],progress.get('worker_started_at'),progress.get('last_progress_at'),progress.get('sent_at'),index+len(wave))
+                    campaign['id'],campaign['campaign_send_id'],progress['status'],progress['total'],progress['processed'],progress['submitted'],progress['skipped'],progress['failed'],progress['held'],progress.get('worker_started_at'),progress.get('last_progress_at'),progress.get('sent_at'),index)
             except Exception as exc:
                 LOG.warning('campaign_progress read_failure=%s',type(exc).__name__)
-            index+=width
-            if any(state.get('status')=='RETRY' for _,state in wave):break
+            if retry:break
             # Yield only after every in-flight request has a persisted outcome.
             # Unattempted manifests keep their original payloads and keys. The
             # next lease owner repeats stop checks before any provider call.
-            if index<len(plans) and time.monotonic()-started>=DISPATCH_SECONDS:
+            if index<len(plans) and yielding:
                 LOG.info('campaign_dispatch_yield completed_batches=%s remaining=%s',index,len(plans)-index)
                 break
     elapsed=time.monotonic()-started

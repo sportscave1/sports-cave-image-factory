@@ -15,6 +15,13 @@ def _close_analytics():
 def analytics(store,user,row):
     st.text(row['name'])
     detail=details(store,row['id'])
+    from crm_campaign_progress import load_progress
+    from crm_campaign_report import render_report
+    try:
+        progress=load_progress(store,st.session_state,[row['id']]).get(str(row['id']))
+        if progress and 'delivered' in progress:render_report(progress)
+    except StoreUnavailable:
+        st.caption('Delivery report unavailable. Reopen analytics to retry.')
     conversion='—' if row['conversion_rate'] is None else str(row['conversion_rate'])+'%'
     st.caption('Suppressed: '+str(row['suppressed'])+' · Conversion: '+conversion+' · Revenue/click: '+money(row['revenue_per_click']))
     seconds=detail['timing']['seconds']

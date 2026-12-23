@@ -52,6 +52,15 @@ class BuyerDispatchTests(unittest.TestCase):
         dispatch(self.engine)
         self.assertEqual(len(self.transport.calls),1)
 
+    def test_scheduled_verification_reads_membership_once_for_the_first_wave(self):
+        identity,rows=self.queue_buyers(scheduled=True)
+        self.shop.campaign_member_ids.reset_mock()
+        self.members.remove(rows[0]['id'])
+        dispatch(self.engine)
+        self.shop.campaign_member_ids.assert_called_once()
+        self.assertEqual(sum(r['status']=='ACCEPTED' for r in self.sends(identity)),2)
+        self.assertEqual(sum(r['status']=='BLOCKED' for r in self.sends(identity)),1)
+
     def test_scheduled_rechecks_current_membership(self):
         identity,rows=self.queue_buyers(scheduled=True)
         self.members.clear()

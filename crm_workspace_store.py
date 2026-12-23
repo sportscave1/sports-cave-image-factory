@@ -137,8 +137,11 @@ class WorkspaceRecords(BrandTemplates):
         rows=self.q("SELECT DISTINCT recipient_hash FROM crm_marketing_sends WHERE test_send=false AND status='ACCEPTED' AND provider_email_id IS NOT NULL AND first_submitted_at>=%s",(now()-timedelta(hours=hours),))
         return {r['recipient_hash'] for r in rows}
 
-    def frequency_blocked(self,hashed,hours=16):
-        return bool(self.q("SELECT 1 FROM crm_marketing_sends WHERE recipient_hash=%s AND test_send=false AND status IN ('ACCEPTED','SUBMITTING','UNCERTAIN') AND first_submitted_at>=%s LIMIT 1",(hashed,now()-timedelta(hours=hours)),True))
+    def frequency_blocked(self,hashed,hours=16,*,conn=None):
+        sql="""SELECT 1 FROM crm_marketing_sends WHERE recipient_hash=%s AND test_send=false
+            AND status IN ('ACCEPTED','SUBMITTING','UNCERTAIN') AND first_submitted_at>=%s LIMIT 1"""
+        args=(hashed,now()-timedelta(hours=hours))
+        return bool(conn.execute(sql,args).fetchone() if conn is not None else self.q(sql,args,True))
 
     def selected_suppression_state(self,identities,hashes,hours=16):
         """Same eligibility policy, restricted to this selected audience."""
@@ -173,7 +176,7 @@ class WorkspaceRecords(BrandTemplates):
     def reconcile_events(self,provider_id):
         return self.reconcile_events_many([provider_id])
 
-    def reconcile_events_many(self,provider_ids):
+    def reconcile_events_many(self,provider_ids,*,early_only=False):
         # Early signed callbacks may predate the accepted response. Associate by stored
         # provider ID only, never provider-supplied campaign/recipient tags.
         provider_ids=sorted(set(provider_ids))
@@ -183,6 +186,11 @@ class WorkspaceRecords(BrandTemplates):
             # Serialize overlapping groups in a consistent order, including the
             # dispatch receipt's early-event reconciliation path.
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('crm-resend-provider:'||id,0)) FROM (SELECT unnest(%s::text[]) AS id ORDER BY id) ids",(provider_ids,))
+            if early_only:
+                # Check after acquiring the same locks as the callback worker.
+                # Later callbacks will see the already committed send receipts.
+                if not conn.execute('SELECT 1 FROM crm_delivery_events WHERE provider_id=ANY(%s) LIMIT 1',(provider_ids,)).fetchone():
+                    return
             conn.execute('UPDATE crm_delivery_events e SET test_id=t.id FROM crm_internal_tests t WHERE e.provider_id=ANY(%s) AND t.provider_id=e.provider_id AND e.send_id IS NULL AND e.test_id IS DISTINCT FROM t.id',(provider_ids,))
             conn.execute('UPDATE crm_delivery_events e SET send_id=s.id FROM crm_marketing_sends s WHERE e.provider_id=ANY(%s) AND s.provider_email_id=e.provider_id AND s.test_send=false AND e.test_id IS NULL AND e.send_id IS DISTINCT FROM s.id',(provider_ids,))
             conn.execute('INSERT INTO crm_marketing_events(event_id,provider_email_id,event_type,recipient_hash,occurred_at) SELECT e.event_id,e.provider_id,e.event_type,s.recipient_hash,e.occurred_at FROM crm_delivery_events e JOIN crm_marketing_sends s ON s.id=e.send_id WHERE e.provider_id=ANY(%s) ON CONFLICT DO NOTHING',(provider_ids,))

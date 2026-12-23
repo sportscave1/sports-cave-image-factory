@@ -68,9 +68,12 @@ def resolve(state, store, key, future, *, fields=None):
         if fields is not None:
             if not isinstance(value, dict) or not all(f in value for f in fields):
                 raise ValueError('Incomplete summary')
+            dispatcher = value.get('dispatcher') if key == ('counts',) else None
             value = {field:value[field] for field in fields}
             if any(v is None for field,v in value.items() if field not in ('click_rate','bounce_rate')):
                 raise ValueError('Incomplete summary')
+            if dispatcher is not None:
+                value['dispatcher'] = dispatcher
         elif not isinstance(value, list):
             raise ValueError('Incomplete campaign list')
     except Exception as exc:

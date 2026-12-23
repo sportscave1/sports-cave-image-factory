@@ -85,7 +85,7 @@ def snapshot_key(shop):
     return 'buyer-segments-v8:' + hashlib.sha256(shop.namespace.encode()).hexdigest()[:24]
 
 
-def dispatch_exclusions(engine, doc, recipients):
+def dispatch_exclusions(engine, doc, recipients, *, verified_pairs=None):
     """Fresh remove-only check before provider submission, including schedules.
 
     Any failed/partial Shopify read raises before touching provider idempotency.
@@ -98,6 +98,8 @@ def dispatch_exclusions(engine, doc, recipients):
         except ClosedEdition:
             # Close the whole batch through the normal remove-only dispatch fence.
             return {row['hash'] for row in recipients}
+    if verified_pairs is not None:
+        return {row['hash'] for row in recipients if (row['id'],row['hash']) not in verified_pairs}
     if not doc.get('shopify_segment_ids'): return set()
     from crm_campaign_review_reads import selected_profiles
     from crm_logic import eligibility, recipient_hash

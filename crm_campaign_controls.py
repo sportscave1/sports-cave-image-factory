@@ -87,6 +87,32 @@ def release_forecast(release, stale):
         st.caption('Sydney time. New sends, opt-outs and suppressions can change this forecast.')
 
 
+def schedule_projection(summary,timing):
+    """Forecast only. This number never changes the approved recipient set."""
+    from crm_campaign_schedule import due
+    from crm_logic import now
+    if timing.get('mode')!='schedule' or timing.get('time_basis')!='campaign_timezone':
+        return None
+    try:
+        when=due(timing,timing.get('timezone'))
+    except ValueError:
+        return None
+    if when<=now():return None
+    release=summary.get('smart_release') or {}
+    if not release:
+        return None if summary['excluded'].get('smart_sending') else (summary['eligible'],0)
+    # Older summaries carry only the first five release times.
+    if when.timestamp()>=release['last']:
+        added=release['total']
+    elif when.timestamp()<release['first']:
+        added=0
+    elif 'buckets' in release:
+        added=sum(n for expiry,n in release['buckets'] if expiry<=when.timestamp())
+    else:
+        return None
+    return summary['eligible']+added,added
+
+
 def verification_control(shop, store, doc, key):
     from crm_campaign_audience_jobs import DISPLAY, ERRORS, ATTEMPTS
     from crm_logic import date as parse_date
@@ -106,6 +132,16 @@ def verification_control(shop, store, doc, key):
             st.caption('Last checked '+checked)
             if summary.get('smart_release'):
                 release_forecast(summary['smart_release'],stale)
+            timing=doc.get('send_timing') or {}
+            if not stale and timing.get('mode')=='schedule':
+                forecast=schedule_projection(summary,timing)
+                if forecast:
+                    eligible,additional=forecast
+                    st.markdown(f"**Projected at send time · {eligible:,} eligible**")
+                    st.caption(f"Up to {additional:,} Smart Sending holds expire by then. "
+                               "Review again after expiry to include them. Scheduled lists cannot grow.")
+                else:
+                    st.caption('One forecast requires a valid future campaign timezone. Each local send is checked when due.')
             if summary['excluded']:
                 with st.expander('Exclusion details'):
                     for reason, count in sorted(summary['excluded'].items()):

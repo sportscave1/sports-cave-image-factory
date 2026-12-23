@@ -205,8 +205,11 @@ def composer_form(shop,drafts,actions,editor,key,cfg,choices,available,*,mode='c
                     if mode=='automation':
                         if settings_control:settings_control(editor,key)
                     else:
-                        market_control(shop,drafts,doc,key)
+                        # Read this rerun's timing before projecting eligibility,
+                        # preserving the visual order and independent audience poll.
+                        audience_panel=st.container()
                         timing_control(doc,key)
+                        with audience_panel:market_control(shop,drafts,doc,key)
             # Keep the section component mounted: preview selection and unsaved
             # HTML remain local while Settings/Templates render lazily.
             with html_tab:

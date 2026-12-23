@@ -63,7 +63,13 @@ def status_content(store, identity, row=_UNREAD):
                     st.progress(row['percent'])
                     st.caption(f"{row['processed']:,} / {row['total']:,} recipients processed")
                     st.caption(f"{row['submitted']:,} submitted · {row['skipped']:,} skipped · {row['failed']:,} failed · {row['held']:,} held")
-            if row.get('stalled'): st.caption('Send appears stalled · background status retained. Do not resend.')
+            from crm_campaign_report import render_health,render_report
+            if 'delivered' in row and row['status'] not in ('FAILED','PREPARING'):
+                render_report(row)
+            if row['status'] in ('SCHEDULED','SENDING'):
+                render_health(row)
+            if row.get('stalled'):
+                st.warning('No recent progress. Check worker activity and retry status. Do not resend.')
             if row['held']: st.caption('⚠ Submission uncertain · needs attention. Do not resend.')
             elif row['failed']: st.caption('⚠ Some submissions failed. Review delivery history before retrying.')
             elif row['complete'] and not row['submitted']: st.caption('No emails accepted by Resend. Review the blocked or failed reasons before taking action.')
@@ -99,7 +105,10 @@ def status_content(store, identity, row=_UNREAD):
                      'interrupted_submission':'Submission interrupted'}
             codes={code for values in (row.get('failures') or {}).values() for code in (values or [])}
             for code in sorted(codes & reasons.keys()):st.caption('Reason: '+reasons[code])
-        else: st.caption('Waiting for campaign status…')
+        else:
+            st.warning('Campaign status unavailable. Refresh to check the existing job. Do not resend.')
+            if st.button('Refresh status',key='refresh-campaign-status'):
+                st.session_state.pop('campaign_progress_cache',None)
         if not row or (not row['complete'] and row['status'] not in ('PAUSED','CANCELLED','FAILED')):
             poll('crm-send-progress-poll', polling_seconds(row) if row else POLL_SECONDS)
     return row
@@ -127,6 +136,9 @@ def operational_view(store,user,delivery,*,show_back=True):
             from crm_campaign_timing_ui import pending_controls
             pending_controls(store,user,delivery,progress=progress)
         row=status_content(store,identity,progress)
+        if row and row.get('dispatch_fault'):
+            from crm_campaign_report import recovery_control
+            recovery_control(store,user,row)
         if row and row['complete'] and st.button('View analytics',key='operational_analytics'):_analytics(identity)
     if delivery.get('template_id') and st.button('Email preview',key='operational_preview'):
         snapshot=store.template(delivery['template_id'],delivery['template_version'])

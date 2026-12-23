@@ -286,7 +286,10 @@ class NativeAutomationTests(unittest.TestCase):
         advance(restarted,fresh)
         self.assertEqual(self.store.q('SELECT count(*) n FROM crm_marketing_sends WHERE enrollment_id=%s',(j['id'],),True)['n'],1)
         advance(restarted,self.due(j))
-        with patch('crm_workspace_store.WorkspaceRecords.frequency_blocked',return_value=False):self.assertTrue(restarted.send_one())
+        # Age the first receipt in this disposable database so the initial
+        # and locked Smart Sending checks both see an expired restriction.
+        self.store.q("UPDATE crm_marketing_sends SET first_submitted_at=now()-interval '8 days' WHERE enrollment_id=%s AND status='ACCEPTED'",(j['id'],))
+        self.assertTrue(restarted.send_one())
         advance(restarted,self.due(j))
         self.assertEqual(self.provider.send.call_count,2)
         state=self.store.q('SELECT status,stop_reason FROM crm_automation_enrollments WHERE id=%s',(j['id'],),True)

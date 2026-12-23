@@ -30,11 +30,17 @@ class Gate:
     def __init__(self):
         self.lock=threading.Lock();self.next=0.;self.interval=1.;self.concurrency=1
     def wait(self):
-        with self.lock:
-            delay=max(0,self.next-time.monotonic())
-            if delay>15:raise BatchError(429,delay)
-            if delay:time.sleep(delay)
-            self.next=time.monotonic()+self.interval
+        deadline=time.monotonic()+15
+        while True:
+            with self.lock:
+                now=time.monotonic()
+                if self.next<=now:
+                    self.next=now+self.interval
+                    return
+                delay=self.next-now
+                if self.next>deadline:raise BatchError(429,delay)
+            # A response from the other in-flight request may extend the delay.
+            time.sleep(delay)
     def observe(self,headers,status):
         with self.lock:
             try:
@@ -43,10 +49,13 @@ class Gate:
                 if math.isfinite(limit) and math.isfinite(remaining) and limit>0:
                     self.interval=max(.1,(reset or 1)/limit)
                     self.concurrency=2 if limit>=2 and remaining>=2 else 1
-                if remaining<=0:self.next=max(self.next,time.monotonic()+reset)
+                if remaining<=0:self.next=max(self.next,time.monotonic()+(reset or 1))
             except (KeyError,TypeError,ValueError):pass
             retry=seconds(headers.get('retry-after'))
-            if status==429:self.next=max(self.next,time.monotonic()+max(retry,1))
+            if status==429 or status>=500:
+                self.concurrency=1
+                self.interval=max(1,self.interval)
+                self.next=max(self.next,time.monotonic()+max(retry,1))
             return retry
 
 

@@ -81,6 +81,49 @@ class DispatchTests(unittest.TestCase):
     def states(self,identity):
         return self.store.q("SELECT value FROM crm_runtime_state WHERE value->>'campaign_id'=%s AND key LIKE 'campaign-batch:%%' ORDER BY (value->>'batch_index')::integer",(str(identity),))
     def sends(self,identity):return self.store.q('SELECT * FROM crm_marketing_sends WHERE campaign_id=%s ORDER BY recipient_hash',(identity,))
+    def test_confirmed_priority_restart_and_no_replay(self):
+        from threading import Event
+        from crm_campaign_dispatcher import run_once
+        owner=str(uuid.uuid4())
+        self.engine.campaign_wake=Event()
+        self.addCleanup(self.store.release,owner)
+        first=self.queue(201)
+        started=time.monotonic()
+        self.assertTrue(run_once(self.engine,owner))
+        self.assertLess(time.monotonic()-started,10)
+        self.assertEqual(len(self.transport.calls),1)
+        self.assertEqual(len(self.transport.calls[0][1]),100)
+        second=self.queue(2)
+        self.assertFalse(run_once(self.engine,'competing-owner'))
+        self.assertTrue(run_once(self.engine,owner))
+        self.assertTrue(all(r['status']=='ACCEPTED' for r in self.sends(second)))
+        self.store.set_state('worker_lease',{'owner':owner,'until':0})
+        replacement=Engine(self.store,self.shop,self.provider,self.config)
+        self.addCleanup(self.store.release,'replacement')
+        self.assertTrue(run_once(replacement,'replacement'))
+        self.assertFalse(run_once(replacement,'replacement'))
+        self.assertTrue(all(r['status']=='ACCEPTED' for r in self.sends(first)))
+        self.assertEqual(len({key for key,group in self.transport.calls}),4)
+        self.assertEqual(sum(len(group) for _,group in self.transport.calls),203)
+
+    def test_automation_reservation_rechecks_concurrent_campaign(self):
+        from crm_store import frequency_reserved
+        campaign=self.queue(1)
+        dispatch(self.engine)
+        sent=self.sends(campaign)[0]
+        row=self.store.q("""INSERT INTO crm_marketing_sends(idempotency_key,template_id,template_version,
+            status,lease_token,lease_until,recipient_hash)
+            VALUES(%s,%s,%s,'CLAIMED',gen_random_uuid(),now()+interval '5 minutes',%s) RETURNING *""",
+            (str(uuid.uuid4()),sent['template_id'],sent['template_version'],sent['recipient_hash']),True)
+        self.addCleanup(self.store.q,'DELETE FROM crm_marketing_sends WHERE id=%s',(row['id'],))
+        row.update(_smart_hours=16,_defer_frequency=True)
+        with self.store.db() as conn:
+            self.assertTrue(frequency_reserved(conn,row,sent['recipient_hash']))
+        held=self.store.receipt(row['id'])
+        self.assertEqual(held['status'],'PENDING')
+        self.assertEqual(held['error_code'],'smart_sending_deferred')
+        self.assertIsNone(held['first_submitted_at'])
+
     def test_counts_one_99_100_101_1095_and_deterministic_order(self):
         for count,expected in ((1,1),(99,1),(100,1),(101,2),(1095,11)):
             with self.subTest(count=count):
@@ -132,6 +175,22 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.transport.calls[1],self.transport.calls[2])
         self.assertEqual(len(self.transport.calls),3)
         self.assertTrue(all(s['status']=='ACCEPTED' for s in self.sends(identity)))
+    def test_retry_wait_does_not_starve_another_started_campaign(self):
+        from threading import Event
+        identity=self.queue(1)
+        send_id=self.store.q('SELECT campaign_send_id FROM crm_campaigns WHERE id=%s',(identity,),True)['campaign_send_id']
+        self.transport.errors[f'sports-cave/{send_id}/batch/0']=BatchError(429,120)
+        dispatch(self.engine)
+        self.engine.campaign_wake=Event()
+        other=self.queue(101)
+        dispatch(self.engine)
+        self.assertEqual(sum(r['status']=='ACCEPTED' for r in self.sends(other)),100)
+        dispatch(self.engine)
+        self.assertEqual(sum(r['status']=='ACCEPTED' for r in self.sends(other)),101)
+        self.assertFalse(dispatch(self.engine))
+        self.assertEqual(self.sends(identity)[0]['status'],'SUBMITTING')
+        self.assertEqual(len(self.transport.calls),3)
+
     def test_provider_success_then_db_failure_retries_identically(self):
         identity=self.queue(1)
         import crm_campaign_dispatch as module

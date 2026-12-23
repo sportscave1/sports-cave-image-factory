@@ -61,7 +61,7 @@ class ScheduleManagementTests(DurableTests):
     def test_send_now_worker_uses_existing_frozen_batch_and_outage_override(self):
         import os
         from types import SimpleNamespace
-        from unittest.mock import Mock
+        from tests.test_crm_campaign_v2 import authority,profile
         from tests.test_crm_batch_dispatch import Transport
         from tests.test_crm_send_flow import LIVE
         from crm_campaign_schedule import schedule_gate
@@ -77,12 +77,16 @@ class ScheduleManagementTests(DurableTests):
             self.assertEqual(change_pending(self.store,ADMIN,identity,{'mode':'now'},op,confirmed=True),receipt)
         schedule_gate(self.store,False,now())
         self.assertEqual(self.store.q("SELECT count(*) n FROM crm_marketing_sends WHERE campaign_id=%s AND status='PENDING'",(identity,),True)['n'],3)
-        transport=Transport();shop=Mock();shop.customer.side_effect=AssertionError('No Shopify rebuild')
+        # Send-now retains frozen IDs but requires a fresh bulk consent read.
+        ids=self.store.q('SELECT shopify_customer_id FROM crm_marketing_sends WHERE campaign_id=%s',(identity,))
+        shop=authority([profile(r['shopify_customer_id'].rsplit('/',1)[-1]) for r in ids])
+        transport=Transport();shop.customer.side_effect=AssertionError('No Shopify rebuild')
         engine=Engine(self.store,shop,SimpleNamespace(batch_transport=transport),Config(LIVE))
         dispatch(engine)
         self.assertEqual(self.store.q("SELECT count(*) n FROM crm_marketing_sends WHERE campaign_id=%s AND status='ACCEPTED'",(identity,),True)['n'],3)
         self.assertEqual(self.store.q('SELECT id FROM crm_marketing_sends WHERE campaign_id=%s ORDER BY id',(identity,)),before)
         shop.customer.assert_not_called()
+        shop.campaign_member_ids.assert_called()
 
     def test_fixed_timezone_cannot_be_relabelled_recipient_local(self):
         saved=self.queue();identity=saved['id']

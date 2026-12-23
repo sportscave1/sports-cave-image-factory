@@ -180,7 +180,8 @@ def summarize(view, members, store, hours, at, conflicts=frozenset()):
         buckets=Counter(math.floor(t.timestamp())+1 for t in waiting.values())
         times=sorted(buckets)
         result['smart_release']=dict(hours=hours,total=len(waiting),first=times[0],last=times[-1],
-                                     upcoming=[[t,buckets[t]] for t in times[:5]])
+                                     upcoming=[[t,buckets[t]] for t in times[:5]],
+                                     buckets=[[t,buckets[t]] for t in times])
     return result
 
 

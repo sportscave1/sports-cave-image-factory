@@ -33,6 +33,7 @@ def invalidate_after_save(state,previous,updated):
 
 def counts(store):
     return store.q("""SELECT count(*) AS all_count,
+      (SELECT value FROM crm_runtime_state WHERE key='campaign-dispatch-completed') AS dispatcher,
       count(*) FILTER(WHERE d.archived_at IS NULL AND c.status IS NULL AND p.campaign_id IS NULL) AS drafts,
       count(*) FILTER(WHERE d.archived_at IS NULL AND (c.status IS NOT NULL OR p.campaign_id IS NOT NULL) AND c.status IS DISTINCT FROM 'SENT') AS active,
       count(*) FILTER(WHERE d.archived_at IS NULL AND c.status='SENT') AS sent,

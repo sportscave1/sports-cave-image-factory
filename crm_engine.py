@@ -21,10 +21,11 @@ class Engine:
         self._schedule_checkpoint=None;self._delivery_checkpoint=None
         self.stop_requested=lambda:False
         self.maintenance_only=False
+        self.automation_only=False
     def hold_lease(self):
         if self.stop_requested():raise WorkerStopping('CRM worker is stopping.')
         if self.owner and not self.store.lease(self.owner):raise RuntimeError('CRM worker lease changed.')
-        if self.owner and not self.maintenance_only:
+        if self.owner and not self.maintenance_only and not self.automation_only:
             at=self.clock()
             if self._schedule_checkpoint is None or at-self._schedule_checkpoint>=timedelta(seconds=60):
                 from crm_campaign_schedule import schedule_gate
@@ -43,15 +44,17 @@ class Engine:
         self._delivery_checkpoint=at
         if self.config.enabled:
             with self.verification_budget(20):self.refresh_automation_capabilities()
-            from crm_campaign_schedule import activate_due
-            activate_due(self.store)
+            if not self.automation_only:
+                from crm_campaign_schedule import activate_due
+                activate_due(self.store)
         # Reviewed batches already have a frozen audience. Run their final checks
         # before slower enrollment lookups and individual provider round trips.
         from crm_campaign_dispatch import dispatch
         dispatch_error = None
         try:
-            dispatch(self)
-            self.complete_campaigns()
+            if not self.automation_only:
+                dispatch(self)
+                self.complete_campaigns()
         except Exception as exc:
             # A campaign failure must not starve unrelated automation work.
             # Recheck ownership before doing anything else and preserve the failure.
@@ -94,7 +97,9 @@ class Engine:
             return self.delivery_checkpoint(force=True)
         finally:
             self.owner=None
-            self.store.release(owner)
+            # In daemon mode both lanes share the original rolling-deploy fence.
+            # Only their supervisor releases it after both have drained.
+            if not self.automation_only:self.store.release(owner)
 
     def refresh_automation_capabilities(self):
         """Renew real trigger evidence during long cycles, never extend stale evidence."""
@@ -329,6 +334,8 @@ class Engine:
                 from crm_workspace_store import WorkspaceRecords
                 records=WorkspaceRecords(self.store.connect)
                 hours=content['document']['smart_hours'] if content.get('format') in ('campaign_delivery_v1','automation_delivery_v1') else records.setting('sending')['value']['smart_hours']
+                row['_smart_hours']=hours
+                row['_defer_frequency']=content.get('format')=='automation_delivery_v1'
                 if records.frequency_blocked(recipient_hash(address),hours):
                     if content.get('format')=='automation_delivery_v1':
                         # Keep short configured sequences alive while honoring

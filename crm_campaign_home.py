@@ -167,7 +167,10 @@ def row_html(row):
         if row['status']=='PREPARING':status='Verifying' if progress.get('preparation_claimed') else 'Queued'
         detail=' · '.join(str(progress[f])+' '+f for f in ('submitted','skipped','failed','held'))
         if row['status']=='FAILED':status='Needs attention'
+        elif (progress.get('dispatch_fault') or {}).get('paused'):status='Needs attention'
+        elif progress.get('waiting_retry'):status='Retry pending'
         elif progress.get('stalled'):status='Stalled'
+        elif progress.get('worker_alert'):status='Check worker'
         elif progress['held'] or (progress['attention'] and row['status']=='SCHEDULED'):status='Needs attention'
         elif progress['complete'] and not progress['submitted']:status='Needs attention'
         elif progress['complete'] and (progress['failed'] or progress['skipped']):status='Sent with issues'
@@ -177,6 +180,9 @@ def row_html(row):
             if progress['total'] and (progress.get('started') or progress.get('worker_started_at')):
                 submission+='<div class="sc-home-send-bar" role="progressbar" aria-label="Campaign processing" aria-valuenow="'+str(progress['processed'])+'" aria-valuemin="0" aria-valuemax="'+str(progress['total'])+'"><span style="width:'+str(progress['percent']*100)+'%"></span></div>'
         else:submission='<small title="'+escape(detail,quote=True)+'">Needs attention</small>' if progress['attention'] else ''
+        if progress.get('eta'):
+            from crm_campaign_report import stamp
+            submission+='<small>Est. finish · '+escape(stamp(progress['eta']))+'</small>'
         if row['status']=='FAILED' and progress.get('preparation_error'):
             from crm_campaign_preparation import failure_message
             submission='<small>'+escape(failure_message(progress['preparation_error']))+'</small>'
@@ -296,6 +302,10 @@ def metrics(store):
         else:
             st.session_state.pop('campaign_home_'+name+'_error', None)
     st.html(kpis(data))
+    if data.get('dispatcher'):
+        from crm_campaign_report import render_health
+        from crm_campaign_progress import worker_warning
+        render_health(dict(dispatcher=data['dispatcher'],worker_alert=worker_warning(data['dispatcher'])))
     failed = [name for name in ('counts','delivery','attribution') if st.session_state.get('campaign_home_'+name+'_error')]
     if failed:
         st.caption('Some totals are temporarily unavailable · last resolved values retained.')
