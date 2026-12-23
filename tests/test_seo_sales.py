@@ -137,6 +137,7 @@ def test_retry_after_lost_response(database, monkeypatch, trial):
         poll()
     queue.change(user,idea=row())
     state,rows=queue.dashboard(user)
+    assert rows[0]['product_destination'] is True
     assert len(rows)==len(saved)==1 and rows[0]['url'].endswith('/articles/55') and not state['pending']
     with pytest.raises(blog.Review):
         shop.verify(rows[0],dict(saved[0],isPublished=False, publishedAt=None))

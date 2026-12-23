@@ -8,6 +8,7 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 import pinterest_api as api
+import pinterest_products as products
 from product_sport_tags import MOTOR_CHILDREN, TAGS, classify_product
 from seo_companion import _put, _setting, connect, now
 from seo_companion_audit import ORIGIN
@@ -153,10 +154,18 @@ def prepare(item, mapping, *, trial_sport=None):
     board = destination(item, mapping, sport)
     if not board:
         raise api.Problem('Map a board for ' + sport + ' first.')
-    target = ORIGIN + '/blogs/news/' + row['handle'] + '?' + urlencode(dict(
+    target = ORIGIN + '/blogs/news/' + row['handle']
+    description = job['copy']['description'].strip()[:500]
+    if job.get('product_destination'):
+        try:
+            target = shop.product_url(shop.featured_product(job))
+        except shop.Review:
+            raise api.Problem('Check the featured Shopify edition before posting.', retry=60) from None
+        description = products.description(job['copy'], row['tags'], sport)
+    target += '?' + urlencode(dict(
         utm_source='pinterest', utm_medium='organic_social', utm_campaign='journal', utm_content=item['article']))
     payload = dict(board_id=board, title=row['title'].strip()[:100],
-                   description=job['copy']['description'].strip()[:500],
+                   description=description,
                    alt_text=(image.get('altText') or job['copy']['alt']).strip()[:500],
                    link=target, media_source=dict(source_type='image_url', url=url))
     if not all(payload.values()):
@@ -198,11 +207,60 @@ def claim():
         if item['status'] == 'sending':
             item.update(status='review', note='Interrupted after reservation. Check Pinterest before any further action.')
         elif item['status'] == 'published':
-            item.update(due=time.time()+86400)
+            if item.get('tag_pending'):
+                item.update(tag_attempts=item.get('tag_attempts', 0)+1, due=time.time()+300)
+            else:
+                item.update(due=time.time()+86400)
         else:
             item.update(status='checking', due=time.time()+180, attempts=item['attempts']+1)
         _put(cur, key, item)
         return key, item, account['mapping']
+
+
+def after_publish(item):
+    item['due'] = time.time()+3600 if item['mode']=='standard' else None
+    if urlsplit(item['link']).path.startswith('/products/'):
+        item.update(tag_pending=True, tag_status='Checking product', due=0)
+
+
+def tag_product(key, item):
+    """Separate, idempotent work after publication. The email can proceed immediately."""
+    def current(cur, account):
+        row = _setting(cur, key)
+        return (row.get('status') == 'published' and row.get('tag_pending')
+                and row.get('pin_id') == item['pin_id'] and row.get('tag_attempts') == item['tag_attempts']
+                and row.get('generation') == item['generation'] == account.get('generation'))
+
+    delay = 0
+    try:
+        candidate = item.get('tag_candidate')
+        if not candidate:
+            candidate = products.product_pin(item['generation'], item['link'], item['pin_id'])
+        if candidate:
+            # Reuse the same product ID if Pinterest accepted a tag but the reply was lost.
+            with api.locked() as (cur, account):
+                if not current(cur, account):
+                    return
+                api.check(cur, account, item['generation'])
+                item['tag_candidate'] = candidate
+                _put(cur, key, item)
+            products.attach(item, candidate)
+            item.update(tag_status='Tagged', product_pin_id=candidate)
+        else:
+            item.update(tag_status='No matching Product Pin found')
+    except api.Problem as exc:
+        delay = exc.retry or (60 if exc.uncertain else 0)
+        item['tag_status'] = 'Tag not confirmed' if delay else 'Product tag unavailable'
+    except Exception:
+        delay = 60
+        item['tag_status'] = 'Tag check unavailable'
+    if delay and item['tag_attempts'] < 3:
+        item.update(due=time.time()+max(delay, 60*item['tag_attempts']), tag_status='Retrying product tag')
+    else:
+        item.update(tag_pending=False, due=time.time()+3600 if item['mode']=='standard' else None)
+    with api.locked() as (cur, account):
+        if current(cur, account):
+            _put(cur, key, item)
 
 
 def analytics(key, item):
@@ -243,7 +301,8 @@ def publish(key, item, mapping):
             raise api.Problem('Missing Pin receipt. Check Pinterest.', uncertain=True)
         item.pop('preview', None)
         item.update(status='published', pin_id=pin, pin_url='https://www.pinterest.com/pin/' + pin + '/',
-                    published=now(), note='', due=time.time()+3600 if item['mode']=='standard' else None)
+                    published=now(), note='')
+        after_publish(item)
     except api.Problem as exc:
         item.update(status='review' if exc.uncertain else 'failed', note=str(exc))
         if exc.retry and not exc.uncertain and item['attempts'] < 5:
@@ -267,7 +326,10 @@ def process_one():
         return False
     key, item, mapping = task
     if item['status'] == 'published':
-        analytics(key, item)
+        if item.get('tag_pending'):
+            tag_product(key, item)
+        else:
+            analytics(key, item)
     elif item['status'] == 'checking':
         publish(key, item, mapping)
     return True
@@ -292,8 +354,8 @@ def reconcile(generation, item):
         pin = matches[0]
         current.pop('preview', None)
         current.update(status='published', pin_id=pin, pin_url='https://www.pinterest.com/pin/' + pin + '/',
-                       generation=generation, published=now(), note='Recovered from board',
-                       due=time.time()+3600 if current['mode']=='standard' else None)
+                       generation=generation, published=now(), note='Recovered from board')
+        after_publish(current)
         _put(cur, key, current)
 
 

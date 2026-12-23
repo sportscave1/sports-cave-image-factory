@@ -250,7 +250,7 @@ def change(user, *, idea=None, retry=None, enabled=None, collect_marker=None, tr
                 if (api.mode(cur) != 'trial' or account.get('mode') != 'trial'
                         or not account.get('mapping') or not api.permitted(user)):
                     raise Review('Connect the Pinterest Sandbox and map a sport before testing.')
-            job = dict(id=key, idea=idea, publish=True, email_on_publish=True,
+            job = dict(id=key, idea=idea, publish=True, email_on_publish=True, product_destination=True,
                        distribution='trial' if trial else 'standard', hold_distribution=hold)
             transition(job, 'prepare')
         job.update(owner=user['id'], session=str(user.get('session_version') or 1))

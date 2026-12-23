@@ -84,6 +84,9 @@ preview pairs based on the story you wrote. Use natural Australian English and a
 sporting memory. No fake replies, urgency, discounts, or claims about what the print depicts.
 """ + inbox + """
 Subject target 30–45 characters and 4–7 words. Preview target 50–85 characters. Count spaces.
+Choose 2 to 5 short Journal tags in order of relevance for the article and Pinterest.
+Use the featured athlete or team, specific event and sport where supported. No generic
+marketing terms, hashes, internal codes, repeats or padding. Use only verified details.
 Return exactly {"room":1,"headline":"max 85 characters","story":["...","..."],
 "seo_title":"specific, up to 65 characters","description":"up to 155 characters",
 "meta_description":"story and featured wall art in up to 155 characters",

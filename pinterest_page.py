@@ -38,7 +38,7 @@ def trial_panel(info, boards, history):
     trial = next((row for row in history if row['mode'] == 'trial' and not row.get('journal_test')), None)
     if trial and trial['status'] != 'failed':
         if trial['status'] == 'published':
-            st.success('Trial Pin created. Check the image and Journal link on Pinterest.')
+            st.success('Trial Pin created. Check the image and destination on Pinterest.')
             st.link_button('View Trial Pin', trial['pin_url'])
         else:
             st.info('Trial Pin · ' + trial['status'] + ' · Refresh for updates.')
@@ -77,7 +77,7 @@ def trial_panel(info, boards, history):
             st.subheader(payload['title'])
             st.text(payload['description'])
             st.text('Alt text · ' + payload['alt_text'])
-            st.link_button('Check tracked Journal link', payload['link'])
+            st.link_button('Check tracked destination', payload['link'])
             if st.button('Send one Sandbox Pin', type='primary'):
                 queue.test_pin(info['generation'], item, [sport, payload])
                 st.session_state.pop('pinterest-preview', None)
@@ -164,8 +164,11 @@ def render(user, result=None):
         rows.append({'Created (UTC)': item['created'][:16].replace('T', ' '), 'Article': item['title'],
                      'Access': item['mode'], 'Status': item['status'], 'Sport': item.get('sport'),
                      'Board ID': item.get('board'), 'Pin ID': item.get('pin_id'), 'Pin': item.get('pin_url'),
+                     'Destination': item.get('link'), 'Product tag': item.get('tag_status'),
+                     'Product Pin ID': item.get('product_pin_id'),
                      'Impressions': metrics.get('IMPRESSION'), 'Saves': metrics.get('SAVE'),
                      'Outbound clicks': metrics.get('OUTBOUND_CLICK'), 'Checked': item.get('measured'),
                      'Details': item.get('note')})
     st.dataframe(rows, hide_index=True, width='stretch',
-                 column_config={'Pin': st.column_config.LinkColumn(display_text='Open Pin')})
+                 column_config={'Pin': st.column_config.LinkColumn(display_text='Open Pin'),
+                                'Destination': st.column_config.LinkColumn(display_text='Check link')})

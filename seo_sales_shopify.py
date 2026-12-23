@@ -82,6 +82,22 @@ def listing(handle, *, links=False):
     return None
 
 
+def featured_product(job):
+    """Resolve only the active edition bound to the verified Journal receipt."""
+    handle = job.get('product_handle', '')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', handle):
+        raise Review('Check the featured product handle.')
+    product = listing(handle)
+    if not product or product['id'] != job['gid'] or product['handle'] != handle:
+        raise Review('The featured product is no longer available.')
+    return product
+
+
+def product_url(product):
+    from seo_companion_audit import ORIGIN
+    return ORIGIN + '/products/' + product['handle']
+
+
 def select(idea):
     from ads_product_catalog import verify_live_black_frame_variant
     from seo_blog_ideas import TARGET

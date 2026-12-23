@@ -154,7 +154,8 @@ def test_empty_audience_or_changed_draft_never_sent(monkeypatch):
 
 
 @pytest.mark.skipif(os.getenv('CRM_TEST_POSTGRES')!='1', reason='Disposable PostgreSQL required')
-def test_durable_send_and_replayed_receipts(monkeypatch):
+@pytest.mark.parametrize('direct', [False, True])
+def test_durable_send_and_replayed_receipts(monkeypatch, direct):
     from crm_campaign_dispatch import dispatch
     from crm_engine import Engine
     from crm_resend import Config
@@ -166,7 +167,7 @@ def test_durable_send_and_replayed_receipts(monkeypatch):
     store = email.CampaignStore(connect)
     cfg = dict(CFG, email_defaults=store.default_sections(CFG), shared_branding_policy=1)
     monkeypatch.setattr(store, 'render_settings', lambda env: cfg)
-    job = post(distribution='standard')
+    job = post(distribution='standard', product_destination=direct)
     job['pinterest'] = dict(status='published', mode='standard', source=job['id'],
                             article=job['url'].split('/')[-1], sport='Cricket', pin_id='999',
                             pin_url='https://www.pinterest.com/pin/999/')
@@ -215,5 +216,13 @@ def test_durable_send_and_replayed_receipts(monkeypatch):
         html = messages[0]['html']
         assert html.index('sc-journal-'+job['id']) < html.index(COPY['headline']) < html.index(COPY['story'][0]) < html.index('Claim your edition')
         assert 'unsubscribe' in html.lower()
-        assert html.count('href="'+URL+'?') == 2
-        assert editor['document']['custom_html'].count('href="'+URL+'"') == 2
+        destination = PRODUCT['onlineStoreUrl'] if direct else URL
+        assert html.count('href="'+destination+'?') == 2
+        assert editor['document']['custom_html'].count('href="'+destination+'"') == 2
+        if direct:
+            assert URL not in html and 'utm_medium=email' in html
+            assert '#101012' not in editor['document']['custom_html']
+            assert 'bgcolor="#ffffff"' in html and 'color:#000000' in html
+            assert '#171717' not in html and 'background:#f7f5ef' not in html
+        else:
+            assert '#101012' in html and '#171717' in html

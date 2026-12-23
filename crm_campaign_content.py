@@ -140,6 +140,22 @@ def fingerprint(doc, cfg):
     return hashlib.sha256(json.dumps({'document':doc,'footer':cfg},sort_keys=True).encode()).hexdigest()
 
 
+def journal_colours(html):
+    """Match the surrounding Email OS templates to the white Journal edition.
+    Only touch colour attributes, never links, copy or the stored shared templates.
+    """
+    def colours(match):
+        name, value = match.groups()
+        if name.lower() == 'style':
+            value = re.sub(r'(?i)(^|;)(\s*)(background(?:-color)?|color)\s*:[^;]+',
+                           lambda m: m[1]+m[2]+m[3]+(':#000000' if m[3].lower() == 'color' else ':#ffffff'),
+                           value)
+        else:
+            value = '#000000' if name.lower() == 'color' else '#ffffff'
+        return f'{name}="{value}"'
+    return re.sub(r'(?i)(?<=\s)(bgcolor|color|style)="([^"]*)"', colours, html)
+
+
 def render_campaign(doc, cfg=None, *, images_off=False, unsubscribe_url=None, production=False, test_tracking=False, campaign_id=None, send_id=None):
     from crm_collector_images import configurations,render as render_collector,sample_facts
     if configurations(doc):
@@ -201,6 +217,8 @@ def render_campaign(doc, cfg=None, *, images_off=False, unsubscribe_url=None, pr
     text='\n\n'.join(['CAMPAIGN TEST / PREVIEW — live marketing disabled',c['preheader'],plain,cfg['business'],cfg['postal'] or 'Business postal address not configured',cfg['website'],cfg['contact'],'You’re receiving this marketing email because you subscribed to Sports Cave updates.',unsubscribe])
     if 'html_sections' in doc:
         text='\n\n'.join(['CAMPAIGN TEST / PREVIEW — live marketing disabled',c['preheader'],plain])
+    if doc.get('campaign_key', '').startswith('sc_journal_product_'):
+        html = journal_colours(html)
     if production:
         if not unsubscribe_url:raise ValueError('Production unsubscribe URL required.')
         # Only system test markers/tracking change. Authored content and the shared

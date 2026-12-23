@@ -111,8 +111,7 @@ def advance(store, shop, job, guard, env=None):
         stage(mail, 'sending', 'Campaign queued', 60)
         return
     if mail['phase'] == 'check':
-        url, hero = campaign.live_post(job)
-        name, sid = campaign.segment(shop, store, job)
+        url, hero, name, sid = campaign.delivery_details(shop, store, job)
         if 'distribution' in job:
             sport = job['pinterest']['sport']
             if name != ('Combat Sports' if sport == 'Combat' else sport) + ' Buyers':
@@ -142,8 +141,7 @@ def advance(store, shop, job, guard, env=None):
         return
     if result['blockers'] or not result['snapshot_id']:
         raise Review('Check Email OS delivery settings, content and audience.')
-    if (campaign.live_post(job) != (mail['url'], mail['hero'])
-            or campaign.segment(shop, store, job) != (mail['segment'], mail['segment_id'])):
+    if campaign.delivery_details(shop, store, job) != (mail['url'], mail['hero'], mail['segment'], mail['segment_id']):
         raise Review('The publication or buyer segment changed. Check the campaign.')
     user = queue.authorize(job)
     Config(env).require_send()

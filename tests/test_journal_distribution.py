@@ -32,8 +32,8 @@ def workflow(database, monkeypatch):
         return sql.fetchone()
     store.q.side_effect = query
 
-    def submit(mode):
-        job = post(distribution=mode, file='hero', error='', idea={'title':'Cricket'})
+    def submit(mode, *, direct=False):
+        job = post(distribution=mode, file='hero', error='', idea={'title':'Cricket'}, product_destination=direct)
         assert 'email' not in job
         row, page = storefront(job, monkeypatch)
         row['tags'] = ['SC_SPORT_CRICKET']
@@ -113,6 +113,77 @@ def test_unverified_pin_never_releases_campaign(workflow, fault):
         assert 'email' not in current
     store.save.assert_not_called()
     email.preparation.accept.assert_not_called()
+
+
+def test_product_links_native_tag_and_independent_trial_draft(workflow):
+    submit, poll, store, sql = workflow
+    job, _ = submit('trial', direct=True)
+    key = pins.PREFIX + job['url'].split('/')[-1]
+    url = 'https://www.sportscaveshop.com/products/warne'
+    assert pins.process_one()
+    payload = api.request.call_args.kwargs['json']
+    assert payload['link'] == url+'?utm_source=pinterest&utm_medium=organic_social&utm_campaign=journal&utm_content='+key.split(':')[-1]
+    assert payload['description'].endswith('#Cricket')
+    assert poll(job)['email']['phase']=='create'
+    # Only exact, eligible Product Pins can be attached. A lost reply is safe to retry.
+    api.request.side_effect = [dict(items=[
+        dict(id='10001', link=url, is_product=True),
+        dict(id='7', link=url, is_product=False),
+        dict(id='8', link=url+'-other', is_product=True),
+        dict(id='9', link=url.replace('www.', 'wrong.'), is_product=True)
+    ], bookmark='next'), dict(items=[dict(id='10', link=url+'?variant=123', is_product=True)]),
+        api.Problem('Lost tag reply', uncertain=True), dict(product_tags=[{'pin_id':'10'}])]
+    assert pins.process_one()
+    saved = sales._setting(sql,key)
+    assert saved['status']=='published' and saved['tag_pending'] and saved['tag_candidate']=='10'
+    assert not pins.process_one()
+    assert poll(job)['email']['phase']=='draft'
+    email.preparation.accept.assert_not_called()
+    doc = store.save.call_args.args[2]
+    assert doc['content']['cta_url']==url and doc['custom_html'].count('href="'+url+'"')==2
+    assert '#101012' not in doc['custom_html'] and 'bgcolor="#ffffff"' in doc['custom_html']
+    assert 'color:#000000' in doc['custom_html'] and '/blogs/' not in doc['custom_html']
+    sales._put(sql,key,dict(saved,due=0))
+    assert pins.process_one() and not pins.process_one()
+    tagged = sales._setting(sql,key)
+    assert tagged['product_pin_id']=='10' and tagged['pin_id']=='10001'
+    assert [c.args[2] for c in api.request.call_args_list if c.args[1]=='POST'] == [
+        '/pins','/pins/10001/product_tags','/pins/10001/product_tags']
+    assert api.request.call_args.kwargs['json']=={'product_tags':[{'pin_id':'10'}]}
+
+
+@pytest.mark.parametrize('response', [dict(items=[]), api.Problem('No permission', status=403)])
+def test_no_product_pin_keeps_confirmed_post_and_analytics(workflow, response):
+    submit, poll, store, sql = workflow
+    job, _ = submit('standard', direct=True)
+    key = pins.PREFIX + job['url'].split('/')[-1]
+    assert pins.process_one()
+    api.request.side_effect=[response]
+    assert pins.process_one() and not pins.process_one()
+    saved = sales._setting(sql,key)
+    assert saved['status']=='published' and not saved.get('product_pin_id') and not saved['tag_pending']
+    assert saved['due'] > 0 and poll(job)['email']['phase']=='create'
+    assert api.request.call_count==2
+
+
+def test_changed_edition_blocks_wrong_product_links(workflow, monkeypatch):
+    import seo_sales_shopify as shop
+    submit, poll, store, sql = workflow
+    job, _ = submit('trial', direct=True)
+    monkeypatch.setattr(shop, 'listing', lambda h: dict(id='different', handle=h))
+    assert pins.process_one()
+    assert 'email' not in poll(job)
+    api.request.assert_not_called()
+    store.save.assert_not_called()
+
+
+def test_relevant_topics_only():
+    copy = dict(description='The winning pass.', tags=['Wayne Gretzky', '1987 Canada Cup', 'Sale',
+                                                       'SC_SPORT_HOCKEY', 'Absent'])
+    tags = ['wayne gretzky','1987 Canada Cup','Sale','SC_SPORT_HOCKEY','SC_SUBJECT_WAYNE_GRETZKY',
+            'SC_SUBJECT_MARIO_LEMIEUX','SC_INTERNAL_SECRET','SC_LEAGUE_NHL','SC_TEAM_TEAM']
+    assert pins.products.description(copy,tags,'Ice Hockey') == (
+        'The winning pass. #WayneGretzky #1987CanadaCup #IceHockey #MarioLemieux #NHL')
 
 
 def test_only_explicit_trial_can_reuse_a_single_board():

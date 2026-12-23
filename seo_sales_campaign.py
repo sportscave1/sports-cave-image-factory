@@ -72,10 +72,9 @@ def verify_storefront(job, row):
     return url, image
 
 
-def segment(shop, store, job):
-    product = articles.listing(job['product_handle'])
-    if not product or product['id'] != job['gid']:
-        raise Review('The featured product is no longer available.')
+def segment(shop, store, job, *, product=None):
+    if product is None:
+        product = articles.featured_product(job)
     sports = specific(classifications(product))
     if len(sports) != 1:
         raise Review('Check the product’s sport tags. A single sport is required.')
@@ -93,6 +92,14 @@ def segment(shop, store, job):
     return name, identity
 
 
+def delivery_details(shop, store, job):
+    article, hero = live_post(job)
+    product = articles.featured_product(job)
+    name, sid = segment(shop, store, job, product=product)
+    target = articles.product_url(product) if job.get('product_destination') else article
+    return target, hero, name, sid
+
+
 def document(job, url, hero, name, segment_id, namespace):
     copy = job['copy']
     title, alt = copy['headline'], copy['alt']
@@ -100,22 +107,32 @@ def document(job, url, hero, name, segment_id, namespace):
     preview = copy.get('email_preview', copy['description'])
     if any('{{' in text or '}}' in text for text in (title, alt, subject, preview, *copy['story'])):
         raise Review('Check the Journal text for email template placeholders.')
+    # In-flight jobs must reproduce their original document on a review retry.
+    if job.get('product_destination'):
+        background, body, heading, accent, button = ('#ffffff', '#000000', '#000000', '#000000', '#ffffff')
+        button_style = 'border:1px solid #000000;'
+        button_text = '#000000'
+    else:
+        background, body, heading, accent, button = ('#101012', '#efece4', '#fffaf0', '#e5ba60', '#e5ba60')
+        button_style = ''
+        button_text = '#101012'
     paragraphs = ''.join(
-        f'<p style="margin:0 0 16px;font-family:Georgia,serif;font-size:18px;line-height:28px;color:#efece4">{escape(p)}</p>'
+        f'<p style="margin:0 0 16px;font-family:Georgia,serif;font-size:18px;line-height:28px;color:{body}">{escape(p)}</p>'
         for p in copy['story'])
     cta = 'Claim your edition'
-    markup = f'''<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#101012">
+    markup = f'''<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="{background}">
 <tr><td><a href="{escape(url)}"><img src="{escape(hero)}" width="600" alt="{escape(alt)}"
  style="display:block;width:100%;height:auto;border:0"></a></td></tr>
 <tr><td style="padding:26px 24px 32px">
-<p style="margin:0 0 12px;color:#e5ba60;font-family:Arial,sans-serif;font-size:12px;font-weight:bold;letter-spacing:2px">SPORTS CAVE JOURNAL</p>
-<h1 style="margin:0 0 18px;font-family:Arial,sans-serif;font-size:28px;line-height:34px;color:#fffaf0">{escape(title)}</h1>
+<p style="margin:0 0 12px;color:{accent};font-family:Arial,sans-serif;font-size:12px;font-weight:bold;letter-spacing:2px">SPORTS CAVE JOURNAL</p>
+<h1 style="margin:0 0 18px;font-family:Arial,sans-serif;font-size:28px;line-height:34px;color:{heading}">{escape(title)}</h1>
 {paragraphs}
-<table role="presentation" cellspacing="0" cellpadding="0"><tr><td bgcolor="#e5ba60" style="border-radius:5px">
-<a href="{escape(url)}" style="display:inline-block;padding:15px 24px;font-family:Arial,sans-serif;font-size:16px;font-weight:bold;color:#101012;text-decoration:none">{cta}</a>
+<table role="presentation" cellspacing="0" cellpadding="0"><tr><td bgcolor="{button}" style="{button_style}border-radius:5px">
+<a href="{escape(url)}" style="display:inline-block;padding:15px 24px;font-family:Arial,sans-serif;font-size:16px;font-weight:bold;color:{button_text};text-decoration:none">{cta}</a>
 </td></tr></table></td></tr></table>'''
     doc = new_document()
-    doc.update(type='Collector Newsletter', objective='Purchase', campaign_key='sc_journal_'+job['id'],
+    prefix = 'sc_journal_product_' if job.get('product_destination') else 'sc_journal_'
+    doc.update(type='Collector Newsletter', objective='Purchase', campaign_key=prefix+job['id'],
                market='Global', market_audience=True, audience=audience('Global'),
                shopify_segment_ids=[segment_id], shopify_segment_store=namespace,
                tags=['Journal', name], send_timing={'mode': 'now'}, content_mode='HTML',
