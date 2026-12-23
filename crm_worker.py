@@ -22,6 +22,22 @@ def preparation_run(store,shop,stop):
             logging.getLogger(__name__).warning('campaign_preparation_cycle_failed error_class=%s',type(exc).__name__)
         stop.wait(0.2 if worked else 2)
 
+def delivery_run(store,shop,stop):
+    """Only this loop can dispatch. Maintenance never certifies readiness."""
+    from crm_engine import Engine,WorkerStopping
+    engine=Engine(store,shop)
+    engine.stop_requested=stop.is_set
+    owner=str(uuid.uuid4())
+    while not stop.is_set():
+        try:
+            worked=engine.delivery_pass(owner)
+        except WorkerStopping:break
+        except Exception as exc:
+            logging.getLogger(__name__).warning('crm_delivery_pass_failed type=%s',type(exc).__name__)
+            stop.wait(10)
+        else:stop.wait(2 if worked else 10)
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.WARNING,format='%(asctime)s %(levelname)s %(message)s')
     # Enable only the safe batch counters/timings, not third-party debug output.
@@ -112,6 +128,14 @@ def main(argv=None):
             name='automation-publication-poll',daemon=True)
         engine.publication_background=True
         publication_thread.start()
+        # Keep the original delivery lease fenced across rolling deploys.
+        # Use a separate store object so other background workers are unchanged.
+        engine.store=Store(store.connect)
+        engine.store.lease_key='crm_maintenance_lease'
+        engine.maintenance_only=True
+        delivery_thread=threading.Thread(target=delivery_run,args=(store,Shopify(),stop),
+                                         name='crm-delivery',daemon=True)
+        delivery_thread.start()
     while not stop.is_set():
         try:
             from wall_preview_archive import tick as archive_tick
@@ -140,7 +164,9 @@ def main(argv=None):
         except Exception as exc:logging.getLogger(__name__).warning('crm_flow_test_cycle_failed type=%s',type(exc).__name__)
         if args.once:break
         stop.wait(30)
-    stop.set();enrollment_thread.join(timeout=6)
+    stop.set()
+    if not args.once:delivery_thread.join(timeout=12)
+    enrollment_thread.join(timeout=6)
     if publication_thread:publication_thread.join(timeout=6)
     if preparation_thread:preparation_thread.join(timeout=6)
     if buyer_thread:buyer_thread.join(timeout=6)

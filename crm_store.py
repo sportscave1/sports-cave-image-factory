@@ -217,13 +217,29 @@ class Store:
     def defer_send(self,row):
         self.q("UPDATE crm_marketing_sends SET status=CASE WHEN attempts>=5 THEN 'FAILED' ELSE 'PENDING' END,error_code='revalidation_unavailable',due_at=now()+interval '5 minutes',lease_until=NULL WHERE id=%s AND lease_token=%s AND status='CLAIMED'",(row['id'],row['lease_token']))
     def release_paused_send(self,row):
-        self.q("UPDATE crm_marketing_sends SET status='PENDING',attempts=GREATEST(attempts-1,0),lease_until=NULL WHERE id=%s AND lease_token=%s AND status='CLAIMED'",(row['id'],row['lease_token']))
+        # A changed lifecycle pointer or unavailable product slot must yield to
+        # other journeys. Reconcile the stable slot before checking it again.
+        self.q("UPDATE crm_marketing_sends SET status='PENDING',attempts=GREATEST(attempts-1,0),lease_until=NULL,due_at=CASE WHEN %s THEN GREATEST(due_at,now()+interval '5 minutes') ELSE due_at END WHERE id=%s AND lease_token=%s AND status='CLAIMED'",(bool(row.get('_lifecycle')),row['id'],row['lease_token']))
     def receipt(self,send_id):return self.q('SELECT * FROM crm_marketing_sends WHERE id=%s',(send_id,),True)
+    lease_key='worker_lease'
+    def record_delivery_health(self,owner,health):
+        # Check ownership and publish completed work within one transaction.
+        with self.db() as conn:
+            owned=conn.execute('''SELECT key FROM crm_runtime_state WHERE key='worker_lease'
+              AND value->>'owner'=%s AND (value->>'until')::numeric>extract(epoch FROM clock_timestamp())
+              FOR UPDATE''',(owner,)).fetchone()
+            if not owned or self.lease_key!='worker_lease':raise ValueError('Delivery lease expired.')
+            conn.execute('''INSERT INTO crm_runtime_state(key,value)
+                VALUES('automation_delivery_health',%s::jsonb),('worker_health',%s::jsonb)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()''',
+                (json.dumps(health),json.dumps(dict(health,scope='delivery_pass'))))
+
+
     def lease(self,owner):
-        return bool(self.q('''INSERT INTO crm_runtime_state(key,value) VALUES('worker_lease',jsonb_build_object('owner',%s::text,'until',extract(epoch from now())+300))
+        return bool(self.q('''INSERT INTO crm_runtime_state(key,value) VALUES(%s,jsonb_build_object('owner',%s::text,'until',extract(epoch from now())+300))
          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now() WHERE
-         (crm_runtime_state.value->>'until')::numeric<extract(epoch from now()) OR crm_runtime_state.value->>'owner'=%s RETURNING key''',(owner,owner),True))
-    def release(self,owner):self.q("DELETE FROM crm_runtime_state WHERE key='worker_lease' AND value->>'owner'=%s",(owner,))
+         (crm_runtime_state.value->>'until')::numeric<extract(epoch from now()) OR crm_runtime_state.value->>'owner'=%s RETURNING key''',(self.lease_key,owner,owner),True))
+    def release(self,owner):self.q("DELETE FROM crm_runtime_state WHERE key=%s AND value->>'owner'=%s",(self.lease_key,owner))
     def webhook(self,provider,event_id,topic,object_id,customer_id,at,normalized=None):
         row=self.q('''INSERT INTO crm_webhook_events(provider,event_id,topic,object_id,related_customer_id,occurred_at,normalized)
           VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING RETURNING event_id''',(provider,event_id,topic,object_id,customer_id,at,json.dumps(normalized or {})),True)

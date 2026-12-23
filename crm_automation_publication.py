@@ -164,6 +164,12 @@ def prepare(store,identity,flow,version,name,env=None,*,step_id=None):
         if step_id is not None and step['step_id']!=step_id:continue
         if not step.get('enabled',True):continue
         doc=with_email_defaults(production_document(step['document']),cfg)
+        request=step.get('review_request') or flow.get('review_request')
+        if request:
+            from reviews_submission import review_destination,TRUSTPILOT_URL
+            destination=review_destination(doc,request)
+            if destination!=TRUSTPILOT_URL:
+                doc['content']['cta_url']=destination
         validation_doc=publication_document(doc,flow['trigger'])
         if flow['trigger']!='abandoned':
             # Offline authoring validation only. Persist the untouched bindings;
@@ -178,11 +184,7 @@ def prepare(store,identity,flow,version,name,env=None,*,step_id=None):
                  'automation_id':str(identity),'automation_version':version,'step_id':step['step_id'],
                  'trigger':flow['trigger'],'rules':flow['rules']}
         if flow.get('lifecycle_version'):content['lifecycle_version']=1
-        request=step.get('review_request') or flow.get('review_request')
-        if request:
-            from reviews_submission import review_destination
-            review_destination(doc,request)
-            content['review_request']=deepcopy(request)
+        if request:content['review_request']=deepcopy(request)
         bundles.append((template_id,name+' · Email '+str(index+1),content))
         steps.append({'type':'send','step_id':step['step_id'],'delay_seconds':step['delay_seconds'],
                       'template_id':template_id,'template_version':version,'automation_version':version,

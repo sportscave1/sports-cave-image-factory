@@ -20,10 +20,11 @@ class Engine:
         self.provider=provider;self.owner=None
         self._schedule_checkpoint=None;self._delivery_checkpoint=None
         self.stop_requested=lambda:False
+        self.maintenance_only=False
     def hold_lease(self):
         if self.stop_requested():raise WorkerStopping('CRM worker is stopping.')
         if self.owner and not self.store.lease(self.owner):raise RuntimeError('CRM worker lease changed.')
-        if self.owner:
+        if self.owner and not self.maintenance_only:
             at=self.clock()
             if self._schedule_checkpoint is None or at-self._schedule_checkpoint>=timedelta(seconds=60):
                 from crm_campaign_schedule import schedule_gate
@@ -34,13 +35,14 @@ class Engine:
                 self._schedule_checkpoint=at
     def delivery_checkpoint(self,*,force=False):
         """Cooperative delivery between maintenance transactions; one worker."""
-        if not self.owner:return
+        if not self.owner or self.maintenance_only:return
+        started=monotonic()
         at=self.clock()
         if not force and self._delivery_checkpoint is not None and at-self._delivery_checkpoint<timedelta(seconds=30):return
         self.hold_lease()
         self._delivery_checkpoint=at
         if self.config.enabled:
-            self.refresh_automation_capabilities()
+            with self.verification_budget(20):self.refresh_automation_capabilities()
             from crm_campaign_schedule import activate_due
             activate_due(self.store)
         # Reviewed batches already have a frozen audience. Run their final checks
@@ -58,18 +60,42 @@ class Engine:
         if self.config.enabled:
             self.hold_lease()
             self.advance_due()
-        for _ in range(5):
-            self.hold_lease()
-            if not self.send_one():break
+        # One claimed message per completed pass. Never abandon an in-flight
+        # transport in a timed-out Future or run a second submission in parallel.
+        self.hold_lease()
+        with self.verification_budget(75):
+            processed=bool(self.send_one())
         if dispatch_error is not None:
             raise dispatch_error
         # Persist only after completed delivery work and a renewed lease. This
         # is separate from the full-cycle/analytics completion timestamp.
         self.hold_lease()
         from crm_automation_readiness import worker_configuration
-        self.store.set_state('automation_delivery_health',{'checked_at':self.clock().isoformat(),
-            'status':'ok',**worker_configuration(self.config)})
+        duration=round((monotonic()-started)*1000)
+        health={'checked_at':self.clock().isoformat(),'duration_ms':duration,
+                'status':'ok',**worker_configuration(self.config)}
+        record=getattr(type(self.store),'record_delivery_health',None)
+        if record:record(self.store,self.owner,health)
+        else:self.store.set_state('automation_delivery_health',health)
         self._delivery_checkpoint=self.clock()
+        logging.getLogger(__name__).info('crm_delivery_completed duration_ms=%d processed=%d',duration,processed)
+        return processed
+
+    def verification_budget(self,seconds):
+        from crm_shopify import Shopify
+        from contextlib import nullcontext
+        return self.shop.delivery_budget(seconds) if isinstance(self.shop,Shopify) else nullcontext()
+
+    def delivery_pass(self,owner):
+        # Same exclusive delivery lease as --once and earlier worker releases.
+        if not self.store.lease(owner):return False
+        self.owner=owner
+        try:
+            return self.delivery_checkpoint(force=True)
+        finally:
+            self.owner=None
+            self.store.release(owner)
+
     def refresh_automation_capabilities(self):
         """Renew real trigger evidence during long cycles, never extend stale evidence."""
         from crm_automation_capabilities import verify,refresh_due
@@ -482,14 +508,22 @@ class Engine:
         # Yield to queued delivery even with a backlog of slow Shopify checks.
         # The next checkpoint continues from persisted eligibility/retry state.
         deadline=monotonic()+45
-        due=self.store.q("SELECT e.* FROM crm_automation_enrollments e JOIN crm_automations a ON a.id=e.automation_id WHERE e.status='ACTIVE' AND a.status='ACTIVE' AND e.next_due_at<=now() AND (e.retry_after IS NULL OR e.retry_after<=now()) ORDER BY e.next_due_at LIMIT 20")
+        due=self.store.q('''SELECT e.* FROM crm_automation_enrollments e
+          JOIN crm_automations a ON a.id=e.automation_id
+          WHERE e.status='ACTIVE' AND a.status='ACTIVE' AND e.next_due_at<=now()
+            AND (e.retry_after IS NULL OR e.retry_after<=now())
+          ORDER BY EXISTS (SELECT 1 FROM crm_marketing_sends s
+            WHERE s.enrollment_id=e.id AND s.step_index=e.current_step
+              AND s.status IN ('PENDING','CLAIMED','SUBMITTING','UNCERTAIN')),
+            e.next_due_at,e.id LIMIT 3''')
         logging.getLogger(__name__).info('crm_due_batch count=%s',len(due))
         for e in due:
             if monotonic()>=deadline:break
             self.hold_lease()
             from crm_checkout_purchase_exit import stop_if_purchased
             if stop_if_purchased(self.store,e):continue
-            try:self.advance(e)
+            try:
+                with self.verification_budget(25):self.advance(e)
             except Exception as exc:
                 self.store.q("UPDATE crm_automation_enrollments SET retry_after=now()+interval '5 minutes',stop_reason='verification_unavailable' WHERE id=%s",(e['id'],))
                 # Allowlisted diagnostics only; never log provider bodies or PII.
@@ -574,7 +608,7 @@ class Engine:
                         self.store.q('UPDATE crm_suppressions SET provider_synced=true,email_for_provider=NULL WHERE recipient_hash=%s',(row['recipient_hash'],))
                     except Exception:break
             self.hold_lease()
-            self.store.set_state('worker_health',{'checked_at':self.clock().isoformat(),'status':'ok','duration_ms':round((perf_counter()-started)*1000),'marketing_enabled':self.config.enabled,'provider_configured':bool(self.config.api_key),'sender_configured':bool(self.config.sender and self.config.reply_to)})
+            self.store.set_state('crm_maintenance_health' if self.maintenance_only else 'worker_health',{'checked_at':self.clock().isoformat(),'status':'ok','duration_ms':round((perf_counter()-started)*1000),'marketing_enabled':self.config.enabled,'provider_configured':bool(self.config.api_key),'sender_configured':bool(self.config.sender and self.config.reply_to)})
             completed=True
             return {'leader':True}
         finally:

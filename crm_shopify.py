@@ -1,4 +1,5 @@
 """Paginated Shopify authority plus a narrow opt-out-only write adapter."""
+from contextlib import contextmanager
 import json
 import logging
 import threading
@@ -122,6 +123,13 @@ class Shopify:
                 namespace = str(config.get('store_domain', config.get('shop_domain', 'configured-shop')))
         self.namespace = namespace
 
+    @contextmanager
+    def delivery_budget(self,seconds):
+        previous=getattr(self,'delivery_deadline',None)
+        self.delivery_deadline=min(previous or float('inf'),time.monotonic()+seconds)
+        try:yield
+        finally:self.delivery_deadline=previous
+
     def query(self, document, variables, capability, ttl=0, fresh=False):
         key = (self.namespace, document, json.dumps(variables, sort_keys=True))
         if ttl and not fresh:
@@ -145,6 +153,10 @@ class Shopify:
 
     def _optional_remaining(self):
         deadline = getattr(self, 'optional_deadline', None)
+        delivery = getattr(self,'delivery_deadline',None)
+        if delivery is not None:
+            deadline=min(deadline or delivery,delivery)
+            if time.monotonic()>=deadline:raise CapabilityUnavailable('delivery verification timeout')
         if deadline is None: return None
         left = deadline - time.monotonic()
         if left <= 0: raise CapabilityUnavailable('optional artwork timeout')
@@ -186,7 +198,7 @@ class Shopify:
                     _NEXT_REQUEST = max(_NEXT_REQUEST, time.monotonic()+wait)
                 return response
             try:
-                return graphql_request(document, variables=variables, timeout=min(3, self._optional_remaining()) if optional else 20, request_post=post)[0]
+                return graphql_request(document, variables=variables, timeout=min(8 if getattr(self,"delivery_deadline",None) else 3, self._optional_remaining()) if optional else 20, request_post=post)[0]
             except Exception:
                 if not transient or attempt == attempts-1:
                     raise

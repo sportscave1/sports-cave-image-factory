@@ -20,7 +20,16 @@ def review_destination(document,request):
     original=request['base_url'].rstrip('/')+'/reviews/request/'+MARKER
     encoded=json.dumps(document)
     content=document.get('content',{})
-    if original in encoded and content.get('cta_url')!=TRUSTPILOT_URL:return original
+    if original in encoded:
+        # A custom banner may replace a former Trustpilot CTA. Only an exact
+        # native href in the rendered sections can supersede legacy metadata.
+        from crm_recovery_links import inspect,sources
+        links=[url for html in sources(document) for url in inspect(html).urls]
+        if any('trustpilot.com' in url.lower() or ('/reviews/request/' in url and url!=original) for url in links):
+            raise ValueError('Keep the native review invitation separate from Trustpilot.')
+        if original in links or (not links and not document.get('middle_sections')
+                                 and content.get('cta_url')==original):
+            return original
     if ('product_index' in request and MARKER not in encoded
             and content.get('cta_url')==TRUSTPILOT_URL and content.get('cta_label')=='Write a review'):
         from crm_recovery_links import inspect,sources
@@ -121,7 +130,10 @@ def prepare_email(content,row,enrollment,shop,store):
         from urllib.parse import urlsplit
         url=issue(store,shop,enrollment['trigger_shopify_id'],enrollment['shopify_customer_id'],product)
         if urlsplit(url).netloc!=urlsplit(request['base_url']).netloc:raise ValueError('Review request URL configuration changed. Republish the flow.')
-        encoded=encoded.replace(original,url)
+        result['document']['content']['cta_url']=original
+        encoded=json.dumps(result['document']).replace(original,url)
+        if MARKER in encoded or 'trustpilot.com' in encoded.lower():
+            raise ValueError('Review destination is ambiguous or unresolved.')
     from html import escape
     mapped=store.match_product({'product_id':product}) or {}
     encoded=encoded.replace('SC_REVIEW_PRODUCT_TITLE',json.dumps(escape(mapped.get('title','your Sports Cave edition')))[1:-1])
