@@ -36,10 +36,14 @@ def main():
     try:
         runtime.start(); evidence['policy']=runtime.evidence; evidence['source_manifest']=runtime.manifest
         evidence['contracts']=execute((ROOT/'scripts/speed_preview_contract.py').read_text())
-        paths=['data/seo_citations_legacy_v1.json','scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py']
+        paths=['tests/home_refresh_fixture.py','tests/test_home_manual_streamlit.py','tests/test_brief_opportunity_upgrade.py','tests/test_auto_editions_jobs.py','tests/test_ads_status_reliability_browser.py','data/seo_citations_legacy_v1.json','scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py']
         paths += studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
+        # Only browser executable selection differs in the offline image.
+        home_test='tests/test_home_manual_streamlit.py'
+        launch='launch(headless=True,args=["--no-sandbox","--disable-dev-shm-usage","--num-raster-threads=1"])'
+        payload[home_test]=payload[home_test].replace('launch(channel="chrome")',launch).replace('launch(channel="msedge", headless=True)',launch)
         payload['review_baseline.py']=studio.git(ROOT,'show',args.baseline+':seo_phase1.py')
         execute('import pathlib\ndata='+repr(payload)+'''\nfor n,s in data.items():
  p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
@@ -83,6 +87,7 @@ for p in pathlib.Path('/proc').iterdir():
    if any(x in (p/'cmdline').read_bytes() for x in (b'import controller',b'streamlit',b'chrome',b'playwright/driver')):os.kill(int(p.name),signal.SIGTERM)
   except (ProcessLookupError,FileNotFoundError):pass
 ''')
+        evidence['home_fixture_tests']=execute("import sys,os;sys.path[:0]=['/tmp/testlib','/tmp/source'];os.environ['PYTHONPATH']='/tmp/testlib:/tmp/source';import pytest;assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_home_manual_streamlit.py'])==0",180)
         print('Running desktop/mobile cold contexts and strict visual parity',flush=True)
         evidence['browser']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']

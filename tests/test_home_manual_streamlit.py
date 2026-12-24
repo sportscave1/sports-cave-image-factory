@@ -32,7 +32,12 @@ def home_url():
         yield url
     finally:
         process.terminate()
-        process.wait(timeout=10)
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            # This exact Popen is the fixture's own synthetic server.
+            process.kill()
+            process.wait(timeout=10)
 
 
 def test_manual_form_after_streamlit_mount(home_url):

@@ -20,3 +20,15 @@ The old Worker summary is no longer a navigation target. Its aggregate timings
 are not evidence of a deployed workflow gain. Lookup batch timings are reported
 separately from the deployed single-selected-article renderer. Raw fixture data,
 logs and frames remain local. Revert the focused valid_decision hunk to undo.
+
+Current-main Home CI separately failed its manual-form browser contract. The
+unchanged failure was reproduced offline. The manual scenario supplied an old
+brief lacking four design recommendations, so its fifth Add control never
+mounted. The synthetic fixture now uses the existing current-schema edition
+and captures its mode before background reads. Its intentional first-read
+failure remains. The exact test-owned server is killed only after normal
+termination exceeds its existing ten-second cleanup deadline. All selectors,
+interaction deadlines, single-save and reload assertions remain intact. Home,
+Design and Companion runtime files are unchanged. The affected three browser
+contracts run inside the same isolated acceptance; bundled Chromium replaces
+only the installed browser channel for that environment.
