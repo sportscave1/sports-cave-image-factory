@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--id',required=True); parser.add_argument('--owner',required=True)
     parser.add_argument('--baseline',required=True)
     parser.add_argument('--diagnose',action='store_true')
+    parser.add_argument('--test-python',required=True,help='Provisioned Python holding pure test dependencies for offline transfer')
     args = parser.parse_args()
     folder = ROOT/'output/daily-speed'; folder.mkdir(parents=True,exist_ok=True)
     runtime = preview_runtime.Preview(studio.DEFAULT_HOME,args.id,args.owner)
@@ -41,8 +42,15 @@ def main():
         execute('import pathlib\ndata='+repr(payload)+'''\nfor n,s in data.items():
  p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
 ''')
+        # Copy only pure test packages; no credentials, app settings or site startup.
+        execute("from pathlib import Path;Path('/tmp/testlib').mkdir(exist_ok=True)")
+        for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments'):
+            location=subprocess.check_output([args.test_python,'-I','-B','-c',
+                'import importlib.util,pathlib;print(pathlib.Path(importlib.util.find_spec('+repr(package)+').origin).parent)'],text=True).strip()
+            subprocess.run(['docker','--context',runtime.docker_context,'cp',location,
+                            runtime.container_id+':/tmp/testlib/'+package],check=True,**studio.quiet_process())
         if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_seo_review_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
-        if not args.diagnose: evidence['existing_tests']=execute("import sys,pytest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_seo_blog_review.py','/tmp/source/tests/test_seo_phase1.py','/tmp/source/tests/test_seo_phase1_shared.py'])==0")
+        if not args.diagnose: evidence['existing_tests']=execute("import sys;sys.path[:0]=['/tmp/testlib','/tmp/source','/tmp/source/scripts'];import pytest;assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_seo_blog_review.py','/tmp/source/tests/test_seo_phase1.py','/tmp/source/tests/test_seo_phase1_shared.py'])==0")
         print('Running seven paired review workloads and parity/concurrency/soak',flush=True)
         evidence['comparison']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
