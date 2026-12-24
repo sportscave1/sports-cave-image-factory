@@ -24,12 +24,13 @@ class FixtureUI:
 @st.cache_resource
 def count():return {'n':0}
 counter=count()
+show_manual='manual' in st.query_params
 def sports(today):
     counter['n']+=1
     if counter['n']==1:
         sleep(.4)
         raise TimeoutError('Synthetic first-read failure')
-    if 'manual' in st.query_params:
+    if show_manual:
         # The manual form starts after four current-schema design suggestions.
         # Retain the first-read failure above; only repair the saved test data.
         from tests.test_brief_opportunity_upgrade import edition
