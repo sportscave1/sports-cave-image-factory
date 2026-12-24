@@ -34,11 +34,11 @@ def fixture(count=200,history=20):
 
     import seo_phase1 as m
 
-    state={'blog_records':[],'blog_projects':[],'review_decisions':[],'plan_items':[],'workspace_events':[]}
+    state={'blog_records':[],'blog_projects':[],'review_decisions':[],'plan_items':[],'workspace_events':[],'settings':{}}
 
     for i in range(count):
 
-        row={'id':'draft-'+str(i),'title':'Synthetic draft '+str(i),'body':('Synthetic collector article %d. '%i)*400,'status':'Draft','owner_id':USER['id']}
+        row={'id':'draft-'+str(i),'title':'Synthetic draft '+str(i),'body':('Synthetic collector article %d. '%i)*400,'status':'Draft','owner_id':USER['id'],'article_draft':('Synthetic collector article %d. '%i)*400,'article_title':'Synthetic draft '+str(i)}
 
         state['blog_records'].append(row)
 
@@ -109,39 +109,22 @@ def run(diagnose=False):
 
 
 APP="""
-
 import sys
-
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
-
 import streamlit as st
-
-import seo_phase1_ui as ui
-
+import seo_blog_review as ui
 import benchmark_seo_review as b
-
 import seo_phase1
-
-st.set_page_config(layout='wide',page_title='SEO Worker')
-
+st.set_page_config(layout='wide',page_title='SEO Article Review')
 variant=st.query_params.get('variant','baseline')
-
 ui.model=b.baseline() if variant=='baseline' else seo_phase1
-
 ui.model.local_mode=lambda:True
-
 state=b.fixture()
-
-st.session_state.setdefault('seo-phase1-scan-evidence',None)
-
-ui.worker(b.USER,state,None,None,None)
-
-if st.button('Reload Worker'):st.query_params['variant']='candidate';st.rerun()
-
+class Store:
+ def load(self):return state
+ui.render_review(b.USER,Store(),requested='draft-199')
 st.markdown('<span data-review-variant="'+variant+'"></span>',unsafe_allow_html=True)
-
 """
-
 def streamlit_workflow():
 
     isolated()
@@ -164,7 +147,8 @@ def streamlit_workflow():
 
             assert not app.exception,str(app.exception)
 
-            assert any('100 saved drafts/projects awaiting internal review' in x.value for x in app.caption)
+            assert any('Draft · Approved · 0 images · Internal review only' in x.value for x in app.caption)
+            assert len(app.selectbox[0].options)==200 and app.selectbox[0].value==199
 
         result[name]=samples
 
@@ -204,13 +188,13 @@ def browser():
 
             def ready(page,name):
 
-                page.get_by_text('0 actionable Plan items · 0 technical findings · 100 saved drafts/projects awaiting internal review',exact=True).wait_for()
+                page.get_by_text('Draft · Approved · 0 images · Internal review only',exact=True).wait_for()
 
                 page.locator('[data-review-variant="'+name+'"]').wait_for(state='attached')
 
                 assert page.locator('[data-testid="stException"]').count()==0
 
-                assert page.get_by_role('button',name='Evaluate loaded search opportunities',exact=True).is_disabled()
+                assert page.get_by_role('button',name='Approve draft',exact=True).is_disabled()
 
             for mode,width,height in [('desktop',1440,1080),('mobile',390,844)]:
 
@@ -232,11 +216,11 @@ def browser():
 
                     if name=='baseline':page.goto('http://127.0.0.1:8511/?variant=baseline')
 
-                    else:page.get_by_role('button',name='Reload Worker',exact=True).click()
+                    else:page.goto('http://127.0.0.1:8511/?variant=candidate')
 
                     ready(page,name);page.mouse.move(0,0);page.locator('[data-testid="stStatusWidget"]').wait_for(state='hidden');page.evaluate('document.fonts.ready');page.wait_for_timeout(2000)
 
-                    page.evaluate('window.scrollTo(0,0)');frame=out/(mode+'-'+name+'.png');page.screenshot(path=str(frame),animations='disabled',style='*,*::before,*::after {transition:none!important;animation:none!important;caret-color:transparent!important;}');frames[name]=(frame,page.locator('body').inner_text())
+                    page.evaluate("document.querySelector('[data-testid=stMain]').scrollTop=0");frame=out/(mode+'-'+name+'.png');page.screenshot(path=str(frame),animations='disabled',style='*,*::before,*::after {transition:none!important;animation:none!important;caret-color:transparent!important;}');frames[name]=(frame,page.locator('body').inner_text())
 
                 a,b=(Image.open(frames[n][0]).convert('RGB') for n in ('baseline','candidate'));diff=ImageChops.difference(a,b);diff.save(out/(mode+'-difference.png'));changed=sum(px!=(0,0,0) for px in diff.getdata());assert changed==0,(mode,changed,diff.getbbox());assert frames['baseline'][1]==frames['candidate'][1] and len(frames['candidate'][1])>100
 

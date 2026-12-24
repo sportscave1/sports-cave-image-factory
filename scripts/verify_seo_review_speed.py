@@ -42,7 +42,7 @@ def main():
  p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
 ''')
         if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_seo_review_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
-        print('Running seven paired archive workloads and parity/concurrency/soak',flush=True)
+        print('Running seven paired review workloads and parity/concurrency/soak',flush=True)
         evidence['comparison']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
 import benchmark_seo_review as b
@@ -51,7 +51,7 @@ print(json.dumps(b.run(diagnose={diagnose})))
         if args.diagnose:
             print(json.dumps(evidence['comparison'],indent=2),flush=True)
             return
-        print('Running actual populated Streamlit archive and CSV readiness',flush=True)
+        print('Running actual populated live Article review renderer',flush=True)
         evidence['workflow']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
 import benchmark_seo_review as b
