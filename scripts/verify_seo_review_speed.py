@@ -2,6 +2,8 @@
 import argparse
 import base64
 import json
+import io
+import tarfile
 from pathlib import Path
 import statistics
 import subprocess
@@ -43,12 +45,16 @@ def main():
  p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
 ''')
         # Copy only pure test packages; no credentials, app settings or site startup.
-        execute("from pathlib import Path;Path('/tmp/testlib').mkdir(exist_ok=True)")
-        for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments'):
-            location=subprocess.check_output([args.test_python,'-I','-B','-c',
-                'import importlib.util,pathlib;print(pathlib.Path(importlib.util.find_spec('+repr(package)+').origin).parent)'],text=True).strip()
-            subprocess.run(['docker','--context',runtime.docker_context,'cp',location,
-                            runtime.container_id+':/tmp/testlib/'+package],check=True,**studio.quiet_process())
+        test_archive=io.BytesIO()
+        with tarfile.open(fileobj=test_archive,mode='w') as archive:
+            for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments'):
+                location=Path(subprocess.check_output([args.test_python,'-I','-B','-c',
+                    'import importlib.util,pathlib;print(pathlib.Path(importlib.util.find_spec('+repr(package)+').origin).parent)'],text=True).strip())
+                for source in location.rglob('*.py'):
+                    archive.add(source,arcname='testlib/'+package+'/'+source.relative_to(location).as_posix())
+        cp=subprocess.run(['docker','--context',runtime.docker_context,'exec','-i',runtime.container_id,'python','-B','-c',
+            "import sys,tarfile;tarfile.open(fileobj=sys.stdin.buffer,mode='r|').extractall('/tmp',filter='data')"],input=test_archive.getvalue(),capture_output=True,timeout=30,**studio.quiet_process())
+        if cp.returncode:raise RuntimeError(cp.stderr.decode(errors='replace'))
         if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_seo_review_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
         if not args.diagnose: evidence['existing_tests']=execute("import sys;sys.path[:0]=['/tmp/testlib','/tmp/source','/tmp/source/scripts'];import pytest;assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_seo_blog_review.py','/tmp/source/tests/test_seo_phase1.py','/tmp/source/tests/test_seo_phase1_shared.py'])==0")
         print('Running seven paired review workloads and parity/concurrency/soak',flush=True)
