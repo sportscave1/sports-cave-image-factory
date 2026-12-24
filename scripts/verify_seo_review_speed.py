@@ -36,7 +36,7 @@ def main():
     try:
         runtime.start(); evidence['policy']=runtime.evidence; evidence['source_manifest']=runtime.manifest
         evidence['contracts']=execute((ROOT/'scripts/speed_preview_contract.py').read_text())
-        paths=['scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py']
+        paths=['data/seo_citations_legacy_v1.json','scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py']
         paths += studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
