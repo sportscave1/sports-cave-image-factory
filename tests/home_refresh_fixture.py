@@ -29,6 +29,11 @@ def sports(today):
     if counter['n']==1:
         sleep(.4)
         raise TimeoutError('Synthetic first-read failure')
+    if 'manual' in st.query_params:
+        # The manual form starts after four current-schema design suggestions.
+        # Retain the first-read failure above; only repair the saved test data.
+        from tests.test_brief_opportunity_upgrade import edition
+        return dict(saved=dict(edition(), date=str(today)))
     return dict(saved={'date':str(today),'recommendations':[dict(title='Synthetic story '+str(counter['n']),recommendation='Test',links=[]) ]})
 def meta(today):
     return dict(saved=dict(date=str(today),report_date=str(today),summary='Synthetic Meta',recommendations=['Saved recommendation']),refresh='')
