@@ -47,7 +47,7 @@ def main():
         # Copy only pure test packages; no credentials, app settings or site startup.
         test_archive=io.BytesIO()
         with tarfile.open(fileobj=test_archive,mode='w') as archive:
-            for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments','py','tomli'):
+            for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments','py'):
                 location=Path(subprocess.check_output([args.test_python,'-I','-B','-c',
                     'import importlib.util,pathlib;print(pathlib.Path(importlib.util.find_spec('+repr(package)+').origin))'],text=True).strip())
                 if location.name=='__init__.py':
