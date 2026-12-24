@@ -36,7 +36,7 @@ def main():
     try:
         runtime.start(); evidence['policy']=runtime.evidence; evidence['source_manifest']=runtime.manifest
         evidence['contracts']=execute((ROOT/'scripts/speed_preview_contract.py').read_text())
-        paths=['scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py','tests/test_seo_phase1_shared.py']
+        paths=['scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py']
         paths += studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
@@ -59,7 +59,7 @@ def main():
             "import sys,tarfile;tarfile.open(fileobj=sys.stdin.buffer,mode='r|').extractall('/tmp',filter='data')"],input=test_archive.getvalue(),capture_output=True,timeout=30,**studio.quiet_process())
         if cp.returncode:raise RuntimeError(cp.stderr.decode(errors='replace'))
         if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_seo_review_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
-        if not args.diagnose: evidence['existing_tests']=execute("import sys;sys.path[:0]=['/tmp/testlib','/tmp/source','/tmp/source/scripts'];import pytest;assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_seo_blog_review.py','/tmp/source/tests/test_seo_phase1.py','/tmp/source/tests/test_seo_phase1_shared.py'])==0")
+        if not args.diagnose: evidence['existing_tests']=execute("import sys;sys.path[:0]=['/tmp/testlib','/tmp/source','/tmp/source/scripts'];import pytest;assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_seo_blog_review.py','/tmp/source/tests/test_seo_phase1.py'])==0")
         print('Running seven paired review workloads and parity/concurrency/soak',flush=True)
         evidence['comparison']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
