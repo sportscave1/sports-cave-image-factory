@@ -47,11 +47,14 @@ def main():
         # Copy only pure test packages; no credentials, app settings or site startup.
         test_archive=io.BytesIO()
         with tarfile.open(fileobj=test_archive,mode='w') as archive:
-            for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments'):
+            for package in ('pytest','_pytest','pluggy','iniconfig','packaging','pygments','py','tomli'):
                 location=Path(subprocess.check_output([args.test_python,'-I','-B','-c',
-                    'import importlib.util,pathlib;print(pathlib.Path(importlib.util.find_spec('+repr(package)+').origin).parent)'],text=True).strip())
-                for source in location.rglob('*.py'):
-                    archive.add(source,arcname='testlib/'+package+'/'+source.relative_to(location).as_posix())
+                    'import importlib.util,pathlib;print(pathlib.Path(importlib.util.find_spec('+repr(package)+').origin))'],text=True).strip())
+                if location.name=='__init__.py':
+                    location=location.parent
+                    for source in location.rglob('*.py'):
+                        archive.add(source,arcname='testlib/'+package+'/'+source.relative_to(location).as_posix())
+                else:archive.add(location,arcname='testlib/'+location.name)
         cp=subprocess.run(['docker','--context',runtime.docker_context,'exec','-i',runtime.container_id,'python','-B','-c',
             "import sys,tarfile;tarfile.open(fileobj=sys.stdin.buffer,mode='r|').extractall('/tmp',filter='data')"],input=test_archive.getvalue(),capture_output=True,timeout=30,**studio.quiet_process())
         if cp.returncode:raise RuntimeError(cp.stderr.decode(errors='replace'))
