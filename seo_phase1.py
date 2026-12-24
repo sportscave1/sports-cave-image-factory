@@ -136,7 +136,15 @@ def review_decision(state, record, decision, actor=None):
     return saved
 
 def valid_decision(state, record):
-    matches = [r for r in state.get('review_decisions', []) if r['target'] == record['id'] and r['revision'] == revision(record)]
+    matches = []
+    record_revision = None
+    for row in state.get('review_decisions', []):
+        if row['target'] == record['id']:
+            saved_revision = row['revision']
+            if record_revision is None:
+                record_revision = revision(record)
+            if saved_revision == record_revision:
+                matches.append(row)
     return matches[-1]['decision'] if matches else 'Needs review'
 
 
