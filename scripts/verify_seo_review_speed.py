@@ -33,7 +33,7 @@ def main():
     try:
         runtime.start(); evidence['policy']=runtime.evidence; evidence['source_manifest']=runtime.manifest
         evidence['contracts']=execute((ROOT/'scripts/speed_preview_contract.py').read_text())
-        paths=['scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py']
+        paths=['scripts/benchmark_seo_review.py','tests/test_seo_review_speed.py','tests/test_seo_blog_review.py','tests/test_seo_phase1.py','tests/test_seo_phase1_shared.py']
         paths += studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
@@ -42,6 +42,7 @@ def main():
  p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
 ''')
         if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_seo_review_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
+        if not args.diagnose: evidence['existing_tests']=execute("import sys,pytest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];assert pytest.main(['-q','-p','no:cacheprovider','/tmp/source/tests/test_seo_blog_review.py','/tmp/source/tests/test_seo_phase1.py','/tmp/source/tests/test_seo_phase1_shared.py'])==0")
         print('Running seven paired review workloads and parity/concurrency/soak',flush=True)
         evidence['comparison']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']

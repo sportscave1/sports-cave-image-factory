@@ -80,6 +80,11 @@ def run(diagnose=False):
         with patch.object(old,'revision',wraps=old.revision) as calls:decisions(old,state);result['baseline_revision_calls']=calls.call_count
         return result
 
+    from unittest.mock import patch
+    state=fixture()
+    result['revision_calls']={}
+    for name,mod in [('baseline',old),('candidate',m)]:
+        with patch.object(mod,'revision',wraps=mod.revision) as calls:decisions(mod,state);result['revision_calls'][name]=calls.call_count
     state=fixture(20,6);expected=decisions(old,state)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -119,7 +124,8 @@ st.set_page_config(layout='wide',page_title='SEO Article Review')
 variant=st.query_params.get('variant','baseline')
 ui.model=b.baseline() if variant=='baseline' else seo_phase1
 ui.model.local_mode=lambda:True
-state=b.fixture()
+if 'synthetic-review-state' not in st.session_state:st.session_state['synthetic-review-state']=b.fixture()
+state=st.session_state['synthetic-review-state']
 class Store:
  def load(self):return state
 ui.render_review(b.USER,Store(),requested='draft-199')
