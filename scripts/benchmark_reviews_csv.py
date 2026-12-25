@@ -3,7 +3,6 @@ from pathlib import Path
 import csv
 import io
 import importlib.util
-import json
 import time
 
 
@@ -51,15 +50,17 @@ class Store:
   st.session_state['synthetic-dispatches']=st.session_state.get('synthetic-dispatches',0)+1
 store=Store()
 user={'id':'synthetic-review-owner','role':'admin','is_active':True,'permissions':{}}
-with patch.object(p,'read',side_effect=lambda state,key,fn,ttl=60:(fn(),'READY')):
- if st.query_params.get('synthetic_upload')=='1':
-  class Upload:
-   name='synthetic.csv'
-   def getvalue(self):
-    if 'synthetic-csv' not in st.session_state:st.session_state['synthetic-csv']=b.fixture()
-    return st.session_state['synthetic-csv']
-  with patch.object(st,'file_uploader',return_value=Upload()):p.render_page(user,store=store)
- else:p.render_page(user,store=store)
+# Keep the synthetic datastore adapter installed for fragment-only reruns too.
+# A context manager would restore asynchronous reads after the initial app run.
+p.read=lambda state,key,fn,ttl=60:(fn(),'READY')
+if st.query_params.get('synthetic_upload')=='1':
+ class Upload:
+  name='synthetic.csv'
+  def getvalue(self):
+   if 'synthetic-csv' not in st.session_state:st.session_state['synthetic-csv']=b.fixture()
+   return st.session_state['synthetic-csv']
+ with patch.object(st,'file_uploader',return_value=Upload()):p.render_page(user,store=store)
+else:p.render_page(user,store=store)
 st.markdown('<span data-csv-variant="'+variant+'"></span>',unsafe_allow_html=True)
 '''
 
