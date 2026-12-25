@@ -254,16 +254,31 @@ def acknowledge_visible(store,user,rows):
     payload=json.dumps(receipt).replace('</','<\\/')
     components.html('<script>window.parent.dispatchEvent(new CustomEvent("sc-reviews-seen",{detail:'+payload+'}));</script>',height=0,width=0)
 
+def import_csv(data):
+    """Retain only this session's current successfully parsed file.
+
+    Parsing depends solely on exact bytes. Mapping, source, duplicate/product
+    validation and confirmation retain their existing independent fresh paths.
+    """
+    current=state().get('import_csv')
+    if current is not None and current[0]==data:return current[1],current[2]
+    state().pop('import_csv',None)
+    from reviews_import import read_csv
+    headers,rows=read_csv(data)
+    state()['import_csv']=(data,headers,rows)
+    return headers,rows
+
+
 @st.fragment
 def importer(store,user):
-    from reviews_import import read_csv,preview
+    from reviews_import import preview
     connections(store)
     st.caption('Media source: Dropbox · 03_ASSETS / Reviews · originals plus WebP display copies')
     st.subheader('Import file')
     st.download_button('Download CSV template','source_review_id,review_type,product_id,product_handle,reviewer_name,email,rating,title,body,review_date,status,picture_urls,video_urls,reply\nfixture-1,product,,example-product,Collector,,5,Great print,Looks great on my wall,2026-01-01,Published,,,\n',file_name='sports-cave-reviews-template.csv',mime='text/csv')
     uploaded=st.file_uploader('UTF-8 CSV · up to 10 MB / 10,000 rows',type=['csv'])
     if uploaded:
-        data=uploaded.getvalue();digest=hashlib.sha256(data).hexdigest();headers,raw=read_csv(data)
+        data=uploaded.getvalue();digest=hashlib.sha256(data).hexdigest();headers,raw=import_csv(data)
         safe_preview=[{k:v for k,v in row.items() if k in ('rating','title','body','review_title','review_body','status','curated','product_handle','review_date')} for row in raw[:5]]
         st.dataframe(safe_preview,hide_index=True,use_container_width=True, row_height=TABLE_ROW_HEIGHT)
         source=st.selectbox('Import source',['csv','judgeme'],index=int('curated' in headers),format_func=lambda v:'Legacy export CSV' if v=='judgeme' else 'CSV')
@@ -285,6 +300,7 @@ def importer(store,user):
                     store.enqueue_import(user,source,uploaded.name,result['items'],len(result['invalid']));state().pop('preview_key',None);changed('imports');st.toast('Import queued');st.rerun(scope='fragment')
             elif activity=='ERROR':st.caption('Import validation failed. Check file format and storage, then retry.')
             else:st.caption('Validating import…')
+    else:state().pop('import_csv',None)
     st.subheader('Recent imports')
     jobs,activity=load(('imports',),store.imports,ttl=5)
     if jobs:
