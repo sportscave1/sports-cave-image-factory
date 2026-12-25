@@ -96,8 +96,10 @@ print(json.dumps(b.browser()))
                 frames=json.loads(execute("import pathlib,json,base64;print(json.dumps({p.name:base64.b64encode(p.read_bytes()).decode() for p in pathlib.Path('/tmp/csv-speed-evidence').glob('*.png')}))",30))
                 for name,data in frames.items(): (folder/name).write_bytes(base64.b64decode(data))
             except Exception: pass
-        runtime.stop()
-        (folder/('diagnosis.json' if args.diagnose else 'acceptance.json')).write_text(json.dumps(evidence,indent=2))
+        try:
+            runtime.stop()
+        finally:
+            (folder/('diagnosis.json' if args.diagnose else 'acceptance.json')).write_text(json.dumps(evidence,indent=2))
 
 
 if __name__ == '__main__': main()

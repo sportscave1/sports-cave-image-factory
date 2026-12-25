@@ -159,7 +159,7 @@ def browser():
                         start=time.perf_counter();page.locator('input[type=file]').set_input_files({'name':'synthetic.csv','mimeType':'text/csv','buffer':fixture()});ready(page,name);samples.append((time.perf_counter()-start)*1000)
                         # Real mapping change; wait for the server's completed rerun.
                         box=page.get_by_role('combobox',name='Title',exact=True)
-                        start=time.perf_counter();box.click();page.get_by_role('option',name='body',exact=True).click()
+                        start=time.perf_counter();box.fill('body');page.get_by_role('option',name='body',exact=True).click()
                         page.wait_for_timeout(100);page.locator('[data-testid="stStatusWidget"]').wait_for(state='hidden');mapping.append((time.perf_counter()-start)*1000)
                         context.close()
                     result['readiness_ms'][mode+'-'+name]=samples;result['mapping_ms'][mode+'-'+name]=mapping
@@ -181,4 +181,8 @@ def browser():
                 result['parity'][mode]={'changed_pixels':changed,'text_length':len(frames['candidate'][1])};context.close()
             browser.close()
         assert not result['errors'];return result
+    except Exception:
+        try:(out/'failure-dom.txt').write_text(page.content())
+        except Exception:pass
+        raise
     finally:proc.terminate();proc.wait(timeout=15)
