@@ -48,8 +48,8 @@ sys.path[:0]=['/tmp/source','/tmp/source/scripts']
 import benchmark_reviews_csv as b
 print(json.dumps(b.run(diagnose={diagnose})))
 '''.replace('{diagnose}',str(args.diagnose))))
-        
-        print('Running actual populated Streamlit archive and CSV readiness',flush=True)
+
+        print('Running actual populated Streamlit Reviews importer and CSV readiness',flush=True)
         evidence['workflow']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
 import benchmark_reviews_csv as b

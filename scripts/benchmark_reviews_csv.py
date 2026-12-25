@@ -1,12 +1,9 @@
 """Populated Reviews importer, run only in the reviewed isolated preview."""
 from pathlib import Path
-from copy import deepcopy
-from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
 import importlib.util
 import json
-import statistics
 import time
 
 
@@ -47,13 +44,17 @@ class Store:
  def match_products(self,hints):return [None for _ in hints]
  def enqueue_import(self,*args):
   st.session_state['synthetic-confirmation']=(args[1],args[2],len(args[3]),args[4])
+  st.session_state['synthetic-payload']=args[3]
+  st.session_state['synthetic-dispatches']=st.session_state.get('synthetic-dispatches',0)+1
 store=Store()
 user={'id':'synthetic-review-owner','role':'admin','is_active':True,'permissions':{}}
 with patch.object(p,'read',side_effect=lambda state,key,fn,ttl=60:(fn(),'READY')):
  if st.query_params.get('synthetic_upload')=='1':
   class Upload:
    name='synthetic.csv'
-   def getvalue(self):return st.session_state.setdefault('synthetic-csv',b.fixture())
+   def getvalue(self):
+    if 'synthetic-csv' not in st.session_state:st.session_state['synthetic-csv']=b.fixture()
+    return st.session_state['synthetic-csv']
   with patch.object(st,'file_uploader',return_value=Upload()):p.render_page(user,store=store)
  else:p.render_page(user,store=store)
 st.markdown('<span data-csv-variant="'+variant+'"></span>',unsafe_allow_html=True)
@@ -63,7 +64,7 @@ st.markdown('<span data-csv-variant="'+variant+'"></span>',unsafe_allow_html=Tru
 def streamlit_workflow():
     isolated()
     from streamlit.testing.v1 import AppTest
-    result={}
+    result={};payloads=[]
     for name in ('baseline','candidate'):
         app=AppTest.from_string(APP);app.query_params.update(variant=name,synthetic_upload='1');app.run(timeout=60)
         assert not app.exception,str(app.exception)
@@ -77,6 +78,16 @@ def streamlit_workflow():
             assert next(x for x in app.selectbox if x.label=='Title').value==('title' if i%2 else 'body')
             assert len(app.dataframe[0].value)==5
         result[name]=samples
+        next(x for x in app.button if x.label=='Validate import').click().run(timeout=60)
+        assert not app.exception,str(app.exception)
+        assert any('Ready: 10,000' in x.value for x in app.caption)
+        next(x for x in app.button if x.label=='Confirm import').click().run(timeout=60)
+        assert not app.exception,str(app.exception)
+        assert app.session_state['synthetic-dispatches']==1
+        assert app.session_state['synthetic-confirmation']==('csv','synthetic.csv',10000,0)
+        assert 'preview_key' not in app.session_state['reviews_state']
+        payloads.append(app.session_state['synthetic-payload'])
+    assert payloads[0]==payloads[1]
     return result
 
 
@@ -129,7 +140,7 @@ def browser():
                         page.locator('input[type=file]').wait_for(state='attached')
                         start=time.perf_counter();page.locator('input[type=file]').set_input_files({'name':'synthetic.csv','mimeType':'text/csv','buffer':fixture()});ready(page,name);samples.append((time.perf_counter()-start)*1000)
                         # Real mapping change; wait for the server's completed rerun.
-                        box=page.get_by_text('Title',exact=True).locator('..').get_by_role('combobox')
+                        box=page.get_by_role('combobox',name='Title',exact=True)
                         start=time.perf_counter();box.click();page.get_by_role('option',name='body',exact=True).click()
                         page.wait_for_timeout(100);page.locator('[data-testid="stStatusWidget"]').wait_for(state='hidden');mapping.append((time.perf_counter()-start)*1000)
                         context.close()
