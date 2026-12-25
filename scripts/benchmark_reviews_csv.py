@@ -41,6 +41,7 @@ class Store:
  def q(self,*a,**kw):return []
  def imports(self):
   if 'synthetic-confirmation' not in st.session_state:return []
+  assert st.session_state['synthetic-dispatches']==1
   source,name,total,invalid=st.session_state['synthetic-confirmation']
   return [dict(id='synthetic',label='Synthetic confirmed '+source+' '+str(total),status='COMPLETED',cursor=total,total=total,imported=total,duplicates=0,unresolved=0,invalid=invalid)]
  def match_products(self,hints):return [None for _ in hints]
@@ -161,7 +162,9 @@ def browser():
                         # Real mapping change; wait for the server's completed rerun.
                         box=page.get_by_role('combobox',name='Title',exact=True)
                         start=time.perf_counter();box.fill('body');box.press('ArrowDown');box.press('Enter')
-                        page.wait_for_timeout(100);page.locator('[data-testid="stStatusWidget"]').wait_for(state='hidden');mapping.append((time.perf_counter()-start)*1000)
+                        page.wait_for_timeout(100);page.locator('[data-testid="stStatusWidget"]').wait_for(state='hidden')
+                        assert box.input_value()=='body'
+                        mapping.append((time.perf_counter()-start)*1000)
                         context.close()
                     result['readiness_ms'][mode+'-'+name]=samples;result['mapping_ms'][mode+'-'+name]=mapping
                 context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=1);page=context.new_page();frames={}

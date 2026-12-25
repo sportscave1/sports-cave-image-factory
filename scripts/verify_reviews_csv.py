@@ -85,7 +85,7 @@ print(json.dumps(b.browser()))
         timings=evidence['workflow']
         evidence['baseline_samples_ms']=timings['baseline'];evidence['candidate_samples_ms']=timings['candidate']
         assert statistics.median(timings['candidate']) < statistics.median(timings['baseline'])
-        cpu=evidence['comparison']['workloads']['10000']['samples_ms']
+        cpu=evidence['comparison']['workloads']['10000']
         assert statistics.median(cpu['candidate']) < .9*statistics.median(cpu['baseline'])
         evidence.update(phase2_verified=True,functional_checks_passed=True,behaviour_preserved=True)
         print(json.dumps({k:v for k,v in evidence.items() if k not in
