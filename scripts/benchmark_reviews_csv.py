@@ -78,6 +78,7 @@ def streamlit_workflow():
             assert next(x for x in app.selectbox if x.label=='Title').value==('title' if i%2 else 'body')
             assert len(app.dataframe[0].value)==5
         result[name]=samples
+        next(x for x in app.selectbox if x.label=='Title').set_value('title').run(timeout=60)
         next(x for x in app.button if x.label=='Validate import').click().run(timeout=60)
         assert not app.exception,str(app.exception)
         assert any('Ready: 10,000' in x.value for x in app.caption)
@@ -108,6 +109,15 @@ def run(diagnose=False):
                 start=time.perf_counter();actual=fn();times[name].append((time.perf_counter()-start)*1000);assert actual==expected
             state.clear();start=time.perf_counter();assert cached()==expected;times['cold_candidate'].append((time.perf_counter()-start)*1000)
         result['workloads'][str(count)]=times
+    import sys
+    seen=set()
+    def size(value):
+        if id(value) in seen:return 0
+        seen.add(id(value));total=sys.getsizeof(value)
+        if isinstance(value,dict):total+=sum(size(k)+size(v) for k,v in value.items())
+        elif isinstance(value,(tuple,list)):total+=sum(size(x) for x in value)
+        return total
+    result['retained_fixture_bytes']=size(state)
     return result
 
 

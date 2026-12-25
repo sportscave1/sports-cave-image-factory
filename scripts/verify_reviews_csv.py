@@ -37,11 +37,21 @@ def main():
         paths += studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
+        # Execute three existing pure CSV/model contracts without importing their
+        # unrelated database/provider fixtures or starting any worker module.
+        import ast
+        original=(ROOT/'tests/test_reviews.py').read_text(encoding='utf-8')
+        methods={'test_utf8_csv_mapping_and_plain_text','test_manual_mapping_and_duplicate_missing_date_stability','test_invalid_rating_text_date_and_file_limits'}
+        klass=next(n for n in ast.parse(original).body if isinstance(n,ast.ClassDef) and n.name=='ModelTests')
+        selected=[n for n in klass.body if isinstance(n,ast.FunctionDef) and n.name in methods]
+        assert len(selected)==3
+        payload['tests/csv_existing.py']='import unittest\nfrom reviews_model import normalize,auto_mapping\nfrom reviews_import import read_csv\nclass ModelTests(unittest.TestCase):\n'+'\n'.join('\n'.join(original.splitlines()[n.lineno-1:n.end_lineno]) for n in selected)+'\n'
+
         payload['reviews_csv_baseline.py']=studio.git(ROOT,'show',args.baseline+':reviews_page.py')
         execute('import pathlib\ndata='+repr(payload)+'''\nfor n,s in data.items():
  p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)
 ''')
-        if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_reviews_csv_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
+        if not args.diagnose: evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(['tests.test_reviews_csv_speed','tests.csv_existing']));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
         print('Running seven paired CSV workloads',flush=True)
         evidence['comparison']=json.loads(execute('''import sys,json
 sys.path[:0]=['/tmp/source','/tmp/source/scripts']
