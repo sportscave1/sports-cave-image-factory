@@ -40,7 +40,10 @@ p=b.baseline() if variant=='baseline' else reviews_page
 st.session_state['reviews-tabs']='Import reviews'
 class Store:
  def q(self,*a,**kw):return []
- def imports(self):return []
+ def imports(self):
+  if 'synthetic-confirmation' not in st.session_state:return []
+  source,name,total,invalid=st.session_state['synthetic-confirmation']
+  return [dict(id='synthetic',label='Synthetic confirmed '+source+' '+str(total),status='COMPLETED',cursor=total,total=total,imported=total,duplicates=0,unresolved=0,invalid=invalid)]
  def match_products(self,hints):return [None for _ in hints]
  def enqueue_import(self,*args):
   st.session_state['synthetic-confirmation']=(args[1],args[2],len(args[3]),args[4])
@@ -64,6 +67,7 @@ st.markdown('<span data-csv-variant="'+variant+'"></span>',unsafe_allow_html=Tru
 def streamlit_workflow():
     isolated()
     from streamlit.testing.v1 import AppTest
+    from unittest.mock import patch
     result={};payloads=[]
     for name in ('baseline','candidate'):
         app=AppTest.from_string(APP);app.query_params.update(variant=name,synthetic_upload='1');app.run(timeout=60)
@@ -82,7 +86,11 @@ def streamlit_workflow():
         next(x for x in app.button if x.label=='Validate import').click().run(timeout=60)
         assert not app.exception,str(app.exception)
         assert any('Ready: 10,000' in x.value for x in app.caption)
-        next(x for x in app.button if x.label=='Confirm import').click().run(timeout=60)
+        # AppTest requests full reruns rather than fragment reruns. Capture the
+        # unchanged fragment request here; real browser confirmation below runs it.
+        with patch('streamlit.rerun') as rerun:
+            next(x for x in app.button if x.label=='Confirm import').click().run(timeout=60)
+        rerun.assert_called_once_with(scope='fragment')
         assert not app.exception,str(app.exception)
         assert app.session_state['synthetic-dispatches']==1
         assert app.session_state['synthetic-confirmation']==('csv','synthetic.csv',10000,0)
@@ -162,6 +170,13 @@ def browser():
                     page.mouse.move(0,0);page.evaluate('document.fonts.ready');page.wait_for_timeout(2000)
                     page.evaluate("document.querySelector('[data-testid=stMain]').scrollTop=0")
                     frame=out/(mode+'-'+name+'.png');page.screenshot(path=str(frame),animations='disabled',style='*,*::before,*::after {transition:none!important;animation:none!important;caret-color:transparent!important;}');frames[name]=(frame,page.locator('body').inner_text())
+                    # Execute the actual fragment confirmation with a synthetic
+                    # store. Network isolation denies any production operation.
+                    page.get_by_role('button',name='Validate import',exact=True).click()
+                    page.get_by_text('Ready: 10,000',exact=False).wait_for()
+                    page.get_by_role('button',name='Confirm import',exact=True).click()
+                    page.get_by_text('Synthetic confirmed csv 10000',exact=False).wait_for()
+                    assert page.locator('[data-testid="stException"]').count()==0
                 a,b=(Image.open(frames[n][0]).convert('RGB') for n in ('baseline','candidate'));diff=ImageChops.difference(a,b);diff.save(out/(mode+'-difference.png'));changed=sum(px!=(0,0,0) for px in diff.getdata());assert changed==0,(mode,changed,diff.getbbox());assert frames['baseline'][1]==frames['candidate'][1]
                 result['parity'][mode]={'changed_pixels':changed,'text_length':len(frames['candidate'][1])};context.close()
             browser.close()
