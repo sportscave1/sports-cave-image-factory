@@ -200,6 +200,10 @@ def active_sources(q,job,provider,resolver):
 
 def stop(q,key,job,message):
     job.update(phase='Needs review',message=message);save(q,key,job)
+    failure=(job.get('add') or {}).get('failure') or {}
+    if failure:
+        reason='Timed out' if failure.get('timeout') else 'Stopped'
+        message=f"{reason} at {failure['step']}. {message}"
     for value in values(q,job):
         value.update(status='Needs review',message='Separating numbered copies stopped: '+message)
         prep.record_failure(value,'unit_split',value['message']);prep.save(q,value)
@@ -285,15 +289,18 @@ def plan(q,key,job,provider,resolver):
         elif datetime.now(timezone.utc)-datetime.fromisoformat(job['add']['claimed_at'])>timedelta(minutes=10):
             retry_unused(q,key,job,provider,resolver)
         return None
-    if job.get('edit'):return None
+    # Only advance() can verify and commit the final quantity. Don't compete
+    # with it for supplier reads and DB slots on every desktop poll.
+    if job.get('edit') or len(job['copies'])==len(job['unit_ids'])-1:return None
     if job.get('retry_at') and datetime.fromisoformat(job['retry_at'])>datetime.now(timezone.utc):return None
     units,order=active_sources(q,job,provider,resolver)
-    if len(job['copies'])==len(units)-1:return None
     unit=units[len(job['copies'])+1];token=secrets.token_urlsafe(32)
     job['add']=dict(allocation_id=unit['allocation_id'],token_hash=prep.digest(token),started=False,
         before=browser.business(order,''),claimed_at=prep.now())
     save(q,key,job);mapping=unit['snapshot']['mapping']
+    previous=(job.get('delivery_recovery_previous') or {}).get('add') or {}
     return dict(kind='merge-add',key='merge:'+key,token=token,environment='live',order_id=job['order_id'],
+        fresh_split_retry=bool(job.get('unused_retries') or previous.get('allocation_id')==unit['allocation_id']),
         order_url='https://dashboard.prodigi.com/orders/'+job['order_id']+'/detail',reference=str(order['merchantReference']),
         sku=mapping['prodigi_code'],colour='' if mapping['frame']=='Unframed' else mapping['prodigi_frame_colour'],
         sha256=prep.digest(unit['snapshot']))
@@ -315,7 +322,7 @@ def claim():
         except ValueError as error:stop(q,row['key'],row['value'],str(error))
 
 
-def handoff(key,token,*,sha256=None,finish_event=False):
+def handoff(key,token,*,sha256=None,finish_event=False,stage='',error=''):
     from prodigi_consolidation import authorised
     holding=key.startswith('mergehold:')
     with edit() as q:
@@ -325,7 +332,7 @@ def handoff(key,token,*,sha256=None,finish_event=False):
         args=(q,raw,job)
         provider,resolver=prep.Client(),stages.resolver_once(prep.resolve)
         return (permit(*args,sha256,provider,resolver) if not finish_event
-            else finish(*args,provider,resolver))
+            else finish(*args,provider,resolver,stage=stage,error=error))
 
 
 def permit(q,key,job,sha256,provider,resolver):
@@ -358,26 +365,38 @@ def reconcile_add(q,key,job,provider,resolver):
             or (mapping['frame']!='Unframed' and clean((item.get('attributes') or {}).get('color'))!=clean(mapping['prodigi_frame_colour']))):
         raise ValueError('The new blank item differs from its numbered product mapping.')
     job['copies'].append(dict(allocation_id=unit['allocation_id'],item_id=str(item['id'])))
+    job.pop('unused_retries',None)  # Each subsequent blank copy has its own retry budget.
     job['current']=browser.business(order,'');job.pop('add');save(q,key,job)
 
 
-def finish(q,key,job,provider,resolver):
+def finish(q,key,job,provider,resolver,*,stage='',error=''):
     if job['phase']!=PHASE:return {'status':job['phase']}
     try:
         if (job.get('add') or {}).get('started') is False:
-            retry_unused(q,key,job,provider,resolver)
+            # Browser text may contain customer data. Store only known classifications.
+            step=stage if stage in ('open','readiness','product','product-search','product-select') else 'unknown'
+            timeout=error in ('The expected Prodigi control did not finish loading.',
+                              'Prodigi did not reach the expected upload state.')
+            retry_unused(q,key,job,provider,resolver,step=step,timeout=timeout)
         else:reconcile_add(q,key,job,provider,resolver)
     except ReadUnavailable:defer_read(q,key,job)
     except ValueError as error:stop(q,key,job,str(error))
     return {'status':job['phase']}
 
 
-def retry_unused(q,key,job,provider,resolver):
+def retry_unused(q,key,job,provider,resolver,*,step='expired',timeout=False):
     """Only an independently unchanged draft can retire an unused Add token."""
-    active_sources(q,job,provider,resolver)
-    if job.get('unused_retries',0)>=3:raise ValueError('Repeated pre-permit product loading failures require review; no Add was repeated.')
+    _,order=active_sources(q,job,provider,resolver)
+    add=job['add']
+    if (add.get('started') is not False or 'permitted_at' in add or job.get('edit')
+            or not same(add['before'],browser.business(order,''))):
+        raise ValueError('The previous Add could not be proved unused on this draft.')
+    add['failure']=dict(step=step,timeout=timeout)
+    if job.get('unused_retries',0)>=3:
+        from orders_delivery_recovery import SPLIT_ERROR
+        raise ValueError(SPLIT_ERROR)
     job['unused_retries']=job.get('unused_retries',0)+1
-    job['unused_history']=(job.get('unused_history',[])+[dict(claimed_at=job['add']['claimed_at'],retired_at=prep.now())])[-3:]
+    job['unused_history']=(job.get('unused_history',[])+[dict(claimed_at=add['claimed_at'],retired_at=prep.now(),**add['failure'])])[-3:]
     job.pop('add');job['retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=60*job['unused_retries'])).isoformat()
     save(q,key,job)
 

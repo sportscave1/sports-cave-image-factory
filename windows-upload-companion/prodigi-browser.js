@@ -229,6 +229,8 @@ function prodigiPlanValid(plan) {
     !/^[A-Za-z0-9-]{1,100}$/.test(plan.item_id)||!plan.library_asset_id))return false;
   if(plan?.api_quality_verified!==undefined&&(plan.api_quality_verified!==true||plan.kind!=='qa'||plan.environment!=='live'))return false;
   if(plan?.retain_original!==undefined&&(plan.retain_original!==true||plan.environment!=='live'||plan.kind!==undefined))return false;
+  if(plan?.fresh_split_retry!==undefined&&(plan.kind!=='merge-add'||plan.environment!=='live'||
+     typeof plan.fresh_split_retry!=='boolean'))return false;
   if(plan?.lease_required!==undefined&&(plan.lease_required!==true||
     ![undefined,'product','qa'].includes(plan.kind)||plan.environment!=='live'))return false;
   const host=plan?.environment==='sandbox'?'sandbox-beta-dashboard.pwinty.com':
@@ -315,6 +317,12 @@ async function prodigiBrowserRun(plan) {
     if(plan.kind==='qa'||plan.kind==='product'||plan.kind==='merge-add'||plan.kind==='merge-hold'){
       stage='open';
       let tab=await prodigiWorkerTab(plan);prodigiBrowserTransfer={plan,bytes:new Uint8Array(),tab:tab.id,stage:'open'};
+      // A pre-permit timeout may leave an open picker. Preserve that tab and
+      // its editor. Only a new server-verified split claim may start fresh.
+      if(plan.kind==='merge-add'&&plan.fresh_split_retry===true&&tab.ordersReused){
+        tab=await prodigiWorkerTab(plan,true,tab.id);
+        prodigiBrowserTransfer.tab=tab.id;
+      }
       let refresh=plan.kind==='product'||(plan.kind==='qa'&&plan.fresh_saved_order===true);
       if(plan.kind==='merge-hold'&&tab.ordersReused){
         const state=await chrome.tabs.sendMessage(tab.id,{type:'prodigi:ready'});

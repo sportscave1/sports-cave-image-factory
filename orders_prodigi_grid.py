@@ -234,7 +234,9 @@ def review(saved,row,jpg,*,summary=False):
     if re.fullmatch('[a-f0-9]{64}',str(snap.get('job_id') or '')) and snap.get('output',{}).get('sha256'):
         jpg=ORIGIN+'/api/auto-editions/file?allocation_id='+str(row['edition_order_id'])+'&job_id='+snap['job_id']+'&inline=1'
     from prodigi_download_guard import issue_label
-    items=[] if summary else [dict(label=label,state='pass' if checks.get(key) is True else 'fail' if stopped and (checks.get(key) is False or key=='final_check') else 'pending') for key,label in CHECKS.items()]
+    failure=(saved or {}).get('last_failure') or {}
+    split_failure=bool(stopped and (saved or {}).get('unit_split') and failure.get('stage')=='unit_split')
+    items=[] if summary else [dict(label=label,state='pass' if checks.get(key) is True else 'fail' if stopped and (checks.get(key) is False or (key=='final_check' and not split_failure)) else 'pending') for key,label in CHECKS.items()]
     artwork=(saved or {}).get('_artwork') or {}
     if state in ('Submitted','Complete','Certificate pending','Submission uncertain') or str(row.get('prodigi','')).lower()=='complete':
         artwork={**artwork,'active':False,'repairable':False} if artwork else {}
@@ -270,8 +272,13 @@ def review(saved,row,jpg,*,summary=False):
             artwork_warning=issue_label(saved), protected_save=((saved or {}).get('submission') or {}).get('protected_save') is True, adopted_paused=((saved or {}).get('submission') or {}).get('adopted_paused') is True, supplier_status=((saved or {}).get('submission') or {}).get('supplier_status',''),
             artwork={k:(str(v)[:512] if isinstance(v,str) else v) for k,v in artwork.items()
                 if k in ('active','repairable','product_gid','allocation_id','state','message','cause','updated_at','request_id')})
+    retry_split=None
+    if split_failure and not customer_hold and not saved.get('submission') and not saved.get('merge_pending'):
+        from orders_delivery_recovery import SPLIT_ERROR
+        if state=='Needs review' and (failure.get('message') or '').endswith(SPLIT_ERROR):
+            retry_split=failure.get('at')
     from prodigi_checkpoints import display
-    return dict(status=state,manual_production=manual,message=message,checkpoints=display(saved),
+    return dict(status=state,manual_production=manual,message=message,checkpoints=display(saved),split_failure_at=retry_split,
         artwork=artwork,
         progress=runtime,execution=(saved or {}).get('_execution') or {},
         diagnostic={k:((saved or {}).get('last_failure') or {}).get(k) for k in ('code','stage','error_type','at')},
@@ -288,7 +295,7 @@ def review(saved,row,jpg,*,summary=False):
         supplier_checked_at=((saved or {}).get('submission') or {}).get('checked_at'),
         supplier_delayed=((saved or {}).get('supplier_sync') or {}).get('delayed',False),
         can_merge_restart=stopped and not customer_hold and bool((saved or {}).get('merge_pending')),
-        items=items,can_restart=stopped and not lookup and not submitted and not customer_hold,can_reset=stopped and not lookup and not customer_hold and not bool((saved or {}).get('submission')) and not bool((saved or {}).get('merge_pending')),allocation_id=str(row.get('edition_order_id') or ''),
+        items=items,can_restart=stopped and not lookup and not submitted and not customer_hold,can_reset=stopped and not split_failure and not lookup and not customer_hold and not bool((saved or {}).get('submission')) and not bool((saved or {}).get('merge_pending')),allocation_id=str(row.get('edition_order_id') or ''),
         order_url=supplier_link((saved or {}).get('order_id')),
         preview=jpg.split('#')[0]+'&preview=1' if '/api/auto-editions/file?' in jpg else '')
 

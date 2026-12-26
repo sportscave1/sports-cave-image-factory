@@ -68,7 +68,9 @@ def test_quantity_two_returns_to_normal_queue_with_unique_immutable_unit_binding
     assert not p.writes and prep.read(1)['status']==units.PHASE
     add_blank(p)
     assert merge.finish(plan['key'],plan['token'],'product-readback')['status']==units.PHASE
-    assert units.claim() is None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(p,'order',lambda *_:pytest.fail('Desktop polling must leave final quantity checks to advance'))
+        assert units.claim() is None
     units.advance();units.advance();units.advance()
     assert p.writes==[('88',{'quantity':1})]
     assert job(store,key)['phase']=='Complete' and sum(i['quantity'] for i in p.data['items'])==2
@@ -237,7 +239,10 @@ def test_unpermitted_transient_picker_failure_retires_only_the_unused_token(grou
     assert units.claim() is None and not p.writes
     with pytest.raises(PermissionError):merge.permit(old['key'],old['token'],old['sha256'])
     saved=job(store,key);saved['retry_at']=prep.now();save_job(store,key,saved)
+    assert saved['unused_history'][-1]['step']=='product-search'
+    assert 'Synthetic loading failure' not in str(saved)
     replacement=units.claim()
+    assert replacement['fresh_split_retry']
     assert replacement['token']!=old['token'] and replacement['sha256']==old['sha256']
     assert merge.permit(replacement['key'],replacement['token'],replacement['sha256'])['permitted']
 

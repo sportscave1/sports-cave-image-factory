@@ -77,29 +77,47 @@ def rearm_artwork(key):
 
 
 @stages.stale_result(False)
-def recover_units():
+def recover_units(*, requested=None):
     import prodigi_units as units
     from prodigi_consolidation import supported
     if not prep.enabled() or not supported():
         return False
-    if recover_reference_edit():
+    if requested is None and recover_reference_edit():
         return True
     with units.edit() as q:
-        q.execute("""SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
+        query = """SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_merge:%%'
             AND value->>'kind'='unit-split' AND value->>'phase'='Needs review'
             AND value->>'message'=%s AND value->'add'->>'started'='false'
-            AND COALESCE(value->>'delivery_recovery_policy','')<>%s ORDER BY updated_at LIMIT 1""",
-                  (SPLIT_ERROR, POLICY))
+            AND NOT value ? 'cloud_since' AND NOT value ? 'edit'
+            AND NOT (value->'add' ? 'permitted_at')"""
+        if requested is None:
+            q.execute(query + """ AND COALESCE(value->>'delivery_recovery_policy','')<>%s
+                ORDER BY updated_at LIMIT 1""", (SPLIT_ERROR, POLICY))
+        else:
+            q.execute(query + ' AND key=%s', (SPLIT_ERROR, requested['unit_split']))
         row = q.fetchone()
         if not row:
             return False
         key, job = row['key'], row['value']
-        if job.get('edit'):
+        add = job['add']
+        target = len(job['copies']) + 1
+        if (add.get('started') is not False or not add.get('token_hash')
+                or target >= len(job['unit_ids']) or job['unit_ids'][target] != add.get('allocation_id')):
             return False
         try:
             values, order = units.active_sources(q, job, prep.Client(), stages.resolver_once(prep.resolve))
-            if not units.same(job['add']['before'], browser.business(order, '')):
+            if (str(order.get('id')) != job['order_id']
+                    or not units.same(add['before'], browser.business(order, ''))
+                    or any(v.get('unit_split') != key or v.get('status') != 'Needs review'
+                           or (v.get('last_failure') or {}).get('stage') != 'unit_split'
+                           or v.get('api_artwork') or (v.get('signin_wait') or {}).get('state') == 'waiting'
+                           for v in values)):
                 return False
+            if requested is not None:
+                if requested not in values or units.allocation_ids(q, values[0]) != job['unit_ids']:
+                    return False
+                job['requested_retries'] = job.get('requested_retries', 0) + 1
+                job['last_requested_at'] = prep.now()
         except (ValueError, PermissionError):
             return False
         job['delivery_recovery_previous'] = dict(add=deepcopy(job['add']),

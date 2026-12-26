@@ -382,10 +382,20 @@ async def restart_order(request):
         user=await run_in_threadpool(_request_user,request,required_page='Orders')
         queue.require_user(user)
         body=await request.json()
-        if not isinstance(body,dict) or set(body)!={'allocation_id'} or type(body['allocation_id']) is not int or body['allocation_id']<=0:
+        if not isinstance(body,dict) or set(body) not in ({'allocation_id'},{'allocation_id','split_failure_at'}) or type(body['allocation_id']) is not int or body['allocation_id']<=0:
             raise ValueError('Choose an allocated order to restart.')
         from prodigi_reset import reset_order
         current=await run_in_threadpool(queue.read,body['allocation_id'])
+        if 'split_failure_at' in body:
+            # A stale split action must never fall through to a full artwork Reset.
+            from orders_delivery_recovery import recover_units
+            from prodigi_units import PHASE
+            stamp=body['split_failure_at']
+            if (not isinstance(stamp,str) or not stamp or not current or not current.get('unit_split')
+                    or (current.get('last_failure') or {}).get('at')!=stamp
+                    or not await run_in_threadpool(recover_units,requested=current)):
+                raise ValueError('Could not verify the stopped split and unchanged draft. Refresh the order and review both copies.')
+            return JSONResponse({'status':PHASE},headers=HEADERS)
         if current and current.get('merge_pending'):
             from prodigi_consolidation import restart_qa
             result=await run_in_threadpool(restart_qa,user,body['allocation_id'])

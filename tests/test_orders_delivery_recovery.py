@@ -9,9 +9,89 @@ import prodigi_upload_recovery as upload
 from test_auto_editions_jobs import database
 from test_prodigi_preparation import store, offline
 from test_prodigi_units import grouped, job, save_job, put
+import prodigi_consolidation as merge
 from test_prodigi_upload_recovery import waiting, write, KEY
 from test_prodigi_browser import handoff
 import orders_reconciliation as reconciliation
+
+
+def exhausted_split(grouped):
+    store, provider, _ = grouped
+    key = units.admit()
+    old = units.claim()
+    assert not old['fresh_split_retry']
+    saved = job(store, key)
+    saved.update(delivery_recovery_policy=delivery.POLICY, unused_retries=3)
+    save_job(store, key, saved)
+    result = merge.finish(old['key'], old['token'], 'product-search',
+                          error='The expected Prodigi control did not finish loading.')
+    assert result['status'] == 'Needs review'
+    assert job(store, key)['add']['failure'] == dict(step='product-search', timeout=True)
+    assert not delivery.recover_units() and not provider.writes
+    return key, old
+
+
+def test_retry_split_requeues_both_copies_once_and_rejects_stale_ui(grouped, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    import prodigi_preparation_api as api
+    import files_upload_api as files
+    import orders_prodigi_grid as grid
+    import prodigi_reset
+    store, provider, sources = grouped
+    key, old = exhausted_split(grouped)
+    monkeypatch.setattr(files, '_same_origin', lambda _: True)
+    monkeypatch.setattr(files, '_request_user', lambda *a, **k: dict(id='owner'))
+    monkeypatch.setattr(prodigi_reset, 'reset_order', lambda *_: pytest.fail('No individual Reset'))
+    client = TestClient(Starlette(routes=[Route('/restart', api.restart_order, methods=['POST'])]))
+    current = prep.read(2)
+    row = grid.review(current, {'edition_order_id': 2}, '')
+    assert not row['can_reset'] and 'product-search' in row['message']
+    assert all(item['state'] == 'pending' for item in row['items'])
+    assert not grid.review(dict(current, _inbox={'blocking': True}), {'edition_order_id': 2}, '')['split_failure_at']
+    body = dict(allocation_id=2, split_failure_at=row['split_failure_at'])
+    assert body['split_failure_at'] == current['last_failure']['at']
+    def post(payload):
+        return client.post('/restart', json=payload, headers={'Origin': 'https://fixture.invalid'})
+    assert post(dict(body, split_failure_at='stale')).status_code == 409
+    assert post(body).json() == {'status': units.PHASE}
+    assert post(body).status_code == 409
+    for aid in (1, 2):
+        v = prep.read(aid)
+        assert v['status'] == units.PHASE and v['snapshot'] == sources[aid]
+        assert not v.get('last_failure') and v['unit_split'] == key
+    fresh = units.claim()
+    assert fresh['fresh_split_retry'] and fresh['token'] != old['token']
+    with pytest.raises(PermissionError):
+        merge.permit(old['key'], old['token'], old['sha256'])
+    assert not provider.writes
+
+
+@pytest.mark.parametrize('change', ['started', 'permit', 'edit', 'wrong_target', 'cloud', 'hold',
+                                    'changed_unit', 'changed_order', 'missing_sibling', 'submission'])
+def test_requested_split_retry_never_bypasses_draft_or_permit_checks(grouped, monkeypatch, change):
+    store, provider, sources = grouped
+    key, old = exhausted_split(grouped)
+    saved = job(store, key)
+    if change == 'started': saved['add']['started'] = True
+    if change == 'permit': saved['add']['permitted_at'] = prep.now()
+    if change == 'edit': saved['edit'] = dict(body={'quantity': 1})
+    if change == 'wrong_target': saved['add']['allocation_id'] = 1
+    if change == 'cloud': saved['cloud_since'] = prep.now()
+    if change == 'hold':
+        monkeypatch.setattr('inbox_companion.submission_guard', lambda _: (_ for _ in ()).throw(ValueError('hold')))
+    if change == 'changed_unit': sources[2]['number'] += 1
+    if change == 'changed_order': provider.data['items'][0]['quantity'] = 1
+    if change == 'missing_sibling': monkeypatch.setattr(units, 'allocation_ids', lambda *_: [1])
+    if change == 'submission':
+        sibling = prep.read(2)
+        sibling['submission'] = {'intent_at': prep.now()}
+        put(store, sibling)
+    save_job(store, key, saved)
+    previous = job(store, key)
+    assert not delivery.recover_units(requested=prep.read(1))
+    assert job(store, key) == previous and not provider.writes
 
 
 @pytest.mark.parametrize('change', ['none', 'consumed', 'source', 'recipient', 'quantity', 'paid', 'edit', 'other_error'])

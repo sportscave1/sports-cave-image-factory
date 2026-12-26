@@ -97,6 +97,15 @@ async function prodigiReadyProductCard(scope,sku,colour,wait,pin,commit) {
     return current;
   });
 }
+function prodigiBlankEditorDismiss(editor,sku,visible) {
+  // Only the newly opened, still-empty editor for this exact SKU may close.
+  const controls=Array.from(editor.querySelectorAll('button')).filter(b=>visible(b)&&!b.disabled);
+  const close=controls.filter(b=>b.innerText.trim()==='Cancel changes');
+  const empty=controls.filter(b=>b.getAttribute('data-test')==='add-image-button'&&b.innerText.trim()==='Add image');
+  if(close.length!==1||empty.length!==1||!editor.innerText.split(/\r?\n/).some(line=>line.trim()===sku))
+    throw Error('Close the unsaved new-item editor before upload.');
+  return close[0];
+}
 function prodigiLibraryImage(scope,plan,text,visible) {
   const name=plan.filename.replace(/\.jpg$/,'');
   const matches=Array.from(scope.querySelectorAll('button[data-test^="image-library-tile-"]')).filter(e=>
@@ -324,10 +333,23 @@ if(typeof module!=='undefined') module.exports={prodigiArtworkPause,prodigiSecur
       const catalogues=prodigiControls(picker,'button').filter(e=>visible(e)&&text(e)==='Catalogue');
       if(catalogues.length>1)throw Error('The catalogue tab is ambiguous.');
       if(catalogues.length===1&&catalogues[0].getAttribute('aria-selected')!=='true')catalogues[0].click();
-      const search=await wait(()=>picker.querySelector('input[type="search"]'));
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,plan.sku);
-      search.dispatchEvent(new Event('input',{bubbles:true}));
-      await prodigiReadyProductCard(()=>dialog('Select product'),plan.sku,plan.colour,wait,()=>locationMatches(plan));
+      // Switching tabs or loading saved products can remount the search box.
+      // Reacquire it on each observation, and retry only an empty replacement.
+      let searched=null, searches=0;
+      const catalogue=()=>{
+        const live=dialog('Select product');
+        const search=live?.querySelector('input[type="search"]');
+        if(!search||search.disabled||search.isConnected===false)return null;
+        if(search!==searched){
+          if(searched&&search.value&&search.value!==plan.sku)return null;
+          if(searches>=3)return null;
+          searched=search;searches++;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(search,plan.sku);
+          search.dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        return search.isConnected!==false&&search.value===plan.sku?live:null;
+      };
+      await prodigiReadyProductCard(catalogue,plan.sku,plan.colour,wait,()=>locationMatches(plan));
       stage='product-select';reportStage(stage,plan);
       locationMatches(plan);
       const permission=await chrome.runtime.sendMessage({type:'prodigi:permit',sha256:plan.sha256});
@@ -345,7 +367,12 @@ if(typeof module!=='undefined') module.exports={prodigiArtworkPause,prodigiSecur
       if(adding){
         await wait(()=>!dialog('Select product'));
         const editor=dialog('Image Editor');
-        if(editor){const close=editor.querySelectorAll('button.col-start-10');if(close.length!==1)throw Error('Close the unsaved new-item editor before upload.');close[0].click();await wait(()=>!dialog('Image Editor'));}
+        if(editor){
+          locationMatches(plan);
+          if(dialogs().length!==1)throw Error('The new-item editor is ambiguous.');
+          prodigiBlankEditorDismiss(editor,plan.sku,visible).click();
+          await wait(()=>!dialog('Image Editor'));
+        }
         return {stage}; // The server binds precisely the new empty item by ID.
       }
       // The picker can stay mounted behind the auto-opened image editor.

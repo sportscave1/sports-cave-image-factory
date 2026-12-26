@@ -423,6 +423,39 @@ test('merge Add plans accept only scoped live product-selection handoffs',()=>{
    context.plan={...base,...change};assert.equal(vm.runInContext('prodigiPlanValid(plan)',context),false);
  }
 });
+test('verified retry preserves a stale picker and dispatches once in a fresh owned tab',async()=>{
+ const {context,storage,calls}=setup(),url='https://dashboard.prodigi.com/orders/98/detail';
+ context.plan={kind:'merge-add',fresh_split_retry:true,environment:'live',order_id:'98',
+   order_url:url,key:'merge:prodigi_merge:'+'a'.repeat(32),token:'b'.repeat(43),
+   sha256:'c'.repeat(64),reference:'fixture',sku:'GLOBAL-FAP-A2',colour:''};
+ storage.ordersWorkerTabs={[url]:9};
+ const events=[];
+ context.chrome.tabs.get=async id=>({id,url});
+ context.chrome.tabs.create=async opts=>{assert.equal(opts.url,url);events.push('fresh');return{id:10,url};};
+ context.chrome.tabs.sendMessage=async(id,m)=>{
+   assert.equal(id,10);events.push(m.type);
+   return m.type==='prodigi:ready'?{ready:true}:{stage:'product-readback'};
+ };
+ await vm.runInContext('prodigiBrowserRun(plan)',context);
+ assert.deepEqual(events,['fresh','prodigi:ready','prodigi:merge-add']);
+ assert.equal(storage.ordersWorkerTabs[url],10);
+ assert.equal(calls.length,1);assert(calls[0].url.endsWith('/browser/finish'));
+});
+
+test('only the exact blank new item offers a safe dismissal, never Save',()=>{
+ const {context}=setup();
+ vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../windows-upload-companion/prodigi-page.js'),'utf8'),context);
+ const control=(innerText,id)=>({innerText,getAttribute:()=>id});
+ const cancel=control('Cancel changes'),add=control('Add image','add-image-button'),save=control('Save','save-button');
+ let controls=[cancel,save,add];
+ context.editor={innerText:'Image Editor\nGLOBAL-FAP-A2\nAdd image',querySelectorAll:()=>controls};
+ const dismiss=()=>vm.runInContext("prodigiBlankEditorDismiss(editor,'GLOBAL-FAP-A2',()=>true)",context);
+ assert.equal(dismiss(),cancel);
+ for(controls of [[cancel,save],[cancel,save,cancel,add],[save,add]])assert.throws(dismiss,/unsaved/);
+ controls=[cancel,save,add];context.editor.innerText='GLOBAL-FAP-A2-BACKLOADER';
+ assert.throws(dismiss,/unsaved/);
+});
+
 test('checksum mismatch never opens or uploads to a supplier tab',async()=>{
   const {context,tabs,calls}=setup('wrong');context.plan=plan;
   await vm.runInContext('prodigiBrowserRun(plan)',context);
@@ -545,7 +578,12 @@ for(const permitted of [true,false])test('paused order Add another item selects 
  const select=button('Select',()=>{events.push('select');open=false;});
  select.getAttribute=()=> 'select-product-with-data-button-GLOBAL-CFP-A2';select.closest=()=>({querySelectorAll:()=>[colour]});
  class Input{set value(v){this.v=v}get value(){return this.v}dispatchEvent(){events.push('search:'+this.v)}}
- const search=new Input(),heading=node('Select product');
+ let search=new Input();
+ const heading=node('Select product');
+ // The catalogue re-renders and discards its first input while loading.
+ if(permitted)search.dispatchEvent=function(){
+   events.push('remount');this.isConnected=false;search=new Input();
+ };
  const picker={...node('Select product'),querySelector:s=>s==='input[type="search"]'?search:null,
   querySelectorAll:s=>s==='h1,h2'?[heading]:s==='button'||s==='button[data-test]'?[select]:[]};
  const document={querySelector:s=>s==='main'?node('original-reference'):null,
@@ -555,7 +593,7 @@ for(const permitted of [true,false])test('paused order Add another item selects 
  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../windows-upload-companion/prodigi-page.js'),'utf8'),ctx);
  const result=await new Promise(resolve=>listeners[0]({type:'prodigi:merge-add',plan:{environment:'live',order_url:'https://dashboard.prodigi.com/orders/98/detail',order_id:'98',reference:'original-reference',sku:'GLOBAL-CFP-A2',colour:'Natural',sha256:'a'.repeat(64)}},{id:'same'},resolve));
  assert.equal(result.stage,permitted?'product-readback':'product-select');
- assert.deepEqual(events,permitted?['open-picker','search:GLOBAL-CFP-A2','colour','permit','select']:['open-picker','search:GLOBAL-CFP-A2','colour','permit']);
+ assert.deepEqual(events,permitted?['open-picker','remount','search:GLOBAL-CFP-A2','colour','permit','select']:['open-picker','search:GLOBAL-CFP-A2','colour','permit']);
 });
 test('identical SKU and frame rows are distinguished by immutable item ID',()=>{
  const row=id=>({querySelector:s=>s==='[data-test="line-item-preview-'+id+'"]'?{}:null,querySelectorAll:s=>s==='strong'?[{textContent:'Black'}]:[{textContent:'GLOBAL-CFP-A2'}]});

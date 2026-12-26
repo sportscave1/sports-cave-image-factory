@@ -445,7 +445,7 @@ def reconcile_add(q,key,job,values,provider):
 
 def finish(key,token,stage='product-readback',error=''):
     from prodigi_units import handoff
-    result=handoff(key,token,finish_event=True)
+    result=handoff(key,token,finish_event=True,stage=stage,error=error)
     if result is not None:return result
     holding=key.startswith('mergehold:')
     with connection(prep.connect) as c,c.cursor() as q:
