@@ -137,7 +137,7 @@ def browser():
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage',
                 '--num-raster-threads=1','--disable-gpu','--disable-lcd-text','--force-color-profile=srgb',
-                '--deterministic-mode','--disable-skia-runtime-opts','--disable-threaded-compositing'])
+                '--disable-skia-runtime-opts'])
             for mode,width,height in [('desktop',1440,1000),('mobile',390,844)]:
                 for variant in ('baseline','candidate'):
                     samples=[]
