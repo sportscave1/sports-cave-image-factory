@@ -29,10 +29,21 @@ def sync_sources(state, *, tasks=(), recommendations=(), actor=None):
             row.update(status=mapping.get(source['status'],'Open'),source_status=source['status'],source_version=str(source.get('updated_at') or ''),source_edit_admin=True,
                 title=source.get('title') or source.get('recommended_action') or row['title'],reason=source.get('reason') or row.get('reason',''),
                 admin_only=kind=='growth_task' and source['status'] not in TASK_TO_PLAN)
+    drafts_by_id = None
     for row in state['plan_items']:
         ref=row.get('source_ref','')
         if ref.startswith('draft:'):
-            draft=next((r for r in state['blog_records'] if r['id']==ref.split(':',1)[1]),None)
+            if drafts_by_id is None:
+                drafts_by_id = {}
+                for draft_row in state['blog_records']:
+                    if not isinstance(draft_row, dict) or type(draft_row.get('id')) is not str:
+                        # Retain legacy matching/errors for malformed saved rows.
+                        drafts_by_id = False
+                        break
+                    drafts_by_id.setdefault(draft_row['id'], draft_row)
+            draft_id = ref.split(':',1)[1]
+            draft = (next((r for r in state['blog_records'] if r['id']==draft_id),None)
+                     if drafts_by_id is False else drafts_by_id.get(draft_id))
             if draft:
                 row['status']=DRAFT_TO_PLAN.get(draft.get('status'),draft.get('workflow_status') or row['status'])
                 row['source_status']=draft.get('status','')
