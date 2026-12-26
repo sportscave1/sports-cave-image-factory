@@ -136,7 +136,8 @@ def browser():
             except Exception:time.sleep(.1)
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage',
-                '--num-raster-threads=1','--disable-gpu','--disable-lcd-text','--force-color-profile=srgb'])
+                '--num-raster-threads=1','--disable-gpu','--disable-lcd-text','--force-color-profile=srgb',
+                '--deterministic-mode','--disable-skia-runtime-opts','--disable-threaded-compositing'])
             for mode,width,height in [('desktop',1440,1000),('mobile',390,844)]:
                 for variant in ('baseline','candidate'):
                     samples=[]
@@ -158,9 +159,10 @@ def browser():
                     else:page.get_by_role('button',name='Reload saved state',exact=True).click()
                     page.locator('[data-plan-variant="'+variant+'"]').wait_for(state='attached')
                     page.get_by_role('combobox',name='Task',exact=True).wait_for(state='visible')
-                    page.mouse.move(0,0);page.evaluate('document.fonts.ready');page.wait_for_timeout(2000)
+                    page.mouse.move(0,0);page.evaluate('document.activeElement.blur()')
+                    page.evaluate('document.fonts.ready');page.wait_for_timeout(2000)
                     page.evaluate("document.querySelector('[data-testid=stMain]').scrollTop=0")
-                    frame=out/(mode+'-'+variant+'.png');page.screenshot(path=str(frame),animations='disabled',style='*,*::before,*::after {transition:none!important;animation:none!important;caret-color:transparent!important;}')
+                    frame=out/(mode+'-'+variant+'.png');page.screenshot(path=str(frame),animations='disabled')
                     frames[variant]=(frame,page.locator('body').inner_text())
                 a,b=(Image.open(frames[n][0]).convert('RGB') for n in ('baseline','candidate'))
                 diff=ImageChops.difference(a,b);diff.save(out/(mode+'-difference.png'))
