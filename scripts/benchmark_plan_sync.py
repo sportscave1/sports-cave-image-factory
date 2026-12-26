@@ -140,7 +140,9 @@ def browser():
                         context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=1)
                         page=context.new_page();page.on('pageerror',lambda e:result['errors'].append(str(e)))
                         start=time.perf_counter();page.goto('http://127.0.0.1:8511/?variant='+variant)
-                        page.locator('[data-plan-ready]').wait_for();samples.append((time.perf_counter()-start)*1000)
+                        page.locator('[data-plan-ready]').wait_for(state='attached')
+                        page.get_by_role('combobox',name='Task',exact=True).wait_for(state='visible')
+                        samples.append((time.perf_counter()-start)*1000)
                         assert page.get_by_role('combobox',name='Task',exact=True).count()==1
                         assert page.locator('[data-testid=stException]').count()==0
                         context.close()
@@ -148,7 +150,9 @@ def browser():
                 context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=1)
                 page=context.new_page();frames={}
                 for variant in ('baseline','candidate'):
-                    page.goto('http://127.0.0.1:8511/?variant='+variant);page.locator('[data-plan-ready]').wait_for()
+                    page.goto('http://127.0.0.1:8511/?variant='+variant)
+                    page.locator('[data-plan-ready]').wait_for(state='attached')
+                    page.get_by_role('combobox',name='Task',exact=True).wait_for(state='visible')
                     page.mouse.move(0,0);page.evaluate('document.fonts.ready');page.wait_for_timeout(2000)
                     page.evaluate("document.querySelector('[data-testid=stMain]').scrollTop=0")
                     frame=out/(mode+'-'+variant+'.png');page.screenshot(path=str(frame),animations='disabled',style='*,*::before,*::after {transition:none!important;animation:none!important;caret-color:transparent!important;}')

@@ -6,6 +6,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import time
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'scripts/studio'),str(ROOT)]
@@ -32,7 +33,7 @@ def main():
         runtime.start();evidence['policy']=runtime.evidence;evidence['source_manifest']=runtime.manifest
         evidence['contracts']=execute((ROOT/'scripts/speed_preview_contract.py').read_text())
         paths=['scripts/benchmark_plan_sync.py','data/seo_citations_legacy_v1.json']
-        if not args.diagnose:paths.append('tests/test_plan_sync_speed.py')
+        if not args.diagnose:paths+=['tests/test_plan_sync_speed.py','tests/test_seo_phase1.py']
         paths+=studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
@@ -44,7 +45,7 @@ def main():
         evidence['workflow']=json.loads(execute("import sys,json;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];import benchmark_plan_sync as b;print(json.dumps(b.workflow()))"))
         if args.diagnose:
             print(json.dumps(evidence['comparison'],indent=2));print(json.dumps(evidence['workflow'],indent=2));return
-        evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_plan_sync_speed'));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
+        evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(['tests.test_plan_sync_speed','tests.test_seo_phase1']));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
         execute('''import os,signal,pathlib
 for p in pathlib.Path('/proc').iterdir():
  if p.name.isdigit() and int(p.name)!=os.getpid():
@@ -70,7 +71,12 @@ for p in pathlib.Path('/proc').iterdir():
                 frames=json.loads(execute("import pathlib,json,base64;print(json.dumps({p.name:base64.b64encode(p.read_bytes()).decode() for p in pathlib.Path('/tmp/plan-speed-evidence').glob('*.png')}))",30))
                 for name,data in frames.items():(folder/name).write_bytes(base64.b64decode(data))
             except Exception:pass
-        try:runtime.stop()
+        try:
+            for attempt in range(30):
+                try:runtime.stop();break
+                except RuntimeError as error:
+                    if not str(error).startswith('Registry occupied.') or attempt==29:raise
+                    time.sleep(1)
         finally:(folder/('diagnosis.json' if args.diagnose else 'acceptance.json')).write_text(json.dumps(evidence,indent=2))
 
 
