@@ -60,7 +60,10 @@ import benchmark_plan_sync as b
 import seo_phase1_store as candidate
 import seo_phase1_ui as ui
 st.set_page_config(layout='wide',page_title='SEO Plan')
-variant=st.query_params.get('variant','baseline')
+def switch_revision():
+ st.session_state['benchmark-variant']='candidate' if st.session_state.get('benchmark-variant',st.query_params.get('variant','baseline'))=='baseline' else 'baseline'
+st.button('Reload saved state',on_click=switch_revision)
+variant=st.session_state.get('benchmark-variant',st.query_params.get('variant','baseline'))
 module=b.baseline() if variant=='baseline' else candidate
 if 'fixture' not in st.session_state:st.session_state['fixture']=b.fixture()
 state=b.load(module,st.session_state['fixture'])
@@ -68,7 +71,7 @@ assert len(state['plan_items'])==1000
 class Store:
  def save(self,*args,**kwargs):raise AssertionError('No writes in load/selection workload')
 ui.plan(b.USER,state,Store(),None)
-st.markdown('<span data-plan-ready="true"></span>',unsafe_allow_html=True)
+st.markdown('<span data-plan-ready="true" data-plan-variant="'+variant+'"></span>',unsafe_allow_html=True)
 '''
 
 
@@ -151,8 +154,9 @@ def browser():
                 context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=1)
                 page=context.new_page();frames={}
                 for variant in ('baseline','candidate'):
-                    page.goto('http://127.0.0.1:8511/?variant='+variant)
-                    page.locator('[data-plan-ready]').wait_for(state='attached')
+                    if variant=='baseline':page.goto('http://127.0.0.1:8511/?variant=baseline')
+                    else:page.get_by_role('button',name='Reload saved state',exact=True).click()
+                    page.locator('[data-plan-variant="'+variant+'"]').wait_for(state='attached')
                     page.get_by_role('combobox',name='Task',exact=True).wait_for(state='visible')
                     page.mouse.move(0,0);page.evaluate('document.fonts.ready');page.wait_for_timeout(2000)
                     page.evaluate("document.querySelector('[data-testid=stMain]').scrollTop=0")
