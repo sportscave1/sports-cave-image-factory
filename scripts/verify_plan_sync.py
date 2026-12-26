@@ -34,7 +34,7 @@ def main():
         runtime.start();evidence['policy']=runtime.evidence;evidence['source_manifest']=runtime.manifest
         evidence['contracts']=execute((ROOT/'scripts/speed_preview_contract.py').read_text())
         paths=['scripts/benchmark_plan_sync.py','data/seo_citations_legacy_v1.json']
-        if not args.diagnose:paths+=['tests/test_plan_sync_speed.py','tests/test_seo_phase1.py']
+        if not args.diagnose:paths+=['tests/test_plan_sync_speed.py','tests/test_seo_phase1.py','tests/test_prodigi_reset_selection.py']
         paths+=studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         for p in studio.git(ROOT,'ls-files','windows-upload-companion').splitlines():
@@ -42,6 +42,7 @@ def main():
                 payload[p]=preview_export.sanitise_source(p,(ROOT/p).read_bytes())[0].decode()
         payload['tests/__init__.py']=''
         payload['plan_baseline.py']=studio.git(ROOT,'show',args.baseline+':seo_phase1_store.py')
+        payload['tests/reset_selection_baseline.py']=studio.git(ROOT,'show',args.baseline+':tests/test_prodigi_reset_selection.py')
         payload['tests/prodigi_scope_baseline.py']=studio.git(ROOT,'show',args.baseline+':tests/test_prodigi_preparation.py')
         payload['tests/prodigi_scope_candidate.py']=(ROOT/'tests/test_prodigi_preparation.py').read_text()
         payload['windows-upload-companion/manifest.json']=(ROOT/'windows-upload-companion/manifest.json').read_text()
@@ -64,13 +65,21 @@ for variant in ('baseline','candidate'):
  else:assert variant=='candidate'
  if variant=='candidate':scope['test_supplier_channel_scope_rejects_widening']();print('Exact supplier scopes and six widening rejections passed')
 ''')
+        evidence['reset_fixture_reproduction']=execute('''import sys,os
+sys.path.insert(0,'/tmp/source');os.chdir('/tmp/source')
+from tests.reset_selection_baseline import SelectionResetTests
+try:SelectionResetTests().test_ordinary_selection_does_not_create_reset_authority()
+except NameError as error:
+ assert error.name=='missing_window';print('Inherited reset-selection fixture NameError independently reproduced')
+else:raise AssertionError('Expected historical fixture failure was not reproduced')
+''')
         print('Seven paired actual SharedSEOStore.load workloads',flush=True)
         evidence['comparison']=json.loads(execute("import sys,json;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];import benchmark_plan_sync as b;print(json.dumps(b.run()))"))
         print('Seven actual populated Plan renderer task selections',flush=True)
         evidence['workflow']=json.loads(execute("import sys,json;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];import benchmark_plan_sync as b;print(json.dumps(b.workflow()))"))
         if args.diagnose:
             print(json.dumps(evidence['comparison'],indent=2));print(json.dumps(evidence['workflow'],indent=2));return
-        evidence['focused_tests']=execute("import sys,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(['tests.test_plan_sync_speed','tests.test_seo_phase1']));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
+        evidence['focused_tests']=execute("import sys,os,unittest;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];os.chdir('/tmp/source');r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(['tests.test_plan_sync_speed','tests.test_seo_phase1','tests.test_prodigi_reset_selection']));assert r.wasSuccessful() and not r.skipped;print('TESTS='+str(r.testsRun))")
         execute('''import os,signal,pathlib
 for p in pathlib.Path('/proc').iterdir():
  if p.name.isdigit() and int(p.name)!=os.getpid():

@@ -9,7 +9,10 @@ import unittest
 def load_functions():
     tree=ast.parse(Path('prodigi_product_browser.py').read_text(encoding='utf-8'))
     selected=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in
-              {'business','after_selection_business','changed_fields','complete'}]
+              {'business','after_selection_business','changed_fields','missing_window','complete'}]
+    constants=[node for node in tree.body if isinstance(node,ast.Assign) and any(
+        isinstance(target,ast.Name) and target.id=='WINDOW_ERRORS' for target in node.targets)]
+    assert len(constants)==1
     for node in selected:node.decorator_list=[]
     def pinned(order,target):
         result=deepcopy(order)
@@ -26,7 +29,7 @@ def load_functions():
     slot_ns={}
     exec(compile(ast.Module(body=[artwork],type_ignores=[]),'prodigi_browser.py','exec'),slot_ns)
     namespace['browser'].has_existing_artwork=slot_ns['has_existing_artwork']
-    exec(compile(ast.Module(body=selected,type_ignores=[]),'prodigi_product_browser.py','exec'),namespace)
+    exec(compile(ast.Module(body=constants+selected,type_ignores=[]),'prodigi_product_browser.py','exec'),namespace)
     return namespace
 
 
@@ -78,6 +81,22 @@ class SelectionResetTests(unittest.TestCase):
         ns,value,_=self.fixture();value.pop('reset_authorisation')
         self.assertEqual(ns['complete'](None,'key',value,'product-readback')['status'],'Awaiting browser upload')
         self.assertNotIn('reset_authorisation',value)
+
+    def test_real_missing_window_helper_cannot_grant_reset_authority(self):
+        ns,value,_=self.fixture()
+        value['status']='Selecting product'
+        value['product_browser'].update(lease_required=True,started=False,client_stage='open',
+            client_error=ns['WINDOW_ERRORS'][0])
+        before=deepcopy(value)
+        self.assertTrue(ns['missing_window'](value['product_browser']))
+        ns['checked']=lambda *args: self.fail('Missing window must not read or select a product')
+        self.assertEqual(ns['complete'](None,'key',value,'open')['status'],'Selecting product')
+        self.assertEqual(value,before)
+        for key,changed in [('lease_required',False),('started',True),('permitted_at','already-permitted'),
+                            ('client_stage','product-readback'),('client_error','unrelated error')]:
+            with self.subTest(field=key):
+                receipt=dict(value['product_browser'],**{key:changed})
+                self.assertFalse(ns['missing_window'](receipt))
 
 
 if __name__=='__main__':unittest.main()
