@@ -45,11 +45,12 @@ def main():
         payload['tests/prodigi_scope_baseline.py']=studio.git(ROOT,'show',args.baseline+':tests/test_prodigi_preparation.py')
         payload['tests/prodigi_scope_candidate.py']=(ROOT/'tests/test_prodigi_preparation.py').read_text()
         payload['windows-upload-companion/manifest.json']=(ROOT/'windows-upload-companion/manifest.json').read_text()
-        payload['os_pages.py']=(ROOT/'os_pages.py').read_text(encoding='utf-8-sig')
+        payload['os_pages.py']=preview_export.sanitise_source('os_pages.py',(ROOT/'os_pages.py').read_bytes())[0].decode()
         execute('import pathlib\ndata='+repr(payload)+"\nfor n,s in data.items():\n p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)\n")
         # Independently reproduce current-main's stale manifest assertion and
         # execute the maintained exact-scope gate, including six unsafe mutants.
-        evidence['supplier_scope_contract']=execute('''import ast,json,copy
+        evidence['supplier_scope_contract']=execute('''import ast,json,copy,sys
+sys.path.insert(0,'/tmp/source')
 from pathlib import Path
 names={'test_normal_dashboard_link_and_companion_login_isolation','_assert_prodigi_script_scope','test_supplier_channel_scope_rejects_widening'}
 for variant in ('baseline','candidate'):

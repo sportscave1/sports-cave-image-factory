@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
 
-import benchmark_plan_sync as b
+from scripts import benchmark_plan_sync as b
 import seo_phase1_store as candidate
 
 
