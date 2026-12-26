@@ -11,6 +11,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'scripts/studio'),str(ROOT)]
 import preview_runtime
+import preview_export
 import studio
 
 
@@ -36,12 +37,15 @@ def main():
         if not args.diagnose:paths+=['tests/test_plan_sync_speed.py','tests/test_seo_phase1.py']
         paths+=studio.git(ROOT,'ls-files','prompts').splitlines()
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
+        for p in studio.git(ROOT,'ls-files','windows-upload-companion').splitlines():
+            if p.endswith('.js'):
+                payload[p]=preview_export.sanitise_source(p,(ROOT/p).read_bytes())[0].decode()
         payload['tests/__init__.py']=''
         payload['plan_baseline.py']=studio.git(ROOT,'show',args.baseline+':seo_phase1_store.py')
         payload['tests/prodigi_scope_baseline.py']=studio.git(ROOT,'show',args.baseline+':tests/test_prodigi_preparation.py')
         payload['tests/prodigi_scope_candidate.py']=(ROOT/'tests/test_prodigi_preparation.py').read_text()
         payload['windows-upload-companion/manifest.json']=(ROOT/'windows-upload-companion/manifest.json').read_text()
-        payload['os_pages.py']=(ROOT/'os_pages.py').read_text()
+        payload['os_pages.py']=(ROOT/'os_pages.py').read_text(encoding='utf-8-sig')
         execute('import pathlib\ndata='+repr(payload)+"\nfor n,s in data.items():\n p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)\n")
         # Independently reproduce current-main's stale manifest assertion and
         # execute the maintained exact-scope gate, including six unsafe mutants.

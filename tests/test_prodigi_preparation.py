@@ -238,6 +238,14 @@ def test_normal_dashboard_link_and_companion_login_isolation():
     login_scripts=[content for content in manifest['content_scripts'] if 'https://dashboard.prodigi.com/login*' in content['matches']]
     assert login_scripts[0]['js']==['prodigi-signin-page.js']
     _assert_prodigi_script_scope(manifest)
+    import io,zipfile
+    from upload_companion_page import extension_package
+    with zipfile.ZipFile(io.BytesIO(extension_package())) as archive:
+        assert 'orders-queue.js' in archive.namelist()
+        assert 'orders-wake.js' in archive.namelist()
+        import re
+        imports=re.findall(r"importScripts\('([^']+)'\)",archive.read('worker.js').decode())
+        assert set(imports)<=set(archive.namelist())
 
 
 def _assert_prodigi_script_scope(manifest):
@@ -274,14 +282,6 @@ def test_supplier_channel_scope_rejects_widening():
         try:_assert_prodigi_script_scope(changed)
         except AssertionError:continue
         raise AssertionError('Unsafe supplier content-script scope accepted: '+change)
-    import io,zipfile
-    from upload_companion_page import extension_package
-    with zipfile.ZipFile(io.BytesIO(extension_package())) as archive:
-        assert 'orders-queue.js' in archive.namelist()
-        assert 'orders-wake.js' in archive.namelist()
-        import re
-        imports=re.findall(r"importScripts\('([^']+)'\)",archive.read('worker.js').decode())
-        assert set(imports)<=set(archive.namelist())
 
 
 def test_artwork_transfer_verifies_archived_bytes_before_issuing_durable_link(monkeypatch):
