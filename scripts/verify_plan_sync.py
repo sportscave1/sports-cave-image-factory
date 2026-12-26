@@ -38,7 +38,27 @@ def main():
         payload={p:(ROOT/p).read_text(encoding='utf-8-sig') for p in paths}
         payload['tests/__init__.py']=''
         payload['plan_baseline.py']=studio.git(ROOT,'show',args.baseline+':seo_phase1_store.py')
+        payload['tests/prodigi_scope_baseline.py']=studio.git(ROOT,'show',args.baseline+':tests/test_prodigi_preparation.py')
+        payload['tests/prodigi_scope_candidate.py']=(ROOT/'tests/test_prodigi_preparation.py').read_text()
+        payload['windows-upload-companion/manifest.json']=(ROOT/'windows-upload-companion/manifest.json').read_text()
+        payload['os_pages.py']=(ROOT/'os_pages.py').read_text()
         execute('import pathlib\ndata='+repr(payload)+"\nfor n,s in data.items():\n p=pathlib.Path('/tmp/source')/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(s)\n")
+        # Independently reproduce current-main's stale manifest assertion and
+        # execute the maintained exact-scope gate, including six unsafe mutants.
+        evidence['supplier_scope_contract']=execute('''import ast,json,copy
+from pathlib import Path
+names={'test_normal_dashboard_link_and_companion_login_isolation','_assert_prodigi_script_scope','test_supplier_channel_scope_rejects_widening'}
+for variant in ('baseline','candidate'):
+ path=Path('/tmp/source/tests/prodigi_scope_'+variant+'.py')
+ tree=ast.parse(path.read_text());tree.body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
+ scope={'Path':Path,'json':json,'deepcopy':copy.deepcopy,'__file__':str(path)}
+ exec(compile(tree,str(path),'exec'),scope)
+ try:scope['test_normal_dashboard_link_and_companion_login_isolation']()
+ except AssertionError:
+  assert variant=='baseline';print('Current-main failure independently reproduced')
+ else:assert variant=='candidate'
+ if variant=='candidate':scope['test_supplier_channel_scope_rejects_widening']();print('Exact supplier scopes and six widening rejections passed')
+''')
         print('Seven paired actual SharedSEOStore.load workloads',flush=True)
         evidence['comparison']=json.loads(execute("import sys,json;sys.path[:0]=['/tmp/source','/tmp/source/scripts'];import benchmark_plan_sync as b;print(json.dumps(b.run()))"))
         print('Seven actual populated Plan renderer task selections',flush=True)

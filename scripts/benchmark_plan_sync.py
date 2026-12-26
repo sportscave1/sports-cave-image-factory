@@ -142,7 +142,7 @@ def browser():
                 for variant in ('baseline','candidate'):
                     samples=[]
                     for _ in range(3):
-                        context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=1)
+                        context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=2)
                         page=context.new_page();page.on('pageerror',lambda e:result['errors'].append(str(e)))
                         start=time.perf_counter();page.goto('http://127.0.0.1:8511/?variant='+variant)
                         page.locator('[data-plan-ready]').wait_for(state='attached')
@@ -152,7 +152,7 @@ def browser():
                         assert page.locator('[data-testid=stException]').count()==0
                         context.close()
                     result['readiness_ms'][mode+'-'+variant]=samples
-                context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=1)
+                context=browser.new_context(viewport={'width':width,'height':height},device_scale_factor=2)
                 page=context.new_page();frames={}
                 for variant in ('baseline','candidate'):
                     if variant=='baseline':page.goto('http://127.0.0.1:8511/?variant=baseline')

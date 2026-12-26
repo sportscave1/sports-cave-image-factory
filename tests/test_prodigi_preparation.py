@@ -237,7 +237,43 @@ def test_normal_dashboard_link_and_companion_login_isolation():
     assert [match for match in scripts if '/login' in match] == ['https://dashboard.prodigi.com/login*']
     login_scripts=[content for content in manifest['content_scripts'] if 'https://dashboard.prodigi.com/login*' in content['matches']]
     assert login_scripts[0]['js']==['prodigi-signin-page.js']
-    assert {match for match in scripts if 'prodigi' in match or 'pwinty' in match}==set(supplier_scripts[0]['matches'])|{'https://dashboard.prodigi.com/login*'}
+    _assert_prodigi_script_scope(manifest)
+
+
+def _assert_prodigi_script_scope(manifest):
+    # The owner-authorised channel refresh has its own exact-page script.
+    # It must never widen the existing order-detail or sign-in script scope.
+    channels=[content for content in manifest['content_scripts'] if 'prodigi-channel.js' in content['js']]
+    assert len(channels)==1
+    assert channels[0]['matches']==['https://dashboard.prodigi.com/sales-channels']
+    assert channels[0]['js']==['prodigi-channel.js']
+    assert channels[0]['run_at']=='document_idle'
+    scripts=[match for content in manifest['content_scripts'] for match in content['matches']]
+    assert {match for match in scripts if 'prodigi' in match or 'pwinty' in match}=={
+        'https://dashboard.prodigi.com/orders/*/detail',
+        'https://sandbox-beta-dashboard.pwinty.com/orders/*/detail',
+        'https://dashboard.prodigi.com/login*',
+        'https://dashboard.prodigi.com/sales-channels'}
+    assert [content['matches'] for content in manifest['content_scripts'] if 'prodigi-page.js' in content['js']]==[[
+        'https://dashboard.prodigi.com/orders/*/detail','https://sandbox-beta-dashboard.pwinty.com/orders/*/detail']]
+    assert [content['js'] for content in manifest['content_scripts'] if 'https://dashboard.prodigi.com/login*' in content['matches']]==[['prodigi-signin-page.js']]
+
+
+def test_supplier_channel_scope_rejects_widening():
+    manifest=json.loads((Path(__file__).resolve().parents[1]/'windows-upload-companion/manifest.json').read_text())
+    _assert_prodigi_script_scope(manifest)
+    for change in ('wildcard','login','sandbox','extra_script','order_script','extra_page'):
+        changed=deepcopy(manifest)
+        channel=next(content for content in changed['content_scripts'] if 'prodigi-channel.js' in content['js'])
+        if change=='wildcard':channel['matches']=['https://dashboard.prodigi.com/*']
+        elif change=='login':channel['matches']=['https://dashboard.prodigi.com/login*']
+        elif change=='sandbox':channel['matches']=['https://sandbox-beta-dashboard.pwinty.com/sales-channels']
+        elif change=='extra_script':channel['js'].append('prodigi-signin-page.js')
+        elif change=='order_script':next(c for c in changed['content_scripts'] if 'prodigi-page.js' in c['js'])['matches'].append('https://dashboard.prodigi.com/sales-channels')
+        else:changed['content_scripts'].append(dict(matches=['https://dashboard.prodigi.com/account'],js=['unexpected.js']))
+        try:_assert_prodigi_script_scope(changed)
+        except AssertionError:continue
+        raise AssertionError('Unsafe supplier content-script scope accepted: '+change)
     import io,zipfile
     from upload_companion_page import extension_package
     with zipfile.ZipFile(io.BytesIO(extension_package())) as archive:
