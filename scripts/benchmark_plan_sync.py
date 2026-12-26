@@ -132,7 +132,8 @@ def browser():
                 if urllib.request.urlopen('http://127.0.0.1:8511/_stcore/health',timeout=1).status==200:break
             except Exception:time.sleep(.1)
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--num-raster-threads=1'])
+            browser=p.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage',
+                '--num-raster-threads=1','--disable-gpu','--disable-lcd-text','--force-color-profile=srgb'])
             for mode,width,height in [('desktop',1440,1000),('mobile',390,844)]:
                 for variant in ('baseline','candidate'):
                     samples=[]
