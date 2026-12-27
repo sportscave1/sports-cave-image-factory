@@ -36,7 +36,7 @@ def fixture(count=100):
         thread=dict(id=key,buyer_id=UID,seller_id=SELLER,listing_id=str(uuid.UUID(int=1000+i)),
             item_title='Synthetic collector item '+str(i),buyer_name='Synthetic buyer',seller_name='Synthetic seller',
             seller_email_hash='synthetic',seq=1,created_at='2026-12-01T12:00:00+00:00',
-            updated_at='2026-12-01T12:00:00+00:00',blocked_by=[],private_secret='private-synthetic-metadata')
+            updated_at='2026-12-01T12:00:00+00:00',blocked_by=[],private_note='private-synthetic-metadata')
         values.extend([(PREFIX+'thread:'+key,Jsonb(thread)),(PREFIX+'member-thread:'+UID+':'+key,Jsonb(dict(id=key))),
             (PREFIX+'message:'+key+':000000000001',Jsonb(dict(id=str(uuid.UUID(int=2000+i)),seq=1,sender='seller',kind='text',text='Synthetic reply '+str(i),created_at='2026-12-01T12:00:00+00:00')))])
     with connect() as conn:
