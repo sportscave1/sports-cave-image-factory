@@ -74,6 +74,9 @@ class FakeConnection:
                 raise OSError('synthetic index failure')
             self.database.values[key] = json.loads(value)
             self.rows = []
+        elif 'WHERE key=ANY(%s)' in sql:
+            self.rows = [{'key': key, 'value': deepcopy(value)}
+                         for key, value in self.database.values.items() if key in args[0]]
         elif 'WHERE key=%s' in sql:
             self.rows = [{'value': deepcopy(self.database.values[args[0]])}] if args[0] in self.database.values else []
         elif 'WHERE key LIKE %s' in sql:

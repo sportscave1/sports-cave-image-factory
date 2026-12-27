@@ -128,7 +128,13 @@ class ChatStore(MarketplaceStore):
             profile = self._active(conn, uid)
             self._claim(conn, profile)
             indexes = scan(conn, 'member-thread:' + uid + ':', recent=True, limit=100)
-            threads = [read(conn, 'thread:' + row['id']) for row in indexes]
+            keys = [PREFIX + 'thread:' + row['id'] for row in indexes]
+            # The member index already bounds this read to 100 conversations.
+            # Preserve index order and duplicates; SQL row order is unspecified.
+            found = {row['key']: row['value'] for row in conn.execute(
+                'SELECT key,value FROM crm_runtime_state WHERE key=ANY(%s)',
+                (keys,)).fetchall()} if keys else {}
+            threads = [found.get(key) for key in keys]
             return [self._public_thread(t, uid) for t in threads if t and uid in (t['buyer_id'], t.get('seller_id'))]
 
     @staticmethod
