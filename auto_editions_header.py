@@ -111,7 +111,7 @@ def _failed_handoff_reason(row, detail):
 
 def snapshot(connect, *, recovery_ids=None):
     from companion_read_connection import read_connection
-    from auto_editions_repair import superseded_by_ready
+    from auto_editions_repair import number_layer_failure, superseded_by_ready
     try:
         with read_connection(connect) as conn, conn.cursor() as cur:
             if recovery_ids is None:
@@ -194,6 +194,11 @@ def snapshot(connect, *, recovery_ids=None):
                 state = 'failed'
                 label = ('Photoshop busy before inspection' if busy_inspection(row.get('reason'))
                          else 'Preparation needs attention')
+            # The Edition Companion owns source diagnosis. Keep the general
+            # monitor from launching a parallel repair for the same PSD.
+            number_review = state == 'failed' and number_layer_failure(row)
+            if number_review and not repair_state:
+                label = 'Edition number needs PSD review'
             jobs.append(dict(id=row['product_gid'],title=row.get('title') or 'Edition artwork',
                 state=state,label=label,updated_at=row['updated_at'].isoformat(),percent=100 if state=='complete' else 0,estimated=False))
             if retry:
@@ -229,10 +234,14 @@ def snapshot(connect, *, recovery_ids=None):
                     message = None
                     if repair_state == 'Needs help':
                         message = _failed_handoff_reason(row, detail) or detail.get('message')
+                        # A separate repair failure can supersede the original layer error.
+                        if message and message != reason:
+                            number_review = False
                     jobs[-1]['failure'] = message or row.get('technical_reason') or reason or jobs[-1]['label']
                     reason = ' '.join(str(r)[:500] for r in reasons if r)
+                unreviewed_number = number_review and not jobs[-1].get('reviewed_roles')
                 jobs[-1].update(detail=reason, repair=repair_state,
-                                manual=_current_jpg_hold(row))
+                                manual=_current_jpg_hold(row) or unreviewed_number)
         return dict(enabled=not first['paused'],online=bool(first['online']),waiting=first['waiting'],jobs=jobs)
     except Exception:
         # Do not take down the other companions or publish database error text.

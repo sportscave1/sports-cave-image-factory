@@ -14,6 +14,16 @@ FAILED=('Failed','Needs Repair','Needs Review','Review')
 
 def encode(value):return json.dumps(value,default=str)
 
+
+def number_layer_failure(row):
+    """Identify the original Photoshop failure, never a later package or replacement."""
+    from worker_diagnostics import explain
+    return (row.get('status') in ('Needs PSD Repair', 'Blocked')
+            and not row.get('preparation_hash') and not row.get('technical_state')
+            and not row.get('replacement_stage') and not (row.get('replacement') or {}).get('stage')
+            and explain(row.get('reason'), 'Photoshop')['code'] == 'NUMBER_LAYER')
+
+
 def latest(cur,pid):
     cur.execute("SELECT id,actor_id,detail FROM auto_edition_onboarding_audit WHERE product_gid=%s AND event=%s ORDER BY id DESC LIMIT 1 FOR UPDATE",(pid,EVENT))
     return cur.fetchone()
@@ -73,6 +83,10 @@ def request(connect,pid,actor,request_id,allocation_id=None,*,recovery_at=None,r
                 return {**detail,'duplicate':True}
             return {**previous['detail'],'duplicate':True}
         if previous and previous['detail']['request_id']==request_id:return previous['detail']
+        # A delayed generic monitor result must not reopen an unresolved PSD
+        # diagnosis. Dedicated repair intake and verified role handoffs remain separate.
+        if recovery_at and not reviewed_roles and number_layer_failure(row):
+            raise ValueError('Review the edition number in the mapped PSD before retrying.')
         detail=dict(request_id=request_id,state='Queued',allocation_id=allocation_id,
             allocation_ids=[allocation_id] if allocation_id else [],
             user_requested=actor!='auto-editions-repair',
