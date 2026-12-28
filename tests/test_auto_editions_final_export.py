@@ -20,6 +20,17 @@ def test_legacy_a1_export_is_proportional_bounded_and_does_not_claim_native_deta
     assert export.plan([7016,4961],'Unmapped') is None
 
 
+def test_unframed_a2_uses_catalogue_area_without_changing_other_variants():
+    for dims in ([7016,4961],[4961,7016]):
+        result=export.plan(dims,'Unframed / L - 45 cm')
+        assert result==export.plan(dims,sku='GLOBAL-FAP-A2')
+        assert min(p*25.4/mm for p,mm in zip(result['dimensions'],result['physical_mm']))>=300
+        assert max(result['dimensions'])>=7020
+        assert export.plan(result['dimensions'],'Unframed / L') is None
+    assert export.plan([11340,8016],'Unframed / L') is None
+    assert export.plan([7016,4961],'Oak / L',sku='GLOBAL-FAP-A2') is None
+
+
 def test_final_export_has_a_new_immutable_identity_without_changing_master_or_edition(tmp_path,monkeypatch):
     monkeypatch.setattr('auto_editions_resolution.supplier_reference',lambda *a:dict(sku='TEST-SKU',printable_mm=[20,10],recommended_ppi=300))
     monkeypatch.setattr('auto_editions_preparation_geometry.quality_references',lambda:{})

@@ -440,3 +440,21 @@ def test_rejected_patch_remains_read_only_when_fallback_readback_is_interrupted(
     api.run(saved,supplier,lambda _:snapshot(),lambda _:pytest.fail('No new upload'),persist)
     assert saved['api_artwork']['phase']=='browser_fallback'
     assert supplier.writes==['ingest','rejected_patch']
+
+
+def test_zero_byte_read_uses_extended_bounded_backoff_only_before_attachment():
+    from datetime import datetime,timedelta,timezone
+    from prodigi_browser import OriginalMismatch
+    receipt=dict(phase='ingest_intent',asset_id=ASSET,attempts=0)
+    def empty():
+        raise OriginalMismatch('empty',reason='declared_size',http_status=200,content_type='image/jpeg',
+                               declared_bytes=0,actual_bytes=None,expected_bytes=123)
+    def run(seconds):
+        receipt['original_read_mismatch']=dict(first_at=(datetime.now(timezone.utc)-timedelta(seconds=seconds)).isoformat(),
+                                                observations=2)
+        receipt['readback_history']=[dict(kind='original',outcome='empty')]*2
+        api.stable_read(dict(api_artwork=receipt),'original',empty,lambda _:None)
+    with pytest.raises(api.ReadUnavailable):run(150)
+    with pytest.raises(ValueError,match='writes stopped'):run(610)
+    receipt.update(phase='patch_intent',attempts=1)
+    with pytest.raises(ValueError,match='writes stopped'):run(150)

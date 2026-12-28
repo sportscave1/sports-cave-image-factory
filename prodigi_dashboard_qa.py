@@ -385,8 +385,10 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
     with stages.edit(browser.LOCK) as q:
         q.execute("SELECT key,value FROM app_settings WHERE key LIKE 'prodigi_prepare:%%' AND value->>'status'=%s AND NOT COALESCE((value->>'hidden')::boolean,false) AND COALESCE((value->>'qa_delivery_retry_at')::timestamptz,'epoch')<=now() ORDER BY CASE WHEN value->>'order_id'=%s THEN 0 ELSE 1 END,updated_at LIMIT 5",(WAITING,preferred_order))
         candidates=q.fetchall()
+        blocked_orders=set()
         for row in candidates:
             value=row['value'];key=row['key']
+            if value.get('order_id') in blocked_orders:continue
             from prodigi_units import pending_root,awaiting_units
             if pending_root(q,value) or awaiting_units(q,value):continue
             if value.get('dashboard_qa'):continue
@@ -423,12 +425,21 @@ def claim(*,tax_supported=False,exact_item_supported=False,batch_supported=False
                         raise ValueError('Items in one supplier order have different shipping requirements.')
                 batch=[v['allocation_id'] for v in values]
                 if any((v.get('browser') or {}).get('api_artwork') for v in values) and not api_quality_supported:continue
+                # A batch has one token. Check every file before staging any
+                # claim, and persist a failed proof on its own allocation.
+                for unit in values:
+                    try:
+                        unit_snap,_,_=current_for_order(unit,order,resolver)
+                        if (unit.get('browser') or {}).get('api_artwork'):
+                            from prodigi_api_artwork import ensure_quality
+                            ensure_quality(unit,unit_snap,provider)
+                    except ValueError:
+                        value=unit
+                        key=prep.PREFIX+str(unit['allocation_id'])
+                        blocked_orders.add(unit['order_id'])
+                        raise
                 stamp=prep.now()
                 for unit in values:
-                    unit_snap,_,_=current_for_order(unit,order,resolver)
-                    if (unit.get('browser') or {}).get('api_artwork'):
-                        from prodigi_api_artwork import ensure_quality
-                        ensure_quality(unit,unit_snap,provider)
                     previous=unit.get('dashboard_qa')
                     if previous:unit.setdefault('dashboard_qa_history',[]).append({k:previous.get(k) for k in ('policy','claimed_at','checked_at','verified')})
                     unit['dashboard_qa']=dict(token_hash=prep.digest(token),claimed_at=stamp,before=order,started=False,policy=POLICY,tax_policy=TAX_POLICY,tax_required=tax_required,batch=batch,item_only=item_only,colour_policy='canonical-v1')

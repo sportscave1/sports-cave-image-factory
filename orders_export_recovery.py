@@ -24,6 +24,8 @@ def tick():
             AND value->>'status'='Needs review' AND value->>'message'=%s
             AND value->'api_artwork'->>'phase'='verified'
             AND value->'browser'->>'verified'='true'
+            AND value#>'{api_artwork,quality,blockers}'='["Final print JPG resolution is below the supplier recommendation."]'::jsonb
+            AND NOT value ? 'submission_intent' AND NOT value ? 'dashboard_qa'
             AND NOT value ? 'submission' AND NOT COALESCE((value->>'hidden')::boolean,false)
             ORDER BY updated_at LIMIT 2""",(MESSAGE,))
         rows=q.fetchall()
@@ -35,7 +37,9 @@ def tick():
 
 def recover(value,actor):
     prep.require_user(actor)
-    if (value.get('submission') or value.get('hidden') or value.get('message')!=MESSAGE
+    if (value.get('status')!='Needs review' or any(k in value for k in
+            ('submission','submission_intent','dashboard_qa','manual_required','closed_order'))
+            or value.get('hidden') or value.get('message')!=MESSAGE
             or (value.get('browser') or {}).get('verified') is not True
             or (value.get('api_artwork') or {}).get('phase')!='verified'
             or (value['api_artwork'].get('quality') or {}).get('blockers')!=['Final print JPG resolution is below the supplier recommendation.']):
@@ -59,7 +63,8 @@ def recover(value,actor):
         # archives every old receipt, and independently rejects charges,
         # production, submission intent, changed identity and uncertain writes.
         from prodigi_reset import reset_order
-        reset_order(actor,value['allocation_id']);detail['state']='Replacement queued'
+        reset_order(actor,value['allocation_id'],expected_export=(value,job['id']))
+        detail['state']='Replacement queued'
     with prep.connect() as conn,conn.cursor() as q:
         q.execute('INSERT INTO app_settings(key,value,updated_at) VALUES(%s,%s::jsonb,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()',
             (PREFIX+str(value['allocation_id']),json.dumps(detail)))

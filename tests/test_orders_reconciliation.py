@@ -76,3 +76,10 @@ def test_wrong_actor_defers_each_task_without_provider_execution(scheduled,monke
     monkeypatch.setattr(jobs,'execute',lambda *_:pytest.fail('No provider action may run'))
     assert jobs.run_pass()==len(jobs.KINDS)
     assert all(read(k)['last_error']['code'].endswith('.PermissionError') for k in jobs.KINDS)
+
+
+def test_first_recovery_pass_is_due_even_if_application_clock_is_ahead(store,monkeypatch):
+    ahead=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat()
+    monkeypatch.setattr(prep,'now',lambda:ahead)
+    jobs.schedule({'id':'fixture'},{},False)
+    assert jobs.claim() is not None

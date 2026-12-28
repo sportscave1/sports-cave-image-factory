@@ -413,3 +413,33 @@ def test_one_production_read_queues_each_unleased_certificate_despite_poll_skew(
         assert sibling['status']=='Certificate pending'
         assert sibling['submission']['artwork_checkpoint']['matched']
         assert not sibling.get('certificate_url')
+
+
+@pytest.mark.parametrize('bad',[1,2])
+def test_group_claim_checks_all_files_before_issuing_any_token(pair,monkeypatch,bad):
+    import prodigi_browser as browser
+    import prodigi_api_artwork as api
+    import orders_export_recovery as exports
+    a,b,p,_=pair
+    monkeypatch.setattr(browser,'context',lambda _:(p,prep.resolve,None,False))
+    def check(unit,snap,provider):
+        if unit['allocation_id']==bad:
+            unit['api_artwork']['quality']={'print_ready':False}
+            raise ValueError(exports.MESSAGE)
+    monkeypatch.setattr(api,'ensure_quality',check)
+    with prep.connect() as c,c.cursor() as q:
+        for unit in (a,b):
+            unit.pop('dashboard_qa',None)
+            unit.update(status=qa.WAITING,api_artwork={'phase':'verified'})
+            unit['browser']['api_artwork']=True
+            prep.save(q,unit)
+    options=dict(tax_supported=True,exact_item_supported=True,batch_supported=True,api_quality_supported=True)
+    assert qa.claim(**options) is None
+    failed,peer=prep.read(bad),prep.read(3-bad)
+    assert failed['status']=='Needs review' and failed['last_failure']['message']==exports.MESSAGE
+    assert failed['api_artwork']['quality']=={'print_ready':False}
+    assert peer['status']==qa.WAITING and 'last_failure' not in peer
+    assert all('dashboard_qa' not in u for u in (failed,peer))
+    monkeypatch.setattr(api,'ensure_quality',lambda *args:None)
+    plan=qa.claim(**options)
+    assert len(plan['items'])==2 and not p.writes and not p.submits

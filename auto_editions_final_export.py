@@ -11,7 +11,15 @@ def plan(dimensions,variant='',sku=None):
     from auto_editions_resolution import supplier_reference
     from auto_editions_preparation_geometry import proportional_dimensions,quality_references
     spec=supplier_reference(variant,sku)
-    if not spec:return None
+    # Catalogue default area from Prodigi's GLOBAL-FAP-A2 QA receipts.
+    # This is a final raster floor only. It does not certify the master,
+    # change the shared PSD geometry or replace live catalogue validation.
+    if not spec:
+        from print_specifications import for_variant
+        mapped=(for_variant(variant) or {}).get('prodigi_sku')
+        if (sku or mapped)!='GLOBAL-FAP-A2' or (variant and mapped!='GLOBAL-FAP-A2'):
+            return None
+        spec=dict(sku='GLOBAL-FAP-A2',printable_mm=[594.36,419.1],recommended_ppi=300)
     physical=sorted(spec['printable_mm'],reverse=dimensions[0]>=dimensions[1])
     dpi=max(300,spec['recommended_ppi'])
     required=[math.ceil(mm*dpi/25.4) for mm in physical]

@@ -316,3 +316,23 @@ def test_completed_save_recovers_read_only_and_never_reuploads(draft,monkeypatch
         assert 'last_failure' not in row and len(verified)==1
     else:assert not row['browser']['verified']
     assert browser.recover_saved_uploads({'id':'owner'})==0
+
+
+@pytest.mark.parametrize('change',['none','asset','journal','export'])
+def test_export_replacement_pins_original_and_new_job(draft,change):
+    provider,snap=draft
+    v=prep.read(1)
+    v.pop('dashboard_qa')
+    v['api_artwork']={'phase':'verified'}
+    save(v)
+    expected=deepcopy(prep.read(1))
+    if change=='asset':provider.data['items'][0]['assets'][0]['url']='https://fixture/other'
+    if change=='journal':save(dict(expected,hidden=True))
+    job='changed' if change=='export' else snap['job_id']
+    def run():return reset.reset_order({'id':'owner'},1,expected_export=(expected,job))
+    if change=='none':
+        assert run()['status']=='Queued'
+    else:
+        with pytest.raises(ValueError):run()
+        assert 'reset_generation' not in prep.read(1)
+    assert not provider.writes

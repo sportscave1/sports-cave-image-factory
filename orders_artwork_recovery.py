@@ -28,6 +28,27 @@ EMPTY = 'Supplier original repeatedly differs from the archived JPG; automatic w
 LABELS = {COLOUR: 'Missing embedded ICC', INVALID: 'Invalid embedded ICC', EMPTY: 'Empty supplier original'}
 
 
+def same_empty_failure(job, sent, now):
+    # A passive supplier status poll advances updated_at every ten minutes.
+    # The original failure time survives that poll. A fresh signed observation
+    # still has to match the current database row before AND after remote reads.
+    if (job.get('stage')!='Checking supplier original'
+            or 'Empty supplier original' not in job.get('evidence', [])
+            or not job.get('observed_failure')):
+        return False
+    try:
+        failed=datetime.fromisoformat(job['observed_failure']).timestamp()
+        if not 0 <= now-failed <= 86400:
+            return False
+        if sent.get('observed_failure'):
+            return sent['observed_failure']==job['observed_failure']
+        # Older signed diagnoses only carried the DB timestamp. Accept only
+        # the original failure write, never a later operator retry.
+        return abs(datetime.fromisoformat(sent['updated']).timestamp()-failed)<=5
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+
 def observations(state, now):
     checks = []
     for watch in state['watches'].values():
@@ -36,11 +57,13 @@ def observations(state, now):
         if (watch.get('lane') == 'orders' and watch.get('incident') and watch.get('seen') == now
                 and not watch.get('held') and job.get('state') == 'failed'
                 and watch.get('diagnosis_checked') == watch['incident']
-                and watch.get('online') and watch.get('sent_at', 0) >= now - 3600
-                and all(job.get(k) == sent.get(k) for k in ('id', 'stage', 'updated', 'state', 'evidence'))
+                and watch.get('online')
+                and all(job.get(k) == sent.get(k) for k in ('id', 'stage', 'state', 'evidence'))
+                and ((watch.get('sent_at', 0) >= now - 3600 and job.get('updated') == sent.get('updated'))
+                     or (watch.get('sent_at', 0) >= now - 86400 and same_empty_failure(job, sent, now)))
                 and set(job['evidence']).intersection(LABELS.values())):
             checks.append(dict(unit=job['id'], observed=job['updated'], incident=watch['incident'],
-                               labels=job['evidence']))
+                               labels=job['evidence'], failure_at=job.get('observed_failure')))
     return checks[:32]
 
 
@@ -145,6 +168,7 @@ def candidates(q):
     for row in rows:
         check, v = checks[row['key']], row['value']
         if (row['updated_at'] != datetime.fromisoformat(check['observed'])
+                or (check.get('failure_at') and check['failure_at'] != (v.get('last_failure') or {}).get('at'))
                 or LABELS[v['message']] not in check['labels']
                 or not eligible(v,row['result'],state['auth'])):
             continue
@@ -179,7 +203,8 @@ def prepare(original, incident):
             action = 'archived_original_requeued'
         else:
             receipt = value['api_artwork']
-            if item.get('assets') != [] or not api.unchanged(receipt['before'],order):
+            if (item.get('assets') != [] or not api.unchanged(receipt['before'],order)
+                    or api.placements(receipt['before']) != api.placements(order)):
                 raise ValueError('Supplier draft or target changed.')
             try:
                 api.verify_asset(provider,receipt['asset_id'],snap)
@@ -197,6 +222,7 @@ def prepare(original, incident):
             else:
                 receipt['retry_at'] = prep.now()
                 action = 'original_now_readable'
+            value['api_artwork']['empty_recovery_placements'] = api.placements(order)
     value.pop('last_failure')
     value.update(status='API artwork waiting', message='Archived artwork checked. Waiting for supplier verification and full QA.')
     value.setdefault('history',[]).append(dict(event=action,at=prep.now(),archive=record))

@@ -24,7 +24,7 @@ def failed(store,tmp_path,monkeypatch):
     monkeypatch.setattr(recovery.prep,'require_user',lambda _:None)
     monkeypatch.setattr('auto_editions_runtime.job_for',lambda _:(job,None))
     monkeypatch.setattr('auto_editions_runtime.stores',lambda:(None,jobs))
-    resets=[];monkeypatch.setattr('prodigi_reset.reset_order',lambda *a:resets.append(a))
+    resets=[];monkeypatch.setattr('prodigi_reset.reset_order',lambda *a,expected_export:resets.append((a,expected_export)))
     return value,job,record,calls,resets
 
 
@@ -33,7 +33,7 @@ def test_recovery_waits_for_new_verified_export_then_uses_existing_guarded_reset
     assert recovery.recover(value,{'id':'owner'})['state']=='Queued' and not resets
     record.update(status='Ready',result=dict(dimensions=job['final_export']['dimensions']))
     assert recovery.recover(value,{'id':'owner'})['state']=='Replacement queued'
-    assert resets==[({'id':'owner'},42)]
+    assert resets==[(({'id':'owner'},42),(value,job['id']))]
     assert all(j['number']==2 and j['total']==2 and j['preparation_hash']==job['preparation_hash'] for j,_ in calls)
 
 

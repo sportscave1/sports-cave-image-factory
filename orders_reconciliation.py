@@ -32,9 +32,11 @@ def schedule(actor, headers, idle):
                   'ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()', (CONFIG,json.dumps(value)))
         # A single seed statement per poll, regardless of the number of tasks.
         # Existing leases and backoff must survive re-pairing and redeploys.
-        tasks = {PREFIX+k:dict(kind=k,state='ready',next_at=prep.now(),failures=0) for k in KINDS}
+        # Seed and claim on the same database clock. A slightly faster
+        # application clock must not turn the first recovery pass into a no-op.
+        tasks = {PREFIX+k:dict(kind=k,state='ready',failures=0) for k in KINDS}
         q.execute('INSERT INTO app_settings(key,value,updated_at) '
-                  'SELECT key,value,now() FROM jsonb_each(%s::jsonb) ORDER BY key '
+                  "SELECT key,jsonb_set(value,'{next_at}',to_jsonb(now())),now() FROM jsonb_each(%s::jsonb) ORDER BY key "
                   'ON CONFLICT(key) DO NOTHING', (json.dumps(tasks),))
 
 

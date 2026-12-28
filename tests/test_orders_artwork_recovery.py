@@ -267,3 +267,69 @@ def test_profile_refuses_invalid_source(raw,tmp_path):
     with pytest.raises(ValueError):
         colour.approved_profile(job,assets,tmp_path)
     assert not assets.writes and assets.closed
+
+
+@pytest.mark.parametrize('legacy',[True,False])
+def test_passive_supplier_check_does_not_hide_the_same_empty_original(setup,monkeypatch,legacy):
+    p=setup
+    p.seed(repair.EMPTY)
+    p.dispatch()
+    state,_=companion.read(prep.connect)
+    watch=state['watches']['orders:1']
+    if legacy:watch['sent'].pop('observed_failure',None)
+    watch['sent_at']-=4*3600
+    p.sql.execute('UPDATE app_settings SET value=%s::jsonb WHERE key=%s',(json.dumps(state),companion.STATE))
+    saved=prep.read(1)
+    saved['supplier_sync']={'next_at':prep.now()}
+    with prep.connect() as conn,conn.cursor() as cur:prep.save(cur,saved)
+    p.poll()
+    monkeypatch.setattr(api,'verify_asset',lambda *args:{})
+    assert p.repair() and not p.repair()
+    assert prep.read(1)['api_artwork']['asset_id']==p.v['api_artwork']['asset_id']
+    assert not p.provider.writes
+
+
+def test_changed_failure_and_expired_signed_watch_cannot_recover():
+    now=int(time.time())
+    stamp=datetime.fromtimestamp(now-200,timezone.utc).isoformat()
+    job=dict(id='1',state='failed',stage='Checking supplier original',updated='new',observed_failure=stamp,
+             evidence=['Empty supplier original'])
+    watch=dict(latest=job,sent=dict(job,updated=stamp),lane='orders',incident='id',diagnosis_checked='id',
+               seen=now,online=True,sent_at=now-100)
+    state={'watches':{'orders:1':watch}}
+    assert repair.observations(state,now)
+    watch['sent']['observed_failure']=prep.now()
+    assert not repair.observations(state,now)
+    watch['sent'].pop('observed_failure')
+    watch['sent']['updated']=prep.now()
+    assert not repair.observations(state,now)
+    watch['sent']['updated']=stamp
+    watch['sent_at']=now-86401
+    assert not repair.observations(state,now)
+
+
+def test_target_artwork_change_blocks_recovered_attachment(setup,monkeypatch):
+    p=setup
+    p.seed(repair.EMPTY)
+    p.dispatch()
+    monkeypatch.setattr(api,'verify_asset',lambda *args:{})
+    assert p.repair()
+    current=prep.read(1)
+    p.provider.data['items'][0]['assets']=[dict(printArea='default',url='https://fixture/changed')]
+    with pytest.raises(ValueError,match='draft changed'):
+        api.run(current,p.provider,prep.resolve,lambda _:None,lambda _:None)
+    assert not p.provider.writes
+
+
+def test_selection_waits_only_for_blocked_artwork_on_its_own_draft(setup):
+    p=setup
+    p.seed(repair.EMPTY)
+    peer=dict(allocation_id=2,order_id='99',item_id='89',status='Awaiting product selection')
+    def read():
+        with prep.connect() as conn,conn.cursor() as cur:prep.save(cur,peer)
+        p.poll()
+        state,_=companion.read(prep.connect)
+        return state['watches'].get('orders:2',{}).get('latest',{}).get('state')
+    assert read() in (None,'dependency')
+    peer['order_id']='100'
+    assert read()=='running'

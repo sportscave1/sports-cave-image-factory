@@ -180,6 +180,14 @@ def feed(connect, tracked, *, editions=None):
         cur.execute("""
             SELECT DISTINCT ON (unit) * FROM (
               SELECT value->>'allocation_id' AS unit, value->>'status' AS status,
+                CASE WHEN value->>'status'='Awaiting product selection' AND value->>'order_id'<>''
+                    THEN EXISTS (SELECT 1 FROM app_settings peer
+                        WHERE peer.key LIKE 'prodigi_prepare:%%' AND peer.key<>app_settings.key
+                        AND peer.value->>'order_id'=app_settings.value->>'order_id'
+                        AND peer.value->>'status'='Needs review'
+                        AND peer.value#>>'{api_artwork,policy}'='existing-draft-original-v1'
+                        AND peer.value#>>'{api_artwork,phase}' IN ('prepared','ingest_intent','patch_intent','browser_fallback')
+                        AND COALESCE(peer.value->>'hidden','false')<>'true') END AS blocked_by_artwork,
                 value->'preflight_retry' AS lookup,
                 value->>'channel_refresh' AS refresh,
                 CASE WHEN value ? 'preflight_retry' THEN
@@ -427,9 +435,15 @@ def feed(connect, tracked, *, editions=None):
             signals.append('Supplier original verified')
         if status == 'Submission uncertain':
             signals.append('Submission uncertain')
+        if state=='running' and status=='Awaiting product selection' and row.get('blocked_by_artwork'):
+            jobs.append(dict(id=row['unit'],state='waiting',dependency=True,stage='Waiting for artwork on another item',
+                             updated_at=row['updated_at'].isoformat(),percent=percent,attempts=0,dispatch_id=None,
+                             order_evidence=['Another item on this draft requires artwork review']))
+            continue
         jobs.append(dict(id=row['unit'], state=state, stage=(step or status) if state == 'running' or lookup else
                          'PSD recovery' if problem else failure_stage,
                          **(dict(qa_group=row['qa_group']) if row.get('qa_group') and 'Grouped draft QA' in signals else {}),
+                         **(dict(observed_failure=row['failure_at']) if 'Empty supplier original' in signals else {}),
                          percent=percent,
                          attempts=lookup['count'] if lookup else 0,
                          dispatch_id=row['lookup_id'] if lookup else None,

@@ -18,11 +18,14 @@ RETRY_MESSAGES=(
 )
 
 
-def reset_order(user,allocation_id):
+def reset_order(user,allocation_id,*,expected_export=None):
     prep.require_user(user)
     if not prep.enabled():raise ValueError('Orders preparation is paused.')
     aid=int(allocation_id)
     old=prep.read(aid)
+    if expected_export and (not old or old!=expected_export[0] or old.get('status')!='Needs review'
+            or (old.get('product_browser') and old['product_browser'].get('verified') is not True)):
+        raise ValueError('The failed export changed before replacement.')
     if old and old.get('unit_split'):
         from prodigi_consolidation import read_job
         with prep.connect() as c,c.cursor() as q:split=read_job(q,old['unit_split'])
@@ -71,6 +74,8 @@ def reset_order(user,allocation_id):
         if old.get('product_browser') and not old['product_browser'].get('verified'):
             raise ValueError('The previous product selection is uncertain; it must be verified before Reset.')
     fresh,preparing=prep.preparation_snapshot(user,aid)
+    if expected_export and (preparing or fresh.get('job_id')!=expected_export[1]):
+        raise ValueError('The verified replacement export changed before Reset.')
     from prodigi_submission import LOCK as submission_lock
     with prep.connect() as c,c.cursor() as q:
         # Submission cannot reserve a new intent while reset is being committed.
@@ -78,6 +83,8 @@ def reset_order(user,allocation_id):
         q.execute('SELECT pg_advisory_xact_lock(%s)',(prep.LOCK,))
         q.execute('SELECT pg_advisory_xact_lock(%s)',(browser.LOCK,))
         current=browser.read(q,prep.PREFIX+str(aid))
+        if expected_export and current!=old:
+            raise ValueError('The failed export changed during replacement.')
         if current.get('submission') or current.get('certificate_url'):
             raise ValueError('Submission or certificate completion started. Reset is blocked.')
         # A repeated click/HTTP retry returns the same newly queued generation.
@@ -102,6 +109,11 @@ def reset_order(user,allocation_id):
             item=prep.validate_order(order,snap,oid,iid,allow_unselected=True,binding=current.get('consolidation_binding'))
             if order.get('charges') or order.get('shipments') or any(h.get('status') in ('in_production','partially_shipped','shipped','completed') for h in order.get('statusHistory') or []):
                 raise ValueError('A charged or production order cannot be reset.')
+            if expected_export:
+                assets=item.get('assets') or []
+                if (len(assets)!=1 or not current.get('url_hash')
+                        or prep.digest(assets[0].get('url'))!=current['url_hash']):
+                    raise ValueError('The saved artwork changed before automatic print replacement.')
             if temporary_proof and (temporary_proof['source_sha256']!=snap['output']['sha256']
                     or temporary_proof['assets_hash']!=prep.digest(item.get('assets') or [])
                     or temporary_proof['business_hash']!=prep.digest(browser.business(order,iid))):

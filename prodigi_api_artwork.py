@@ -107,6 +107,10 @@ def invariant(order):
     return result
 
 
+def placements(order):
+    return prep.digest([(i['id'],i.get('assets'),i.get('sizing')) for i in order['items']])
+
+
 def unchanged(before,after):
     from prodigi_reset import same_reset_business
     return same_reset_business(invariant(before),invariant(after))
@@ -133,6 +137,11 @@ def guard(value,provider,resolver):
         raise ValueError('Charged or shipped orders cannot accept artwork preparation.')
     if any(e.get('status') in ('in_production','partially_shipped','shipped','completed') for e in order.get('statusHistory') or []):
         raise ValueError('An order with production history cannot accept artwork preparation.')
+    checkpoint=value.get('api_artwork') or {}
+    if (checkpoint.get('empty_recovery_placements') and checkpoint.get('phase') in ('prepared','ingest_intent')
+            and (placements(order)!=checkpoint['empty_recovery_placements']
+                 or not unchanged(checkpoint['before'],order))):
+        raise ValueError('The draft changed during empty original recovery.')
     return snap,order,item
 
 
@@ -258,7 +267,13 @@ def stable_read(value,kind,read,persist):
         elapsed=(datetime.now(timezone.utc)-datetime.fromisoformat(observation['first_at'])).total_seconds()
         # Commit the observation and recheck lease ownership before waiting.
         persist(value)
-        if elapsed>=120 and observation['observations']>=3:
+        # A ready library entry can precede its JPEG. Give only an entirely
+        # empty pre-attachment history more time on the existing backoff.
+        settling=(empty and kind=='original' and receipt.get('phase')=='ingest_intent'
+                  and receipt.get('asset_id') and receipt.get('attempts')==0
+                  and observation['observations']==len(receipt['readback_history'])
+                  and all(r['outcome']=='empty' for r in receipt['readback_history']))
+        if elapsed>=(600 if settling else 120) and observation['observations']>=3:
             raise ValueError('Supplier '+kind+' repeatedly differs from the archived JPG; automatic writes stopped.') from None
         delay=next(delays,None)
         if not empty or delay is None or elapsed>=20:
