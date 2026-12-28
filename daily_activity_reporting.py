@@ -1120,6 +1120,22 @@ def render_report_csv(snapshot):
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=fieldnames)
     writer.writeheader()
+    # Repeated export labels, staff names and statuses need identical escaping.
+    # Bound retained strings to this export; never memoize custom objects/dates.
+    cells = {}
+    missing = object()
+
+    def safe_cell(value):
+        if type(value) is not str or len(value) > 2000:
+            return csv_safe_cell(value)
+        saved = cells.get(value, missing)
+        if saved is not missing:
+            return saved
+        result = csv_safe_cell(value)
+        if len(cells) < 256:
+            cells[value] = result
+        return result
+
     staff_by_id = {member["id"]: member for member in snapshot["staff"]}
     for activity in snapshot["activities"]:
         member = staff_by_id.get(activity.get("staff_id")) or {}
@@ -1140,7 +1156,7 @@ def render_report_csv(snapshot):
             "Details": activity.get("details") or "",
             "Result/Status": activity.get("status") or "",
         }
-        writer.writerow({key: csv_safe_cell(value) for key, value in row.items()})
+        writer.writerow({key: safe_cell(value) for key, value in row.items()})
     owner = next((member for member in snapshot["staff"] if member.get("is_owner")), None)
     daily = snapshot.get("daily_execution") or {}
     if owner and daily.get("exists"):
@@ -1161,7 +1177,7 @@ def render_report_csv(snapshot):
                     else ("complete" if task["completed"] else task.get("status") or "outstanding")
                 ),
             }
-            writer.writerow({key: csv_safe_cell(value) for key, value in row.items()})
+            writer.writerow({key: safe_cell(value) for key, value in row.items()})
     return output.getvalue()
 
 
