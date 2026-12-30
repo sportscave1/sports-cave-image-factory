@@ -469,6 +469,38 @@ async function originalAdRoute(local,job,matched) {
   return false;
 }
 
+// A confirmed rejection can predate the refresh Studio rollout. Never reopen
+// its retired stage journal or replay the four original prompts.
+async function recoverAdExport(job,token,local) {
+  const {id,receipt,chat_url:chat,export_studio:step}=job;
+  if(!job.resume_token || !queueId.test(id) || !adChat.test(chat) || !suppliedReceipt.test(receipt) ||
+     pending.size || local?.stopRequested || local?.repair || (step && step.ad!==id))return;
+  const journal=await staffRead(uploadStagesKey(receipt));
+  if(journal?.job!==id || !journal.retired || journal.index!==3 || journal.state!=='submitted' ||
+     (await staffRead(keyFor(receipt)))?.state!=='submitted')return;
+  const tabs=typeof groupTabs==='undefined'?chrome.tabs:groupTabs;
+  if(typeof groupTabs!=='undefined' && await staffRead('receiptOwner:'+receipt)!=='ads')return;
+  const pin=await staffRead('adOwner:'+receipt);
+  if(!local?.exportRecovery || local.id!==id) {
+    if(pin?.exportRecovery && pin.id===id && pin.chat_url===chat && step && !local?.transfer &&
+       adTabMatches(pin,await tabs.get(pin.tab).catch(()=>null))) {
+      await staffWrite(adStorage,{...pin,receipt,resume_token:job.resume_token});
+      return followUpAdTransfer('cover-settling');
+    }
+    if(pin || local?.transfer || step?.sent || step?.rooms)return;
+    // A fresh owned view of the exact saved export leaves any user draft alone.
+    const tab=await tabs.create({url:chat,active:false});
+    await staffWrite(adStorage,{id,receipt,chat_url:chat,tab:tab.id,windowId:tab.windowId,
+      resume_token:job.resume_token,exportRecovery:true});
+    return followUpAdTransfer('cover-settling');
+  }
+  if(local.receipt!==receipt || local.chat_url!==chat || !await ownedAdTab(local) ||
+     (pin && (pin.id!==id || pin.tab!==local.tab || pin.windowId!==local.windowId || pin.chat_url!==chat)))return;
+  if(!step)return followUpAdTransfer(await collectAd(job,token));
+  if(job.missing?.length!==0 || local.transfer || (step.sent && !local.adRooms?.[step.id]))return;
+  await runAdStudio(token,{...step,exportRecovery:true},local,journal);
+}
+
 async function adQueueTick() {
   // Collection and composer handoffs can exceed the online window. Report
   // contact on their alarm without starting another claim or touching a send.
@@ -510,6 +542,7 @@ async function adQueueTick() {
     if(matched && local.chat_url!==progress.chat_url)
       await staffWrite(adStorage,{...local,chat_url:progress.chat_url});
     const response = await pollAdCheckpoint(token, {
+                          resume_token:local?.resume_token,
                           staged_ads:true, ad_outcomes:true, cover_stage:proof, restore_stages:!journal || !!journal.retired, studio_contact:studioContact,
                           id:local?.id, creative_refresh_reference:true, product_upload_reference:true,
                           state:matched && progress.blocked && !journal?.providerRejected ? 'blocked' : report.state,
@@ -544,6 +577,7 @@ async function adQueueTick() {
       await chrome.storage.local.remove(adStorage);
     }
     else if (job.stage === 'opening') await startAd(job);
+    else if (job.export_recovery) await recoverAdExport(job,token,local);
     else if (job.studio) {
       if(staged && matched && job.id===local.id && job.studio.ad===local.id &&
           journal?.job===local.id && !journal.retired && journal.providerRejected && !progress.generating)

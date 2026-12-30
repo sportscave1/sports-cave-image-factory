@@ -110,7 +110,10 @@
         }
       }
     }
-    if(!matches.length && originals.length===1)return originals[0];
+    // Work can show both a table Download and a file card for one export.
+    // Only a unique Library original from that same reply resolves ambiguity.
+    if(matches.length!==1 && originals.length===1 &&
+       matches.every(item=>item.response===originals[0].response))return originals[0];
     if(matches.length!==1){
       if(!matches.length && recover && messages[0])messages[0].node.scrollIntoView({block:'start'});
       throw Error(matches.length?'Ambiguous ad attachment; original files retained':'Waiting for '+name+' in the saved chat');

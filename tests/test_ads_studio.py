@@ -88,8 +88,9 @@ def test_no_automatic_retry_on_unverified_input_or_manual_review(monkeypatch, ca
     assert value['stage'] == 'failed' and 'placement_retries' not in job
 
 
-@pytest.mark.parametrize('prior_rejection,refresh', [(False, False), (True, False), (False, True)])
-def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection, refresh):
+@pytest.mark.parametrize('prior_rejection,refresh,exported', [
+    (False, False, False), (True, False, False), (False, True, False), (False, True, True)])
+def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection, refresh, exported):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
@@ -163,6 +164,51 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
         out = BytesIO()
         Image.new('RGB',(1024,1024),colour).save(out,'JPEG')
         return out.getvalue()
+
+    if exported:
+        import ads_companion_controls as controls
+        monkeypatch.setattr(staff, 'can_control_queues', lambda _: True)
+        monkeypatch.setattr(ads, '_post_request', lambda _: pytest.fail('Unexpected posting'))
+        names = list(ads.COVERS.values())
+        value.pop('prompt')
+        missing = {str(i): f'Image {i+1} was rejected by the provider’s safety system (moderation_blocked). '
+                           'No image was returned. No retry attempted.' for i in (1, 2)}
+        value.update(stage='failed', chat_url=chat, cover_index=4, unavailable_covers=missing,
+                     blocked_collection=dict(reason='Unavailable', excluded=names[1:], started_at=1,
+                                             state='needs_download_review'))
+        ads.write(ads.PREFIX+job, value)
+        controls.action(admin, job, 'play')
+        response = ads.tick(token, dict(id=job, state='blocked', transfer_failed=True))['job']
+        assert response['missing'] == ['ad_copy.csv', names[0]] and response['preflight']
+        assert response['export_recovery'] and not response.get('repair')
+
+        def read():
+            with store() as conn, conn.cursor() as cur:
+                cur.execute('SELECT value FROM app_settings WHERE key=%s', (ads.PREFIX+job,))
+                return cur.fetchone()['value']
+
+        saved = read()
+        assert saved['blocked_collection']['started_at'] > 1
+        originals = {n:dict(id=n, rev='rev', size=12, hash=n) for n in response['missing']}
+        ads.write(ads.PREFIX+job, dict(saved, artifacts=originals))
+        for i, colour in [(1, 'blue'), (2, 'red')]:
+            reply = ads.tick(token, dict(id=job, state='blocked'))['job']
+            step = reply['export_studio']
+            assert reply['missing'] == [] and f'_{i+1}_0 ' in step['prompt']
+            assert not step['sent'] and step == ads.tick(token, {})['job']['export_studio']
+            sent = send(step, 'send')
+            send(step, 'send', status=409)
+            room = send(sent, 'room', image('black'), marker=sent['marker'])
+            assert send(room, 'plan')['ad_frame']
+            assert send(room, 'output', image(colour), slot=2) == {}
+            send(room, 'output', image(colour), slot=2, status=409)
+            assert read()['cover_index'] == 4
+        final = read()
+        assert final['recovered_rejections'] == missing and final['recovered_set_ready']
+        assert final['stage'] == 'failed' and 'review' in ads.public(final)['label']
+        assert all(final['artifacts'][n] == receipt for n, receipt in originals.items())
+        assert len(final['artifacts']) == 4 and 'posting_id' not in final and not ads.tick(token, {})
+        return
 
     first = dict(image=True,complete=not prior_rejection,unavailable=prior_rejection,reviewFailed=prior_rejection)
     assert poll(0,**first)['cover_stage']['index'] == 1

@@ -39,6 +39,41 @@ test('restore only observes the original stage and its saved room',async()=>{
   assert.equal(restored.adRooms[f.job.studio.id].marker,f.job.studio_resume.marker);
 });
 
+test('export recovery requires the original retired handoff and never reopens its journal',async()=>{
+  const f=fixture(), c=f.context;
+  const {id,studio_resume:{receipt,chat}}=f.job;
+  const job={id,receipt,chat_url:chat,resume_token:'play',missing:[],export_studio:{ad:id,id:'room'}};
+  const calls=[];
+  c.runAdStudio=async(...args)=>calls.push(args);
+  c.setTimeout=()=>1;
+  c.groupTabs.create=async()=>f.tab;
+  c.chrome.tabs=c.groupTabs;
+  f.saved.delete('adOwner:'+receipt);
+  const run=()=>c.recoverAdExport(job,'paired',f.saved.get('publishAdJob'));
+  await run();
+  assert.equal(f.saved.has('publishAdJob'),false);
+  const retired={job:id,retired:true,index:3,state:'submitted'};
+  f.saved.set('journal',retired);
+  await run();
+  assert.equal(f.saved.get('publishAdJob').tab,6);
+  job.missing=['ad_copy.csv'];
+  await run();
+  job.missing=[];
+  f.tab.windowId++;
+  await run();
+  f.tab.windowId--;
+  job.export_studio.sent=true;
+  await run();
+  assert.equal(calls.length,0);
+  job.export_studio.sent=false;
+  await run();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][1].exportRecovery,true);
+  assert.equal(calls[0][3],retired);
+  assert.equal(f.saved.get('journal'),retired);
+  assert.equal(f.messages.length,0);
+});
+
 for(const [reason,change] of Object.entries({
   'wrong window':f=>f.tab.windowId++,
   'unrelated conversation':f=>f.tab.url+='0',

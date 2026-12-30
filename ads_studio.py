@@ -69,6 +69,31 @@ def _start(value, index):
                 prompt=room_prompt(marker, scene, portrait))
 
 
+def recover_export(value, payload):
+    """Keep the export retired. Place missing slots under the existing Ads lease."""
+    from ads_partial_delivery import refresh_rejections
+    from design_publish_ad import CHAT, COVERS
+
+    slots = refresh_rejections(value)
+    receipts = value.get('artifacts') or {}
+    required = {'ad_copy.csv', *(name for i, name in enumerate(COVERS.values()) if i not in slots)}
+    if (not slots or not value.get('resume_token') or not CHAT.fullmatch(value.get('chat_url', ''))
+            or not all(all(receipts.get(name, {}).get(k) for k in ('id', 'rev', 'hash', 'size'))
+                       for name in required)):
+        raise ValueError('Check original refresh exports before Photoshop placement.')
+    if not value.get('ad_studio'):
+        value['ad_studio'] = dict(_start(value, slots[0]), held_index=4)
+        value.update(last_chat_activity_at=time.time(),
+                     detail=f'Image {slots[0]+1} · Waiting for the saved export and an empty chat editor')
+    job = value['ad_studio']
+    if job['index'] != slots[0] or job.get('held_index') != 4:
+        raise ValueError('The saved Photoshop cover changed.')
+    if time.time() - value['last_chat_activity_at'] > 3600:
+        raise ValueError('Check the original export chat and Photoshop before resuming.')
+    value['cover_alert'] = f"Image {slots[0]+1} of 3 · Photoshop fallback"
+    return dict(payload, export_studio=_step(value))
+
+
 def checkpoint(value, event):
     index = value['cover_index']
     proof = event.get('cover_stage') or {}
@@ -163,8 +188,13 @@ def transfer(value, requester, event, data):
     studio._match(job, event)
     index = job['index']
     held = job.get('held_index', index)
+    export = held == 4 and (value.get('blocked_collection') or {}).get('photoshop')
+    if export:
+        from ads_partial_delivery import refresh_rejections
+        if refresh_rejections(value)[:1] != [index]:
+            raise ValueError('The rejected export slot changed.')
     if (event['ad'] != value['upload'] or held != value['cover_index'] or value.get('posting_id')
-            or not 0 <= index <= held < 3 or job['name'] in value.get('artifacts', {})
+            or not (export or 0 <= index <= held < 3) or job['name'] in value.get('artifacts', {})
             or job['name'] != list(COVERS.values())[index] or value['stage'] != 'generating'):
         raise ValueError('The active cover changed.')
     action = event['action']
@@ -200,6 +230,17 @@ def transfer(value, requester, event, data):
             room=job['rooms'][0]['id'], source=job['source']['id'], rev=job['source']['rev'])
         value.pop('ad_studio')
         value.pop('cover_alert', None)
+        if export:
+            blocker = value['blocked_collection']
+            blocker['excluded'].remove(job['name'])
+            value.setdefault('recovered_rejections', {})[str(index)] = value['unavailable_covers'].pop(str(index))
+            value.update(last_chat_activity_at=time.time(), detail=f'Photoshop image {index+1} verified and saved')
+            if not blocker['excluded']:
+                value.pop('blocked_collection')
+                value.pop('unavailable_covers')
+                value.update(stage='failed', recovery_checked_version=1, recovered_set_ready=True,
+                             detail='All three covers and copy saved. Review the recovered set before pressing Play to continue to Posting.')
+            return {}
         if index < held:
             value['unavailable_covers'].pop(str(index))
             value['review_failed_covers'].pop(str(index))

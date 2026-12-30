@@ -60,6 +60,13 @@ def test_edge_attachment_matching_waits_and_isolates_the_original_turn():
         restored=request('ad_copy.csv',strict=True,chat=url)
         assert restored['restore'] and restored['response']=='bound'
         assert restored['library']=='https://chatgpt.com/library?file_id=libfile_abcd'
+        page.evaluate("""() => document.querySelector('[data-message-id=bound]').insertAdjacentHTML(
+            'beforeend','<button aria-label="Download ad_copy.csv">Download</button><button>ad_copy.csv</button>')""")
+        assert request('ad_copy.csv',strict=True,chat=url,recover=True)==restored
+        assert 'Ambiguous' in request('ad_copy.csv',recover=True)['reason']
+        page.evaluate("""() => document.querySelector('td').insertAdjacentHTML(
+            'afterend','<td><a href="/library?file_id=libfile_aabb">Another</a></td>')""")
+        assert 'Ambiguous' in request('ad_copy.csv',strict=True,chat=url,recover=True)['reason']
         assert not request('man-cave.jpg',strict=True,chat=url)['clicked']
         page.evaluate("document.querySelector('[data-message-author-role=user]').remove()")
         assert not request('ad_copy.csv',strict=True,chat=url,recover=True)['clicked']

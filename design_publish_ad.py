@@ -91,6 +91,8 @@ def public(value):
     reason = (value.get('blocked_collection') or {}).get('reason') or value.get('detail') or ''
     review_kind = 'provider' if POLICY_BLOCK.search(str(reason)) else 'delivery'
     review_label = f'Needs {review_kind} review · {saved_count(value)}/3 covers saved' if needs_review and value['stage'] != 'generating' else None
+    if value.get('recovered_set_ready') and value['stage'] == 'failed':
+        review_label = 'Photoshop recovery ready · review all 3 covers'
     detail = 'ChatGPT is still generating; waiting for finished attachments' if generating else str(value.get('detail') or '')
     if value['stage'] == 'failed' and 'moderation_blocked' in detail.casefold():
         detail += ' Reserve rooms apply only to retryable technical failures; this provider rejection requires review.'
@@ -238,7 +240,7 @@ def dashboard(job_id=None, *, recovery_ids=None):
                     entry['cover_issue'] = dict(state=issue['state'], since=issue['first_seen'],
                         draft=bool(issue.get('draft_before_send')), message=index+1, cause=issue.get('cause'))
                 entry.update(attempts=retry.get('attempts', 0), due=retry.get('next_at', 0),
-                             blocked=bool(value.get('draft_blocked') or value.get('blocked_collection')),
+                             blocked=bool(value.get('draft_blocked') or value.get('blocked_collection') or value.get('recovered_set_ready')),
                              checkpoint=value.get('cover_index'), dependency=row['upload_stage'] != 6)
             jobs.append(entry)
         # A reconciled receipt must yield the header to genuinely pending work.
@@ -560,6 +562,10 @@ def _step(key, value, job, event, age):
         if not value.get('handoff_started_at'):
             value['handoff_started_at'] = time.time() - age
         write(key, value)
+    if stage == 'generating' and (value.get('blocked_collection') or {}).get('photoshop'):
+        # The saved export itself can report moderation on every poll.
+        from ads_partial_delivery import advance as recover_export
+        return recover_export(value, event)
     if stage in ('opening', 'generating') and event.get('state') in ('failed', 'blocked'):
         from ads_auto_recovery import POLICY_BLOCK
         reason = str(event.get('reason') or 'Check the Meta Ads conversation for the blocked step.')[:600]

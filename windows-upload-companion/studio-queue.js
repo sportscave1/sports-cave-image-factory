@@ -134,9 +134,11 @@
     }
   }
   async function adRoom(token,step,owner,journal) {
-    const stage=journal.protocol.stages[journal.index];
     const chat=owner.chat_url;
-    if(!stage || !journal.providerRejected || journal.chatUrl!==chat || journal.job!==owner.id ||
+    const exported=step.exportRecovery && journal.retired && journal.index===3 &&
+      journal.state==='submitted' && owner.exportRecovery;
+    const stage=exported ? {marker:'Sports Cave automatic ad job '+owner.id} : journal.protocol?.stages[journal.index];
+    if(!stage || (!exported && (journal.retired || !journal.providerRejected || journal.chatUrl!==chat)) || journal.job!==owner.id ||
         step.ad!==owner.id || !await ownedAdTab(owner))return;
     const rooms=owner.adRooms||{};
     const saved=rooms[step.id];
@@ -158,8 +160,10 @@
       if((await message('prepare'))?.state!=='prepared' || !await same())return;
       const fresh=await staffRead(adStorage);
       if(!fresh || fresh.id!==owner.id || fresh.tab!==owner.tab)return;
-      await staffWrite('adOwner:'+owner.receipt,{id:owner.id,tab:owner.tab,windowId:owner.windowId,chat_url:chat});
-      await staffWrite(adStorage,{...fresh,adRooms:{...rooms,[step.id]:{stage:stage.marker,marker:step.marker,chat,order:saved?.order??Object.keys(rooms).length}}});
+      const adRooms={...rooms,[step.id]:{stage:stage.marker,marker:step.marker,chat,order:saved?.order??Object.keys(rooms).length}};
+      await staffWrite('adOwner:'+owner.receipt,{id:owner.id,tab:owner.tab,windowId:owner.windowId,chat_url:chat,
+        ...(exported?{exportRecovery:true,adRooms}:{})});
+      await staffWrite(adStorage,{...fresh,adRooms});
       if(!await same())return;
       const permit=await request(token,'send',step);
       if(permit.sent && permit.marker===step.marker)await message('send');
