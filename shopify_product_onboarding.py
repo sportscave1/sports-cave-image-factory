@@ -150,21 +150,30 @@ def drain(db, config=None, limit=10, renew=None, stop=None):
 
     Existing failed/processing receipts survive restart. Use the edition mirror
     retry schedule (30s exponential, capped at one hour), without a retry cutoff.
+    When a throttled delivery is due, give it one of the four delivery slots.
+    Keep the fifth for older work, including scans and metadata reviews.
     """
     with db.connect() as conn, conn.cursor() as cur:
         cur.execute("""WITH due AS (
-            SELECT *,CASE WHEN status='received' AND webhook_id NOT LIKE 'edition-recovery-%%'
-                          THEN 0 ELSE 1 END AS lane FROM webhook_events
+            SELECT *,CASE
+                WHEN webhook_id LIKE 'edition-recovery-%%' THEN 2
+                WHEN status='received' THEN 0
+                WHEN status='failed' AND COALESCE((payload->>'_onboarding_attempts')::int,0) <= 3
+                  AND (error_message LIKE 'Shopify GraphQL sync failed. Errors:%%THROTTLED%%'
+                       OR error_message LIKE 'Shopify GraphQL sync failed. Status: 429.%%')
+                  THEN 1
+                ELSE 2 END AS lane FROM webhook_events
             WHERE lower(replace(topic,'_','/')) IN ('products/create','products/update','editions/onboard')
               AND status IN ('received','processing','failed','retry','pending')
               AND (processed_at IS NULL OR processed_at <= now() -
                    least(3600,30*power(2,least(COALESCE((payload->>'_onboarding_attempts')::int,0),7))) * interval '1 second')
             ), ranked AS (
-              SELECT *,row_number() OVER(PARTITION BY lane ORDER BY
+              SELECT *,bool_or(lane=1) OVER () AS retry_due,
+                row_number() OVER(PARTITION BY lane ORDER BY
                 CASE WHEN lane=0 THEN received_at END ASC,
                 COALESCE(processed_at,received_at),webhook_id) AS position FROM due)
             SELECT webhook_id,topic,payload,shop_domain FROM ranked
-            ORDER BY (position-1)/(CASE WHEN lane=0 THEN 4 ELSE 1 END),lane,position
+            ORDER BY (position-1)/(CASE WHEN lane<>0 THEN 1 WHEN retry_due THEN 3 ELSE 4 END),lane,position
             LIMIT %s""", (limit,))
         rows = list(cur.fetchall())
     completed = 0

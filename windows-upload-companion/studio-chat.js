@@ -20,7 +20,7 @@
     copy.querySelectorAll('br, p, div').forEach(el => el.append(' '));
     return clean(copy.textContent);
   }
-  const stagePattern=/^SC_AD_STAGE: [a-f0-9]{64}$/;
+  const stagePattern=/^(?:SC_AD_STAGE: [a-f0-9]{64}|Sports Cave automatic ad job [a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
   const roomPattern=/^SC_STUDIO_[a-f0-9]{32}_[123]_\d+$/;
   let bindings=[];
   function users() {

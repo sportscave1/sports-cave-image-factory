@@ -65,6 +65,24 @@ def test_posting_guard_rejects_partial_package():
         ads._post_request({'blocked_collection': {'excluded':['man-cave.jpg']}})
 
 
+@pytest.mark.parametrize('change', [
+    dict(posting_id='posted'), dict(source='new_ads'), dict(cover_index=3),
+    dict(artifacts={'man-cave.jpg': {'id':'existing'}}), dict(review_failed_covers={'2': True}),
+    dict(unavailable_covers={'2': 'No file returned.'}),
+    dict(blocked_collection=dict(excluded=['architectural-wall.jpg'])),
+])
+def test_play_never_infers_photoshop_from_missing_exports(change):
+    value = dict(source='creative_refresh', stage='failed', cover_index=4,
+                 unavailable_covers={'2': 'Image 3 was blocked by the image provider’s safety system '
+                                          '(moderation_blocked). No image was returned.'},
+                 blocked_collection=dict(excluded=['man-cave.jpg']))
+    assert partial.refresh_rejections(value) == [2]
+    assert not partial.prepare_available(value)
+    value.update(change)
+    partial.resume_saved_stages(value, play=True)
+    assert not value['blocked_collection'].get('photoshop')
+
+
 def test_real_receipts_for_available_exports_rejected_slot_never_accepted(batch):
     value = batch.read()
     assert partial.begin(value, 'moderation_blocked: man-cave.jpg missing')

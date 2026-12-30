@@ -88,8 +88,9 @@ def test_no_automatic_retry_on_unverified_input_or_manual_review(monkeypatch, ca
     assert value['stage'] == 'failed' and 'placement_retries' not in job
 
 
-@pytest.mark.parametrize('prior_rejection', [False, True])
-def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection):
+@pytest.mark.parametrize('prior_rejection,refresh,exported', [
+    (False, False, False), (True, False, False), (False, True, False), (False, True, True)])
+def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection, refresh, exported):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
@@ -134,7 +135,15 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     value = dict(fixture('Canada' if prior_rejection else 'Australia'), requester='admin', sport='MMA', country='Australia',
                  product_gid=pid, cover_index=0, folder='/Fixture/Ads')
     job = value['upload']
-    value['folder'] += '/new-ads-' + job
+    if refresh:
+        import ads_page
+        context = dict(winning_headline='Winner', winning_primary_text='Original copy',
+                       source_winner=dict(image_sha256='a'*64, creative_format='INSTANT_EXPERIENCE'))
+        result = ads_page.build_ads_result_record('Fixture Edition', 'MMA', 'Australia',
+            'Instant Experience', product_id='123', product_url='https://sportscave.com.au/products/fixture',
+            variation_token='test', creative_refresh_context=context)
+        value.update(source='creative_refresh', result=result)
+    value['folder'] += ('/refresh-' if refresh else '/new-ads-') + job
     chat = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
     with store() as conn, conn.cursor() as cur:
         cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)', (ads.PREFIX+job,json.dumps(value)))
@@ -156,9 +165,57 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
         Image.new('RGB',(1024,1024),colour).save(out,'JPEG')
         return out.getvalue()
 
+    if exported:
+        import ads_companion_controls as controls
+        monkeypatch.setattr(staff, 'can_control_queues', lambda _: True)
+        monkeypatch.setattr(ads, '_post_request', lambda _: pytest.fail('Unexpected posting'))
+        names = list(ads.COVERS.values())
+        value.pop('prompt')
+        missing = {str(i): f'Image {i+1} was rejected by the provider’s safety system (moderation_blocked). '
+                           'No image was returned. No retry attempted.' for i in (1, 2)}
+        value.update(stage='failed', chat_url=chat, cover_index=4, unavailable_covers=missing,
+                     blocked_collection=dict(reason='Unavailable', excluded=names[1:], started_at=1,
+                                             state='needs_download_review'))
+        ads.write(ads.PREFIX+job, value)
+        controls.action(admin, job, 'play')
+        response = ads.tick(token, dict(id=job, state='blocked', transfer_failed=True))['job']
+        assert response['missing'] == ['ad_copy.csv', names[0]] and response['preflight']
+        assert response['export_recovery'] and not response.get('repair')
+
+        def read():
+            with store() as conn, conn.cursor() as cur:
+                cur.execute('SELECT value FROM app_settings WHERE key=%s', (ads.PREFIX+job,))
+                return cur.fetchone()['value']
+
+        saved = read()
+        assert saved['blocked_collection']['started_at'] > 1
+        originals = {n:dict(id=n, rev='rev', size=12, hash=n) for n in response['missing']}
+        ads.write(ads.PREFIX+job, dict(saved, artifacts=originals))
+        for i, colour in [(1, 'blue'), (2, 'red')]:
+            reply = ads.tick(token, dict(id=job, state='blocked'))['job']
+            step = reply['export_studio']
+            assert reply['missing'] == [] and f'_{i+1}_0 ' in step['prompt']
+            assert not step['sent'] and step == ads.tick(token, {})['job']['export_studio']
+            sent = send(step, 'send')
+            send(step, 'send', status=409)
+            room = send(sent, 'room', image('black'), marker=sent['marker'])
+            assert send(room, 'plan')['ad_frame']
+            assert send(room, 'output', image(colour), slot=2) == {}
+            send(room, 'output', image(colour), slot=2, status=409)
+            assert read()['cover_index'] == 4
+        final = read()
+        assert final['recovered_rejections'] == missing and final['recovered_set_ready']
+        assert final['stage'] == 'failed' and 'review' in ads.public(final)['label']
+        assert all(final['artifacts'][n] == receipt for n, receipt in originals.items())
+        assert len(final['artifacts']) == 4 and 'posting_id' not in final and not ads.tick(token, {})
+        return
+
     first = dict(image=True,complete=not prior_rejection,unavailable=prior_rejection,reviewFailed=prior_rejection)
     assert poll(0,**first)['cover_stage']['index'] == 1
     blocked = dict(unavailable=True, complete=False, image=False, providerRejected=True)
+    if refresh:
+        with pytest.raises(ValueError, match='reserved Photoshop'):
+            receipts.receive(token, job, list(ads.COVERS.values())[1], chat, 'studio-forged', b'fake')
     step = poll(1,**blocked)['studio']
     if prior_rejection:
         assert '_1_0 ' in step['prompt'] and 'Room 1' in step['prompt']
@@ -171,10 +228,16 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
         step = poll(1,**blocked)['studio']
         assert '_2_0 ' in step['prompt'] and 'Room 2' in step['prompt']
     assert 'solid deep black' in step['prompt'] and 'SC_STUDIO_' in step['prompt']
-    visual = stages._standard(value['result']['master_prompt'])[1][1]
-    for key in ('SCENE: ', 'HEADLINE: ', 'FOOTER SECOND LINE ('):
-        line = next(x for x in visual.splitlines() if x.startswith(key))
-        assert line.split(': ',1)[1].split(' GLAZING:')[0] in step['prompt']
+    if refresh:
+        headlines = result['creative_refresh_context']['refresh_plan']['on_image_headlines']
+        assert 'WINNER_IE' in step['prompt'] and 'CLAIM YOUR EDITION' in step['prompt']
+        assert f'Line 1 exactly “{headlines[1]}”' in step['prompt']
+        assert 'Original copy' not in step['prompt'] and 'Fixture Edition' not in step['prompt']
+    else:
+        visual = stages._standard(value['result']['master_prompt'])[1][1]
+        for key in ('SCENE: ', 'HEADLINE: ', 'FOOTER SECOND LINE ('):
+            line = next(x for x in visual.splitlines() if x.startswith(key))
+            assert line.split(': ',1)[1].split(' GLAZING:')[0] in step['prompt']
     assert 'Verified original' not in step['prompt']
     assert poll(1,image=True,complete=True)['studio'] == step
     sent = send(step,'send')
@@ -232,6 +295,28 @@ def test_frozen_room_prompt_by_market(country):
         assert 'Shopify' not in scene and 'GLAZING:' not in scene
         if 'glazing requirement using ' in visual:
             assert visual.split('glazing requirement using ')[1].split(', consistent with')[0] in scene
+
+
+@pytest.mark.parametrize('sent', [True, False])
+def test_unsent_permit_recovery_is_bounded_and_never_replays(monkeypatch, sent):
+    from ads_studio import transfer
+    monkeypatch.setattr(studio, 'admin', lambda _: None)
+    job = dict(index=2, id='studio', version='v', name=list(ads.COVERS.values())[2],
+               sent=sent, rooms=[], marker='original', prompt='unchanged')
+    value = dict(stage='generating', upload='job', cover_index=2, ad_studio=job)
+    event = dict(id='studio', version='v', ad='job', action='pause', reason='transfer')
+    if not sent:
+        for n in (1, 2):
+            assert transfer(value, {}, event, b'') == {}
+            assert job['permit_retries'] == n and value['stage'] == 'generating'
+            assert job['prompt'] == 'unchanged' and job['marker'] == 'original'
+            with pytest.raises(ValueError):
+                transfer(value, {}, dict(event, action='send'), b'')
+            event['version'] = job['version']
+    assert transfer(value, {}, event, b'') == {}
+    assert job['sent'] is sent and value['stage'] == 'failed'
+    assert ('still unsent' in value['detail']) is (not sent)
+    assert job.get('permit_retries', 0) == (0 if sent else 2)
 
 
 @pytest.mark.parametrize('reason,reviewed,expected', [

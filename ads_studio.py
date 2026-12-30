@@ -15,6 +15,29 @@ def _step(value):
     return step
 
 
+def _refresh_scene(result, index):
+    """Use only the frozen footer and the winner already in the bound Ads chat."""
+    from ads_refresh_distinct import active
+
+    context = result.get('creative_refresh_context') or {}
+    plan = context.get('refresh_plan') or {}
+    headlines = plan.get('on_image_headlines') or []
+    if (not active(plan) or result.get('campaign_type') != 'Instant Experience'
+            or len(headlines) != 3 or not (context.get('source_winner') or {}).get('image_sha256')
+            or f"Refresh {index+1} headline: {headlines[index]}" not in result['master_prompt'].splitlines()):
+        raise ValueError('Check the saved Creative Refresh winner and footer before Photoshop placement.')
+    return (
+        f"Empty room for refresh {index+1}. Use the original WINNER_IE banner attached in this chat "
+        "only for its room type, atmosphere and lighting. Keep the same room type. Change the camera "
+        "position and room layout so this photograph differs from the winner and the other rooms. "
+        "Do not reproduce any artwork or people. Keep the whole frame above the footer.\n"
+        "Full-width opaque near-black footer, bottom 18–20%, thin muted-gold separator, 64–72 px "
+        "side margins. Two centred lines only, no supporting text. "
+        f"Line 1 exactly “{headlines[index]}” in 42–48 px regular ivory serif, antique-gold 100 "
+        "with a fine underline beneath the number only. Line 2 exactly “CLAIM YOUR EDITION” "
+        "in 26–28 px antique gold.")
+
+
 def _start(value, index):
     from mockup_studio import _master, _portrait, admin
     from mockup_studio_prompts import ADS, ad_scene, room_prompt
@@ -33,14 +56,42 @@ def _start(value, index):
     store = Dropbox()
     source = _master(store, pid)
     portrait = _portrait(store, source)
-    visual = _standard(value['result']['master_prompt'])[1][index]
+    if value.get('source') == 'creative_refresh':
+        scene = _refresh_scene(value['result'], index)
+    else:
+        scene = ad_scene(_standard(value['result']['master_prompt'])[1][index], portrait)
     seed = uuid4().hex
     marker = f'SC_STUDIO_{seed}_{index+1}_0'
     folder = store.context['root_path'].rstrip('/') + '/Mockup Studio/Ads/' + seed
     return dict(id=seed, version=uuid4().hex, index=index, name=list(COVERS.values())[index],
                 pid=pid, source=source, portrait=portrait, mode=ADS, review=False,
                 folder=folder, rooms=[], outputs=[], sent=False, marker=marker,
-                prompt=room_prompt(marker, ad_scene(visual, portrait), portrait))
+                prompt=room_prompt(marker, scene, portrait))
+
+
+def recover_export(value, payload):
+    """Keep the export retired. Place missing slots under the existing Ads lease."""
+    from ads_partial_delivery import refresh_rejections
+    from design_publish_ad import CHAT, COVERS
+
+    slots = refresh_rejections(value)
+    receipts = value.get('artifacts') or {}
+    required = {'ad_copy.csv', *(name for i, name in enumerate(COVERS.values()) if i not in slots)}
+    if (not slots or not value.get('resume_token') or not CHAT.fullmatch(value.get('chat_url', ''))
+            or not all(all(receipts.get(name, {}).get(k) for k in ('id', 'rev', 'hash', 'size'))
+                       for name in required)):
+        raise ValueError('Check original refresh exports before Photoshop placement.')
+    if not value.get('ad_studio'):
+        value['ad_studio'] = dict(_start(value, slots[0]), held_index=4)
+        value.update(last_chat_activity_at=time.time(),
+                     detail=f'Image {slots[0]+1} · Waiting for the saved export and an empty chat editor')
+    job = value['ad_studio']
+    if job['index'] != slots[0] or job.get('held_index') != 4:
+        raise ValueError('The saved Photoshop cover changed.')
+    if time.time() - value['last_chat_activity_at'] > 3600:
+        raise ValueError('Check the original export chat and Photoshop before resuming.')
+    value['cover_alert'] = f"Image {slots[0]+1} of 3 · Photoshop fallback"
+    return dict(payload, export_studio=_step(value))
 
 
 def checkpoint(value, event):
@@ -50,7 +101,7 @@ def checkpoint(value, event):
              and proof.get('id') == stage_id(value['upload'], index)
              and value.get('chat_url') and event.get('chat_url') == value['chat_url'])
     if not value.get('ad_studio'):
-        if (value.get('source') == 'creative_refresh' or not bound
+        if (not bound or value.get('posting_id')
                 or event.get('state') not in ('submitted', 'blocked')
                 or event.get('ad_outcomes') is not True or event.get('finished') is not True
                 or event.get('generating') is not False or proof.get('unavailable') is not True
@@ -137,8 +188,13 @@ def transfer(value, requester, event, data):
     studio._match(job, event)
     index = job['index']
     held = job.get('held_index', index)
+    export = held == 4 and (value.get('blocked_collection') or {}).get('photoshop')
+    if export:
+        from ads_partial_delivery import refresh_rejections
+        if refresh_rejections(value)[:1] != [index]:
+            raise ValueError('The rejected export slot changed.')
     if (event['ad'] != value['upload'] or held != value['cover_index'] or value.get('posting_id')
-            or not 0 <= index <= held < 3 or job['name'] in value.get('artifacts', {})
+            or not (export or 0 <= index <= held < 3) or job['name'] in value.get('artifacts', {})
             or job['name'] != list(COVERS.values())[index] or value['stage'] != 'generating'):
         raise ValueError('The active cover changed.')
     action = event['action']
@@ -174,6 +230,17 @@ def transfer(value, requester, event, data):
             room=job['rooms'][0]['id'], source=job['source']['id'], rev=job['source']['rev'])
         value.pop('ad_studio')
         value.pop('cover_alert', None)
+        if export:
+            blocker = value['blocked_collection']
+            blocker['excluded'].remove(job['name'])
+            value.setdefault('recovered_rejections', {})[str(index)] = value['unavailable_covers'].pop(str(index))
+            value.update(last_chat_activity_at=time.time(), detail=f'Photoshop image {index+1} verified and saved')
+            if not blocker['excluded']:
+                value.pop('blocked_collection')
+                value.pop('unavailable_covers')
+                value.update(stage='failed', recovery_checked_version=1, recovered_set_ready=True,
+                             detail='All three covers and copy saved. Review the recovered set before pressing Play to continue to Posting.')
+            return {}
         if index < held:
             value['unavailable_covers'].pop(str(index))
             value['review_failed_covers'].pop(str(index))
@@ -190,6 +257,15 @@ def transfer(value, requester, event, data):
         # A transient plan, poll or output transfer can fail before the
         # desktop receives an acknowledgement. Never replay a room request.
         # Rotate the version so a late response cannot occupy a retried slot.
+        if (reason == 'transfer' and job.get('sent') is False and not job['rooms']
+                and not job.get('planned') and job.get('permit_retries', 0) < 2):
+            # No send permit committed. The next poll must recheck the exact
+            # draft and obtain a fresh permit. A late old permit cannot win.
+            retries = job.get('permit_retries', 0) + 1
+            job.update(permit_retries=retries, version=uuid4().hex)
+            value.update(last_chat_activity_at=time.time(),
+                         detail=f'Image {index+1} · Rechecking unsent room request ({retries}/2)')
+            return {}
         saved_room = job.get('sent') and len(job['rooms']) == 1
         retryable = reason == 'transfer' or (reason in ('photoshop', 'host') and job.get('planned'))
         if saved_room and retryable and not job.get('review') and not job.get('review_opened'):
@@ -200,7 +276,9 @@ def transfer(value, requester, event, data):
                 value.update(last_chat_activity_at=time.time(),
                              detail=f'Image {index+1} · Retrying saved Photoshop {operation} ({retries+1}/2)')
                 return {}
-        if reason == 'transfer' and not job['rooms']:
+        if reason == 'transfer' and job.get('sent') is False and not job['rooms']:
+            message = 'Room request still unsent. Keep the draft open and press Play to resume.'
+        elif reason == 'transfer' and not job['rooms']:
             message = 'Room transfer or image validation failed. Keep the room chat open to retry.'
         value.update(stage='failed', recovery_checked_version=1,
                      detail=f"Image {index+1} · " + message)

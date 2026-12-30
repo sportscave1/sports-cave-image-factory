@@ -44,7 +44,7 @@ def receive(token, job_id, name, chat_url, response_id, data):
         if not row:
             raise ValueError('Ad job not found.')
         value = row['value']
-        if value.get('source') == 'new_ads' and (value.get('upload') != job_id or response_id.startswith('studio-')):
+        if value.get('source') in ('new_ads', 'creative_refresh') and (value.get('upload') != job_id or response_id.startswith('studio-')):
             raise ValueError('Invalid job or reserved Photoshop response.')
         user = DEFAULT_STORE.get_user(value['requester'])
         ads.check_request(user, value['sport'], value['country'])

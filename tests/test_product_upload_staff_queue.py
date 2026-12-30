@@ -75,7 +75,7 @@ def test_display_checkpoint_preserves_action_identity(stage, detail, phase, labe
 
 
 def test_upload_status_distinguishes_live_publication_from_final_mapping():
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     from companion_status_payload import payload
     row = dict(id=uuid4(), intake_id=uuid4(), stage=5, title='Art', updated_at=datetime.now(timezone.utc),
                storefront='https://example.org/product')
@@ -85,6 +85,11 @@ def test_upload_status_distinguishes_live_publication_from_final_mapping():
                           ('Companion mapping needs attention. Retrying the saved PSD.', 'retry')]:
         job = queue.display_job(dict(row, message=detail))
         assert job['phase'] == phase and job['stage'] == 5 and job['percent'] < 100
+    delayed = queue.display_job(dict(row, updated_at=row['updated_at']-timedelta(minutes=11),
+                                     message='Shopify published · waiting for Edition Ops sync'))
+    assert delayed['label'] == 'Shopify live · Edition Ops sync delayed'
+    assert delayed['stalled'] and delayed['phase'] == 'stalled' and not delayed['restartable']
+    assert delayed['storefront'] == row['storefront'] and 'Do not republish' in delayed['detail']
     ready = queue.display_job(dict(row, stage=7, message=queue.ROOM_READY, storefront=''))
     assert payload(dict(jobs=[ready]))['jobs'][0]['shopify_resumable']
 
@@ -595,6 +600,18 @@ def test_cancel_blocks_persisted_intake_writes_and_explicit_restart_clears_it(st
     queue.restart(key, {'id':'staff'}, stopped['updated_at'])
     with Intakes(store).locked(str(intake), 'desktop') as (row, _):
         assert not row['data'].get('staff_upload_cancelled')
+
+
+def test_stalled_room_header_points_to_original_chat_without_offering_replay():
+    from datetime import datetime, timedelta, timezone
+    row = dict(id=uuid4(), stage=5, title='Synthetic artwork', storefront='', chat_url=CHAT,
+               updated_at=datetime.now(timezone.utc) - timedelta(minutes=11))
+    for n, room in enumerate(('Man Cave', 'Office', 'Living Room'), 1):
+        job = queue.display_job(dict(row, message=f'ChatGPT · {room} · one room at a time'))
+        assert job['phase'] == 'stalled' and job['checkpoint'] == n
+        assert job['label'] == f'{n}/3 {room} · open chat'
+        assert job['chat_url'] == CHAT and not job['restartable']
+        assert 'Do not resend' in job['detail']
 
 
 def test_slow_submitted_upload_remains_pending_without_false_failure(store, monkeypatch):

@@ -1,7 +1,7 @@
 """Isolated PostgreSQL onboarding: public Brock identity, simulated history/orders only."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
 import threading
@@ -133,7 +133,7 @@ def state(database, monkeypatch):
     monkeypatch.setattr('product_sport_tag_sync.sync_product_sport_tags',lambda *a,**k:dict(status='verified',review=[]))
     product=dict(shopify_product_id=PID,legacy_resource_id=PID.rsplit('/',1)[-1],title='Peter Brock — King of the Mountain',
         handle='peter-brock-king-of-the-mountain-wall-art',status='ACTIVE',vendor='Sports Cave',product_type='Framed Art',
-        created_at='2026-10-19T09:28:59Z',metafields=[],tags=['sc-upload-2f31a872ebc54dcb8e9ea83bcf31bc11','sc-edition-limit-100'],
+        created_at=(onboarding.now()-timedelta(hours=1)).isoformat(),metafields=[],tags=['sc-upload-2f31a872ebc54dcb8e9ea83bcf31bc11','sc-edition-limit-100'],
         online_store_url='https://fixture.invalid/brock',_edition_registration_canonical=True)
     monkeypatch.setattr(db.shopify_sync,'fetch_product_by_shopify_id',lambda *a,**k:deepcopy(product))
     history=Mock(return_value=({'orders':{'nodes':[],'pageInfo':{'hasNextPage':False}}},'2026-04'))
@@ -370,6 +370,16 @@ def test_bounded_page_resume_and_overlap(state):
     assert (datetime.fromisoformat(checkpoint['checkpoint'])-__import__('datetime').timedelta(minutes=10)).isoformat() in calls[2]['query']
 
 
+def test_older_product_requires_complete_history_access(state):
+    sql, product, api = state
+    product['created_at'] = (onboarding.now()-timedelta(days=61)).isoformat()
+    api.return_value = ({'currentAppInstallation': {'accessScopes': [{'handle': 'read_orders'}]}}, '2026-04')
+    deliver()
+    assert not rows(sql, 'edition_products')
+    receipt, = rows(sql, 'webhook_events')
+    assert receipt['status'] == 'pending' and 'complete order-history access' in receipt['error_message']
+
+
 def test_unknown_or_expired_history_fails_closed(state):
     sql,p,api=state
     p['metafields']=[{'namespace':'sports_cave','key':'edition_status','value':'expired'}]
@@ -562,6 +572,38 @@ def test_new_delivery_priority_with_reserved_retry_capacity(state,monkeypatch):
     onboarding.drain(db,limit=5)
     assert all(e.startswith('fresh-') for e in processed[:4])
     assert processed[4]=='old-retry'
+
+
+def test_throttle_retry_respects_backoff_and_progresses_alongside_new_and_old_work(state, monkeypatch):
+    sql, _, _ = state
+    sql.execute("""INSERT INTO webhook_events(webhook_id,topic,status,payload,received_at)
+        SELECT 'review-'||i,'products/update','pending','{}',now()-interval '1 day'
+        FROM generate_series(1,800) AS i""")
+    for i in range(8):
+        sql.execute("""INSERT INTO webhook_events(webhook_id,topic,status,payload,received_at)
+            VALUES(%s,'products/create','received','{}',now())""", ('fresh-'+str(i),))
+    throttled = "Shopify GraphQL sync failed. Errors: [{'extensions': {'code': 'THROTTLED'}}]"
+    for key, attempts, age, error in [
+            ('not-due', 1, 15, throttled), ('repeated', 4, 700, throttled),
+            ('edition-recovery-scan', 1, 600, throttled), ('unrelated', 1, 500, 'Network error'),
+            ('create', 1, 120, throttled), ('update', 1, 80, 'Shopify GraphQL sync failed. Status: 429. Response: ')]:
+        sql.execute("""INSERT INTO webhook_events(webhook_id,topic,status,payload,received_at,processed_at,error_message)
+            VALUES(%s,%s,'failed',%s::jsonb,now()-interval '1 hour',now()-%s*interval '1 second',%s)""",
+            (key, 'products/create' if key=='create' else 'products/update',
+             json.dumps({'_onboarding_attempts': attempts}), age, error))
+    seen = []
+    def process(row, database, config):
+        seen.append(row['webhook_id'])
+        database._update_webhook_event_status(row['webhook_id'], 'processed')
+    monkeypatch.setattr(onboarding, 'process_receipt', process)
+    for expected in ('create', 'update'):
+        seen.clear()
+        assert onboarding.drain(db, limit=5) == 5
+        assert all(key.startswith('fresh-') for key in seen[:3])
+        assert seen[3] == expected and seen[4].startswith('review-')
+    seen.clear()
+    onboarding.drain(db, limit=5)
+    assert all(key.startswith(('fresh-', 'review-')) for key in seen)
 
 
 def test_scan_receipt_failure_retains_checkpoint_and_replay_is_idempotent(state,monkeypatch):

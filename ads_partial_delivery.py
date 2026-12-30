@@ -7,11 +7,46 @@ def saved_count(value):
     return sum(name in (value.get('artifacts') or {}) for name in ads.COVERS.values())
 
 
-def resume_saved_stages(value):
+def refresh_rejections(value):
+    """Only confirmed, slot-specific refusals from a completed staged export."""
+    import re
+    from design_publish_ad import COVERS
+
+    missing = value.get('unavailable_covers') or {}
+    blocker = value.get('blocked_collection') or {}
+    if (value.get('source') != 'creative_refresh' or value.get('cover_index') != 4
+            or value.get('posting_id') or value.get('partial_posting') or not missing
+            or value.get('review_failed_covers') or not set(missing) <= {'0', '1', '2'}):
+        return []
+    names = list(COVERS.values())
+    slots = sorted(map(int, missing))
+    excluded = blocker.get('excluded') or []
+    if len(excluded) != len(slots) or set(excluded) != {names[i] for i in slots}:
+        return []
+    for i in slots:
+        if (names[i] in (value.get('artifacts') or {}) or str(i) in value.get('studio_covers', {})
+                or not re.match(rf"Image {i+1} was (?:rejected|blocked) by the (?:image )?provider['’]s "
+                                r"safety system \(moderation_blocked\)\. No image was returned\.",
+                                str(missing[str(i)]), re.I)):
+            return []
+    return slots
+
+
+def resume_saved_stages(value, *, play=False):
     """Lift the old staged review hold only on an explicit resume, never a poll."""
+    if not play and (value.get('blocked_collection') or {}).get('photoshop'):
+        raise ValueError('Use Play to resume the saved Photoshop recovery.')
     if (value.get('stage') == 'failed' and value.get('cover_index') == 4
             and value.get('unavailable_covers') and not value.get('posting_id')):
-        (value.get('blocked_collection') or {}).pop('review_only', None)
+        blocker = value.get('blocked_collection') or {}
+        if blocker:
+            # A queued Play gets its full download window on first claim.
+            blocker.pop('started_at', None)
+            blocker.update(state='collecting')
+            if play and refresh_rejections(value):
+                blocker['photoshop'] = True
+            if not blocker.get('photoshop'):
+                blocker.pop('review_only', None)
 
 
 def _available_routes(value):
@@ -48,6 +83,8 @@ def posting_routes(value):
 
 
 def prepare_available(value):
+    if refresh_rejections(value) or (value.get('blocked_collection') or {}).get('photoshop'):
+        return False
     if value.get('source') == 'new_ads':
         return False  # Keep completed exports for review. Never submit a partial New Ads pack.
     routes = _available_routes(value)
@@ -79,6 +116,18 @@ def advance(value, event):
     # Queued collection starts its deadline when it first owns the worker slot.
     blocker.setdefault('started_at', time.time())
     payload = delivery(value)
+    if blocker.get('photoshop'):
+        if not refresh_rejections(value):
+            raise ValueError('Check the saved rejection and cover receipts before Photoshop placement.')
+        payload.update(preflight=True, export_recovery=True)
+        if not payload['missing']:
+            from ads_studio import recover_export
+            reply = recover_export(value, payload)
+            ads.write(ads.PREFIX+value['upload'], value)
+            return reply
+        # A previous download failure may still be in Edge before it sees Play.
+        if event.get('resume_token') != value.get('resume_token'):
+            event = {}
     if not payload['missing'] or event.get('transfer_failed') is True or time.time()-blocker['started_at'] > 600:
         blocker['state'] = 'saved' if not payload['missing'] else 'needs_download_review'
         if not payload['missing'] and not blocker.get('review_only') and prepare_available(value):

@@ -60,7 +60,7 @@ async function observeUploadStage(local) {
   if (!stageChat(local).test(tab?.url||'') || (record.chatUrl && record.chatUrl!==tab.url)) return null;
   const stage=record.protocol.stages[record.index];
   const result=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
-    detectRejection:!record.refresh,marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+    detectRejection:true,marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if (!result?.owned || result.chat_url!==tab.url || stageStopped(local)) {
     if(local.adJob && record.state==='attention' && record.index>0){
       const failed=await staffRead(keyFor(stage.id));
@@ -147,6 +147,40 @@ async function receiveProductRoom(local,record,key,ticket) {
   } catch { await staffDiagnostic('room-native-review-required',{room:record.index}); }
   finally { placingRooms.delete(ticket.nonce); }
 }
+// Bounded display-only recovery. Never focus a window, navigate,
+// reload, issue a permit or treat a wake as proof that an image was returned.
+async function wakeRoomDisplay(local, record, key) {
+  const stage=record.protocol.stages[record.index];
+  const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
+  const prior=record.renderWake?.id===stage.id ? record.renderWake : null;
+  if (local.shopifyResume || record.roomReceipt || record.roomFailure || record.plate ||
+      (prior && (prior.count>=2 || Date.now()-prior.at<90000)) ||
+      !Number.isFinite(record.time) || Date.now()-record.time<60000 || !chrome.windows?.get) return;
+  const background=async()=>{
+    const tab=await tabs.get(local.chatTab);
+    if (!sameRoomOrigin(record,local.chatTab,tab) || tab.active!==false) return false;
+    const win=await chrome.windows.get(tab.windowId);
+    return win.focused===false && win.type==='normal' && win.state!=='minimized';
+  };
+  if (!await background()) return;
+  const view=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
+    marker:stage.marker,complete:stage.complete,anchor:record.protocol.stages[0].marker,
+    probeRender:{previous:record.protocol.stages[record.index-1]?.marker}},{frameId:0});
+  if (view?.wakeChat!==true || view.generating || view.complete || view.roomFailure || view.image ||
+      (view.chat_url && view.chat_url!==record.chatUrl)) return;
+  const fresh=await staffRead(staffJobKey), current=await staffRead(key);
+  if (fresh?.id!==local.id || fresh.stopRequested || fresh.shopifyResume || fresh.receipt!==local.receipt ||
+      fresh.chatTab!==local.chatTab || (fresh.chatUrl && fresh.chatUrl!==record.chatUrl) ||
+      current?.job!==local.id || current.retired || current.state!=='submitted' ||
+      current.index!==record.index || current.time!==record.time || current.chatUrl!==record.chatUrl ||
+      current.protocol?.stages[current.index]?.id!==stage.id || current.roomFailure || current.roomReceipt ||
+      current.plate || current.renderWake?.at!==record.renderWake?.at ||
+      current.roomOrigin?.tab!==record.roomOrigin.tab || current.roomOrigin?.window!==record.roomOrigin.window ||
+      stageStopped(local)) return;
+  await staffWrite(key,{...current,renderWake:{id:stage.id,at:Date.now(),count:(prior?.count||0)+1}});
+  if (await background() && !stageStopped(local))
+    await tabs.update(local.chatTab,{active:true,autoDiscardable:false});
+}
 async function continueUploadStages(local, status) {
   if (!local?.receipt || local.stopRequested || stageStopped(local) || ![1,2].includes(status?.version) ||
       !Number.isInteger(status.index) || status.index<0 || status.index>3) return;
@@ -157,6 +191,9 @@ async function continueUploadStages(local, status) {
     if(status.room_ticket && status.index===record.index)await receiveProductRoom(local,record,key,status.room_ticket);
     return;
   }
+  if (!local.adJob && status.version===2 && status.index<3 &&
+      status.index===record.index && record.state==='submitted')
+    return wakeRoomDisplay(local,record,key).catch(()=>staffDiagnostic('room-display-unavailable',{room:record.index}));
   if(status.index===0)return;
   const advancing = record.state==='submitted' && status.index===record.index+1;
   // A legacy Ads draft check counted a non-editable suggestion as user text.
@@ -193,7 +230,7 @@ async function continueUploadStages(local, status) {
   // the checkpoint. Never paste into somebody's draft or a different chat.
   const prior=record.protocol.stages[status.index-1];
   const observed=await companionMessage(local.chatTab,{type:'project:room-state',chatUrl:record.chatUrl,
-    detectRejection:!record.refresh,checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
+    detectRejection:true,checkEditor:Boolean(local.adJob && retry),marker:prior.marker,complete:prior.complete,anchor:record.protocol.stages[0].marker},{frameId:0}).catch(()=>null);
   if(retryReference && (observed?.chat_url!==record.chatUrl || !observed.image || !observed.complete))return;
   if (preparedCheck && (observed?.preparedSupport!==true || observed?.chat_url!==record.chatUrl || !observed?.image || !observed?.complete ||
       fresh.receipt!==local.receipt || fresh.chat_url!==record.chatUrl || !observed.owned || tab.pendingUrl ||
@@ -242,13 +279,15 @@ async function continueUploadStages(local, status) {
     if (stageStopped(local)) return;
     let prompt=!local.adJob && index===3 && status.recovered?.length ? status.recovery_finish : stage.prompt;
     if(local.adJob && index===3 && status.placed?.length){
+      // Refresh has a different CSV heading. Keep its template and leave the
+      // verified Photoshop slots out of every export instruction.
       const placed=new Set(status.placed);
       const slots=[...placed].map(i=>Number(i)+1).join(', ');
       const remaining=['collector-hallway.jpg','architectural-wall.jpg','man-cave.jpg'].filter((_,i)=>!placed.has(String(i)));
       const files=[...remaining,'ad_copy.csv'].join(', ');
       prompt=prompt.replace(/Export the (?:approved|available) JPEGs and the three-row ad_copy\.csv\./,
         'The Companion already saved image slot(s) '+slots+' in Photoshop. Export only '+files+', including all three rows of ad_copy.csv. Never regenerate or attach locally saved images.')
-        .replace(/Export each cover as [\s\S]*?(?=Exact column order:)/,
+        .replace(/Export each cover as [\s\S]*?(?=Exact column order:|EXACT CSV TEMPLATE — POPULATE ALL THREE ADS)/,
           remaining.length?'Export only these 1024 × 1024 sRGB JPEGs from the original successful slots: '+remaining.join(', ')+'\n\n':'')
         .replace(/Label JPEG links [^\n]+\n*/, '')
         .replace('Save the three JPEGs and populated ad_copy.csv','Save only '+files)

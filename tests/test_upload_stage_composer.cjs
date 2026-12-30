@@ -8,7 +8,7 @@ const bytes=Buffer.from('synthetic reference'),reference={name:'original.webp',t
   size:bytes.length,data:bytes.toString('base64'),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
 const uploadChat=chat,uploadNext=next;
 function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLabel='',sticky=false,closeOnFocus=false,openAfterPermit=false,hiddenStage=false,focused=false,cards=[],asAttachment=false,draft='',intervene=false,generating=false,assistantMarker,appContext=false,returnedImage=true,
-  timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
+  hidden=false,zeroWidth=false,timestampRename=false,stageIndex=1,conversionDelay=0,replaceEditor=false,resetAfterPermit=false,conversionText=''}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/01234567-0123-0123-0123-0123456789ab':uploadChat;
   const first=(ads?'SC_AD_STAGE: ':'SC_UPLOAD_STAGE: ')+'a'.repeat(64);
   const done=(ads?'SC_AD_GENERATED: ':'SC_ROOM_SAVED: ')+'a'.repeat(64);
@@ -21,7 +21,7 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLa
   const turn=(role,text)=>({getAttribute:()=>role,nextElementSibling:{innerText:text,
     contains:image=>image.inPrompt,
     compareDocumentPosition:image=>image.position>(role==='user'?1:3)?4:2,
-    querySelector:selector=>selector.includes('img')&&(role!=='assistant'||returnedImage)?{}:null,
+    querySelector:selector=>selector.includes('img')&&(role!=='assistant'||returnedImage)?{naturalWidth:returnedImage==='loading'?0:1254}:null,
     querySelectorAll:()=>Array(8).fill({})}});
   // The original image and old generated-image strip can appear anywhere; only
   // the latest owned turn and its saved-file marker control advancement.
@@ -53,7 +53,8 @@ function fixture({dialogs=[],ads=false,assignment='',missingPower=false,pickerLa
       }else this.innerText=event.clipboardData.value;
     }};
   let jumps=0;
-  const document={activeElement:null,hasFocus:()=>focused,querySelector(selector){
+  const document={hidden,documentElement:{clientWidth:zeroWidth?0:900},activeElement:null,hasFocus:()=>focused,querySelector(selector){
+    if(selector.startsWith('[role="dialog"]'))return dialogs[0];
     if(hiddenStage && selector==='button[aria-label="Scroll to bottom"]')return {
       getClientRects:()=>[{}],click(){jumps++;turns.push(turn('user',next),turn('assistant',(ads?'SC_AD_GENERATED: ':'SC_ROOM_GENERATED: ')+'b'.repeat(64)));}};
     if(selector.includes('aria-expanded="true"') && expanded)return picker;
@@ -334,6 +335,34 @@ test('Uploads reveals a hidden room in the bound chat without a Send or syntheti
     await other.invoke({...request,...change});
     assert.equal(other.jumps(),0);
   }
+});
+
+test('a hidden upload receipt without loaded pixels may wake but never completes or sends',async()=>{
+  const complete='SC_ROOM_GENERATED: '+'a'.repeat(64);
+  const msg={type:'project:room-state',chatUrl:chat,marker:first,anchor:first,complete,probeRender:{}};
+  for (const options of [{hidden:true},{zeroWidth:true}]) {
+    const cards=[{naturalWidth:0,position:2}];
+    const f=fixture({...options,assistantMarker:complete,returnedImage:'loading',cards});
+    const waiting=await f.invoke(msg);
+    assert.equal(waiting.wakeChat,true);
+    assert.equal(waiting.complete,false);
+    assert.equal(waiting.image,false);
+    cards[0].naturalWidth=1254;
+    const loaded=await f.invoke(msg);
+    assert.ok(loaded.image && loaded.complete && !loaded.wakeChat);
+    assert.equal(f.permits(),0);
+  }
+  for (const change of [{hidden:false},{focused:true},{draft:'mine'},{generating:true},{appContext:true},{dialogs:[{}]},
+      {assistantMarker:'Other response'},{assistantMarker:'Image generation failed.'}]) {
+    const f=fixture({hidden:true,assistantMarker:complete,returnedImage:false,...change});
+    assert.ok(!(await f.invoke(msg)).wakeChat);
+    assert.equal(f.permits(),0);
+  }
+  const later={...msg,marker:next,complete:'SC_ROOM_GENERATED: '+'b'.repeat(64),probeRender:{previous:first}};
+  const f=fixture({zeroWidth:true,assistantMarker:complete});
+  assert.equal((await f.invoke(later)).wakeChat,true);
+  f.turns.push({getAttribute:()=> 'user',nextElementSibling:{innerText:'manual turn'}});
+  assert.ok(!(await f.invoke(later)).wakeChat);
 });
 
 test('Ads reveals an unmounted latest turn, then requires independent receipt verification',async()=>{

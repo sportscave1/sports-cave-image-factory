@@ -247,10 +247,17 @@ def public(row):
         label = 'Cancelled'
     elif stage == 5 and ('manual review' in detail.lower() or 'Check Companion for empty frame' in detail):
         label, stalled = 'Needs review · check Companion', False
+    elif stalled and stage == 5 and row['storefront'] and detail.startswith('Shopify published · waiting for Edition Ops'):
+        label = 'Shopify live · Edition Ops sync delayed'
+        detail = 'Waiting for Edition Ops to register this listing before mapping the PSD. Do not republish.'
     elif stalled and placement:
         label = f'Needs attention · {room} stalled'
         detail = (f'Room {checkpoint}/3 · No verified empty-frame placement for at least 10 minutes. '
                   'Check the existing chat and Photoshop receipt. Do not resend.')
+    elif stalled and checkpoint in (1, 2, 3):
+        label = f'{checkpoint}/3 {room} · open chat'
+        detail = (f'{room} has no verified update for 10 minutes. Open the existing chat in Edge, '
+                  'scroll to the latest response and leave it visible while Companion checks. Do not resend.')
     elif stalled:
         label = ('Needs attention · Waiting for verified progress' if stage == 5
                  else 'Needs attention · upload stalled')

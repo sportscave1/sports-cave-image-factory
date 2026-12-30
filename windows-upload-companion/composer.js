@@ -368,7 +368,19 @@
     if (!editor || !form || hasDraft(editor) || attachments(form).length ||
         document.querySelector('[data-testid="stop-button"], button[aria-label="Stop"], [aria-modal="true"]:not([data-state="closed"])')) return;
     const jump = document.querySelector('button[aria-label="Scroll to bottom"]');
-    if (jump?.getClientRects().length && !jump.disabled) jump.click();
+    const canJump=Boolean(jump?.getClientRects().length && !jump.disabled);
+    if (!ad && (document.querySelector('[role="dialog"]:not([data-state="closed"])') ||
+        document.querySelector('button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"]'))) return;
+    // A hidden Edge tab can have a zero-sized viewport. In that case even
+    // scrolling leaves generated cards unmounted. This is a display hint only.
+    if (!ad && message.probeRender && (document.hidden || document.documentElement?.clientWidth===0)) {
+      const previous=message.probeRender.previous;
+      const earlier=!state.owned && pattern.test(previous || '') && previous!==message.marker &&
+        roomState(previous,prefix+previous.slice(-64),message.anchor,message.chatUrl);
+      if (state.waitingForImage || ((earlier?.complete || earlier?.waitingForImage) &&
+          (canJump || document.documentElement?.clientWidth===0))) state.wakeChat=true;
+    }
+    if (canJump) jump.click();
   }
 
   function roomState(marker,complete,anchor,chatUrl,detectRejection=true) {
@@ -399,7 +411,10 @@
         (first && turns.indexOf(first)>turns.indexOf(user))) return {owned:false};
     const replies=turns.slice(turns.indexOf(user)+1).filter(turn=>turn.role==='assistant');
     const body=replies.at(-1)?.body;
-    const image=replies.some(turn=>Boolean(turn.body?.querySelector('img'))) ||
+    const generated=!ad && complete==='SC_ROOM_GENERATED: '+marker.slice('SC_UPLOAD_STAGE: '.length);
+    const image=replies.some(turn=>generated ?
+      turn.body?.querySelector('img[alt^="Generated image" i]')?.naturalWidth>0 :
+      Boolean(turn.body?.querySelector('img'))) ||
       separateRoomImage(user.body,body);
     const generating=Boolean(document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"], button[aria-label="Stop response"], button[aria-label="Stop"]'));
     const id=marker.slice('SC_AD_STAGE: '.length);
@@ -431,6 +446,7 @@
        /\b(?:input|request|generation) (?:was |has been )?(?:blocked|rejected) by (?:the )?(?:safety system|safety filter|moderation system)\b/i.test(answer) ? 'refusal' :
        /^(?:The )?image (?:tool|generation|provider) (?:failed|timed out)(?: due to a (?:server error|timeout))?[.!]?$/i.test(answer) ? 'fault' : null);
     return {owned:true,sent:true,generating,
+      ...(generated && !generating && !image && hasLine(body,complete)?{waitingForImage:true}:{}),
       ...(roomFailure?{roomFailure}:{}),
       ...(providerRejected?{providerRejected:true}:{}),
       ...(unavailable?{unavailable:true,reason:text(body).trim().split('\n').slice(0,-1).join('\n').trim().slice(-300)}:{}),

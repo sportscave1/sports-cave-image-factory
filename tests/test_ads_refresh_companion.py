@@ -134,6 +134,11 @@ def test_prepare_reuses_refresh_builder_with_actual_winner_and_independent_produ
         assert "Continue automatically through ALL THREE" not in stage["prompt"]
         assert "For every racing sport" not in stage["prompt"]
         assert "WINNER_REFERENCE" in stage["prompt"] and "CANONICAL_PRODUCT" in stage["prompt"]
+    from ads_studio import _refresh_scene
+    for index, title in enumerate(result['creative_refresh_context']['refresh_plan']['on_image_headlines']):
+        assert f'Line 1 exactly “{title}”' in _refresh_scene(result, index)
+    with pytest.raises(ValueError, match='saved Creative Refresh'):
+        _refresh_scene(dict(result, master_prompt='missing assignment'), 0)
     assert "refresh_executions" in plan[-1]["prompt"]
     assert 'existing Creative Refresh Instant Experience' in prepared['prompt']
     assert 'actual winning banner is attached as winner-' in prepared['prompt']

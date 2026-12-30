@@ -16,7 +16,7 @@ const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.we
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
 const uploadChat=chat,uploadProtocol=protocol;
-async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
+async function workerFixture({ads=false,refresh=false,senderUrl,tabUrl,permitTabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/'+job:uploadChat;
   senderUrl??=chat;tabUrl??=chat;permitTabUrl??=tabUrl;
   const protocol=copy(uploadProtocol);
@@ -80,7 +80,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
   }
   if(ads){
     const opening={project:vm.runInContext('adProject',context),id:job,receipt,cover_stages:selected,
-      workflow_mode:'publish_upload',reference};
+      workflow_mode:refresh?'creative_refresh':'publish_upload',reference};
     await context.startAd(opening);
     await vm.runInContext('queue',context);
     return {context,records,sent,opened,opening,chat,foreign(value){foreign=value;},setUnavailable(image=false){unavailable=true;rejected=image;},setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
@@ -508,8 +508,8 @@ test('local cover backups use a job-specific filename and never repeat a complet
   await context.saveAdCards(local,journal,3);assert.equal(downloads.length,2);
 });
 
-test('Auto Ads waits for one Photoshop receipt and resumes the original conversation',async()=>{
-  const f=await workerFixture({ads:true}),{context,records,sent,chat}=f;
+for(const refresh of [false,true]) test('Ads waits for one Photoshop receipt and resumes the original conversation, refresh='+refresh,async()=>{
+  const f=await workerFixture({ads:true,refresh}),{context,records,sent,chat}=f;
   records.staffQueueCredential='paired';
   const original=context.chrome.tabs.sendMessage;
   let phase=0, sends=0, placements=0, confirmed=false;
@@ -528,7 +528,7 @@ test('Auto Ads waits for one Photoshop receipt and resumes the original conversa
       return {state:'image',bytes:btoa('black room')};
     }
     const result=await original(tab,m);
-    if(m.type==='project:room-state' && result.unavailable)result.providerRejected=true;
+    if(m.type==='project:room-state' && result.unavailable && m.detectRejection)result.providerRejected=true;
     if(m.type==='project:progress')result.blocked=true;
     return result;
   };
@@ -625,10 +625,10 @@ test('Unreachable original stays pending and cannot open a new chat or repeat an
   assert.deepEqual(urls,[]);
 });
 
-test('Ads final export skips only locally placed slots and retains all copy rows',async()=>{
-  const f=await workerFixture({ads:true}),{context,records,sent}=f;
+test('Creative Refresh final export skips only locally placed slots and retains all copy rows',async()=>{
+  const f=await workerFixture({ads:true,refresh:true}),{context,records,sent}=f;
   const local={...records.publishAdJob,chatTab:10,adJob:job};
-  records['uploadStages:'+receipt].protocol.stages[3].prompt+=' Export the approved JPEGs and the three-row ad_copy.csv.';
+  records['uploadStages:'+receipt].protocol.stages[3].prompt+=' Export the available JPEGs and the three-row ad_copy.csv. Export each cover as a JPEG: collector-hallway.jpg, architectural-wall.jpg, man-cave.jpg. EXACT CSV TEMPLATE — POPULATE ALL THREE ADS, DO NOT RETURN A BLANK TEMPLATE\ncolumns';
   for(let i=0;i<3;i++){
     if(i===1)f.setComplete();else f.setUnavailable();
     await context.observeUploadStage(local);f.advance();
@@ -637,6 +637,9 @@ test('Ads final export skips only locally placed slots and retains all copy rows
   }
   assert.equal(sent.length,4);
   assert.match(sent[3].prompt,/slot\(s\) 1, 3 in Photoshop/);
+  assert.match(sent[3].prompt,/architectural-wall.jpg/);
+  assert.doesNotMatch(sent[3].prompt,/collector-hallway.jpg|man-cave.jpg/);
+  assert.match(sent[3].prompt,/EXACT CSV TEMPLATE[^\n]+\ncolumns/);
   assert.match(sent[3].prompt,/all three rows of ad_copy.csv/);
 });
 
@@ -699,6 +702,81 @@ test('Ads room never follows another window, tab, or conversation, including a m
   assert.equal(messages,1);
   assert.equal(requests,0);
   assert.equal(opened.length,1);
+});
+
+test('new V2 uploads keep the same tab in an unfocused display window before the first permit',async()=>{
+  const f=await workerFixture({version:2}),{context:c,records}=f;
+  const key='uploadStages:'+receipt, journal=records[key];
+  const session={},created=[],moves=[];
+  const project=vm.runInContext('project',c);
+  c.chrome.storage.session={get:async k=>({[k]:session[k]}),set:async v=>Object.assign(session,v)};
+  let focused=false, priorURL=chat;
+  c.chrome.windows={
+    create:async opts=>{created.push(copy(opts));return {id:80+created.length};},
+    get:async id=>({id,type:'normal',state:'normal',focused,
+      tabs:[{id:session.uploadDisplayWindow.tabId,url:priorURL,active:true}]})
+  };
+  const tabs=c.chrome.tabs;
+  tabs.get=async id=>({id,windowId:7,pendingUrl:project});
+  tabs.move=async(id,opts)=>{moves.push({id,...opts});return {id,windowId:opts.windowId};};
+  await c.rememberChatTab(job,10);
+  assert.equal(created.length,0,'submitted jobs must never move');
+  journal.state='opening';
+  await c.rememberChatTab(job,11);
+  assert.deepEqual(created,[{tabId:11,type:'normal',focused:false}]);
+  await c.rememberChatTab(job,12);
+  assert.deepEqual(moves,[{id:12,windowId:81,index:-1}]);
+  assert.equal(session.uploadDisplayWindow.tabId,12);
+  focused=true;await c.rememberChatTab(job,13);
+  focused=false;priorURL='https://example.com';await c.rememberChatTab(job,14);
+  assert.equal(created.length,3);assert.equal(moves.length,1);
+  tabs.get=async id=>({id,windowId:7,url:chat});
+  await c.rememberChatTab(job,15);
+  assert.equal(created.length,3,'never move a conversation');
+  assert.equal(f.sent.length,1);
+});
+
+test('hidden V2 room wakes after a matching server poll without sending or advancing',async()=>{
+  const f=await workerFixture({version:2}),{context:c,records}=f;
+  const local=records.staffQueueJob, key='uploadStages:'+receipt;
+  await c.observeUploadStage(local);
+  const tabs=c.chrome.tabs, get=tabs.get, send=tabs.sendMessage;
+  let focused=false, active=false, probe=true, moved=false;
+  c.chrome.windows={get:async()=>({type:'normal',state:'normal',focused})};
+  tabs.get=async id=>({...await get(id),active,windowId:moved?77:7});
+  tabs.sendMessage=async(id,msg)=>msg.probeRender?{wakeChat:probe}:send(id,msg);
+  const wakes=()=>c.tabUpdates.filter(x=>x.active);
+  const poll=(change={})=>c.continueUploadStages(local,{version:2,index:0,...change});
+  await poll();
+  f.advanceTime(91000);
+  focused=true;await poll();focused=false;
+  active=true;await poll();active=false;
+  probe=false;await poll();probe=true;
+  moved=true;await poll();moved=false;
+  await poll({hold:true});
+  records[key].state='uncertain';await poll();records[key].state='submitted';
+  records.staffQueueJob={...local,receipt:'other'};await poll();records.staffQueueJob=local;
+  assert.equal(wakes().length,0);
+  await poll();await poll();
+  assert.deepEqual(copy(wakes()),[{id:10,active:true,autoDiscardable:false}]);
+  f.advanceTime(89000);await poll();
+  assert.equal(wakes().length,1);
+  f.advanceTime(2000);await poll();
+  f.advanceTime(100000);await poll();
+  assert.equal(wakes().length,2,'two attempts maximum if the first activation was lost');
+  assert.equal(f.sent.length,1);
+  assert.equal(records[key].index,0);
+  assert.equal(await c.observeUploadStage(local),null);
+  f.setComplete(true);
+  assert.equal(await c.observeUploadStage(local),null);
+  f.advanceTime(2000);
+  assert.ok((await c.observeUploadStage(local)).complete);
+  await poll({index:1});await poll({index:1});
+  assert.equal(f.sent.length,2);
+  f.advanceTime(91000);
+  await poll({index:1});
+  assert.equal(wakes().length,3);
+  assert.equal(f.sent.length,2);
 });
 
 test('verified reference failure retries once on the same completed room before Send only',async()=>{
