@@ -16,7 +16,7 @@ const bytes=Buffer.from('synthetic original bytes'),reference={name:'original.we
 const copy=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 
 const uploadChat=chat,uploadProtocol=protocol;
-async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
+async function workerFixture({ads=false,refresh=false,senderUrl,tabUrl,permitTabUrl,senderTab=10,senderFrame=0,attachFiles=false,downloadFailure=false,version=1}={}){
   const chat=ads?'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/'+job:uploadChat;
   senderUrl??=chat;tabUrl??=chat;permitTabUrl??=tabUrl;
   const protocol=copy(uploadProtocol);
@@ -80,7 +80,7 @@ async function workerFixture({ads=false,senderUrl,tabUrl,permitTabUrl,senderTab=
   }
   if(ads){
     const opening={project:vm.runInContext('adProject',context),id:job,receipt,cover_stages:selected,
-      workflow_mode:'publish_upload',reference};
+      workflow_mode:refresh?'creative_refresh':'publish_upload',reference};
     await context.startAd(opening);
     await vm.runInContext('queue',context);
     return {context,records,sent,opened,opening,chat,foreign(value){foreign=value;},setUnavailable(image=false){unavailable=true;rejected=image;},setComplete(){complete=true;},fail(){failAfterPermit=true;},advance(){now+=2000;}};
@@ -508,8 +508,8 @@ test('local cover backups use a job-specific filename and never repeat a complet
   await context.saveAdCards(local,journal,3);assert.equal(downloads.length,2);
 });
 
-test('Auto Ads waits for one Photoshop receipt and resumes the original conversation',async()=>{
-  const f=await workerFixture({ads:true}),{context,records,sent,chat}=f;
+for(const refresh of [false,true]) test('Ads waits for one Photoshop receipt and resumes the original conversation, refresh='+refresh,async()=>{
+  const f=await workerFixture({ads:true,refresh}),{context,records,sent,chat}=f;
   records.staffQueueCredential='paired';
   const original=context.chrome.tabs.sendMessage;
   let phase=0, sends=0, placements=0, confirmed=false;
@@ -528,7 +528,7 @@ test('Auto Ads waits for one Photoshop receipt and resumes the original conversa
       return {state:'image',bytes:btoa('black room')};
     }
     const result=await original(tab,m);
-    if(m.type==='project:room-state' && result.unavailable)result.providerRejected=true;
+    if(m.type==='project:room-state' && result.unavailable && m.detectRejection)result.providerRejected=true;
     if(m.type==='project:progress')result.blocked=true;
     return result;
   };
@@ -625,10 +625,10 @@ test('Unreachable original stays pending and cannot open a new chat or repeat an
   assert.deepEqual(urls,[]);
 });
 
-test('Ads final export skips only locally placed slots and retains all copy rows',async()=>{
-  const f=await workerFixture({ads:true}),{context,records,sent}=f;
+test('Creative Refresh final export skips only locally placed slots and retains all copy rows',async()=>{
+  const f=await workerFixture({ads:true,refresh:true}),{context,records,sent}=f;
   const local={...records.publishAdJob,chatTab:10,adJob:job};
-  records['uploadStages:'+receipt].protocol.stages[3].prompt+=' Export the approved JPEGs and the three-row ad_copy.csv.';
+  records['uploadStages:'+receipt].protocol.stages[3].prompt+=' Export the available JPEGs and the three-row ad_copy.csv. Export each cover as a JPEG: collector-hallway.jpg, architectural-wall.jpg, man-cave.jpg. EXACT CSV TEMPLATE — POPULATE ALL THREE ADS, DO NOT RETURN A BLANK TEMPLATE\ncolumns';
   for(let i=0;i<3;i++){
     if(i===1)f.setComplete();else f.setUnavailable();
     await context.observeUploadStage(local);f.advance();
@@ -637,6 +637,9 @@ test('Ads final export skips only locally placed slots and retains all copy rows
   }
   assert.equal(sent.length,4);
   assert.match(sent[3].prompt,/slot\(s\) 1, 3 in Photoshop/);
+  assert.match(sent[3].prompt,/architectural-wall.jpg/);
+  assert.doesNotMatch(sent[3].prompt,/collector-hallway.jpg|man-cave.jpg/);
+  assert.match(sent[3].prompt,/EXACT CSV TEMPLATE[^\n]+\ncolumns/);
   assert.match(sent[3].prompt,/all three rows of ad_copy.csv/);
 });
 

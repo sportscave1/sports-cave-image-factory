@@ -88,8 +88,8 @@ def test_no_automatic_retry_on_unverified_input_or_manual_review(monkeypatch, ca
     assert value['stage'] == 'failed' and 'placement_retries' not in job
 
 
-@pytest.mark.parametrize('prior_rejection', [False, True])
-def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection):
+@pytest.mark.parametrize('prior_rejection,refresh', [(False, False), (True, False), (False, True)])
+def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkeypatch, prior_rejection, refresh):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
@@ -134,7 +134,15 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     value = dict(fixture('Canada' if prior_rejection else 'Australia'), requester='admin', sport='MMA', country='Australia',
                  product_gid=pid, cover_index=0, folder='/Fixture/Ads')
     job = value['upload']
-    value['folder'] += '/new-ads-' + job
+    if refresh:
+        import ads_page
+        context = dict(winning_headline='Winner', winning_primary_text='Original copy',
+                       source_winner=dict(image_sha256='a'*64, creative_format='INSTANT_EXPERIENCE'))
+        result = ads_page.build_ads_result_record('Fixture Edition', 'MMA', 'Australia',
+            'Instant Experience', product_id='123', product_url='https://sportscave.com.au/products/fixture',
+            variation_token='test', creative_refresh_context=context)
+        value.update(source='creative_refresh', result=result)
+    value['folder'] += ('/refresh-' if refresh else '/new-ads-') + job
     chat = ads.PROJECT.removesuffix('/project') + '/c/' + str(uuid4())
     with store() as conn, conn.cursor() as cur:
         cur.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)', (ads.PREFIX+job,json.dumps(value)))
@@ -159,6 +167,9 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
     first = dict(image=True,complete=not prior_rejection,unavailable=prior_rejection,reviewFailed=prior_rejection)
     assert poll(0,**first)['cover_stage']['index'] == 1
     blocked = dict(unavailable=True, complete=False, image=False, providerRejected=True)
+    if refresh:
+        with pytest.raises(ValueError, match='reserved Photoshop'):
+            receipts.receive(token, job, list(ads.COVERS.values())[1], chat, 'studio-forged', b'fake')
     step = poll(1,**blocked)['studio']
     if prior_rejection:
         assert '_1_0 ' in step['prompt'] and 'Room 1' in step['prompt']
@@ -171,10 +182,16 @@ def test_blocked_middle_cover_waits_for_verified_photoshop_receipt(store, monkey
         step = poll(1,**blocked)['studio']
         assert '_2_0 ' in step['prompt'] and 'Room 2' in step['prompt']
     assert 'solid deep black' in step['prompt'] and 'SC_STUDIO_' in step['prompt']
-    visual = stages._standard(value['result']['master_prompt'])[1][1]
-    for key in ('SCENE: ', 'HEADLINE: ', 'FOOTER SECOND LINE ('):
-        line = next(x for x in visual.splitlines() if x.startswith(key))
-        assert line.split(': ',1)[1].split(' GLAZING:')[0] in step['prompt']
+    if refresh:
+        headlines = result['creative_refresh_context']['refresh_plan']['on_image_headlines']
+        assert 'WINNER_IE' in step['prompt'] and 'CLAIM YOUR EDITION' in step['prompt']
+        assert f'Line 1 exactly “{headlines[1]}”' in step['prompt']
+        assert 'Original copy' not in step['prompt'] and 'Fixture Edition' not in step['prompt']
+    else:
+        visual = stages._standard(value['result']['master_prompt'])[1][1]
+        for key in ('SCENE: ', 'HEADLINE: ', 'FOOTER SECOND LINE ('):
+            line = next(x for x in visual.splitlines() if x.startswith(key))
+            assert line.split(': ',1)[1].split(' GLAZING:')[0] in step['prompt']
     assert 'Verified original' not in step['prompt']
     assert poll(1,image=True,complete=True)['studio'] == step
     sent = send(step,'send')

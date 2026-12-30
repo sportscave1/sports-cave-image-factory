@@ -15,6 +15,29 @@ def _step(value):
     return step
 
 
+def _refresh_scene(result, index):
+    """Use only the frozen footer and the winner already in the bound Ads chat."""
+    from ads_refresh_distinct import active
+
+    context = result.get('creative_refresh_context') or {}
+    plan = context.get('refresh_plan') or {}
+    headlines = plan.get('on_image_headlines') or []
+    if (not active(plan) or result.get('campaign_type') != 'Instant Experience'
+            or len(headlines) != 3 or not (context.get('source_winner') or {}).get('image_sha256')
+            or f"Refresh {index+1} headline: {headlines[index]}" not in result['master_prompt'].splitlines()):
+        raise ValueError('Check the saved Creative Refresh winner and footer before Photoshop placement.')
+    return (
+        f"Empty room for refresh {index+1}. Use the original WINNER_IE banner attached in this chat "
+        "only for its room type, atmosphere and lighting. Keep the same room type. Change the camera "
+        "position and room layout so this photograph differs from the winner and the other rooms. "
+        "Do not reproduce any artwork or people. Keep the whole frame above the footer.\n"
+        "Full-width opaque near-black footer, bottom 18–20%, thin muted-gold separator, 64–72 px "
+        "side margins. Two centred lines only, no supporting text. "
+        f"Line 1 exactly “{headlines[index]}” in 42–48 px regular ivory serif, antique-gold 100 "
+        "with a fine underline beneath the number only. Line 2 exactly “CLAIM YOUR EDITION” "
+        "in 26–28 px antique gold.")
+
+
 def _start(value, index):
     from mockup_studio import _master, _portrait, admin
     from mockup_studio_prompts import ADS, ad_scene, room_prompt
@@ -33,14 +56,17 @@ def _start(value, index):
     store = Dropbox()
     source = _master(store, pid)
     portrait = _portrait(store, source)
-    visual = _standard(value['result']['master_prompt'])[1][index]
+    if value.get('source') == 'creative_refresh':
+        scene = _refresh_scene(value['result'], index)
+    else:
+        scene = ad_scene(_standard(value['result']['master_prompt'])[1][index], portrait)
     seed = uuid4().hex
     marker = f'SC_STUDIO_{seed}_{index+1}_0'
     folder = store.context['root_path'].rstrip('/') + '/Mockup Studio/Ads/' + seed
     return dict(id=seed, version=uuid4().hex, index=index, name=list(COVERS.values())[index],
                 pid=pid, source=source, portrait=portrait, mode=ADS, review=False,
                 folder=folder, rooms=[], outputs=[], sent=False, marker=marker,
-                prompt=room_prompt(marker, ad_scene(visual, portrait), portrait))
+                prompt=room_prompt(marker, scene, portrait))
 
 
 def checkpoint(value, event):
@@ -50,7 +76,7 @@ def checkpoint(value, event):
              and proof.get('id') == stage_id(value['upload'], index)
              and value.get('chat_url') and event.get('chat_url') == value['chat_url'])
     if not value.get('ad_studio'):
-        if (value.get('source') == 'creative_refresh' or not bound
+        if (not bound or value.get('posting_id')
                 or event.get('state') not in ('submitted', 'blocked')
                 or event.get('ad_outcomes') is not True or event.get('finished') is not True
                 or event.get('generating') is not False or proof.get('unavailable') is not True
