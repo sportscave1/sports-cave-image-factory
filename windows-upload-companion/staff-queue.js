@@ -87,6 +87,39 @@ async function rememberChatTab(id, chatTab) {
   // alive across background image generation, without taking focus.
   const tabs=typeof groupTabs==='undefined' ? chrome.tabs : groupTabs;
   if (tabs.update) await tabs.update(chatTab,{autoDiscardable:false}).catch(()=>{});
+  if (chrome.windows?.create && chrome.storage.session && job.receipt && typeof uploadStagesKey==='function') {
+    const record=await staffRead(uploadStagesKey(job.receipt));
+    if (record?.job===id && record.state==='opening' && record.index===0 && record.protocol?.version===2)
+      await isolateUploadTab(job,chatTab,tabs).catch(()=>staffDiagnostic('room-window-unavailable'));
+  }
+}
+
+// Keep the project rendered when other queues open tabs. Move only the newly
+// created project, before the first Send binds the conversation and window.
+async function isolateUploadTab(job,id,tabs) {
+  const session=chrome.storage.session, key='uploadDisplayWindow';
+  const previous=(await session.get(key))[key];
+  const win=Number.isInteger(previous?.windowId) &&
+    await chrome.windows.get(previous.windowId,{populate:true}).catch(()=>null);
+  const tab=await tabs.get(id), current=await staffRead(staffJobKey);
+  if (current?.id!==job.id || current.chatTab!==id || current.receipt!==job.receipt ||
+      current.stopRequested || staffStops.has(job.id) || tab.id!==id ||
+      (tab.pendingUrl || tab.url)!==project || tab.discarded || tab.incognito) return;
+  const reusable=win && win.type==='normal' && win.state!=='minimized' && !win.focused &&
+    win.tabs?.some(t=>t.id===previous.tabId && t.active && !t.pendingUrl && uploadChat.test(t.url));
+  let windowId;
+  if (win && tab.windowId===win.id && tab.active && win.state!=='minimized') {
+    windowId=win.id;
+  } else if (reusable) {
+    const moved=await chrome.tabs.move(id,{windowId:win.id,index:-1});
+    if (moved?.id!==id || moved.windowId!==win.id) return;
+    await tabs.update(id,{active:true,autoDiscardable:false});
+    windowId=win.id;
+  } else {
+    const created=await chrome.windows.create({tabId:id,type:'normal',focused:false});
+    windowId=created?.id;
+  }
+  if (Number.isInteger(windowId)) await session.set({[key]:{windowId,tabId:id}});
 }
 
 async function recordChatBlock(sender, code) {

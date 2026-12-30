@@ -251,6 +251,10 @@ def public(row):
         label = f'Needs attention · {room} stalled'
         detail = (f'Room {checkpoint}/3 · No verified empty-frame placement for at least 10 minutes. '
                   'Check the existing chat and Photoshop receipt. Do not resend.')
+    elif stalled and checkpoint in (1, 2, 3):
+        label = f'{checkpoint}/3 {room} · open chat'
+        detail = (f'{room} has no verified update for 10 minutes. Open the existing chat in Edge, '
+                  'scroll to the latest response and leave it visible while Companion checks. Do not resend.')
     elif stalled:
         label = ('Needs attention · Waiting for verified progress' if stage == 5
                  else 'Needs attention · upload stalled')

@@ -704,6 +704,81 @@ test('Ads room never follows another window, tab, or conversation, including a m
   assert.equal(opened.length,1);
 });
 
+test('new V2 uploads keep the same tab in an unfocused display window before the first permit',async()=>{
+  const f=await workerFixture({version:2}),{context:c,records}=f;
+  const key='uploadStages:'+receipt, journal=records[key];
+  const session={},created=[],moves=[];
+  const project=vm.runInContext('project',c);
+  c.chrome.storage.session={get:async k=>({[k]:session[k]}),set:async v=>Object.assign(session,v)};
+  let focused=false, priorURL=chat;
+  c.chrome.windows={
+    create:async opts=>{created.push(copy(opts));return {id:80+created.length};},
+    get:async id=>({id,type:'normal',state:'normal',focused,
+      tabs:[{id:session.uploadDisplayWindow.tabId,url:priorURL,active:true}]})
+  };
+  const tabs=c.chrome.tabs;
+  tabs.get=async id=>({id,windowId:7,pendingUrl:project});
+  tabs.move=async(id,opts)=>{moves.push({id,...opts});return {id,windowId:opts.windowId};};
+  await c.rememberChatTab(job,10);
+  assert.equal(created.length,0,'submitted jobs must never move');
+  journal.state='opening';
+  await c.rememberChatTab(job,11);
+  assert.deepEqual(created,[{tabId:11,type:'normal',focused:false}]);
+  await c.rememberChatTab(job,12);
+  assert.deepEqual(moves,[{id:12,windowId:81,index:-1}]);
+  assert.equal(session.uploadDisplayWindow.tabId,12);
+  focused=true;await c.rememberChatTab(job,13);
+  focused=false;priorURL='https://example.com';await c.rememberChatTab(job,14);
+  assert.equal(created.length,3);assert.equal(moves.length,1);
+  tabs.get=async id=>({id,windowId:7,url:chat});
+  await c.rememberChatTab(job,15);
+  assert.equal(created.length,3,'never move a conversation');
+  assert.equal(f.sent.length,1);
+});
+
+test('hidden V2 room wakes after a matching server poll without sending or advancing',async()=>{
+  const f=await workerFixture({version:2}),{context:c,records}=f;
+  const local=records.staffQueueJob, key='uploadStages:'+receipt;
+  await c.observeUploadStage(local);
+  const tabs=c.chrome.tabs, get=tabs.get, send=tabs.sendMessage;
+  let focused=false, active=false, probe=true, moved=false;
+  c.chrome.windows={get:async()=>({type:'normal',state:'normal',focused})};
+  tabs.get=async id=>({...await get(id),active,windowId:moved?77:7});
+  tabs.sendMessage=async(id,msg)=>msg.probeRender?{wakeChat:probe}:send(id,msg);
+  const wakes=()=>c.tabUpdates.filter(x=>x.active);
+  const poll=(change={})=>c.continueUploadStages(local,{version:2,index:0,...change});
+  await poll();
+  f.advanceTime(91000);
+  focused=true;await poll();focused=false;
+  active=true;await poll();active=false;
+  probe=false;await poll();probe=true;
+  moved=true;await poll();moved=false;
+  await poll({hold:true});
+  records[key].state='uncertain';await poll();records[key].state='submitted';
+  records.staffQueueJob={...local,receipt:'other'};await poll();records.staffQueueJob=local;
+  assert.equal(wakes().length,0);
+  await poll();await poll();
+  assert.deepEqual(copy(wakes()),[{id:10,active:true,autoDiscardable:false}]);
+  f.advanceTime(89000);await poll();
+  assert.equal(wakes().length,1);
+  f.advanceTime(2000);await poll();
+  f.advanceTime(100000);await poll();
+  assert.equal(wakes().length,2,'two attempts maximum if the first activation was lost');
+  assert.equal(f.sent.length,1);
+  assert.equal(records[key].index,0);
+  assert.equal(await c.observeUploadStage(local),null);
+  f.setComplete(true);
+  assert.equal(await c.observeUploadStage(local),null);
+  f.advanceTime(2000);
+  assert.ok((await c.observeUploadStage(local)).complete);
+  await poll({index:1});await poll({index:1});
+  assert.equal(f.sent.length,2);
+  f.advanceTime(91000);
+  await poll({index:1});
+  assert.equal(wakes().length,3);
+  assert.equal(f.sent.length,2);
+});
+
 test('verified reference failure retries once on the same completed room before Send only',async()=>{
   const f=await workerFixture({version:2});
   const local=f.records.staffQueueJob, key='uploadStages:'+receipt;
