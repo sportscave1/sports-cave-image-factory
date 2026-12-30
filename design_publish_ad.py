@@ -180,6 +180,26 @@ def _check_receipts(cur, values):
             value['posting_id'] = identity
 
 
+def _recovery_blocked(value):
+    if value.get('draft_blocked') or value.get('recovered_set_ready'):
+        return True
+    blocker = value.get('blocked_collection')
+    if not blocker:
+        return False
+    # Play retains the rejected export slots until Photoshop saves each cover.
+    # A matching active fallback uses the normal no-progress timer.
+    studio = value.get('ad_studio') or {}
+    if (value['stage'] != 'generating' or blocker.get('photoshop') is not True
+            or not value.get('resume_token') or not CHAT.fullmatch(value.get('chat_url') or '')
+            or studio.get('held_index') != 4 or studio.get('sent') is not True
+            or studio.get('review') or studio.get('review_opened')):
+        return True
+    from ads_partial_delivery import refresh_rejections
+    slots = refresh_rejections(value)
+    return (not slots or studio.get('index') != slots[0]
+            or studio.get('name') != list(COVERS.values())[slots[0]])
+
+
 def dashboard(job_id=None, *, recovery_ids=None):
     from companion_read_connection import read_connection
     with read_connection(connect) as conn, conn.cursor() as cur:
@@ -240,7 +260,7 @@ def dashboard(job_id=None, *, recovery_ids=None):
                     entry['cover_issue'] = dict(state=issue['state'], since=issue['first_seen'],
                         draft=bool(issue.get('draft_before_send')), message=index+1, cause=issue.get('cause'))
                 entry.update(attempts=retry.get('attempts', 0), due=retry.get('next_at', 0),
-                             blocked=bool(value.get('draft_blocked') or value.get('blocked_collection') or value.get('recovered_set_ready')),
+                             blocked=_recovery_blocked(value),
                              checkpoint=value.get('cover_index'), dependency=row['upload_stage'] != 6)
             jobs.append(entry)
         # A reconciled receipt must yield the header to genuinely pending work.
