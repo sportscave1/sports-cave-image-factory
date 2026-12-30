@@ -74,6 +74,30 @@ test('export recovery requires the original retired handoff and never reopens it
   assert.equal(f.messages.length,0);
 });
 
+test('new export gets a rendered background window before binding and never moves on resume',async()=>{
+  const f=fixture(), c=f.context;
+  const {id,studio_resume:{receipt,chat}}=f.job;
+  const job={id,receipt,chat_url:chat,resume_token:'play',missing:[],export_studio:{ad:id,id:'room'}};
+  f.saved.delete('adOwner:'+receipt);
+  f.saved.set('journal',{job:id,retired:true,index:3,state:'submitted'});
+  const opened=[];
+  c.setTimeout=()=>1;
+  c.groupTabs.create=async()=>({...f.tab,url:'',pendingUrl:chat});
+  c.chrome.tabs=c.groupTabs;
+  c.chrome.windows={create:async options=>{opened.push({...options});return {id:9};}};
+  let placed=0;
+  c.runAdStudio=async()=>placed++;
+  const run=()=>c.recoverAdExport(job,'paired',f.saved.get('publishAdJob'));
+  await run();
+  assert.equal(f.saved.get('publishAdJob').windowId,9);
+  await run();
+  assert.equal(placed,0);
+  f.tab.windowId=9;
+  await run();
+  assert.equal(placed,1);
+  assert.deepEqual(opened,[{tabId:6,type:'normal',focused:false}]);
+});
+
 for(const [reason,change] of Object.entries({
   'wrong window':f=>f.tab.windowId++,
   'unrelated conversation':f=>f.tab.url+='0',

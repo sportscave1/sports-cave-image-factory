@@ -257,6 +257,15 @@ def transfer(value, requester, event, data):
         # A transient plan, poll or output transfer can fail before the
         # desktop receives an acknowledgement. Never replay a room request.
         # Rotate the version so a late response cannot occupy a retried slot.
+        if (reason == 'transfer' and job.get('sent') is False and not job['rooms']
+                and not job.get('planned') and job.get('permit_retries', 0) < 2):
+            # No send permit committed. The next poll must recheck the exact
+            # draft and obtain a fresh permit. A late old permit cannot win.
+            retries = job.get('permit_retries', 0) + 1
+            job.update(permit_retries=retries, version=uuid4().hex)
+            value.update(last_chat_activity_at=time.time(),
+                         detail=f'Image {index+1} · Rechecking unsent room request ({retries}/2)')
+            return {}
         saved_room = job.get('sent') and len(job['rooms']) == 1
         retryable = reason == 'transfer' or (reason in ('photoshop', 'host') and job.get('planned'))
         if saved_room and retryable and not job.get('review') and not job.get('review_opened'):
@@ -267,7 +276,9 @@ def transfer(value, requester, event, data):
                 value.update(last_chat_activity_at=time.time(),
                              detail=f'Image {index+1} · Retrying saved Photoshop {operation} ({retries+1}/2)')
                 return {}
-        if reason == 'transfer' and not job['rooms']:
+        if reason == 'transfer' and job.get('sent') is False and not job['rooms']:
+            message = 'Room request still unsent. Keep the draft open and press Play to resume.'
+        elif reason == 'transfer' and not job['rooms']:
             message = 'Room transfer or image validation failed. Keep the room chat open to retry.'
         value.update(stage='failed', recovery_checked_version=1,
                      detail=f"Image {index+1} · " + message)

@@ -297,6 +297,28 @@ def test_frozen_room_prompt_by_market(country):
             assert visual.split('glazing requirement using ')[1].split(', consistent with')[0] in scene
 
 
+@pytest.mark.parametrize('sent', [True, False])
+def test_unsent_permit_recovery_is_bounded_and_never_replays(monkeypatch, sent):
+    from ads_studio import transfer
+    monkeypatch.setattr(studio, 'admin', lambda _: None)
+    job = dict(index=2, id='studio', version='v', name=list(ads.COVERS.values())[2],
+               sent=sent, rooms=[], marker='original', prompt='unchanged')
+    value = dict(stage='generating', upload='job', cover_index=2, ad_studio=job)
+    event = dict(id='studio', version='v', ad='job', action='pause', reason='transfer')
+    if not sent:
+        for n in (1, 2):
+            assert transfer(value, {}, event, b'') == {}
+            assert job['permit_retries'] == n and value['stage'] == 'generating'
+            assert job['prompt'] == 'unchanged' and job['marker'] == 'original'
+            with pytest.raises(ValueError):
+                transfer(value, {}, dict(event, action='send'), b'')
+            event['version'] = job['version']
+    assert transfer(value, {}, event, b'') == {}
+    assert job['sent'] is sent and value['stage'] == 'failed'
+    assert ('still unsent' in value['detail']) is (not sent)
+    assert job.get('permit_retries', 0) == (0 if sent else 2)
+
+
 @pytest.mark.parametrize('reason,reviewed,expected', [
     ('glass', False, 'Could not verify all four'),
     ('glass', True, 'Corner review closed'),

@@ -490,7 +490,16 @@ async function recoverAdExport(job,token,local) {
     if(pin || local?.transfer || step?.sent || step?.rooms)return;
     // A fresh owned view of the exact saved export leaves any user draft alone.
     const tab=await tabs.create({url:chat,active:false});
-    await staffWrite(adStorage,{id,receipt,chat_url:chat,tab:tab.id,windowId:tab.windowId,
+    // In a minimized queue window ChatGPT can mount only the latest turn
+    // at 0 x 0, hiding both the export marker and the generated image.
+    // Isolate this new tab before pinning it. Never move a resumed user tab.
+    let windowId=tab.windowId;
+    if(chrome.windows?.create && !tab.incognito && (tab.pendingUrl||tab.url)===chat) {
+      const display=await chrome.windows.create({tabId:tab.id,type:'normal',focused:false}).catch(()=>null);
+      if(Number.isInteger(display?.id))windowId=display.id;
+    }
+    if(tabs.update)await tabs.update(tab.id,{autoDiscardable:false}).catch(()=>{});
+    await staffWrite(adStorage,{id,receipt,chat_url:chat,tab:tab.id,windowId,
       resume_token:job.resume_token,exportRecovery:true});
     return followUpAdTransfer('cover-settling');
   }
