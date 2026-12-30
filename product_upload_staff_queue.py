@@ -247,6 +247,9 @@ def public(row):
         label = 'Cancelled'
     elif stage == 5 and ('manual review' in detail.lower() or 'Check Companion for empty frame' in detail):
         label, stalled = 'Needs review · check Companion', False
+    elif stalled and stage == 5 and row['storefront'] and detail.startswith('Shopify published · waiting for Edition Ops'):
+        label = 'Shopify live · Edition Ops sync delayed'
+        detail = 'Waiting for Edition Ops to register this listing before mapping the PSD. Do not republish.'
     elif stalled and placement:
         label = f'Needs attention · {room} stalled'
         detail = (f'Room {checkpoint}/3 · No verified empty-frame placement for at least 10 minutes. '

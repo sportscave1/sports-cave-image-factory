@@ -75,7 +75,7 @@ def test_display_checkpoint_preserves_action_identity(stage, detail, phase, labe
 
 
 def test_upload_status_distinguishes_live_publication_from_final_mapping():
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     from companion_status_payload import payload
     row = dict(id=uuid4(), intake_id=uuid4(), stage=5, title='Art', updated_at=datetime.now(timezone.utc),
                storefront='https://example.org/product')
@@ -85,6 +85,11 @@ def test_upload_status_distinguishes_live_publication_from_final_mapping():
                           ('Companion mapping needs attention. Retrying the saved PSD.', 'retry')]:
         job = queue.display_job(dict(row, message=detail))
         assert job['phase'] == phase and job['stage'] == 5 and job['percent'] < 100
+    delayed = queue.display_job(dict(row, updated_at=row['updated_at']-timedelta(minutes=11),
+                                     message='Shopify published · waiting for Edition Ops sync'))
+    assert delayed['label'] == 'Shopify live · Edition Ops sync delayed'
+    assert delayed['stalled'] and delayed['phase'] == 'stalled' and not delayed['restartable']
+    assert delayed['storefront'] == row['storefront'] and 'Do not republish' in delayed['detail']
     ready = queue.display_job(dict(row, stage=7, message=queue.ROOM_READY, storefront=''))
     assert payload(dict(jobs=[ready]))['jobs'][0]['shopify_resumable']
 
