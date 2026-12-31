@@ -83,6 +83,11 @@ def run(baseline):
     for _ in range(20):assert [candidate.classify(row) for row in work]==expected
     assert compile(original,rows)==compile(candidate,rows)
     result['concurrent_calls']=30;result['soak_calls']=600
+    expected_compile=compile(original,work)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert all(value==expected_compile for value in pool.map(lambda _:compile(candidate,work),range(24)))
+    for _ in range(20):assert compile(candidate,work)==expected_compile
+    result['concurrent_compilations']=24;result['soak_compilations']=20
     for name,module in [('baseline',original),('candidate',candidate)]:
         tracemalloc.start();compile(module,rows);_,peak=tracemalloc.get_traced_memory();tracemalloc.stop()
         result[name+'_peak_bytes']=peak
@@ -90,6 +95,7 @@ def run(baseline):
         profiler=cProfile.Profile();profiler.enable();compile(module,rows);profiler.disable()
         stream=io.StringIO();pstats.Stats(profiler,stream=stream).sort_stats('cumulative').print_stats(12)
         result[name+'_profile']=stream.getvalue()
+        result[name+'_normalization_calls']=sum(e.callcount for e in profiler.getstats() if hasattr(e.code,'co_name') and e.code.co_name==('key' if name=='baseline' else '_key') and e.code.co_filename.endswith(('quiz_baseline.py','product_quiz.py')))
     result['products']=compile(candidate,rows)[0]
     return result
 
@@ -109,7 +115,7 @@ def browser(original_products,candidate_products):
     config=deepcopy(q.DEFAULT)
     data={'config':config,'manifest':{'version':'a'*24},'preview':{'products':products,
           'catalogue':{'sports':{'Basketball':'fixture'},'sport_options':q.sport_options(['Basketball'])}}}
-    html='<html><body style="margin:0;background:#101011"><div id="inline"></div><script>'+runtime+'</script><script>const host=document.getElementById("inline"),shadow=host.attachShadow({mode:"open"}),launcher=document.createElement("button");shadow.append(launcher);SportsCaveQuizRuntime.mount({host,shadow,launcher,mode:"inline",base:"",...'+json.dumps(data)+'});</script></body></html>'
+    html='<html><head><meta charset="utf-8"></head><body style="margin:0;background:#101011"><div id="inline"></div><script>'+runtime+'</script><script>const host=document.getElementById("inline"),shadow=host.attachShadow({mode:"open"}),launcher=document.createElement("button");shadow.append(launcher);SportsCaveQuizRuntime.mount({host,shadow,launcher,mode:"inline",base:"",...'+json.dumps(data)+'});</script></body></html>'
     result={};folder=Path('/tmp/quiz-evidence');folder.mkdir(exist_ok=True)
     with sync_playwright() as pw:
         b=pw.chromium.launch(headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
