@@ -139,8 +139,9 @@ def browser(original_products,candidate_products):
                     scope.get_by_role('button',name='Start again',exact=True).click()
                     scope.get_by_role('combobox').wait_for();assert not errors
                     context.close()
-                assert texts[0]==texts[1]
-                assert ImageChops.difference(*frames).getbbox() is None
-                result[mode]={'changed_pixels':0,'text_sha256':hashlib.sha256(texts[0].encode()).hexdigest(),'result_ready_ms':timings}
+                assert all(text==texts[0] for text in texts)
+                for i in range(0,len(frames),2):
+                    assert ImageChops.difference(frames[i],frames[i+1]).getbbox() is None
+                result[mode]={'changed_pixels':0,'cold_contexts':len(frames),'text_sha256':hashlib.sha256(texts[0].encode()).hexdigest(),'result_ready_ms':timings}
         finally:b.close()
     return result
