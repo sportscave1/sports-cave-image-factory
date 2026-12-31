@@ -9,6 +9,7 @@ from pathlib import Path
 import pstats
 import random
 import time
+import tracemalloc
 from unittest.mock import patch
 
 
@@ -20,6 +21,16 @@ def catalogue(count=500):
         edition={'next_number':i%99+1,'total':100}) for i in range(count)]
 
 
+def modules(baseline):
+    import product_quiz_publish as publisher
+    spec=importlib.util.spec_from_file_location('quiz_baseline',baseline)
+    original=importlib.util.module_from_spec(spec);spec.loader.exec_module(original)
+    spec=importlib.util.spec_from_file_location('quiz_publish_baseline',str(Path(baseline).with_name('quiz_publish_baseline.py')))
+    original_publisher=importlib.util.module_from_spec(spec);spec.loader.exec_module(original_publisher)
+    original_publisher.classify=original.classify
+    return original_publisher,publisher
+
+
 def run(baseline):
     assert Path('/opt/studio/entry.py').is_file()
     assert {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}
@@ -27,11 +38,12 @@ def run(baseline):
     import product_quiz_publish as publisher
     spec=importlib.util.spec_from_file_location('quiz_baseline',baseline)
     original=importlib.util.module_from_spec(spec);spec.loader.exec_module(original)
+    original_publisher,publisher=modules(baseline)
     rows=catalogue();unchanged=deepcopy(rows)
     result={'timings':{},'parity_cases':0}
     def compile(module, data, overrides=None, aliases=None):
-        with patch.object(publisher,'classify',module.classify):
-            return publisher.compile_catalogue(data,overrides or {},aliases or {})
+        target=original_publisher if module is original else publisher
+        return target.compile_catalogue(data,overrides or {},aliases or {})
     for count in (0,1,10,500):
         data=rows[:count];samples={'baseline':[],'candidate':[]}
         for i in range(7):
@@ -54,6 +66,7 @@ def run(baseline):
         aliases={'MJ':'Michael Jordan'} if i%2 else {}
         override={'subjects':['MJ'],'sports':['Basketball']} if i%3==0 else {}
         assert original.classify(row,override,aliases)==candidate.classify(row,override,aliases)
+        assert compile(original,[row],{'gid://shopify/Product/'+str(i+1):override},aliases)==compile(candidate,[row],{'gid://shopify/Product/'+str(i+1):override},aliases)
         result['parity_cases']+=1
     for title in titles:
         edited=deepcopy(rows[0]);edited['title']=title
@@ -70,6 +83,9 @@ def run(baseline):
     for _ in range(20):assert [candidate.classify(row) for row in work]==expected
     assert compile(original,rows)==compile(candidate,rows)
     result['concurrent_calls']=30;result['soak_calls']=600
+    for name,module in [('baseline',original),('candidate',candidate)]:
+        tracemalloc.start();compile(module,rows);_,peak=tracemalloc.get_traced_memory();tracemalloc.stop()
+        result[name+'_peak_bytes']=peak
     for name,module in [('baseline',original),('candidate',candidate)]:
         profiler=cProfile.Profile();profiler.enable();compile(module,rows);profiler.disable()
         stream=io.StringIO();pstats.Stats(profiler,stream=stream).sort_stats('cumulative').print_stats(12)
@@ -100,7 +116,7 @@ def browser(original_products,candidate_products):
         try:
             for mode,width,height in [('desktop',1440,1080),('mobile',390,844)]:
                 frames=[];texts=[];timings=[]
-                for variant in ('baseline','candidate'):
+                for variant in ('baseline','candidate')*3:
                     context=b.new_context(viewport={'width':width,'height':height},device_scale_factor=1)
                     page=context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                     page.route('**/*',lambda route:route.fulfill(status=200,content_type='text/html',body=html) if route.request.url=='https://quiz.test/' else route.abort())

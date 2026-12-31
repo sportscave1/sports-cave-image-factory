@@ -5,6 +5,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from copy import deepcopy
 from product_quiz import DEFAULT, TITLE, digest, validate, classify, public_product, sport_options, verified_collections
+from product_quiz import _reuse_keys
 
 ROOT=Path(__file__).parent
 
@@ -43,12 +44,13 @@ class Assets:
 
 def compile_catalogue(rows,overrides,aliases):
     review=[]; eligible={}
-    for row in rows:
-        pid=str(row.get('shopify_product_id') or row.get('id') or '')
-        override=overrides.get(pid) or overrides.get('gid://shopify/Product/'+pid.rsplit('/',1)[-1])
-        p=classify(row,override,aliases)
-        review.append(p)
-        if p['status']=='Eligible': eligible[p['id']]=public_product(p)
+    with _reuse_keys():
+        for row in rows:
+            pid=str(row.get('shopify_product_id') or row.get('id') or '')
+            override=overrides.get(pid) or overrides.get('gid://shopify/Product/'+pid.rsplit('/',1)[-1])
+            p=classify(row,override,aliases)
+            review.append(p)
+            if p['status']=='Eligible': eligible[p['id']]=public_product(p)
     return list(eligible.values()),review
 
 

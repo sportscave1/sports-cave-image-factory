@@ -1,5 +1,7 @@
 """Pure quiz contracts and conservative classification. No provider transports."""
 from copy import deepcopy
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import re
@@ -40,9 +42,37 @@ DEFAULT = {
 }
 
 
-def key(value):
+_key_reuse = ContextVar('quiz_key_reuse', default=None)
+
+
+@contextmanager
+def _reuse_keys():
+    """Bound normalization reuse to one compilation, including failure cleanup."""
+    token = _key_reuse.set({})
+    try:
+        yield
+    finally:
+        _key_reuse.reset(token)
+
+
+def _key(value):
     value = unicodedata.normalize('NFKD', str(value or ''))
     return ' '.join(re.findall(r'[a-z0-9]+', ''.join(c for c in value if not unicodedata.combining(c)).casefold()))
+
+
+def key(value):
+    # Custom objects retain every original coercion/side effect. Long strings
+    # never occupy the per-compilation cache; no product data survives the call.
+    if type(value) is str and len(value) <= 200:
+        cache = _key_reuse.get()
+        if cache is not None:
+            if value in cache:
+                return cache[value]
+            result = _key(value)
+            if len(cache) < 512:
+                cache[value] = result
+            return result
+    return _key(value)
 
 
 def digest(value):
