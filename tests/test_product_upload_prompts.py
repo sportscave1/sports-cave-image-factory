@@ -23,10 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 NEW_PROMPT_SHA256 = "d8336905060d39e9b08c7dd6bf73d16aa641dc6d68bd17c7dfcc4f585641dcbe"
 EXISTING_PROMPT_SHA256 = "423960daf6ef4af746bd23b975b7339bd0f85ddffd80ecc66574ca77555835b1"
 EXPECTED_FRAMED_PRICING_LINES = (
-    "- Framed XL: Selling price A$339 | RRP / compare-at price A$449 | Saving A$110 | Approx. discount 24%",
-    "- Framed Large: Selling price A$269 | RRP / compare-at price A$339 | Saving A$70 | Approx. discount 21%",
-    "- Framed Medium: Selling price A$209 | RRP / compare-at price A$269 | Saving A$50 | Approx. discount 19%",
-    "- Framed Small: Selling price A$169 | RRP / compare-at price A$209 | Saving A$30 | Approx. discount 14%",
+    "- Framed XL: Selling price A$349 | RRP / compare-at price A$449 | Saving A$100 | Approx. discount 22%",
+    "- Framed Large: Selling price A$279 | RRP / compare-at price A$339 | Saving A$60 | Approx. discount 18%",
+    "- Framed Medium: Selling price A$219 | RRP / compare-at price A$269 | Saving A$50 | Approx. discount 19%",
+    "- Framed Small: Selling price A$179 | RRP / compare-at price A$209 | Saving A$30 | Approx. discount 14%",
 )
 EXPECTED_UNFRAMED_PRICING_LINES = (
     "- Unframed XL: Selling price A$159 | RRP / compare-at price A$209 | Saving A$50 | Approx. discount 24%",
@@ -213,10 +213,10 @@ class ProductUploadPromptReliabilityTests(unittest.TestCase):
                     "Selling price is the Shopify Price. RRP is the Shopify Compare-at price.",
                     prompt,
                 )
-                self.assertIn("Framed XL: Selling price A$339", prompt)
-                self.assertIn("Framed XL: Selling price A$339 | RRP / compare-at price A$449", prompt)
-                self.assertIn("Framed Large: Selling price A$269 | RRP / compare-at price A$339", prompt)
-                self.assertNotIn("Framed XL: Selling price A$349", prompt)
+                self.assertIn("Framed XL: Selling price A$349", prompt)
+                self.assertIn("Framed XL: Selling price A$349 | RRP / compare-at price A$449", prompt)
+                self.assertIn("Framed Large: Selling price A$279 | RRP / compare-at price A$339", prompt)
+                self.assertNotIn("Framed XL: Selling price A$339", prompt)
                 self.assertNotIn("Selling price $349 AUD", prompt)
 
     def test_product_name_is_required_and_preserved_as_supplied_data(self):
@@ -314,20 +314,20 @@ class ProductUploadPromptReliabilityTests(unittest.TestCase):
                     [
                         {"option1": frame, "option2": size, "price": price, "compare_at_price": rrp}
                         for frame in ("Black", "Oak", "White")
-                        for size, price, rrp in (("XL", "339.00", "449.00"),
-                                                 ("L", "269.00", "339.00"),
-                                                 ("M", "209.00", "269.00"),
-                                                 ("S", "169.00", "209.00"))
+                        for size, price, rrp in (("XL", "349.00", "449.00"),
+                                                 ("L", "279.00", "339.00"),
+                                                 ("M", "219.00", "269.00"),
+                                                 ("S", "179.00", "209.00"))
                     ],
                 )
                 self.assertEqual(prices[("Framed", "Small")],
-                                 {"price": "169.00", "compare_at_price": "209.00"})
+                                 {"price": "179.00", "compare_at_price": "209.00"})
 
-    def test_small_medium_revert_preserves_every_other_pricing_field_and_has_no_network(self):
-        before = {
+    def test_framed_price_increase_preserves_rrp_unframed_and_has_no_network(self):
+        expected = {
             'framed': (
-                ('Framed XL', 'A$339', 'A$449', 'A$110', '24%'),
-                ('Framed Large', 'A$269', 'A$339', 'A$70', '21%'),
+                ('Framed XL', 'A$349', 'A$449', 'A$100', '22%'),
+                ('Framed Large', 'A$279', 'A$339', 'A$60', '18%'),
                 ('Framed Medium', 'A$219', 'A$269', 'A$50', '19%'),
                 ('Framed Small', 'A$179', 'A$209', 'A$30', '14%'),
             ),
@@ -338,18 +338,16 @@ class ProductUploadPromptReliabilityTests(unittest.TestCase):
                 ('Unframed Small', 'A$69', 'A$79', 'A$10', '13%'),
             ),
         }
-        restored = {group: tuple((row[0], dict(Framed_Medium='A$219', Framed_Small='A$179').get(row[0].replace(' ', '_'), row[1]), *row[2:]) for row in rows)
-                    for group, rows in app.PRODUCT_UPLOAD_AUD_PRICING.items()}
-        self.assertEqual(restored, before)
+        self.assertEqual(app.PRODUCT_UPLOAD_AUD_PRICING, expected)
         with patch('requests.sessions.Session.request', side_effect=AssertionError('No live Shopify calls')) as network:
             for existing, mode in ((False, 'DRAFT'), (False, 'LIVE'), (True, 'DRAFT')):
                 with self.subTest(existing=existing, mode=mode):
                     current = app.get_product_upload_prompt(source_context(), update_existing=existing, publication_mode=mode)
-                    saved = current.replace('Framed Small: Selling price A$169', 'Framed Small: Selling price A$179').replace('Framed Medium: Selling price A$209', 'Framed Medium: Selling price A$219')
+                    saved = current.replace('Framed Small: Selling price A$179', 'Framed Small: Selling price A$169').replace('Framed Medium: Selling price A$219', 'Framed Medium: Selling price A$209').replace('Framed Large: Selling price A$279', 'Framed Large: Selling price A$269').replace('Framed XL: Selling price A$349', 'Framed XL: Selling price A$339').replace('selling price to A$179 and Medium Black/Oak/White framed selling price to A$219.', 'selling price to A$169 and Medium Black/Oak/White framed selling price to A$209.')
                     updated = app.apply_product_upload_prompt_updates(saved, source_context(), update_existing=existing, publication_mode=mode)
                     self.assertEqual(updated, current)
-                    self.assertNotIn('Framed Small: Selling price A$179', updated)
-                    self.assertNotIn('Framed Medium: Selling price A$219', updated)
+                    self.assertNotIn('Framed Small: Selling price A$169', updated)
+                    self.assertNotIn('Framed Medium: Selling price A$209', updated)
                     self.assertIn('Black, Oak, and White framed variants use the same framed pricing:', updated)
                     if existing:
                         self.assertIn('omit compare-at/RRP from the mutation', updated)
@@ -386,10 +384,14 @@ EXISTING PRODUCT — ABSOLUTE PRICE PROTECTION
 Preserve every other price and product field.
 """
         expected_appendix = appendix.replace(
-            "S — Price $159.00", "S — Price $169.00"
+            "S — Price $159.00", "S — Price $179.00"
         ).replace(
             "L — Price $269.00 / Compare-at price $349.00",
-            "L — Price $269.00 / Compare-at price $339.00"
+            "L — Price $279.00 / Compare-at price $339.00"
+        ).replace(
+            "M — Price $209.00", "M — Price $219.00"
+        ).replace(
+            "XL — Price $339.00", "XL — Price $349.00"
         ).replace(
             "EXISTING PRODUCT — ABSOLUTE PRICE PROTECTION",
             app.PRODUCT_UPLOAD_EXISTING_FRAMED_EXCEPTION,
@@ -407,7 +409,7 @@ Preserve every other price and product field.
                     saved, source_context(), update_existing=existing, publication_mode=mode,
                 )
                 self.assertNotIn("S — Price $159.00", rendered)
-                self.assertIn("S — Price $169.00 / Compare-at price $209.00", rendered)
+                self.assertIn("S — Price $179.00 / Compare-at price $209.00", rendered)
                 self.assertIn("XL — Price $159.00 / Compare-at price $209.00", rendered)
                 self.assertIn("L — Price $119.00 / Compare-at price $159.00", rendered)
                 self.assertIn(app.PRODUCT_UPLOAD_EXISTING_FRAMED_EXCEPTION, rendered)
