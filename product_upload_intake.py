@@ -150,22 +150,30 @@ class Intakes:
                 """WITH requested AS (
                        SELECT * FROM jsonb_to_recordset(%s::jsonb)
                        AS source(key uuid, file_id text, revision text)
+                   ), candidates AS (
+                       SELECT requested.key, intake.id, intake.created_at,
+                              intake.data->>'smart_upload'='true' AS smart
+                       FROM requested JOIN product_upload_intakes intake ON intake.id=requested.key
+                       WHERE intake.actor_id=%s
+                       UNION ALL
+                       SELECT requested.key, intake.id, intake.created_at, true
+                       FROM product_upload_intakes intake JOIN requested
+                         ON intake.data->'source'->>'id'=requested.file_id
+                        AND intake.data->'source'->>'rev'=requested.revision
+                       WHERE intake.actor_id=%s AND intake.data->>'smart_upload'='true'
+                   ), chosen AS (
+                       SELECT DISTINCT ON (key) key, id FROM candidates
+                       ORDER BY key, smart DESC NULLS LAST, created_at, id
                    )
-                   SELECT DISTINCT ON (requested.key) requested.key AS review_key, intake.id,
+                   SELECT chosen.key AS review_key, intake.id,
                           jsonb_build_object('product_gid', intake.data->'product_gid',
                               'shopify_completion', intake.data->'shopify_completion',
                               'design_review', intake.data->'design_review',
                               'review_sport', intake.data->'review_sport',
                               'mockups_exported', intake.data->'mockups_exported',
                               'product_url', intake.data->'product_url') AS data
-                   FROM product_upload_intakes AS intake JOIN requested ON (
-                       intake.id=requested.key OR (intake.data->>'smart_upload'='true'
-                           AND intake.data->'source'->>'id'=requested.file_id
-                           AND intake.data->'source'->>'rev'=requested.revision))
-                   WHERE intake.actor_id=%s
-                   ORDER BY requested.key, (intake.data->>'smart_upload'='true') DESC NULLS LAST,
-                            intake.created_at""",
-                (json.dumps(requested), str(actor)),
+                   FROM chosen JOIN product_upload_intakes intake ON intake.id=chosen.id""",
+                (json.dumps(requested), str(actor), str(actor)),
             )
             return {str(row['review_key']): dict(row) for row in cur.fetchall()}
 

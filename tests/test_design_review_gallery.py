@@ -43,7 +43,8 @@ def test_folder_reaches_last_cursor_and_uses_listed_sidecars(monkeypatch):
 
     designs, _ = gallery._folder.__wrapped__('fixture')
 
-    assert designs == [(artwork, {'design_name': 'Sidecar title'}, '', True)]
+    details.assert_not_called()
+    assert gallery._resolve('fixture', designs[0]) == (artwork, {'design_name': 'Sidecar title'}, '', True)
     details.assert_called_once_with('fixture', artwork, (handoff, legacy))
 
 
@@ -67,7 +68,9 @@ def test_folder_shows_refresh_staging_with_cleanup_pending(monkeypatch):
     monkeypatch.setattr(api, 'Dropbox', lambda: provider)
     monkeypatch.setattr('product_upload_services.Dropbox', lambda: provider)
 
-    [(artwork, details, reason, editing)], _ = gallery._folder.__wrapped__('staged-refresh-test')
+    designs, _ = gallery._folder.__wrapped__('staged-refresh-test')
+    assert len(designs) == 1
+    artwork, details, reason, editing = gallery._resolve('staged-refresh-test', designs[0])
 
     assert artwork == staged and not reason and not editing
     assert details['review_status'] == 'ready_for_review' and details['cleanup_status'] == 'pending'
@@ -286,6 +289,7 @@ def test_first_publish_click_prepares_exact_psd_and_automatically_generates_mock
     monkeypatch.setattr(api, 'Dropbox', lambda: provider)
     monkeypatch.setattr('product_upload_services.Dropbox', lambda: provider)
     monkeypatch.setattr(api, 'connect', store.connect)
+    monkeypatch.setattr('supabase_backend.read_connection', store.connect)
     provider.api.get_psd_thumbnail_bytes.side_effect = TimeoutError('Preview unavailable')
     scheduled = {}
 

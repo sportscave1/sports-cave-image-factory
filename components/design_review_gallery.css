@@ -128,4 +128,20 @@
     display:none;
   }
 }
+[class*="st-key-design-review-pager-"] [data-testid="stHorizontalBlock"] {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto auto;
+  gap:.5rem;
+}
+[class*="st-key-design-review-pager-"] [data-testid="stColumn"] {width:auto !important;min-width:0 !important}
+.sc-review-loading {display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.sc-review-loading > div,.sc-review-placeholder {
+  aspect-ratio:1024 / 724;
+  border-radius:12px;
+  background:var(--secondary-background-color,#f3f0eb);
+  border:1px solid var(--sc-review-line);
+}
+@media (max-width:850px) {
+  .sc-review-loading {grid-template-columns:1fr}
+}
 </style>

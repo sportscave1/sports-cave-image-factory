@@ -1,6 +1,9 @@
 """Design Studio gallery for the exact PSDs in the Dropbox review folder."""
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+from time import perf_counter
+from typing import NamedTuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from functools import lru_cache
 from html import escape
@@ -20,6 +23,17 @@ from design_review_validation import final_psd
 from psd_directory import REVIEW_METADATA_FOLDER
 
 _HANDOFF_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='review-handoff')
+
+
+PAGE_SIZE = 8
+_LOG = logging.getLogger(__name__)
+_PREFETCH = ThreadPoolExecutor(max_workers=1, thread_name_prefix='review-prefetch')
+_PREFETCH_SLOT = BoundedSemaphore(1)
+
+
+class _Files(NamedTuple):
+    sidecars: tuple
+    has_edit_files: bool
 
 
 def _folder_entries(provider, path):
@@ -189,9 +203,21 @@ def _keep_original(user, source, key):
                 st.rerun()
 
 
-def _selection_changed():
+def _selection_changed(source, details):
+    key = _selection_key(source)
+    selected = st.session_state['_review_selected']
+    if st.session_state.get(key):
+        selected[key] = (source, details)
+    else:
+        selected.pop(key, None)
     # Checkbox changes reuse this session's displayed data, without Dropbox/SQL I/O.
     st.session_state['_review_selection_only'] = True
+
+
+def _forget(source):
+    key = _selection_key(source)
+    st.session_state.get('_review_selected', {}).pop(key, None)
+    st.session_state.pop(key, None)
 
 
 def _selection_key(source):
@@ -234,7 +260,7 @@ def _confirm_delete(user, selected):
                 warnings.append(f'{title}: Dropbox did not confirm removal.')
             else:
                 deleted.append(source['path_display'])
-                st.session_state.pop(_selection_key(source), None)
+                _forget(source)
     _folder.clear()
     invalidate_directory_cache(REVIEW, REVIEW_METADATA_FOLDER)
     invalidate_thumbnail_cache(*deleted)
@@ -319,8 +345,11 @@ def _card(app, user, source, details, reason, key, row, *, editing=False, eager=
         needs_sport = not (published or editing or staged or resumable or chosen_sport or details.get('sport'))
         if selectable and not staged:
             check, name, edit_button, delete_button, publish, publish_ad = st.columns((.5, 4, .6, .6, 1.5, 1.5), vertical_alignment='center', gap='small')
-            check.checkbox(f'Select {title}', key=_selection_key(source), label_visibility='collapsed',
-                           on_change=_selection_changed)
+            selector = _selection_key(source)
+            if selector not in st.session_state and selector in st.session_state['_review_selected']:
+                st.session_state[selector] = True
+            check.checkbox(f'Select {title}', key=selector, label_visibility='collapsed',
+                           on_change=_selection_changed, args=(source, details))
             if st.session_state.get('_review_selection_only'):
                 st.rerun()
         else:
@@ -459,6 +488,7 @@ def _published(user, query):
 @st.cache_data(ttl=45, max_entries=16, show_spinner=False)
 def _folder(actor_id):
     from product_upload_api import Dropbox
+    started = perf_counter()
     provider = Dropbox()
     entries, working, backups, sidecars = {}, set(), set(), {}
     handoff_folder_found = False
@@ -491,17 +521,84 @@ def _folder(actor_id):
     sidecars_by_path = [tuple(sidecars[p.casefold()] for p in handoff_paths(entry['path_display'])
                               if p.casefold() in sidecars) for entry in ordered]
     active_stems = {stem for stem, _ in working}
-    designs, pending = [], {}
-    for i, (entry, sidecars) in enumerate(zip(ordered, sidecars_by_path)):
+    designs = []
+    for entry, candidates in zip(ordered, sidecars_by_path):
         stem = PurePosixPath(entry['name']).stem
         editing = (stem, entry['rev']) in working or (stem, entry['rev']) in backups
-        designs.append((entry, legacy_metadata(entry), '', editing) if not sidecars else None)
-        if sidecars:
-            pending[i] = _HANDOFF_POOL.submit(_synced_design, provider, actor_id, entry, sidecars,
-                                              editing, editing or stem in active_stems)
-    for i, task in pending.items():
-        designs[i] = task.result()
+        designs.append((entry, _Files(candidates, editing or stem in active_stems), '', editing))
+    _LOG.info('PERF design_review listing_ms=%.0f designs=%d', (perf_counter()-started)*1000, len(designs))
     return designs, datetime.now(timezone.utc)
+
+
+def _resolve(actor, item):
+    """Only foreground cards may run the existing guarded title/sport repairs."""
+    from product_upload_api import Dropbox
+    entry, files, _, editing = item
+    if not files.sidecars:
+        return entry, legacy_metadata(entry), '', editing
+    return _synced_design(Dropbox(), actor, entry, files.sidecars, editing, files.has_edit_files)
+
+
+def _read_only(actor, item):
+    entry, files, _, _ = item
+    if isinstance(files, _Files):
+        return _details(actor, entry, files.sidecars)[0]
+    return files
+
+
+def _prefetch(actor, items):
+    # At most one speculative page across the process. Never queue a backlog,
+    # fetch artwork, acquire a DB connection or run a rename in this worker.
+    if not items or not _PREFETCH_SLOT.acquire(blocking=False):
+        return
+
+    def warm():
+        try:
+            for item in items:
+                if isinstance(item[1], _Files) and item[1].sidecars:
+                    _read_only(actor, item)
+        except Exception:
+            _LOG.exception('Design preview metadata prefetch failed')
+        finally:
+            _PREFETCH_SLOT.release()
+
+    try:
+        _PREFETCH.submit(warm)
+    except RuntimeError:
+        _PREFETCH_SLOT.release()
+
+
+def _matches(actor, designs, view, sport):
+    candidates = [item for item in designs if view != 'Editing' or item[3]]
+    if sport == 'All sports':
+        return candidates
+    # The sport can be present only in the JSON. Search the entire view on
+    # explicit filter requests, without doing off-page repairs or SQL lookups.
+    started = perf_counter()
+    matches = []
+    for start in range(0, len(candidates), PAGE_SIZE):
+        batch = candidates[start:start+PAGE_SIZE]
+        details = _HANDOFF_POOL.map(lambda item: _read_only(actor, item), batch)
+        matches.extend(item for item, data in zip(batch, details) if data.get('sport') == sport)
+    _LOG.info('PERF design_review filter_ms=%.0f candidates=%d', (perf_counter()-started)*1000, len(candidates))
+    return matches
+
+
+def _move_page(page):
+    st.session_state['_review_page'] = page
+
+
+def _pager(page, total, position):
+    pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    if pages <= 1:
+        return
+    with st.container(key='design-review-pager-'+position):
+        label, back, forward = st.columns((6, 1, 1), vertical_alignment='center')
+        label.caption(f'Page {page+1} of {pages} · {total} designs')
+        back.button('Previous', key='review-prev-'+position, disabled=page == 0,
+                    on_click=_move_page, args=(page-1,))
+        forward.button('Next', key='review-next-'+position, disabled=page+1 >= pages,
+                       on_click=_move_page, args=(page+1,))
 
 
 def _enqueue_selected(user, selected, fallback_sport=None):
@@ -554,7 +651,7 @@ def _selection_actions(user, selected):
                 st.error('Upload queue unavailable. Your designs are retained.')
             else:
                 for source, _ in queued:
-                    st.session_state.pop(_selection_key(source), None)
+                    _forget(source)
                 st.session_state['_review_queue_result'] = (len(queued), warnings)
                 st.rerun()
         if can_delete_files(user) and trash.button('', icon=':material/delete:', key='design-review-trash',
@@ -567,7 +664,8 @@ def _selection_actions(user, selected):
 
 @st.fragment
 def _gallery(app, user):
-    from product_upload_api import connect
+    from supabase_backend import read_connection
+    started = perf_counter()
     actor = str(user['id'])
     selection_only = st.session_state.pop('_review_selection_only', False)
     snapshot = st.session_state.get('_review_gallery_snapshot')
@@ -626,46 +724,123 @@ def _gallery(app, user):
         _folder.clear(actor)
         selection_only = False
     context = (actor, view, query, picked)
-    reuse = bool(selection_only and snapshot and snapshot['context'] == context)
+    if st.session_state.get('_review_context') != context:
+        for key in st.session_state.get('_review_selected', {}):
+            st.session_state.pop(key, None)
+        st.session_state['_review_selected'] = {}
+        st.session_state['_review_context'] = context
+        _move_page(0)
+    page = st.session_state.get('_review_page', 0)
+    reuse = bool(selection_only and snapshot and snapshot['context'] == context and snapshot['page'] == page)
+    loading = st.empty()
+    if not reuse:
+        loading.html('<div class="sc-review-loading" role="status" aria-label="Loading designs">'
+                     '<div></div><div></div></div>')
     try:
         designs, synced = (snapshot['designs'], snapshot['synced']) if reuse else _folder(actor)
+        same_listing = snapshot and snapshot['context'] == context and snapshot['synced'] == synced
+        matched = snapshot['matched'] if same_listing else _matches(actor, designs, view, picked)
     except Exception:
-        logging.getLogger(__name__).exception('Design Review gallery unavailable')
+        loading.empty()
+        _LOG.exception('Design Review gallery unavailable')
         st.warning('Review folder sync failed. Select Refresh to try again.')
         return
+    loading.empty()
     ago = int((datetime.now(timezone.utc) - synced).total_seconds())
     sync.caption('Synced just now' if ago < 15 else f'Synced {ago}s ago')
-    matched = [(entry, details, reason, editing) for entry, details, reason, editing in designs
-               if (view != 'Editing' or editing)
-               and (query in entry['name'].casefold() or query in (details.get('design_name') or '').casefold())
-               and (picked == 'All sports' or details.get('sport') == picked)]
+    selected = st.session_state['_review_selected']
+    if selected and not reuse:
+        # Streamlit discards off-page widget keys. Keep a separate selection
+        # scoped to this account, filter and exact file/revision/metadata.
+        current = {_selection_key(item[0]): item for item in matched}
+        previous = {_selection_key(item[0]): item for item in snapshot['matched']} if snapshot else {}
+        for key, (entry, _) in list(selected.items()):
+            item = current.get(key)
+            if (not item or item[0]['path_display'] != entry['path_display']
+                    or key not in previous or previous[key][1] != item[1]):
+                _forget(entry)
     if not matched:
         st.info('No PSDs match this view.')
         return
+    page = max(0, min(page, (len(matched)-1)//PAGE_SIZE))
+    _move_page(page)
+    start = page * PAGE_SIZE
+    visible = matched[start:start+PAGE_SIZE]
+    _pager(page, len(matched), 'top')
     selectable = view == 'Review'
     if selectable:
-        selected = [(entry, details)
-                    for entry, details, _, _ in matched
-                    if final_psd(entry) and st.session_state.get(_selection_key(entry))]
-        # Keep this container mounted: inserting it on selection shifts Streamlit's
-        # delta paths and can temporarily apply toolbar styles to the artwork grid.
-        _selection_actions(user, selected)
+        _selection_actions(user, list(selected.values()))
         pending_delete = st.session_state.get('_review_delete_selection')
         if pending_delete:
             _confirm_delete(user, pending_delete)
-    sources = {review_key(entry): entry for entry, *_ in matched}
-    rows = snapshot['rows'] if reuse else Intakes(connect).read_review_gallery(actor, sources)
-    st.session_state['_review_gallery_snapshot'] = dict(
-        context=context, designs=designs, synced=synced, rows=rows)
-    keys = list(sources)
+
+    resolved = snapshot['resolved'] if same_listing else {}
+    sources = {review_key(item[0]): item[0] for item in visible}
+    tasks = {}
+    for i, item in enumerate(visible):
+        key = review_key(item[0])
+        if not isinstance(item[1], _Files):
+            resolved[key] = item
+        elif key not in resolved:
+            tasks[_HANDOFF_POOL.submit(_resolve, actor, item)] = i
+
     with st.container(key='design-review-grid'):
-        for offset in range(0, len(matched), 2):
-            columns = st.columns(2)
-            for i, (column, (entry, details, reason, editing)) in enumerate(zip(columns, matched[offset:offset+2]), start=offset):
-                key = keys[i]
-                with column:
-                    _card(app, user, entry, details, reason, key, rows.get(key), editing=editing,
-                          eager=i < 2, show_replacement=view == 'Editing', selectable=selectable)
+        slots = []
+        for offset in range(0, len(visible), 2):
+            for column in st.columns(2)[:len(visible)-offset]:
+                slot = column.empty()
+                if not reuse:
+                    slot.html('<div class="sc-review-placeholder" role="status" aria-label="Loading design"></div>')
+                slots.append(slot)
+
+    # Overlap the small status lookup with Dropbox reads. Never enable a card
+    # from incomplete status data when the database is unavailable.
+    db_start = perf_counter()
+    try:
+        rows = snapshot['rows'] if reuse else Intakes(read_connection).read_review_gallery(actor, sources)
+    except Exception:
+        for slot in slots:
+            slot.empty()
+        _LOG.exception('Design Review status lookup failed')
+        st.warning('Could not load design statuses. Select Refresh to try again.')
+        return
+    db_ms = (perf_counter()-db_start)*1000
+    first_ms = None
+
+    def show(i, item):
+        nonlocal first_ms
+        entry, details, reason, editing = item
+        key = review_key(entry)
+        with slots[i].container():
+            _card(app, user, entry, details, reason, key, rows.get(key), editing=editing,
+                  eager=i < 2, show_replacement=view == 'Editing', selectable=selectable)
+        if first_ms is None:
+            first_ms = (perf_counter()-started)*1000
+
+    for i, key in enumerate(sources):
+        if key in resolved:
+            show(i, resolved[key])
+    for task in as_completed(tasks):
+        i = tasks[task]
+        key = review_key(visible[i][0])
+        try:
+            item = task.result()
+            if review_key(item[0]) != key:
+                raise ValueError('Review revision changed')
+        except Exception:
+            _LOG.exception('Design Review card unavailable')
+            slots[i].warning('Design unavailable. Refresh to retry.')
+            continue
+        resolved[key] = item
+        show(i, item)
+    _pager(page, len(matched), 'bottom')
+    st.session_state['_review_gallery_snapshot'] = dict(
+        context=context, designs=designs, matched=matched, synced=synced, page=page, rows=rows, resolved=resolved)
+    _LOG.info('PERF design_review page=%d cards=%d lookups=%d db_ms=%.0f first_card_ms=%.0f total_ms=%.0f',
+              page+1, len(visible), len(tasks), db_ms, first_ms if first_ms is not None else -1,
+              (perf_counter()-started)*1000)
+    if not reuse and tasks and picked == 'All sports':
+        _prefetch(actor, matched[start+PAGE_SIZE:start+2*PAGE_SIZE])
 
 
 def render(app, user):
@@ -681,6 +856,12 @@ def render(app, user):
             st.title('Design Studio')
             st.info('Your account does not have access to the Product Uploads handoff.')
         else:
+            # Release the route overlay while the gallery shows its own loading
+            # slots. The app still reports ready/error after rendering finishes.
+            app.top_bar.render_navigation_complete(
+                app.get_components_module(), current_route='Design Studio',
+                navigation_epoch=st.session_state.get(app.NAVIGATION_EPOCH_STATE_KEY, 0),
+                status='loading')
             _gallery(app, user)
     with st.expander('Advanced'):
         if st.toggle('Show design creation tools', key='design-review-advanced'):
