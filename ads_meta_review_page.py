@@ -106,9 +106,12 @@ def build_ads(history, campaign_id=None, market='All'):
     for ad in ads:
         peers=peer_groups[str(ad.get('campaign_id'))]
         ad['decision'] = analysis.analyse(ad['metrics'], peers)
-        fatigue = analysis.analyse(ad['recent'], peers, ad['previous'])
-        if fatigue['label'] == 'REFRESH CREATIVE':
-            ad['decision'] = fatigue
+        # Live range reports have no previous period and reuse these exact
+        # metrics as recent. A second identical analysis cannot add fatigue.
+        if ad['previous'] is not None or ad['recent'] is not ad['metrics']:
+            fatigue = analysis.analyse(ad['recent'], peers, ad['previous'])
+            if fatigue['label'] == 'REFRESH CREATIVE':
+                ad['decision'] = fatigue
     return ads
 
 
