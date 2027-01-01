@@ -1,5 +1,6 @@
 """GET-only Meta Review reads. No database dependency or import-time requests."""
 from copy import deepcopy
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -93,6 +94,10 @@ def cached_read(cache, key, loader, *, clock=time.monotonic):
             entry['retry_not_before'] = clock() + retry.retry_after(error.retry_after)
     entry['expires'] = clock() + (ERROR_TTL if entry['error'] else CACHE_TTL)
     entry['expires'] = max(entry['expires'], entry.get('retry_not_before', 0))
+    return store_entry(cache, key, entry)
+
+
+def store_entry(cache, key, entry):
     cache[key] = entry
     while len(cache) > CACHE_LIMIT:
         del cache[next(iter(cache))]
@@ -207,6 +212,11 @@ def filter_campaigns(rows, query='', status='All'):
                  (('ACTIVE', 'PAUSED') if status == 'Active and paused' else (status,)))]
 
 
+# Request-local observer. An unrelated account, ad drawer or concurrent
+# report must never inherit another visit's optional sales lookup.
+AFTER_COUNTRY = ContextVar('meta_review_after_country', default=None)
+
+
 def load_overview(config, since, until):
     """Campaign metadata plus one paginated account-level range report; no ad reads."""
     reader = Reader(config)
@@ -223,9 +233,18 @@ def load_overview(config, since, until):
     # After account/campaign validation, these two independent GET-only reports
     # can overlap. Pagination stays sequential within each report, with the same
     # shared deadline and account cooldown. Never expose a partial overview.
+    after_country = AFTER_COUNTRY.get()
+
+    def countries_for_range():
+        countries = load_countries(config, config['ad_account_id'], 'campaign', since, until, reader=reader)
+        # Free this request slot for the first visit's optional sales read.
+        # Never exceed two simultaneous GETs, even with slow campaign totals.
+        if after_country and result['campaigns'] and countries:
+            after_country(result['account'].get('timezone_name') or 'Australia/Sydney')
+        return countries
+
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix='meta-review') as pool:
-        country_read = pool.submit(load_countries, config, config['ad_account_id'],
-                                   'campaign', since, until, reader=reader)
+        country_read = pool.submit(countries_for_range)
         rows = reader.pages(config['ad_account_id'] + '/insights', {
             'fields': fields, 'level': 'campaign', 'use_unified_attribution_setting': 'true',
             **date_params(since, until)})

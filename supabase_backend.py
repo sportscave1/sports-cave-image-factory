@@ -22699,8 +22699,7 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
         line_filter = "AND COALESCE(li.shopify_line_item_id,'')=ANY(%s)"
         line_params = ([candidate for k in unit_keys for candidate in _shopify_id_candidates("LineItem",k['line_id'])] + ([""] if "" in line_ids else []),)
 
-    def load_base_rows(cur):
-        nonlocal manual_table_available
+    def enqueue_base(cur):
         cur.execute(
             f"""
             WITH selected_order_ids AS MATERIALIZED (
@@ -22778,8 +22777,11 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
             """,
             (*search_params, limit_value, *projection_params, *line_params),
         )
+        return True
+
+    def restore_orders(rows):
+        nonlocal manual_table_available
         from copy import deepcopy
-        rows = cur.fetchall()
         for row in rows:
             available = row.pop('_manual_table_available', None)
             if available is not None:
@@ -22793,30 +22795,38 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
                 row["order_raw_json"] = deepcopy(raw_orders.get(str(row.get("shopify_order_id") or "")))
         return rows
 
-    base_rows, base_diagnostic = _run_read_operation(
-        f"{operation_prefix}.base",
-        load_base_rows,
-    )
-    selected_order_ids = list(dict.fromkeys(
-        str(row.get("shopify_order_id") or "").strip() for row in base_rows
-        if str(row.get("shopify_order_id") or "").strip()))
+    def load_base_rows(cur):
+        enqueue_base(cur)
+        return restore_orders(cur.fetchall())
+
+    # Only the page selector has already established the order, line, allocation
+    # and optional-table identities. Send all four reads on the same lease.
+    # Other readers must still discover those identities from the base result.
+    page_batch = bool(unit_keys and page_schema is not None and "manual" in page_schema)
+    if page_batch:
+        manual_table_available = page_schema["manual"]
+        lookup_rows = [{"shopify_order_id": key["order_id"], "shopify_line_item_id": key["line_id"]}
+                       for key in unit_keys]
+    else:
+        base_rows, base_diagnostic = _run_read_operation(f"{operation_prefix}.base", load_base_rows)
+        lookup_rows = base_rows
     id_diagnostic = {"attempts": 0, "duration_ms": 0}
-    enrichment_readers = {}
+    enrichment_readers = {"base": enqueue_base} if page_batch else {}
     line_id_lookup_values = sorted({
         candidate
-        for row in base_rows
+        for row in lookup_rows
         for candidate in _shopify_id_candidates("LineItem", row.get("shopify_line_item_id"))
         if candidate
     })
     order_id_lookup_values = sorted({
         candidate
-        for row in base_rows
+        for row in lookup_rows
         for candidate in _shopify_id_candidates("Order", row.get("shopify_order_id"))
         if candidate
     })
     order_name_lookup_values = sorted({
         str(row.get("order_name") or "").strip().upper()
-        for row in base_rows
+        for row in lookup_rows
         if not canonical_shopify_id(row.get("shopify_order_id"))
         and str(row.get("order_name") or "").strip()
     })
@@ -23007,6 +23017,12 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
     from orders_read_batch import read_batch
     batch, enrichment_diagnostic = _run_read_operation(
         f"{operation_prefix}.enrichments", lambda cur: read_batch(cur, enrichment_readers))
+    if page_batch:
+        base_rows = restore_orders(batch["rows"]["base"])
+        base_diagnostic = {"duration_ms": 0, "attempts": 1, "pipelined": True}
+    selected_order_ids = list(dict.fromkeys(
+        str(row.get("shopify_order_id") or "").strip() for row in base_rows
+        if str(row.get("shopify_order_id") or "").strip()))
     fulfilment_rows = batch['rows'].get('fulfilment', [])
     edition_rows = batch['rows'].get('allocations', [])
     manual_edition_rows = batch['rows'].get('manual_editions', [])

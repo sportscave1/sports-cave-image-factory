@@ -70,7 +70,8 @@ def schema_status():
                     """
                     SELECT
                         to_regclass('public.activity_report_deliveries') IS NOT NULL AS deliveries,
-                        to_regclass('public.activity_report_archives') IS NOT NULL AS archives
+                        to_regclass('public.activity_report_archives') IS NOT NULL AS archives,
+                        to_regclass('public.daily_planner_cycles') IS NOT NULL AS planner_cycles
                     """
                 )
                 row = cur.fetchone() or {}
@@ -78,6 +79,7 @@ def schema_status():
         return {
             "configured": True,
             "ready": ready,
+            "planner_cycles": row.get("planner_cycles"),
             "reason": "ok" if ready else "migration_required",
             "migration": REPORTING_MIGRATION,
         }

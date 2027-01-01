@@ -902,7 +902,6 @@ def render_page(user):
     # on the UI thread, then overlap independent reads for this render only.
     with ThreadPoolExecutor(max_workers=3, thread_name_prefix="reporting") as reader:
         today = reader.submit(_load_today_snapshot, now_utc, mail_config, digest_config)
-        progress = reader.submit(sports_cave_dashboard.load_twelve_week_progress, user)
         summary = st.container()
         start_date, end_date, _label = _period_bounds(user)
         page, history = _start_history(reader, user, start_date, end_date)
@@ -914,16 +913,24 @@ def render_page(user):
         except Exception:
             storage = {"configured": True, "ready": False, "reason": "unavailable"}
         storage_ready = bool(storage.get("ready"))
+        # The planner migration is separate from Reporting. Skip only a
+        # confirmed absent relation, never a failed or unknown schema check.
+        progress = None if storage.get("planner_cycles") is False else reader.submit(
+            sports_cave_dashboard.load_twelve_week_progress, user)
         delivery = reader.submit(_delivery_history, user, storage) if storage_ready else None
         with reporting_store.page_read_schema(storage):
+            earlier_tables = st.container()
+            _render_operational_activity(user, start_date, end_date)
             with summary:
                 snapshot = _render_today(user, now_utc, digest_config, mail_config, storage_ready, today)
                 _render_staff_summary(snapshot)
-            earlier_tables = st.container()
-            _render_operational_activity(user, start_date, end_date)
             _render_sent_reports(user, storage_ready)
             with earlier_tables:
-                _render_twelve_week_progress(user, progress)
+                if progress is None:
+                    st.subheader("Twelve Week Progress")
+                    st.info("Twelve Week Progress is unavailable because weekly planner storage has not been set up.")
+                else:
+                    _render_twelve_week_progress(user, progress)
                 _render_daily_execution_history(user, page, history)
                 _render_staff_week_activity(user, end_date, staff)
             _render_delivery_health(user, digest_config, mail_config, storage_ready, now_utc, delivery)

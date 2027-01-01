@@ -970,21 +970,26 @@ class PostgresAccountStore:
 
     def list_users(self):
         self.ensure_schema()
-        with self._connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT id, username, email, display_name, role, country, timezone, is_active,
-                           session_version, account_status, removed_at, removed_by,
-                           created_at, updated_at, last_login_at,
-                           ARRAY(SELECT p.page_key FROM os_user_page_permissions p
-                               WHERE p.user_id=u.id AND p.can_access IS TRUE ORDER BY p.page_key) AS _page_permissions
-                    FROM os_users u
-                    WHERE account_status <> 'removed'
-                    ORDER BY CASE WHEN role='admin' THEN 0 ELSE 1 END, display_name, username
-                    """
-                )
-                return [self._clean_read_user(row) for row in cur.fetchall()]
+        # Like get_user(), read current permissions with the account pool's
+        # four-second budget. Never cache the returned directory or roles.
+        def load(cur):
+            cur.execute(
+                """
+                SELECT id, username, email, display_name, role, country, timezone, is_active,
+                       session_version, account_status, removed_at, removed_by,
+                       created_at, updated_at, last_login_at,
+                       ARRAY(SELECT p.page_key FROM os_user_page_permissions p
+                           WHERE p.user_id=u.id AND p.can_access IS TRUE ORDER BY p.page_key) AS _page_permissions
+                FROM os_users u
+                WHERE account_status <> 'removed'
+                ORDER BY CASE WHEN role='admin' THEN 0 ELSE 1 END, display_name, username
+                """
+            )
+            return [self._clean_read_user(row) for row in cur.fetchall()]
+
+        from supabase_backend import _run_read_operation
+        return _run_read_operation(
+            "accounts.directory", load, connection_factory=self._read_connection, deadline_seconds=4)[0]
 
     @staticmethod
     def _replace_permissions(cur, user_id, page_keys, *, allow_credential_permissions=False):

@@ -1,6 +1,7 @@
 """On-demand live Meta review. Saved decisions are optional Supabase context."""
 from table_design import TABLE_ROW_HEIGHT
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from contextlib import nullcontext
 from html import escape
@@ -515,6 +516,34 @@ def render_saved_performance(config, authorize):
                 st.warning(warning)
 
 
+_first_sale_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix='meta-first-sales')
+
+
+def _overview_entry(cache, config, account_scope, since, until):
+    overview_key = (account_scope, 'overview', since, until)
+    sale_key = (account_scope, 'last-sale-campaigns')
+    pending = None
+
+    def start_sales(zone):
+        nonlocal pending
+        # Only a private dict crosses into the worker. Publish its result on
+        # the UI thread after the primary report succeeds. Refresh and stale
+        # cases keep their previous sequencing and fallback rules.
+        pending = _first_sale_reads.submit(live.cached_read, {}, sale_key,
+            lambda: recency.load(config, config['ad_account_id'], 'campaign', zone))
+
+    first = overview_key not in cache and sale_key not in cache
+    token = live.AFTER_COUNTRY.set(start_sales if first else None)
+    try:
+        entry = live.cached_read(cache, overview_key, lambda: live.load_overview(config, since, until))
+    finally:
+        live.AFTER_COUNTRY.reset(token)
+    if entry['error'] and pending is not None:
+        pending.cancel()
+        pending = None
+    return entry, pending
+
+
 def render_page(authorize=None):
     st.markdown('<span class="meta-review-page-marker"></span>',unsafe_allow_html=True)
     st.title('Meta Review')
@@ -571,8 +600,7 @@ def render_page(authorize=None):
         return
     # Page-scoped only: metadata and one campaign-level Insights edge. Never startup/ad downloads.
     with st.spinner('Reading campaign overview…'):
-        entry=live.cached_read(cache,(account_scope,'overview',since,until),
-            lambda:live.load_overview(config,since,until))
+        entry, pending_sales = _overview_entry(cache, config, account_scope, since, until)
     data=entry['data']
     account=(data or {}).get('account',{})
     live_status(entry, 'Campaign report')
@@ -597,8 +625,11 @@ def render_page(authorize=None):
                 item['Action']='Checking recent sales…'
             st.dataframe(tables.va_styled(pending,[]),hide_index=True,width='stretch',
                          placeholder='—',height=min(660,40+32*len(pending)),row_height=32)
-    sale_entry=live.cached_read(cache,(account_scope,'last-sale-campaigns'),
-        lambda:recency.load(config,config['ad_account_id'],'campaign',account.get('timezone_name') or 'Australia/Sydney'))
+    if pending_sales is not None:
+        sale_entry = live.store_entry(cache, sale_key, pending_sales.result())
+    else:
+        sale_entry=live.cached_read(cache,sale_key,
+            lambda:recency.load(config,config['ad_account_id'],'campaign',account.get('timezone_name') or 'Australia/Sydney'))
     for row in data['campaigns']:
         row['recency']=recency.signal(row,sale_entry['data'])
         row['account_timezone']=account.get('timezone_name') or 'Australia/Sydney'

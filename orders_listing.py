@@ -361,7 +361,7 @@ def index_sql(cur, *, identities_only=False, schema=None):
         AND attname='edition_order_id' AND NOT attisdropped) AS certificate_edition_type""")
     capabilities = cur.fetchone()
     if schema is not None:
-        schema.update(order_columns=capabilities['order_columns'],
+        schema.update(order_columns=capabilities['order_columns'], manual=capabilities['manual'],
                       mapping_method=capabilities.get('mapping_method', False))
     # Compare indexed columns directly. Converting every certificate row to JSON
     # in this predicate forces repeated full scans for duplicate allocations.

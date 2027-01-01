@@ -105,3 +105,77 @@ def test_reporting_parallel_reads_preserve_sections_and_period():
         _, start, end = history.call_args.args
         assert (end-start).days == 6
         send.assert_not_called()
+
+def test_optional_sales_read_overlaps_slow_totals_only_after_metadata_and_country():
+    from threading import Event
+    import ads_meta_review_page as page
+    from scripts.benchmark_meta_review_speed import CONFIG, SINCE, UNTIL, Fixture
+
+    fixture = Fixture(delay=False)
+    country_finished, sales_started = Event(), Event()
+    def request(path, params, config):
+        if path.endswith('/insights') and not params.get('breakdowns'):
+            assert sales_started.wait(5)
+        response = fixture.request(path, params, config)
+        if params.get('breakdowns') and not response.get('paging', {}).get('next'):
+            country_finished.set()
+        return response
+    def sales(config, identity, level, zone):
+        assert country_finished.is_set()
+        assert (identity, level, zone) == ('act_123','campaign','Australia/Sydney')
+        sales_started.set()
+        return {'available':True,'latest':{}}
+
+    scope = page.live.scope(CONFIG)
+    cache = {}
+    with patch.object(page.meta, '_request',side_effect=request), patch.object(page.recency,'load',side_effect=sales) as load:
+        entry, future = page._overview_entry(cache, CONFIG, scope, SINCE, UNTIL)
+        assert not entry['error'] and len(entry['data']['campaigns']) == 20
+        assert page.live.AFTER_COUNTRY.get() is None
+        assert future.result()['data']['available']
+        assert (scope,'last-sale-campaigns') not in cache
+        page.live.store_entry(cache, (scope,'last-sale-campaigns'), future.result())
+        assert page._overview_entry(cache, CONFIG, scope, SINCE, UNTIL)[1] is None
+        load.assert_called_once()
+
+
+def test_invalid_account_never_starts_sales():
+    import ads_meta_review_page as page
+    from scripts.benchmark_meta_review_speed import CONFIG, SINCE, UNTIL
+    with patch.object(page.meta, '_request',return_value={'account_id':'wrong'}), patch.object(page.recency,'load') as read:
+        entry, pending = page._overview_entry({}, CONFIG, page.live.scope(CONFIG), SINCE, UNTIL)
+        assert pending is None and entry['error'] and entry['data'] is None
+        read.assert_not_called()
+
+
+def test_absent_weekly_storage_does_not_break_daily_reporting():
+    from streamlit.testing.v1 import AppTest
+    import reporting_page as page
+    with (patch.object(page.os_accounts, 'can_access_reporting',return_value=True),
+          patch.object(page.os_accounts, 'can_view_activity_log',return_value=False),
+          patch.object(page, '_load_today_snapshot',side_effect=RuntimeError()),
+          patch.object(page.sports_cave_dashboard,'load_twelve_week_progress') as planner,
+          patch.object(page.sports_cave_dashboard,'list_daily_execution_history_page',return_value={}) as daily,
+          patch.object(page.reporting_store,'schema_status',return_value={'ready':True,'planner_cycles':False}),
+          patch.object(page.reporting_store,'list_archives',return_value=[]),
+          patch.object(page.reporting_store,'list_delivery_history',return_value=[])):
+        app = AppTest.from_string("import reporting_page as p\np.render_page({'id':'test'})").run()
+        assert not app.exception
+        assert any('weekly planner storage' in i.value for i in app.info)
+        daily.assert_called_once()
+        planner.assert_not_called()
+
+
+def test_account_directory_reuses_lease_without_caching_permissions():
+    import os_accounts
+    from unittest.mock import MagicMock
+    store = os_accounts.PostgresAccountStore()
+    store._schema_ready = True
+    lease = MagicMock()
+    cursor = lease.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [[{'id':'one','_page_permissions':['Orders']}], []]
+    with patch.object(store, '_read_connection',return_value=lease) as acquire:
+        assert store.list_users()[0]['id'] == 'one'
+        assert store.list_users() == []
+        assert acquire.call_count == cursor.execute.call_count == 2
+        assert 'os_user_page_permissions' in cursor.execute.call_args.args[0]
