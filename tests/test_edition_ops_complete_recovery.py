@@ -15,6 +15,14 @@ class CompleteRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        # Synthetic products predate the default Shopify history window.
+        def history(query, **kwargs):
+            if 'currentAppInstallation' in query:
+                return {'currentAppInstallation':{'accessScopes':[{'handle':'read_all_orders'}]}}, {}
+            if 'orders(' in query:
+                return {'orders':{'nodes':[], 'pageInfo':{'hasNextPage':False}}}, {}
+            raise AssertionError('Unexpected Shopify request')
+        self.stack.enter_context(patch.object(shopify_sync, 'graphql_request', side_effect=history))
         self.db = MemoryDatabase()
         self.stack.enter_context(patch.object(backend, 'connect', self.db.connect))
         for name in ('start_sync_run', 'finish_sync_run', '_write_product_incremental_sync_state', 'set_app_setting', '_webhook_log'):

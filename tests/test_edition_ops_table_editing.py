@@ -51,9 +51,10 @@ class EditionOpsTableEditingTests(unittest.TestCase):
             edition_ops._render_table()
         kwargs = fake_st.data_editor.call_args.kwargs
         self.assertEqual(kwargs["column_order"], (
-            "product_title", "edition_next_number", "edition_total", "display_status", "psd_file",
+            "product_title", "edition_next_number", "reserved", "edition_total", "edition_remaining", "display_status", "psd_file",
             "auto_editions",
         ))
+        self.assertIn("reserved", kwargs["disabled"])
         for field in ("edition_total", "edition_next_number", "edition_enabled"):
             self.assertNotIn(field, kwargs["disabled"])
             self.assertIn(field, edition_ops.EDITABLE_FIELDS)
@@ -98,6 +99,51 @@ class EditionOpsTableEditingTests(unittest.TestCase):
             state[edition_ops.EDITOR_KEY]["edited_rows"][0] = {"edition_next_number": 2}
             edition_ops._capture_editor_changes([rows[1]])
             self.assertEqual(edition_ops._changed_rows(state[edition_ops.ROWS_KEY], rows), [])
+
+    def test_admin_reservation_edit_and_explicit_issue(self):
+        import edition_cursor_overrides as edits
+
+        stored = [dict(_product(1), edition_run_id="run", edition_label="Original")]
+        self.stack.enter_context(patch.object(edition_ops, "_configured_supabase_backend", return_value=Mock()))
+        self.stack.enter_context(patch.object(edition_ops, "_load_snapshot", return_value=_snapshot(stored)))
+        self.stack.enter_context(patch.object(edition_ops, "_render_advanced_controls"))
+        self.stack.enter_context(patch("edition_version_ui.sync_status"))
+        self.stack.enter_context(patch.object(edits, "require_schema"))
+        cursor = self.stack.enter_context(patch.object(edits, "save"))
+        reserve = self.stack.enter_context(patch.object(edits, "save_reservations", side_effect=[
+            dict(reserved="088, 099", reservation_revision="first", edition_remaining=98),
+            dict(reserved="099", manually_issued="088", reservation_revision="second",
+                 edition_remaining=98, edition_sold_count=1),
+        ]))
+        app = AppTest.from_function(_page)
+        app.session_state["sports_cave_current_user"] = {"role":"admin", "id":"admin-id"}
+        app.session_state[edition_ops.EDITOR_PRODUCT_SELECTION_KEY] = "edition_product:1"
+        app.run()
+        self.assertFalse(app.exception)
+        table = app.get("dataframe")[0]
+        self.assertFalse(json.loads(table.proto.columns)["reserved"].get("disabled", False))
+        widgets = app._tree.get_widget_states()
+        widgets.widgets.append(WidgetState(id=table.proto.id, string_value=json.dumps({
+            "edited_rows":{"0":{"reserved":"99, 088"}}, "added_rows":[], "deleted_rows":[],
+        })))
+        app._run(widgets)
+        self.assertFalse(app.exception)
+        reserve.assert_not_called()
+        app.button(key="edition-ops-save-changes").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(reserve.call_args.args[0]["reserved"], "99, 088")
+        self.assertEqual(reserve.call_args.args[3], "admin-id")
+        self.assertEqual(app.session_state[edition_ops.ROWS_KEY][0]["edition_remaining"], 98)
+        self.assertEqual(app.session_state[edition_ops.ROWS_KEY][0]["reserved"], "088, 099")
+        app.multiselect(key="edition-holds-first").set_value([88]).run()
+        app.radio(key="edition-holds-first-action").set_value("Mark issued").run()
+        self.assertEqual(reserve.call_count, 1)
+        next(b for b in app.button if b.label=="Mark issued 088").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(reserve.call_args.kwargs["issue"], [88])
+        self.assertEqual(app.session_state[edition_ops.ROWS_KEY][0]["reserved"], "099")
+        self.assertEqual(app.session_state[edition_ops.ROWS_KEY][0]["edition_sold_count"], 1)
+        cursor.assert_not_called()
 
     def test_actual_streamlit_edit_save_reload_and_navigation(self):
         stored = [_product(1), _product(2)]

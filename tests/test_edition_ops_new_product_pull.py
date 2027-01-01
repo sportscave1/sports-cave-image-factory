@@ -446,8 +446,10 @@ class EditionOpsNewProductPullTests(unittest.TestCase):
                 edition_ops.META_KEY: {"source": "supabase", "cached": False},
             }
         )
-        backend = SimpleNamespace(sync_new_shopify_products_to_edition_ops=Mock())
-        with patch.object(edition_ops, "st", fake_st), patch.object(
+        backend = SimpleNamespace(sync_new_shopify_products_to_edition_ops=Mock(), get_app_setting=Mock(return_value=None))
+        with patch.object(edition_ops.psd_directory, "page_directory", return_value={}), patch.object(
+            edition_ops, "st", fake_st
+        ), patch.object(
             edition_ops,
             "_configured_supabase_backend",
             return_value=backend,
@@ -458,7 +460,8 @@ class EditionOpsNewProductPullTests(unittest.TestCase):
         ):
             edition_ops._render_table()
         backend.sync_new_shopify_products_to_edition_ops.assert_not_called()
-        self.assertEqual(len(fake_st.editor_payloads[0]), 50)
+        self.assertEqual(len(fake_st.editor_payloads[0]), len(rows))
+        self.assertTrue(all("reserved" in row for row in fake_st.editor_payloads[0]))
         self.assertEqual(len(fake_st.session_state[edition_ops.ROWS_KEY]), 120)
 
     def test_manual_refresh_uses_complete_reconciliation_and_recovery_action_stays_gated(self):

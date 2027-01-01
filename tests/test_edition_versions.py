@@ -17,6 +17,8 @@ class EditionVersionTests(unittest.TestCase):
 
     def setUp(self):
         self.patch=patch.object(backend,'connect',connect);self.patch.start();self.addCleanup(self.patch.stop)
+        self.enterContext(patch.object(backend, 'read_connection', connect))
+        self.enterContext(patch.object(backend, '_fetch_public_edition_metafields', return_value={}))
         self.kick=patch.object(versions,'kick');self.kick.start();self.addCleanup(self.kick.stop)
         self.actor=str(uuid.uuid4());self.old=str(uuid.uuid4());self.request=str(uuid.uuid4())
         self.handle='test-'+uuid.uuid4().hex;self.gid='gid://shopify/Product/'+str(uuid.uuid4().int)[:15]

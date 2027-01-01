@@ -5,7 +5,7 @@ import http from 'node:http';
 process.on('uncaughtException',e=>{console.error(e.message);process.exit(1);});
 const db=new PGlite();
 await db.exec(readFileSync('tests/fixtures/edition_base.sql','utf8'));
-for(const f of ['create_edition_runs_phase2.sql','20260825_atomic_edition_allocation_ledger.sql','20260912045939_independent_edition_cursor.sql','20261008041452_edition_version_transitions.sql','20261008045733_edition_version_guard_hardening.sql','20261008065000_explicit_edition_cursor_override.sql','20261008090000_edition_admin_cursor_repair.sql'])
+for(const f of ['create_edition_runs_phase2.sql','20260825_atomic_edition_allocation_ledger.sql','20260912045939_independent_edition_cursor.sql','20261008041452_edition_version_transitions.sql','20261008045733_edition_version_guard_hardening.sql','20261008065000_explicit_edition_cursor_override.sql','20261008090000_edition_admin_cursor_repair.sql','20270101043700_edition_reservations.sql'])
   await db.exec(readFileSync('migrations/'+f,'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;',''));
 await db.exec(`
 ALTER TABLE shopify_orders ADD COLUMN order_name text, ADD COLUMN fulfillment_status text DEFAULT 'UNFULFILLED',

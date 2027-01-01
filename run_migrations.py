@@ -66,7 +66,7 @@ CRM_MIGRATIONS = (
 EMAIL_MIGRATIONS = ('20260927020406_customer_support_workflow.sql', '20260927025319_customer_support_email_settings.sql', '20260930055619_support_email_inbox_snapshot.sql', '20261006063028_support_email_durable_delivery.sql')
 REVIEWS_MIGRATIONS = ('20261002152512_reviews_v1.sql', '20261124090000_reviews_media_collection.sql', '20261124100000_reviews_dropbox_media.sql')
 WALL_PREVIEW_MIGRATIONS = ('20261004_wall_preview_inbox.sql', '20261004_wall_preview_customer_identity.sql', '20261005_wall_preview_crm_v2.sql', '20261005183000_wall_preview_hd_consent.sql', '20261005194500_wall_preview_market_country.sql', '20261005051833_wall_preview_hd_send_evidence.sql', '20261006030857_wall_preview_funnel_analytics.sql', '20261006084655_wall_preview_engagement.sql', '20261110_wall_preview_download_automation.sql')
-EDITION_MIGRATIONS = ('20261008041452_edition_version_transitions.sql', '20261008045733_edition_version_guard_hardening.sql', '20261008065000_explicit_edition_cursor_override.sql', '20261008090000_edition_admin_cursor_repair.sql')
+EDITION_MIGRATIONS = ('20261008041452_edition_version_transitions.sql', '20261008045733_edition_version_guard_hardening.sql', '20261008065000_explicit_edition_cursor_override.sql', '20261008090000_edition_admin_cursor_repair.sql', '20270101043700_edition_reservations.sql')
 REVIEWED_MIGRATION_SHA256 = {
     '20261124100000_reviews_dropbox_media.sql': '5bb9d4d39e7fc32a5990b75d8e8c2c9090524e750a4eaa4375674b7174692147',
     '20261124090000_reviews_media_collection.sql': '884f95ffa4a99cdb4c770b1dca3e85fb833ec3423669f4f30e6f9322f1665abd',
@@ -85,6 +85,7 @@ REVIEWED_MIGRATION_SHA256 = {
     '20261008065000_explicit_edition_cursor_override.sql': 'af6e4e02daddc5d10d12a221521e74ebea26d37fa9b98f4a5c8831098ba92fc1',
     "20261016210905_auto_editions_reset_cancellation.sql": "c492c69046529a8d0f4f05d7dce258c81068d22e0766cf33cecf49c3d4e2059e",
     "20261016211735_review_thumbnail_build_leases.sql": "f15e5bae49c674710b0ed58c68330e90f1e9c004e1aa2d513f488ae5ed6f30f6",
+    '20270101043700_edition_reservations.sql': '4696727f93fefc86c4cd2bdc1dcaa42626486527c43c2a05d11da780ea83536b',
     '20261008090000_edition_admin_cursor_repair.sql': 'a156582896a7e4e0657a8f472bf4c231847036f062087afcb40da20f327a4c1a',
 
     '20261006084655_wall_preview_engagement.sql': 'dd1975f28b31ef3c201221713c875b471fb1e264f46ee04cd12e2112d162761b',

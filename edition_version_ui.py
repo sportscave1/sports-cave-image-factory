@@ -45,7 +45,7 @@ def sync_error_message(error):
     return 'Sync needs attention. Retry sync; technical details are in the server log.'
 
 
-def save_cursor_changes(acknowledged=False, submissions=None):
+def save_cursor_changes(acknowledged=False, submissions=None, *, release=(), issue=()):
     """Persist only explicit changed rows; missing schema stops the entire batch."""
     import edition_cursor_overrides
     import logging
@@ -54,8 +54,9 @@ def save_cursor_changes(acknowledged=False, submissions=None):
         submissions=[]
         for row in st.session_state[ops.ROWS_KEY]:
             old=originals.get(ops._stable_row_key(row))
-            if old is None or not any(row.get(k)!=old.get(k) for k in ('edition_next_number','edition_total')):continue
-            fingerprint=(row.get('edition_run_id'),old['edition_next_number'],row['edition_next_number'],old['edition_total'],row['edition_total'])
+            if old is None or not any(row.get(k)!=old.get(k) for k in ('edition_next_number','edition_total','reserved')):continue
+            fingerprint=(row.get('edition_run_id'),old['edition_next_number'],row['edition_next_number'],old['edition_total'],row['edition_total'],
+                         old.get('reservation_revision'),row.get('reserved'))
             requests=st.session_state.setdefault('edition-cursor-requests',{})
             saved=requests.get(row['handle'])
             if not saved or saved[0]!=fingerprint:
@@ -75,23 +76,40 @@ def save_cursor_changes(acknowledged=False, submissions=None):
     st.session_state['edition-sync-verified']=set()
     for row,old,request in submissions:
         try:
-            edition_cursor_overrides.save(row['handle'],run_id=row['edition_run_id'],
-                expected_next=old['edition_next_number'],next_number=row['edition_next_number'],
-                expected_limit=old['edition_total'],edition_limit=row['edition_total'],
-                request_id=request,actor_id=actor().get('id'))
+            changes = {'edition_next_number':row['edition_next_number'],'edition_total':row['edition_total']}
+            if old.get('reservation_revision') or old.get('reserved') or row.get('reserved') or release or issue:
+                if actor().get('role') != 'admin':
+                    raise PermissionError('Active administrator required')
+                changes = edition_cursor_overrides.save_reservations(
+                    row, old, request, actor().get('id'), release=release, issue=issue)
+                changes['edition_status'] = ops._widget_status(changes['edition_remaining'])
+            else:
+                edition_cursor_overrides.save(row['handle'],run_id=row['edition_run_id'],
+                    expected_next=old['edition_next_number'],next_number=row['edition_next_number'],
+                    expected_limit=old['edition_total'],edition_limit=row['edition_total'],
+                    request_id=request,actor_id=actor().get('id'))
             key=ops._stable_row_key(row)
             for collection in (ops.ROWS_KEY,ops.ORIGINAL_ROWS_KEY,ops.EDITOR_ROWS_KEY):
                 st.session_state[collection]=[
-                    {**r,'edition_next_number':row['edition_next_number'],'edition_total':row['edition_total'],
+                    {**r,**changes,
                      'sync_status':'Pending','sync_error':''}
                     if ops._stable_row_key(r)==key else r for r in st.session_state.get(collection,[])]
+            st.session_state.get('edition-cursor-requests',{}).pop(row['handle'], None)
             saved_count+=1
             st.session_state.setdefault('edition-sync-watching',set()).add(row['handle'])
             st.session_state.pop('edition-sync-watch-until',None)
         except Exception as exc:
             logging.getLogger(__name__).exception('Edition override save failed handle=%s',row['handle'])
             message='Could not save. Your edited values are retained; retry or ask an administrator to check the server log.'
-            if 'Edition changed' in str(exc):message='Changed by another edit or order. Refresh this product before retrying.'
+            if isinstance(exc, edition_cursor_overrides.ReservationInputError):
+                message=str(exc)
+            elif 'Reservation already issued' in str(exc):
+                message='A number is already issued, archived or below the available range. Check the saved cursor and allocations.'
+            elif 'Invalid or duplicate reservation' in str(exc):
+                message='Check for duplicates and numbers above the edition limit, including previously issued holds.'
+            elif 'Insufficient edition capacity' in str(exc):
+                message='The edition has insufficient availability or its sales need review.'
+            elif 'Edition changed' in str(exc):message='Changed by another edit or order. Refresh this product before retrying.'
             elif 'administrator required' in str(exc):message='An active administrator account is required.'
             elif 'Number must be within' in str(exc):message='Enter a positive number within the limit, or the terminal sold-out number.'
             st.session_state['edition-save-errors'].append((row['product_title'],message))
@@ -149,6 +167,40 @@ def version_dialog(row):
         except Exception as exc:st.error(str(exc))
 
 
+def reservation_controls(row):
+    if actor().get('role') != 'admin':
+        return
+    from edition_cursor_overrides import parse_reserved, format_numbers
+    original = next((r for r in st.session_state[ops.ORIGINAL_ROWS_KEY]
+                     if ops._stable_row_key(r) == ops._stable_row_key(row)), None)
+    if not original:
+        return
+    if ops._editable_snapshot(row) != ops._editable_snapshot(original):
+        if st.button('Discard edits and refresh this product'):
+            refresh_handle(row['handle'], discard_edits=True)
+            st.rerun()
+        return
+    if row.get('manually_issued'):
+        st.caption('Permanently issued from holds · ' + row['manually_issued'])
+    if not row.get('reserved'):
+        return
+    numbers = parse_reserved(row['reserved'], row['edition_total'])
+    with st.popover('Manage holds'):
+        st.write(row['product_title'])
+        st.caption('Release returns a number to sale. Mark issued permanently records a manual allocation without creating an order or sending anything to Prodigi.')
+        key = 'edition-holds-' + str(row.get('reservation_revision'))
+        selected = st.multiselect('Unissued holds', numbers, format_func=lambda n:f'#{n:03d}', key=key)
+        action = st.radio('Action', ['Release', 'Mark issued'], horizontal=True, key=key+'-action')
+        if selected:
+            label = action + ' ' + format_numbers(selected)
+            if st.button(label, key=key+'-confirm-'+label):
+                changed = {**row, 'reserved':format_numbers(set(numbers) - set(selected))}
+                save_cursor_changes(submissions=[(changed,original,str(uuid.uuid4()))],
+                                    release=selected if action=='Release' else (),
+                                    issue=selected if action=='Mark issued' else ())
+                st.rerun()
+
+
 def release_controls():
     rows=st.session_state.get(ops.ROWS_KEY,[])
     selected=st.session_state.get(ops.EDITOR_PRODUCT_SELECTION_KEY)
@@ -164,11 +216,15 @@ def release_controls():
             if st.button('Retry Shopify sync'):
                 versions.kick(row['handle']);st.session_state.setdefault('edition-sync-watching',set()).add(row['handle'])
                 st.session_state.pop('edition-sync-watch-until',None)
+    reservation_controls(row)
     if row.get('sync_error'):st.caption(sync_error_message(row['sync_error']))
     if st.session_state.get('edition-review-run')==row.get('edition_run_id') and row.get('edition_run_id'):
         try:
             data=versions.details(row['edition_run_id'])
             st.dataframe(data['allocations'],hide_index=True,width='stretch', row_height=TABLE_ROW_HEIGHT)
+            if actor().get('role') == 'admin' and row.get('reservation_revision'):
+                st.caption('Recent activity')
+                st.dataframe(data['audit'], hide_index=True, width='stretch', row_height=TABLE_ROW_HEIGHT)
             with st.form('edition-reconcile'):
                 reason=st.text_input('Reconciliation reason')
                 st.caption('Repairs derived boundaries only. Issued numbers and recorded sales are preserved.')

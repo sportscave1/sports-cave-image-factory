@@ -9239,7 +9239,13 @@ def edition_allocation_integrity_from_read_row(row):
         active_max + 1,
         1,
     )
-    if not values.get("manual_override_id") and (product_next < minimum_safe_next or run_next < minimum_safe_next):
+    if values.get("reservation_revision"):
+        # Releasing an earlier hold may put the cursor below the highest sale.
+        if (product_next in (values.get("held_numbers") or [])
+                or product_next in (values.get("manually_issued_numbers") or [])
+                or next_occupied or values.get("reservation_remaining") != values.get("remaining_count")):
+            issues.append("The reservation pool disagrees with the allocation counters.")
+    elif not values.get("manual_override_id") and (product_next < minimum_safe_next or run_next < minimum_safe_next):
         issues.append(
             "The current next edition number points behind the authoritative allocation boundary."
         )
@@ -9723,6 +9729,10 @@ def list_edition_products_read_only(search="", limit=500, offset=0, *, product_i
                    AS allocation_baseline_sold_count,
                er.status AS run_status,
                to_jsonb(er)->>'revision_reason' AS release_revision_reason,
+               to_jsonb(er)->>'reservation_revision' AS reservation_revision,
+               to_jsonb(er)->'held_numbers' AS held_numbers,
+               to_jsonb(er)->'manually_issued_numbers' AS manually_issued_numbers,
+               (to_jsonb(er)->>'reservation_remaining')::integer AS reservation_remaining,
                er.updated_at AS run_updated_at,
                COALESCE(rt.max_assigned, 0) AS active_run_max_assigned,
                CASE WHEN er.id IS NOT NULL THEN COALESCE(rt.confirmed_sold_count,0) + COALESCE(er.allocation_baseline_sold_count,0) ELSE ep.sold_count END AS current_run_sold_count,
@@ -9946,6 +9956,8 @@ def _update_edition_product_with_cursor(
 
     if run.get("status") in ("expired", "pending_sync"):
         raise ValueError("This edition version is expired or pending Shopify sync; changes are paused.")
+    if run.get('reservation_revision'):
+        raise ValueError('Use Edition Ops to edit a release with reservations.')
     if (expected_edition_run_id or run.get('revision_reason')) and str(expected_edition_run_id)!=str(run['id']):
         raise ValueError('Edition version changed; reload before saving this row.')
     old_next = max(_int_value(run.get("next_edition_number"), 1), 1)
@@ -10426,17 +10438,27 @@ def calculate_product_edition_metafield_values(row):
     last_assigned = max(_safe_int(row.get("active_run_max_assigned"), 0),
                         _safe_int(row.get("last_assigned_edition"), 0))
     allocation_count = _safe_int(row.get("valid_allocation_count"), 0)
+    managed = bool(row.get("reservation_revision"))
+    expected_remaining = edition_total - sold_count
+    if managed:
+        expected_remaining = _safe_int(row.get("reservation_remaining"), -1)
     allocation_blocked = bool(
         row.get("allocation_blocked") or next_number < 1
         or sold_count < 0 or sold_count > edition_total
-        or remaining_count != edition_total - sold_count
-        or allocation_count > sold_count or (last_assigned >= next_number and not row.get("manual_override_id"))
+        or remaining_count != expected_remaining or remaining_count < 0
+        or allocation_count > sold_count
+        or (last_assigned >= next_number and not managed and not row.get("manual_override_id"))
+        or (managed and (
+            remaining_count > edition_total - sold_count - len(row.get("held_numbers") or [])
+            or next_number in (row.get("held_numbers") or [])
+            or next_number in (row.get("manually_issued_numbers") or [])
+            or (remaining_count == 0) != (next_number == edition_total + 1)))
         or (allocation_count > 0 and "first_assigned_edition" in row
             and _safe_int(row.get("first_assigned_edition"), 0) < 1)
         or _safe_int(row.get("stored_product_next"), next_number) != next_number
         or _safe_int(row.get("run_next_edition_number"), next_number) != next_number
     )
-    if row.get("manual_override_id"):
+    if row.get("manual_override_id") and not managed:
         # Manual publication controls the cursor independently of legacy sales
         # diagnostics. The allocator still enforces capacity and order identity.
         allocation_blocked = bool(next_number < 1 or next_number > edition_total + 1
@@ -10490,6 +10512,10 @@ def get_product_edition_metafield_payload(shopify_handle, *, ensure_schema_first
             cur.execute(
                 f"""
                 SELECT ep.*, ep.next_edition_number AS stored_product_next,
+                       to_jsonb(er)->>'reservation_revision' AS reservation_revision,
+                       to_jsonb(er)->'held_numbers' AS held_numbers,
+                       to_jsonb(er)->'manually_issued_numbers' AS manually_issued_numbers,
+                       (to_jsonb(er)->>'reservation_remaining')::integer AS reservation_remaining,
                        sp.shopify_product_id AS synced_shopify_product_id,
                        sp.shopify_product_gid AS synced_shopify_product_gid,
                        sp.admin_url, sp.online_store_url,
@@ -10981,7 +11007,7 @@ def _product_metafield_sync_diagnostic(result, status="updated", error_message="
 def sync_product_edition_metafields(shopify_handle,config=None,request_post=None,*,ensure_schema_first=True):
     from edition_versions import mirror_lock,sync_locked
     with mirror_lock(shopify_handle) as version:
-        if version.get('revision_reason'):
+        if version.get('revision_reason') or version.get('reservation_revision'):
             return sync_locked(shopify_handle,version,config=config,request_post=request_post)
         return _sync_product_edition_metafields_legacy(shopify_handle,config,request_post,
                                                        ensure_schema_first=ensure_schema_first)
@@ -16686,7 +16712,8 @@ def _atomic_refusal_is_sold_out(conn, error, product_gid):
             cur.execute("""SELECT (r.status='sold_out'
                 AND p.edition_total BETWEEN 1 AND 100
                 AND p.edition_total=r.edition_total
-                AND p.sold_count=p.edition_total AND p.remaining_count=0
+                AND (p.sold_count=p.edition_total OR (to_jsonb(r)->>'reservation_remaining')::integer=0)
+                AND p.remaining_count=0
                 AND p.next_edition_number=p.edition_total+1
                 AND r.next_edition_number=p.next_edition_number
                 AND p.sold_out AND p.is_sold_out) AS exhausted
@@ -23921,6 +23948,8 @@ def _recalculate_next_edition_number_with_cursor(cur, product, run=None, *, reas
         raise ValueError("Edition product handle is missing.")
     if run is None:
         _, run = _get_active_edition_run_for_handle(cur, handle, lock=True, create_missing=True)
+    if (run or {}).get('reservation_revision'):
+        raise ValueError('Use Edition Ops to edit a release with reservations.')
     if (run or {}).get('manual_override_id'):
         raise ValueError('Explicit administrator cursor preserved; use Save & Sync Shopify to change it.')
     if (run or {}).get('revision_reason') or (run or {}).get('status') in ('expired','pending_sync'):
@@ -25723,7 +25752,7 @@ def list_product_edition_summary():
                         ep.shopify_product_id,
                         ep.edition_total,
                         ep.next_edition_number,
-                        GREATEST(COALESCE(ep.edition_total, 0) - COALESCE(ep.next_edition_number, 1) + 1, 0) AS edition_remaining,
+                        LEAST(ep.remaining_count, GREATEST(COALESCE(ep.edition_total, 0) - COALESCE(ep.next_edition_number, 1) + 1, 0)) AS edition_remaining,
                         COALESCE(ep.is_active, ep.active, TRUE) AS is_active,
                         COALESCE(ep.is_sold_out, ep.sold_out, FALSE) AS is_sold_out,
                         ep.edition_status
@@ -25762,7 +25791,7 @@ def list_marketing_factory_product_options(search="", limit=150):
                         ep.shopify_product_id,
                         ep.edition_total,
                         ep.next_edition_number,
-                        GREATEST(COALESCE(ep.edition_total, 100) - COALESCE(ep.next_edition_number, 1) + 1, 0) AS remaining_editions,
+                        LEAST(ep.remaining_count, GREATEST(COALESCE(ep.edition_total, 100) - COALESCE(ep.next_edition_number, 1) + 1, 0)) AS remaining_editions,
                         COALESCE(ep.edition_status, '') AS edition_status,
                         COALESCE(ep.is_active, ep.active, TRUE) AS is_active,
                         COALESCE(ep.is_sold_out, ep.sold_out, FALSE) AS is_sold_out,
@@ -25815,7 +25844,7 @@ def list_ads_product_candidates(limit=500):
                             ep.shopify_product_id,
                             ep.edition_total,
                             ep.next_edition_number,
-                            GREATEST(COALESCE(ep.edition_total, 0) - COALESCE(ep.next_edition_number, 1) + 1, 0) AS edition_remaining,
+                            LEAST(ep.remaining_count, GREATEST(COALESCE(ep.edition_total, 0) - COALESCE(ep.next_edition_number, 1) + 1, 0)) AS edition_remaining,
                             COALESCE(ep.is_active, ep.active, TRUE) AS is_active,
                             COALESCE(ep.is_sold_out, ep.sold_out, FALSE) AS is_sold_out,
                             ep.edition_status,

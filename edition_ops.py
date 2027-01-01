@@ -51,10 +51,11 @@ EDITABLE_FIELDS = (
     "edition_enabled",
     "edition_total",
     "edition_next_number",
+    "reserved",
 )
 
 VISIBLE_COLUMNS = (
-    "product_title", "edition_next_number", "edition_total", "display_status", "psd_file",
+    "product_title", "edition_next_number", "reserved", "edition_total", "edition_remaining", "display_status", "psd_file",
     "auto_editions",
 )
 
@@ -292,6 +293,7 @@ def _parse_positive_int(raw_value):
 
 def _normalise_row(row, *, preserve_derived=True):
     updated = dict(row or {})
+    updated["reserved"] = str(updated.get("reserved") or "").strip()
     updated["edition_product_id"] = str(
         updated.get("edition_product_id")
         or updated.get("id")
@@ -342,7 +344,7 @@ def _normalise_row(row, *, preserve_derived=True):
         updated["edition_remaining"] = default_remaining
         updated["edition_status"] = _widget_status(default_remaining)
     updated["remaining"] = updated["edition_remaining"]
-    if updated.get('release_revision_reason'):
+    if updated.get('release_revision_reason') and not updated.get('reservation_revision'):
         # Numbers below a release's starting cursor are not sales, but cannot
         # be offered as future allocations in that release either.
         updated['edition_remaining']=min(updated['edition_remaining'],max(0,updated['edition_total']-updated['edition_next_number']+1))
@@ -514,6 +516,7 @@ def _ledger_counts():
 
 
 def _row_from_supabase_product(product):
+    from edition_cursor_overrides import format_numbers
     next_number = _coerce_int(
         product.get("run_next_edition_number") or product.get("next_edition_number"),
         1,
@@ -554,6 +557,9 @@ def _row_from_supabase_product(product):
         "edition_product_id": product.get("id") or product.get("edition_product_id") or "",
         "edition_run_id": str(product.get("edition_run_id") or product.get("active_edition_run_id") or ""),
         "run_status": product.get("run_status") or product.get("status"),
+        "reserved": format_numbers(product.get("held_numbers")),
+        "manually_issued": format_numbers(product.get("manually_issued_numbers")),
+        "reservation_revision": product.get("reservation_revision"),
         "current_run_sold_count": product.get("current_run_sold_count", sold),
         "metafields_sync_status": mirror_status,
         "release_revision_reason": product.get('release_revision_reason'),
@@ -818,6 +824,7 @@ def _hydrate_from_snapshot_once():
 def _editable_snapshot(row):
     recalculated = _normalise_row(row)
     return {
+        "reserved": recalculated["reserved"],
         "edition_enabled": bool(recalculated.get("edition_enabled")),
         "edition_total": _coerce_int(recalculated.get("edition_total"), 100),
         "edition_next_number": _coerce_int(recalculated.get("edition_next_number"), 1),
@@ -2087,6 +2094,10 @@ def _column_config():
         "edition_next_number": st.column_config.NumberColumn(
             "Next Edition #", min_value=1, max_value=101, step=1, required=True,width="small",format="%03d"
         ),
+        "reserved": st.column_config.TextColumn(
+            "Reserved", width=130, max_chars=500,
+            help="Unissued holds across all sizes and frames. Enter 088, 099 and save. Select a product to manage saved holds.",
+        ),
         "edition_sold_count": st.column_config.NumberColumn("Sold",width="small"),
         "edition_remaining": st.column_config.NumberColumn("Remaining",width="small"),
         "edition_status": st.column_config.TextColumn("Status"),
@@ -2549,10 +2560,11 @@ def _render_table():
             else:psd_mapping.pop(pid,None)
     else:psd_mapping = psd_directory.page_directory(st)
     st.session_state['edition-auto-file-mapping']=psd_mapping
+    admin = (st.session_state.get('sports_cave_current_user') or {}).get('role') == 'admin'
     st.data_editor([_editor_payload(r, psd_mapping,auto_status) for r in visible],hide_index=True,width='stretch',height=600,num_rows='fixed',
         key=EDITOR_KEY,column_order=VISIBLE_COLUMNS,on_change=_capture_editor_changes,args=(deepcopy(visible),),
         column_config=_column_config(),row_height=28,
-        disabled=['product_title','handle','edition_sold_count','edition_remaining','edition_status','sync_status','admin_url','online_store_url','display_status','psd_file','auto_editions'])
+        disabled=([] if admin else ['reserved']) + ['product_title','handle','edition_sold_count','edition_remaining','edition_status','sync_status','admin_url','online_store_url','display_status','psd_file','auto_editions'])
     psd_directory.render_missing_link_guard(st)
     psd_directory.render_import(rows, st)
     auto_ui.live(st,auto_rows,auto_status)

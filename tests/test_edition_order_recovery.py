@@ -32,7 +32,7 @@ class RecoveryTests(unittest.TestCase):
 
     def cursor(self, existing=False):
         cur = MagicMock()
-        cur.fetchone.return_value = self.product
+        cur.fetchone.side_effect = [self.product, {"next_edition_number": 40}]
         cur.fetchall.side_effect = [[{'id': 1}] if existing else [], [{'result': {'allocation': {'edition_number': 37}, 'was_created': not existing}}]]
         return cur
 
@@ -40,7 +40,7 @@ class RecoveryTests(unittest.TestCase):
         cur = self.cursor()
         with patch.object(recovery, 'load', return_value=(self.order, self.line, self.product)), patch.object(recovery.backend, '_set_order_line_status') as status:
             result = recovery.apply(cur, '#SC3232', self.line['shopify_line_item_id'], 723, confirmation=self.confirm, expected_next=37)
-        self.assertEqual((result['next_before'], result['next_after'], result['created']), (37, 38, 1))
+        self.assertEqual((result['next_before'], result['next_after'], result['created']), (37, 40, 1))
         status.assert_called_once()
         audits = [c for c in cur.execute.call_args_list if 'INSERT INTO edition_adjustments' in c.args[0]]
         self.assertEqual(len(audits), 1)

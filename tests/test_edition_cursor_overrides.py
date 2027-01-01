@@ -57,7 +57,7 @@ class CursorOverrideTests(EditionVersionTests):
         return overrides.save(self.handle,run_id=self.old,expected_next=expected,next_number=number,
             request_id=request or str(uuid.uuid4()),actor_id=actor or self.actor,acknowledged=ack)
 
-    def test_reuse_preserves_sales_certificates_and_order_identity(self):
+    def test_rewind_skips_issued_numbers_and_preserves_sales_certificates_and_order_identity(self):
         first=self.allocate('800'+str(self.product),quantity=5)
         self.q("INSERT INTO certificates(edition_order_id,certificate_file_url) VALUES(%s,'original.pdf')",(str(first[4]['allocation']['id']),))
         self.q('UPDATE edition_products SET sold_count=94,remaining_count=6,last_assigned_edition=94,next_edition_number=95 WHERE id=%s',(self.product,))
@@ -70,7 +70,7 @@ class CursorOverrideTests(EditionVersionTests):
         self.assertFalse(projection['allocation_blocked'])
         self.assertEqual(before,self.q('SELECT * FROM edition_orders WHERE edition_run_id=%s ORDER BY id',(self.old,)))
         new=self.allocate('900'+str(self.product))[0]['allocation']
-        self.assertEqual((new['edition_number'],new['manual_override_id']),(5,result['id']))
+        self.assertEqual((new['edition_number'],new['manual_override_id']),(6,result['id']))
         again=self.allocate('900'+str(self.product))[0]
         self.assertFalse(again['was_created']);self.assertEqual(new['id'],again['allocation']['id'])
         projection=backend.list_edition_products_read_only(handles=[self.handle],limit=1)[0]
@@ -105,15 +105,15 @@ class CursorOverrideTests(EditionVersionTests):
         self.assertFalse(backend.calculate_product_edition_metafield_values({**row,'remaining_count':96})['allocation_blocked'])
         self.assertTrue(backend.calculate_product_edition_metafield_values({**row,'manual_override_id':None})['allocation_blocked'])
 
-    def test_enable_toggle_after_reuse_keeps_cursor_and_sales(self):
+    def test_enable_toggle_after_rewind_keeps_cursor_and_sales(self):
         from tests.edition_db_fixture import connect
         self.allocate(quantity=5);self.override(5,ack=True);self.allocate()
         for enabled in (False,True):
             with connect() as conn,conn.cursor() as cur:
-                backend._update_edition_product_with_cursor(cur,self.handle,next_edition_number=6,
-                    active=enabled,expected_next_edition_number=6,expected_edition_run_id=self.old)
+                backend._update_edition_product_with_cursor(cur,self.handle,next_edition_number=7,
+                    active=enabled,expected_next_edition_number=7,expected_edition_run_id=self.old)
             row=self.q('SELECT next_edition_number,sold_count,active FROM edition_products WHERE id=%s',(self.product,))[0]
-            self.assertEqual(row,{'next_edition_number':6,'sold_count':6,'active':enabled})
+            self.assertEqual(row,{'next_edition_number':7,'sold_count':6,'active':enabled})
 
     def test_actual_mirror_payload_pending_failure_and_verified_retry(self):
         import edition_versions as versions

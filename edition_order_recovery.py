@@ -106,14 +106,18 @@ def apply(cur, order_name, line_id, product_id, *, confirmation="", expected_nex
     if len(allocations) != line["quantity"]:
         raise ValueError("Incomplete allocation; rolling back")
     action_id = "late-edition-" + str(uuid.uuid4())
+    next_after = product["next_edition_number"]
     if created:
+        # The next cursor may skip multiple holds or previously issued numbers.
+        cur.execute("SELECT next_edition_number FROM edition_products WHERE id=%s", (product_id,))
+        next_after = cur.fetchone()["next_edition_number"]
         backend._set_order_line_status(cur, line_id, "Assigned", shopify_product_id=gid,
                                        shopify_handle=product["shopify_handle"], mapping_method="admin_late_product")
         audit = dict(action_id=action_id, reason=REASON, order=order_name,
                      order_id=order["shopify_order_id"], line_id=line_id, product_id=product_id,
                      handle=product["shopify_handle"], old_state=line["assignment_status"],
                      old_product_id=line.get("shopify_product_id"), mapping_confirmation=confirmation,
-                     next_before=product["next_edition_number"], next_after=product["next_edition_number"] + created,
+                     next_before=product["next_edition_number"], next_after=next_after,
                      sold_before=product["sold_count"], sold_after=product["sold_count"] + created,
                      remaining_before=product["remaining_count"], remaining_after=product["remaining_count"] - created,
                      editions=[a["edition_number"] for a in allocations])
@@ -122,10 +126,10 @@ def apply(cur, order_name, line_id, product_id, *, confirmation="", expected_nex
              old_next_edition_number,new_next_edition_number,old_edition_total,new_edition_total,reason,source)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'admin_late_product')""",
             (product_id, product["active_edition_run_id"], gid, product["shopify_handle"],
-             product["next_edition_number"], product["next_edition_number"] + created,
+             product["next_edition_number"], next_after,
              product["edition_total"], product["edition_total"], json.dumps(audit)))
     return dict(allocations=allocations, created=created, handle=product["shopify_handle"], action_id=action_id,
-                next_before=product["next_edition_number"], next_after=product["next_edition_number"] + created)
+                next_before=product["next_edition_number"], next_after=next_after)
 
 
 def allocate(order_name, line_id, product_id, **kwargs):
