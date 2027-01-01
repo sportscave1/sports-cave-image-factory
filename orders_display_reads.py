@@ -23,10 +23,35 @@ def download_links(rows):
     return db._run_read_operation('orders.jpg_status', read)[0]
 
 
-def payload(rows,display_rows,*,permitted,summary):
+_summary_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orders-summary")
+
+
+def start_summary(keys, permitted):
+    # A page already has the exact unit and order identities. Start its fresh
+    # summary on a separate bounded lease while loading the selected records.
+    if not permitted or not any(str(k.get('aid')).isdigit() for k in keys):
+        return None
+    rows = [dict(edition_order_id=k['aid'], shopify_order_id=k['order_id']) for k in keys]
+    return _summary_reads.submit(_read_statuses, rows, True)
+
+
+def _identities(rows):
+    return [(str(r.get('edition_order_id') or ''), str(r.get('shopify_order_id') or '')) for r in rows]
+
+
+def payload(rows,display_rows,*,permitted,summary,pending=None):
     import orders_prodigi_grid as grid
     if not permitted:
         return grid.payload_rows(rows,display_rows,{},allowed=False,summary=summary)
+    if pending is not None and summary:
+        identities, statuses, flags = pending.result()
+        if identities == _identities(rows):
+            return grid.payload_rows(rows,display_rows,statuses,allowed=True,summary=True,inbox_flags=flags)
+    return _read_statuses(rows,summary,display_rows)
+
+
+def _read_statuses(rows, summary, display_rows=None):
+    import orders_prodigi_grid as grid
     import supabase_backend as db
     def read(cur):
         @contextmanager
@@ -40,7 +65,9 @@ def payload(rows,display_rows,*,permitted,summary):
                 flags = {FLAG+identity: None for r in rows
                          if (identity := order_identity(r.get('shopify_order_id')))}
         statuses=grid.batch_status(ids, summary=summary, read_connection=lease, page_flags=flags)
-        return grid.payload_rows(rows,display_rows,statuses,allowed=permitted,
+        if display_rows is None:
+            return _identities(rows), statuses, flags
+        return grid.payload_rows(rows,display_rows,statuses,allowed=True,
             summary=summary,read_connection=lease,inbox_flags=flags)
     operation='orders.page.status_summary' if summary else 'orders.page.review'
     return db._run_read_operation(operation,read)[0]

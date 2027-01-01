@@ -1911,7 +1911,7 @@ def load_supabase_orders_snapshot(limit=1000, *, include_summary=True):
     }
 
 
-def load_hybrid_orders_snapshot(limit=50, search="", *, order_ids=None, unit_keys=None):
+def load_hybrid_orders_snapshot(limit=50, search="", *, order_ids=None, unit_keys=None, page_schema=None):
     backend = _configured_supabase_backend()
     if not backend:
         return None
@@ -1921,6 +1921,8 @@ def load_hybrid_orders_snapshot(limit=50, search="", *, order_ids=None, unit_key
         options["order_ids"] = order_ids
     if unit_keys is not None:
         options["unit_keys"] = unit_keys
+    if page_schema is not None:
+        options["page_schema"] = page_schema
     raw_rows = backend.list_hybrid_order_rows(**options)
     list_elapsed = time.perf_counter() - started
     convert_started = time.perf_counter()

@@ -116,7 +116,15 @@ class Reader:
     def pages(self, path, params):
         # Narrow reports often span dozens of pages. Fetch more rows per
         # request without raising the existing row, page or time ceilings.
-        size = 500 if params.get('breakdowns') else 250 if path.endswith('/campaigns') else 100
+        size = 100
+        if path.endswith('/campaigns'):
+            size = 1000 if params.get('fields') == CAMPAIGN_FIELDS else 250
+        elif params.get('breakdowns'):
+            size = 1000 if params.get('level') == 'campaign' else 500
+        elif path.endswith('/insights') and params.get('level') == 'campaign':
+            size = 500
+        if meta.REPORT_SESSION.get() is not None:
+            return self._pages(path, params, size)
         with meta.requests.Session() as session:
             token = meta.REPORT_SESSION.set(session)
             try:
@@ -139,7 +147,10 @@ class Reader:
                         or not any(hint in message for hint in
                                    ('reduce the amount', 'reduce the number', 'page size', 'invalid limit'))):
                     raise
-                return self._pages(path, original, 100)
+                # Fall back to the previous size before using the smallest
+                # requests. Never retry throttling, auth or other API errors.
+                fallback = (500 if params.get('breakdowns') else 250) if size > 500 else 100
+                return self._pages(path, original, fallback)
             if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
                 raise ValueError('Meta returned an invalid live reporting response.')
             if any(not isinstance(row, dict) for row in payload['data']):
@@ -199,7 +210,14 @@ def filter_campaigns(rows, query='', status='All'):
 def load_overview(config, since, until):
     """Campaign metadata plus one paginated account-level range report; no ad reads."""
     reader = Reader(config)
-    result = load_campaigns(config, since, until, status='All', reader=reader)
+    # Reuse TLS for account validation and metadata, scoped to this one
+    # account. The independent Insights readers each own a separate session.
+    with meta.requests.Session() as session:
+        token = meta.REPORT_SESSION.set(session)
+        try:
+            result = load_campaigns(config, since, until, status='All', reader=reader)
+        finally:
+            meta.REPORT_SESSION.reset(token)
     fields = ','.join(field for field in INSIGHT_FIELDS.split(',')
                       if field not in ('ad_id','ad_name','adset_id','adset_name'))
     # After account/campaign validation, these two independent GET-only reports

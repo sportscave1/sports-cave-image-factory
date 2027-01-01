@@ -78,7 +78,7 @@ def manual_production_sql(v):
         AND {v}#>>'{{submission,artwork_checkpoint,retrieval}}'='failed')"""
 
 
-INDEX_SQL = r"""
+_MEMBERSHIP_SQL = r"""
 WITH orders AS MATERIALIZED (
  SELECT o.shopify_order_id,o.created_at,o.raw_json,__order_fields__ AS fields FROM shopify_orders o
  WHERE %s='' OR position(lower(%s) in lower(concat_ws(' ',
@@ -101,20 +101,32 @@ WITH orders AS MATERIALIZED (
    coalesce(nullif(o.fields->>'source_name',''),nullif(o.raw_json->>'source_display',''),
      nullif(o.raw_json->>'source_name',''),'') AS source_name
  FROM orders o LEFT JOIN shopify_order_lines l ON l.shopify_order_id=o.shopify_order_id
+), lookup_keys AS MATERIALIZED (
+ -- Expand each identity once. A numeric ID and its GID often repeat in
+ -- the candidate array, so deduplicate per line to preserve ANY semantics.
+ SELECT l.order_id,l.line_id,k.lookup_id
+ FROM lines l CROSS JOIN LATERAL (
+   SELECT DISTINCT unnest(CASE WHEN l.line_id<>'' THEN
+     ARRAY[l.line_id,regexp_replace(l.line_id,'^gid://shopify/LineItem/',''),
+           'gid://shopify/LineItem/'||regexp_replace(l.line_id,'^gid://shopify/LineItem/','')]
+     ELSE ARRAY[l.order_id,regexp_replace(l.order_id,'^gid://shopify/Order/',''),
+           'gid://shopify/Order/'||regexp_replace(l.order_id,'^gid://shopify/Order/','')]
+     END) AS lookup_id
+ ) k
+), matched AS (
+ SELECT l.order_id,l.line_id,__normal_columns__
+ FROM lookup_keys l JOIN edition_orders normal ON normal.shopify_line_item_id=l.lookup_id
+ WHERE l.line_id<>''
+ UNION ALL
+ SELECT l.order_id,l.line_id,__fallback_columns__
+ FROM lookup_keys l JOIN edition_orders fallback ON fallback.shopify_order_id=l.lookup_id
+ WHERE l.line_id=''
 ), assignments AS (
- SELECT l.order_id,l.line_id,e.id::text AS aid,e.edition_number,e.edition_total,
+ SELECT e.order_id,e.line_id,e.id::text AS aid,e.edition_number,e.edition_total,
    greatest(coalesce(nullif(e.allocation_index,0),row_number() OVER(
-     PARTITION BY l.order_id,l.line_id ORDER BY e.allocation_index NULLS LAST,e.edition_number NULLS LAST)),1)::integer AS unit_index,
+     PARTITION BY e.order_id,e.line_id ORDER BY e.allocation_index NULLS LAST,e.edition_number NULLS LAST)),1)::integer AS unit_index,
    __allocation_fields__ AS allocation
- FROM lines l JOIN LATERAL (
-   SELECT __normal_columns__ FROM edition_orders normal WHERE l.line_id<>'' AND
-     normal.shopify_line_item_id=ANY(ARRAY[l.line_id,regexp_replace(l.line_id,'^gid://shopify/LineItem/',''),
-       'gid://shopify/LineItem/'||regexp_replace(l.line_id,'^gid://shopify/LineItem/','')])
-   UNION ALL
-   SELECT __fallback_columns__ FROM edition_orders fallback WHERE l.line_id='' AND
-     fallback.shopify_order_id=ANY(ARRAY[l.order_id,regexp_replace(l.order_id,'^gid://shopify/Order/',''),
-       'gid://shopify/Order/'||regexp_replace(l.order_id,'^gid://shopify/Order/','')])
- ) e ON true
+ FROM matched e
 ), manual AS (
  SELECT l.order_id,l.line_id,'manual-edition:'||m.id::text AS aid,m.edition_number,m.edition_total,
    1 AS unit_index,'{}'::jsonb AS allocation
@@ -223,7 +235,9 @@ WITH orders AS MATERIALIZED (
  SELECT u.* FROM (SELECT * FROM units UNION ALL SELECT * FROM unassigned) u
  WHERE NOT EXISTS(SELECT 1 FROM frame_units f WHERE f.order_id=u.order_id AND f.line_id=u.line_id)
  UNION ALL SELECT * FROM frame_units
-), status AS (
+)"""
+
+_STATUS_SQL = r""", status AS (
  SELECT u.*,coalesce(CASE WHEN failure.value->>'active'='true' THEN failure.value ELSE p.value END,'{}'::jsonb) AS saved,
    (u.raw#>>'{_orders_refund,closed}'='true'
      OR (lower(coalesce(nullif(u.fields->>'financial_status',''),u.raw->>'financial_status'))='refunded'
@@ -296,7 +310,8 @@ WITH orders AS MATERIALIZED (
      AND saved#>'{preflight_retry,failures}'>='4'::jsonb THEN 'attention'
    ELSE 'progress' END AS category
  FROM status
-), classified AS (
+)"""
+_DISTINCT_SQL = r""", classified AS (
  -- The ledger can retain both numeric and Shopify-GID mirrors of one line.
  -- Hydration uses canonical identities too: collapse aliases before filtering,
  -- counts and LIMIT so every returned position is a distinct fulfilment unit.
@@ -310,6 +325,13 @@ WITH orders AS MATERIALIZED (
 """
 
 
+# The unfiltered feed never consumes SQL categories. Retain the exact same
+# membership, mirror precedence, sort and cursor without joining status tables.
+INDEX_SQL = _MEMBERSHIP_SQL + _STATUS_SQL + _DISTINCT_SQL
+_IDENTITIES_SQL = _MEMBERSHIP_SQL + _DISTINCT_SQL.replace(
+    'aid,category\n FROM classified_representations', 'aid\n FROM membership')
+
+
 def index_params(query, permitted):
     import inbox_companion
     from prodigi_upload_recovery import STAGES, ERRORS, LEGACY_READBACK_MESSAGE
@@ -321,11 +343,13 @@ def _key(row):
     return [str(row['stamp']), row['order_id'], row['line_id'], row['unit_index']]
 
 
-def index_sql(cur):
+def index_sql(cur, *, identities_only=False, schema=None):
     """Retain optional-feature compatibility without executing any schema DDL."""
     cur.execute("""SELECT to_regclass('public.manual_order_line_editions') IS NOT NULL AS manual,
       ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid='shopify_orders'::regclass
         AND attnum>0 AND NOT attisdropped) AS order_columns,
+      EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='shopify_order_lines'::regclass
+        AND attname='mapping_method' AND NOT attisdropped) AS mapping_method,
       ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid='edition_orders'::regclass
         AND attnum>0 AND NOT attisdropped) AS allocation_columns,
       to_regclass('public.collector_frame_requests') IS NOT NULL AS frames,
@@ -336,6 +360,9 @@ def index_sql(cur):
       (SELECT atttypid::regtype::text FROM pg_attribute WHERE attrelid='certificates'::regclass
         AND attname='edition_order_id' AND NOT attisdropped) AS certificate_edition_type""")
     capabilities = cur.fetchone()
+    if schema is not None:
+        schema.update(order_columns=capabilities['order_columns'],
+                      mapping_method=capabilities.get('mapping_method', False))
     # Compare indexed columns directly. Converting every certificate row to JSON
     # in this predicate forces repeated full scans for duplicate allocations.
     def identity(column, data_type):
@@ -351,7 +378,7 @@ def index_sql(cur):
     related, related_value = identity('related_edition_order_id', capabilities['certificate_related_type'])
     edition, edition_value = identity('edition_order_id', capabilities['certificate_edition_type'])
     match = f"({related}={related_value} OR (coalesce({related}::text,'')='' AND {edition}={edition_value}))"
-    sql = INDEX_SQL.replace('__certificate_identity_match__', match)
+    sql = (_IDENTITIES_SQL if identities_only else INDEX_SQL).replace('__certificate_identity_match__', match)
     # Never serialise complete orders here. The mirror stores the original
     # payload twice, and every materialized line and unit would copy it again.
     # Limit optional fields to a fixed allowlist across legacy schemas.
@@ -415,14 +442,20 @@ def _window(sql, position, direction):
     return sql, args
 
 
-def select_page(actor, query='', kind='all', cursor=None):
+def select_page(actor, query='', kind='all', cursor=None, *, feed=False):
     if kind not in KINDS:
         raise ValueError('Choose a valid Orders filter.')
     context = scope(actor, query, kind)
     position = decode_cursor(cursor, context)
     params = list(index_params(query, context[2]))
-    where = ["(%s='all' OR category=%s)"]
-    params.extend((kind, kind))
+    identities_only = feed and kind == 'all'
+    schema = {}
+    if identities_only:
+        params = params[:4]
+        where = ['TRUE']
+    else:
+        where = ["(%s='all' OR category=%s)"]
+        params.extend((kind, kind))
     for name, operator in (('anchor', '<='), ('boundary', '>' if position['before'] else '<')):
         if position[name] is not None:
             where.append(f'({_SORT}) {operator} (%s::timestamptz,%s,%s,%s::integer)')
@@ -433,7 +466,7 @@ def select_page(actor, query='', kind='all', cursor=None):
     params.append(PAGE_SIZE + 1)
     import supabase_backend as db
     def read(cur):
-        sql = index_sql(cur)
+        sql = index_sql(cur, identities_only=identities_only, schema=schema)
         if kind == 'all' and not query:
             window, args = _window(sql, position, direction)
             page = suffix.replace('FROM classified WHERE ', '''FROM classified WHERE
@@ -458,7 +491,7 @@ def select_page(actor, query='', kind='all', cursor=None):
     next_ = encode_cursor(context, _key(chosen[-1]), anchor, page+1) if chosen and (more or position['before']) else None
     return dict(keys=chosen, page_info=dict(page=page, page_size=PAGE_SIZE, filter=kind,
         total=None, counts=None, orders=None, has_next=bool(next_),
-        cursor=current, next_cursor=next_, previous_cursor=previous), diagnostic=diagnostic)
+        cursor=current, next_cursor=next_, previous_cursor=previous), diagnostic=diagnostic, **({'schema': schema} if feed else {}))
 
 
 def counts(actor, query=''):

@@ -5,28 +5,38 @@ const {chromium}=require('playwright'),fs=require('node:fs'),path=require('node:
   const context=await browser.newContext({viewport:{width,height}});
   await context.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
   const page=await context.newPage();const started=Date.now();
-  await page.goto('http://127.0.0.1:8894/');await page.getByTestId('stDataFrame').waitFor();
-  const table=await page.getByTestId('stDataFrame').boundingBox(),heading=await page.getByRole('heading',{name:'Orders',exact:true}).boundingBox();
+  await page.route('**/api/orders/**',r=>r.abort());
+  await page.goto('http://127.0.0.1:8894/');
+  const frame=page.locator('iframe[title*="orders_prodigi_grid"]');
+  const grid=frame.contentFrame(),rows=grid.locator('tbody tr');
+  await rows.nth(49).waitFor({state:'attached',timeout:12000});
+  const table=await frame.boundingBox(),heading=await page.getByRole('heading',{name:'Orders',exact:true}).boundingBox();
   const result={width,height,tableY:table.y,headingY:heading.y,tableHeight:table.height,readyMs:Date.now()-started};
   await page.screenshot({path:path.join(dir,`${process.env.ORDERS_PHASE}-${width}.png`),fullPage:true});
   if(process.env.ORDERS_PHASE==='after'){
    assert.equal(await page.getByText(/Orders sync automatically|fulfilment row\(s\) shown/).count(),0);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-   const canvas=await page.getByTestId('stDataFrame').locator('canvas').first().boundingBox();
-   assert.ok(canvas.height<=table.height&&table.height-canvas.height<4,'Grid must resize internally, not clip its canvas');
+   const scroll=await grid.locator('.scroll').boundingBox();
+   assert.ok(scroll.height>0 && scroll.height<=table.height+1,'Grid must resize inside its frame');
+   assert.equal(await rows.count(),50);
    const inputBox=await page.getByRole('textbox',{name:'Search orders',exact:true}).boundingBox();
    assert.ok(inputBox.y>=heading.y+heading.height,'Heading must not overlap search');
    if(width===1440){
-    await page.mouse.click(table.x+16,table.y+51);
-    await page.getByText('1 selected',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'Preview Certificate',exact:true}).click();
-    await page.getByText('Fixture action on 1 selected units').waitFor();
+    await rows.first().locator('input').check();
+    await grid.locator('.drawer').waitFor({timeout:5000});
+    assert.equal(await grid.locator('tbody input:checked').count(),1);
+    await grid.locator('.drawer .close').click();
+    const cert=grid.locator('tbody a[href*="/api/orders/certificate"]').first();
+    assert.match(await cert.getAttribute('href',{timeout:5000}),/allocation_id=3[0-9]+$/);
    }
    const input=page.getByRole('textbox',{name:'Search orders',exact:true});
    await input.fill('#SC3049');await input.press('Enter');
    await page.locator('#orders-fixture-state[data-query="#SC3049"][data-count="1"]').waitFor({state:'attached'});
+   await rows.nth(1).waitFor({state:'detached',timeout:5000});
+   assert.equal(await rows.count(),1);
    await input.fill('');await page.getByTestId('stForm').getByRole('button',{name:'Search',exact:true}).click();
    await page.locator('#orders-fixture-state[data-query=""][data-count="62"]').waitFor({state:'attached'});
+   await rows.nth(49).waitFor({state:'attached',timeout:5000});
    assert.equal(await page.getByTestId('stException').count(),0);
   }
   results.push(result);await context.close();

@@ -234,7 +234,7 @@ def _read_page_window(actor, query, page=0, filter='all', opened='', known=None,
         hydrated_at = summary_at = time.perf_counter()
         selected = {'diagnostic': {'duration_ms': 0}}
     else:
-        selected = listing.select_page(actor, query, filter, cursor)
+        selected = listing.select_page(actor, query, filter, cursor, feed=True)
         selected_at=time.perf_counter()
         info = selected['page_info']
         if info['page'] != page:
@@ -260,8 +260,16 @@ def _read_page_window(actor, query, page=0, filter='all', opened='', known=None,
             if pin:
                 review_keys = listing.review_keys(actor,query,str(pin.get('edition_order_id') or ''))
                 order_ids = list(dict.fromkeys(order_ids+[k['order_id'] for k in review_keys]))
-        source = order_allocator.load_hybrid_orders_snapshot(limit=max(1,len(order_ids)),
-            order_ids=order_ids,unit_keys=keys+review_keys) if order_ids else {'rows': []}
+        permitted = allowed(actor)
+        pending = orders_display_reads.start_summary(keys, permitted) if not opened else None
+        try:
+            source = order_allocator.load_hybrid_orders_snapshot(limit=max(1,len(order_ids)),
+                order_ids=order_ids,unit_keys=keys+review_keys,
+                page_schema=selected.get('schema')) if order_ids else {'rows': []}
+        except BaseException:
+            if pending is not None:
+                pending.cancel()
+            raise
         if source is None:
             raise RuntimeError('Orders are temporarily unavailable.')
         raw_by_key = {identity(r):orders_page._normalise_row(r) for r in source.get('rows',[])}
@@ -276,7 +284,7 @@ def _read_page_window(actor, query, page=0, filter='all', opened='', known=None,
             raw.extend(r for k,r in raw_by_key.items() if k in sibling_keys and grid.row_identity(r) not in listed)
         hydrated_at=time.perf_counter()
         display = orders_page._display_rows(raw,normalised=True,include_files=False) if raw else []
-        rich = orders_display_reads.payload(raw,display,permitted=allowed(actor),summary=True) if raw else []
+        rich = orders_display_reads.payload(raw,display,permitted=permitted,summary=True,pending=pending) if raw else []
         summary_at=time.perf_counter()
     if opened and base is None:
         target=next((r for r in raw if grid.row_identity(r)==opened),None)

@@ -3569,6 +3569,21 @@ def record_human_work_event(
     return _human_work_row(row)
 
 
+@contextmanager
+def _reporting_cursor(conn):
+    # Queue SET LOCAL and the first SELECT together on the existing, exclusive
+    # transaction. Use separate cursors so SET cannot replace the query result.
+    with ExitStack() as stack:
+        if callable(getattr(conn, "pipeline", None)):
+            stack.enter_context(conn.pipeline())
+            settings = stack.enter_context(conn.cursor())
+            cur = stack.enter_context(conn.cursor())
+        else:
+            settings = cur = stack.enter_context(conn.cursor())
+        settings.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
+        yield cur
+
+
 def list_human_work_events(
     *,
     start_at=None,
@@ -3627,8 +3642,7 @@ def list_human_work_events(
     # Reuse the existing bounded read transport; keep the shorter dashboard
     # timeout transaction-local on its autocommit connections.
     with read_connection() as conn, conn.transaction():
-        with conn.cursor() as cur:
-            cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
+        with _reporting_cursor(conn) as cur:
             cur.execute(
                 f"""
                 SELECT id, user_id, staff_display_name, staff_role, origin,
@@ -4412,8 +4426,7 @@ def _default_daily_top_tasks():
 def get_daily_execution_sheet(user_id, sheet_date):
     ensure_dashboard_schema()
     with display_connection(connect, transaction=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
+        with _reporting_cursor(conn) as cur:
             cur.execute(
                 """
                 SELECT *
@@ -6078,8 +6091,7 @@ def list_daily_execution_timers_for_sheets(user_id, sheet_ids):
         where += " AND user_id=%s"
         params.append(clean_user_id)
     with display_connection(connect, transaction=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
+        with _reporting_cursor(conn) as cur:
             cur.execute(
                 f"""
                 SELECT *
@@ -6105,8 +6117,7 @@ def list_daily_execution_sheets_for_reporting(
         where = f"user_id=%s AND {where}"
         params.insert(0, clean_user_id)
     with display_connection(connect, transaction=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
+        with _reporting_cursor(conn) as cur:
             cur.execute(
                 f"""
                 SELECT *
@@ -6544,8 +6555,7 @@ def list_daily_planner_cycle_archive(user_id, anchor_date=None):
     anchor = _weekly_plan_week_start(anchor_date or datetime.now(ZoneInfo("Australia/Sydney")).date())
     try:
         with display_connection(connect, transaction=True) as conn:
-            with conn.cursor() as cur:
-                cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
+            with _reporting_cursor(conn) as cur:
                 cur.execute(
                     """
                     SELECT * FROM daily_planner_cycles
@@ -22567,7 +22577,7 @@ def _require_manual_certificate_qa(cur, assignment):
         raise ValueError("Complete Fulfilment QA before generating this manual certificate.")
 
 
-def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=None):
+def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=None, page_schema=None):
     """Load the latest canonical orders through bounded, measured read phases.
 
     The order window is selected before any line, fulfilment or certificate
@@ -22586,7 +22596,7 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
 
         def load_batch(cur):
             with _shared_database_read_cursor(cur):
-                rows = list_hybrid_order_rows(limit=limit, search=search, order_ids=order_ids, unit_keys=unit_keys)
+                rows = list_hybrid_order_rows(limit=limit, search=search, order_ids=order_ids, unit_keys=unit_keys, page_schema=page_schema)
                 phase_diagnostic.update(get_last_database_read_diagnostic())
                 return rows
 
@@ -22655,6 +22665,18 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
 
     manual_table_available = None
     raw_projection, projection_params = "o.raw_json", ()
+    optional_columns = "to_jsonb(o)"
+    mapping_method = "to_jsonb(li)->>'mapping_method'"
+    if page_schema is not None and unit_keys is not None:
+        # Use the selector's schema probe from this request. Avoid serialising
+        # both large order documents again just to read optional fields.
+        fields = ('sports_cave_fulfilment_status', 'sports_cave_fulfillment_status',
+                  'internal_fulfilment_status', 'internal_fulfillment_status',
+                  'marketplace_fulfilment_status', 'marketplace_fulfillment_status',
+                  'source_name', 'ingestion_status', 'ingestion_result', 'ingestion_reason')
+        optional_columns = "jsonb_build_object(" + ",".join(
+            f"'{k}',o.{k}" for k in fields if k in page_schema["order_columns"]) + ")"
+        mapping_method = "li.mapping_method::text" if page_schema["mapping_method"] else "NULL::text"
     certificate_fields = """c.certificate_id, c.local_file_path,
                     COALESCE(NULLIF(c.shopify_file_url, ''),
                              NULLIF(c.certificate_file_url, '')) AS shopify_file_url,
@@ -22686,7 +22708,7 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
                 {search_where}
                 ORDER BY o.created_at DESC, o.shopify_order_id DESC LIMIT %s
             ), selected_orders AS MATERIALIZED (
-                SELECT o.*, to_jsonb(o) AS optional_columns
+                SELECT o.*, {optional_columns} AS optional_columns
                 FROM shopify_orders o
                 WHERE o.shopify_order_id IN (
                     SELECT BTRIM(shopify_order_id) FROM selected_order_ids
@@ -22728,7 +22750,7 @@ def list_hybrid_order_rows(limit=50, search="", *, order_ids=None, unit_keys=Non
                 )=1 THEN {raw_projection} END AS order_raw_json,
                 li.id AS order_line_id, li.shopify_line_item_id, li.quantity,
                 li.assignment_status, li.last_error,
-                COALESCE(NULLIF(to_jsonb(li)->>'mapping_method', ''),
+                COALESCE(NULLIF({mapping_method}, ''),
                          NULLIF(li.raw_json->>'mapping_method', ''), '') AS mapping_method,
                 li.shopify_handle, li.shopify_product_id,
                 COALESCE(NULLIF(li.raw_json->>'shopify_variant_id', ''),

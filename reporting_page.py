@@ -65,11 +65,11 @@ def _load_today_snapshot(now_utc, mail_config, digest_config):
     )
 
 
-def _render_today(user, now_utc, digest_config, mail_config, storage_ready):
+def _render_today(user, now_utc, digest_config, mail_config, storage_ready, pending=None):
     local_now = now_utc.astimezone(ZoneInfo(digest_config.timezone_name))
     st.subheader("Today")
     try:
-        snapshot = _load_today_snapshot(now_utc, mail_config, digest_config)
+        snapshot = pending.result() if pending else _load_today_snapshot(now_utc, mail_config, digest_config)
     except Exception:
         st.warning("Today's reporting summary could not load right now.")
         return None
@@ -221,21 +221,23 @@ def _timer_timestamp(timer, key, user):
     return _format_timestamp((timer or {}).get(key), os_accounts.timezone_for_user(user) or daily_activity_reporting.REPORT_TIMEZONE)
 
 
-def _render_daily_execution_history(user, start_date, end_date):
-    st.subheader("Daily Execution History")
+def _start_history(reader, user, start_date, end_date):
     signature = f"{start_date}:{end_date}"
     if st.session_state.get("reporting-history-range") != signature:
         st.session_state["reporting-history-range"] = signature
         st.session_state["reporting-history-page"] = 1
     page = max(int(st.session_state.get("reporting-history-page") or 1), 1)
-    try:
-        result = sports_cave_dashboard.list_daily_execution_history_page(
-            user,
-            start_date,
-            end_date,
-            page=page,
-            page_size=HISTORY_SHEET_PAGE_SIZE,
+    return page, reader.submit(
+        lambda: sports_cave_dashboard.list_daily_execution_history_page(
+            user, start_date, end_date, page=page, page_size=HISTORY_SHEET_PAGE_SIZE
         )
+    )
+
+
+def _render_daily_execution_history(user, page, pending):
+    st.subheader("Daily Execution History")
+    try:
+        result = pending.result()
     except sports_cave_dashboard.DashboardStorageError:
         st.warning("Daily Execution history could not load right now.")
         return
@@ -548,12 +550,12 @@ def _render_twelve_week_progress(user, pending=None):
                 st.caption("This saved monthly review has no written summary fields.")
 
 
-def _render_staff_week_activity(user, anchor_date):
+def _render_staff_week_activity(user, anchor_date, pending=None):
     if not os_accounts.can_view_activity_log(user):
         return
     st.subheader("Staff Weekly Activity")
     try:
-        snapshot = sports_cave_dashboard.build_reporting_staff_week_snapshot(
+        snapshot = pending.result() if pending else sports_cave_dashboard.build_reporting_staff_week_snapshot(
             user, anchor_date
         )
     except sports_cave_dashboard.DashboardStorageError:
@@ -667,12 +669,11 @@ def _render_operational_activity(user, start_date, end_date):
     controls[2].caption(f"Page {page} | Up to {ACTIVITY_PAGE_SIZE} records per page")
 
 
-def _render_reporting_tables(user, now_utc, progress=None):
-    start_date, end_date, _label = _period_bounds(user)
-    _render_twelve_week_progress(user, progress)
-    _render_daily_execution_history(user, start_date, end_date)
-    _render_staff_week_activity(user, end_date)
-    _render_operational_activity(user, start_date, end_date)
+def _delivery_history(user, storage):
+    # ContextVars are local to each worker. Only share this render's schema
+    # probe. The store still checks this user before reading any delivery.
+    with reporting_store.page_read_schema(storage):
+        return reporting_store.list_delivery_history(user, limit=10)
 
 
 def _archive_label(row):
@@ -782,7 +783,7 @@ def _render_sent_reports(user, storage_ready):
     )
 
 
-def _render_delivery_health(user, digest_config, mail_config, storage_ready, now_utc):
+def _render_delivery_health(user, digest_config, mail_config, storage_ready, now_utc, pending=None):
     st.subheader("Delivery Health")
     public = mail_config.public_status()
     local_now = now_utc.astimezone(ZoneInfo(digest_config.timezone_name))
@@ -810,7 +811,7 @@ def _render_delivery_health(user, digest_config, mail_config, storage_ready, now
     if not storage_ready:
         return
     try:
-        history = reporting_store.list_delivery_history(user, limit=10)
+        history = pending.result() if pending else reporting_store.list_delivery_history(user, limit=10)
     except Exception:
         st.warning("Recent delivery history could not load right now.")
         return
@@ -896,37 +897,37 @@ def render_page(user):
     now_utc = datetime.now(timezone.utc)
     digest_config = daily_activity_reporting.load_digest_configuration()
     mail_config = email_service.load_email_configuration()
-    try:
-        storage = reporting_store.schema_status()
-    except Exception:
-        storage = {"configured": True, "ready": False, "reason": "unavailable"}
-    storage_ready = bool(storage.get("ready"))
-
-    # Overlap this independent read with today's report. Only data crosses
-    # the thread boundary. All widgets and error handling stay in page order.
-    with reporting_store.page_read_schema(storage), ThreadPoolExecutor(
-        max_workers=1, thread_name_prefix="reporting"
-    ) as reader:
+    st.title("Reporting")
+    # Reserve the existing section positions. Resolve widgets and permissions
+    # on the UI thread, then overlap independent reads for this render only.
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="reporting") as reader:
+        today = reader.submit(_load_today_snapshot, now_utc, mail_config, digest_config)
         progress = reader.submit(sports_cave_dashboard.load_twelve_week_progress, user)
-        st.title("Reporting")
-        snapshot = _render_today(
-            user,
-            now_utc,
-            digest_config,
-            mail_config,
-            storage_ready,
-        )
-        _render_staff_summary(snapshot)
-        _render_reporting_tables(user, now_utc, progress)
-        _render_sent_reports(user, storage_ready)
-        _render_delivery_health(
-            user,
-            digest_config,
-            mail_config,
-            storage_ready,
-            now_utc,
-        )
-        _render_test_email(user, storage_ready)
+        summary = st.container()
+        start_date, end_date, _label = _period_bounds(user)
+        page, history = _start_history(reader, user, start_date, end_date)
+        staff = None
+        if os_accounts.can_view_activity_log(user):
+            staff = reader.submit(sports_cave_dashboard.build_reporting_staff_week_snapshot, user, end_date)
+        try:
+            storage = reporting_store.schema_status()
+        except Exception:
+            storage = {"configured": True, "ready": False, "reason": "unavailable"}
+        storage_ready = bool(storage.get("ready"))
+        delivery = reader.submit(_delivery_history, user, storage) if storage_ready else None
+        with reporting_store.page_read_schema(storage):
+            with summary:
+                snapshot = _render_today(user, now_utc, digest_config, mail_config, storage_ready, today)
+                _render_staff_summary(snapshot)
+            earlier_tables = st.container()
+            _render_operational_activity(user, start_date, end_date)
+            _render_sent_reports(user, storage_ready)
+            with earlier_tables:
+                _render_twelve_week_progress(user, progress)
+                _render_daily_execution_history(user, page, history)
+                _render_staff_week_activity(user, end_date, staff)
+            _render_delivery_health(user, digest_config, mail_config, storage_ready, now_utc, delivery)
+            _render_test_email(user, storage_ready)
 
 
 def render_weekly_review_page(user):
