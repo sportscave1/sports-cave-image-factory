@@ -1028,8 +1028,8 @@ PRODUCT_UPLOAD_AUD_PRICING = {
     ),
     "unframed": (
         ("Unframed XL", "A$159", "A$209", "A$50", "24%"),
-        ("Unframed Large", "A$119", "A$159", "A$40", "25%"),
-        ("Unframed Medium", "A$89", "A$109", "A$20", "18%"),
+        ("Unframed Large", "A$129", "A$159", "A$30", "19%"),
+        ("Unframed Medium", "A$99", "A$109", "A$10", "9%"),
         ("Unframed Small", "A$69", "A$79", "A$10", "13%"),
     ),
 }
@@ -1122,6 +1122,43 @@ def apply_product_upload_pricing_update(prompt_text):
         ),
         prompt,
         flags=re.DOTALL,
+    )
+    # The new Medium/Large unframed prices also replace prior saved copies.
+    unframed_lines = {
+        line.split(":", 1)[0]: line
+        for line in pricing_block.splitlines()
+        if line.startswith(("- Unframed Medium:", "- Unframed Large:"))
+    }
+    prompt = re.sub(
+        r"(?m)^(- Unframed (?:Medium|Large)): Selling price A\$[\d.]+ \| RRP / compare-at price (A\$[\d.]+) \| Saving A\$[\d.]+ \| Approx\. discount \d+%",
+        lambda match: unframed_lines[match[1]] if match[2] == unframed_lines[match[1]].split(" | ")[1].removeprefix("RRP / compare-at price ") else match[0],
+        prompt,
+    )
+    unframed_prices = {
+        size: (price, rrp, saving, discount)
+        for size, (_, price, rrp, saving, discount) in zip(
+            ("XL", "L", "M", "S"), PRODUCT_UPLOAD_AUD_PRICING["unframed"]
+        )
+        if size in ("L", "M")
+    }
+    # Update only the selling prices in a saved unframed appendix; preserve
+    # its compare-at, all other sizes, and unrelated saved instructions.
+    prompt = re.sub(
+        r"(Unframed variants:\r?\n)((?:[ \t]*\r?\n|[ \t]*(?:XL|L|M|S)[ \t]+(?:—|–|-|â€”|â€“)[ \t]+Price[ \t]+\$[^\r\n]*(?:\r?\n|$))*)",
+        lambda match: match[1] + re.sub(
+            r"(?m)^([ \t]*(L|M)[ \t]+(?:—|–|-|â€”|â€“)[ \t]+Price[ \t]+\$)[\d.]+",
+            lambda price: price[1] + unframed_prices[price[2]][0][2:] + ".00",
+            match[2],
+        ),
+        prompt,
+    )
+    # Prior compact copies may contain the complete standard row with a SKU.
+    # Keep that identity and unrelated rows while replacing the approved ladder.
+    prompt = re.sub(
+        r"(?m)^(Unframed \| (L|M) \| )A\$[\d.]+ \| (A\$[\d.]+) \| A\$[\d.]+ \| \d+%(?= \||$)",
+        lambda match: (match[1] + " | ".join(unframed_prices[match[2]])
+                       if match[3] == unframed_prices[match[2]][1] else match[0]),
+        prompt,
     )
     prompt = re.sub(
         r"EXISTING PRODUCT (?:—|â€”) ABSOLUTE PRICE PROTECTION",
