@@ -2102,12 +2102,14 @@
     parentWindow.addEventListener("pageshow", event => {
       if (event.persisted) dismissUploadOverlays();
     }, listenerOptions);
-    parentWindow.addEventListener("popstate", dismissUploadOverlays, listenerOptions);
-    doc.addEventListener("click", event => {
-      const path=event.composedPath?.() || [];
-      if (staffProgress.open && !path.includes(staffProgress) && !staffProgress.contains(event.target)) staffProgress.open = false;
-      for (const {panel} of Object.values(companionPanels)) if (panel.open && !path.includes(panel) && !panel.contains(event.target)) panel.open=false;
-    }, listenerOptions);
+    const closeOutsideStatusPanels = event => {
+      const path = event.composedPath?.() || [];
+      const outside = panel => panel.open && !path.includes(panel) && !panel.contains(event.target);
+      if (outside(staffProgress)) staffProgress.open = false;
+      for (const {panel} of Object.values(companionPanels)) {
+        if (outside(panel)) panel.open = false;
+      }
+    };
     for (const [name, {panel}] of Object.entries(companionPanels)) {
       panel.addEventListener('toggle',()=>{if(panel.open)clearTransientNotices();},listenerOptions);
       const close=()=>{panel.open=false;root.querySelector(`#sc-os-${name}-status > summary`)?.focus();};
@@ -3085,7 +3087,8 @@
       root.dataset.lastHistoryRoute = routeKey;
     };
     const handleHistoryNavigation = () => {
-
+      // Even same-route history entries can leave a stale upload panel open.
+      dismissUploadOverlays();
       const historyUrl = new URL(parentWindow.location.href);
       const visibleRoute = historyUrl.searchParams.get("page") || "dashboard";
       const automationMarker = doc.querySelector('[data-automation-route]');
@@ -4695,6 +4698,9 @@
         '.st-key-seo-v2-overview-detail button:not(:disabled), ' +
         '.st-key-seo-v2-query-view button:not(:disabled)',
       );
+      // Handle outside clicks before any navigation early return, including
+      // current-route clicks which stop propagation before the bubble phase.
+      closeOutsideStatusPanels(event);
       if (seoViewButton) {
         const label = seoViewButton.textContent?.trim() || "SEO";
         beginNavigation("", label, seoViewButton);
@@ -4729,7 +4735,7 @@
         navigationButton.dataset.scAutomationPending = 'true';
       }
       const beginAcceptedSidebarNavigation = () => {
-        if (!navigationButton.isConnected) return;
+        if (state.destroyed || !navigationButton.isConnected) return;
         if (sidebarButtonRouteKey(navigationButton) !== intendedRouteKey) return;
         // Compatibility contract: beginNavigation(intendedRouteKey);
         beginNavigation(

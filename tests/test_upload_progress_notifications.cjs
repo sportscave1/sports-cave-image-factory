@@ -24,11 +24,17 @@ let payload={online:true,jobs:[]};
 let queueResponse;
 let disconnected=false;
 const writes=[];
-const context={state, timers:new Set(), URLSearchParams, icon:name=>name,
- doc:{createElement:()=>new Element(),addEventListener:(event,callback)=>documentEvents[event]=callback},
- root:{querySelectorAll:()=>[],querySelector:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},classList:{toggle(){}}},
+let historyCompletions=0;
+const navigations=[];
+state.config.currentRouteKey='dashboard';
+const context={state, timers:new Set(), URL, URLSearchParams, icon:name=>name,
+ clearNavigationPending(){historyCompletions++;},
+ sidebarButtonRouteKey:button=>button.dataset.scRouteKey,
+ beginNavigation:route=>navigations.push(route),
+ doc:{querySelector:()=>null,createElement:()=>new Element(),addEventListener:(event,callback)=>documentEvents[event]=callback},
+ root:{dataset:{},querySelectorAll:()=>[],querySelector:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},classList:{toggle(){}}},
  listenerController:new AbortController(), listenerOptions:{}, later:(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer;},
- parentWindow:{AbortController,
+ parentWindow:{AbortController,location:{href:'https://fixture.test/?page=dashboard'},
  setInterval:()=>({kind:'interval'}),
  setTimeout:(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer;},
  clearTimeout:timer=>{const i=timers.indexOf(timer);if(i>=0)timers.splice(i,1);},
@@ -52,9 +58,25 @@ const context={state, timers:new Set(), URLSearchParams, icon:name=>name,
 vm.createContext(context);
 const install = () => vm.runInContext('{'+
  source.slice(source.indexOf('    const uploadNotices ='),source.indexOf('    const state ='))+
+ // Include the shared navigation listeners that own outside clicks and history.
+ source.slice(source.indexOf('    const handleHistoryNavigation ='),source.indexOf('    filesButton.addEventListener("click"'))+
+ source.slice(source.indexOf('    doc.addEventListener("click"'),source.indexOf('    parentWindow.addEventListener(\n      "resize"'))+
+ source.slice(source.indexOf('    parentWindow.addEventListener("popstate"'),source.indexOf('    parentWindow.addEventListener("pageshow", reconcileDocumentRoute'))+
  '\nthis.show=showUploadNotice;this.refresh=refreshStaffProgress;}',context);
 install();
 (async()=>{
+ // A click queued just before a Streamlit remount must not show a loader
+ // for the discarded controller, even if the original button is still attached.
+ const button={isConnected:true,dataset:{scRouteKey:'design_studio'},
+   closest:selector=>selector.includes('stSidebar')?button:null};
+ documentEvents.click({target:button});
+ state.destroyed=true;
+ timers.shift().fn();
+ assert.deepEqual(navigations,[]);
+ state.destroyed=false;
+ documentEvents.click({target:button});
+ timers.shift().fn();
+ assert.deepEqual(navigations,['design_studio']);
  const region=nodes.get('#sc-upload-notices');
  context.show({id:'job',kind:'success',text:'Upload started · Test'});
  assert.equal(region.children.length,1);assert.equal(region.children[0].dataset.kind,'success');
@@ -101,6 +123,8 @@ install();
  assert.equal(status.open,true);
  documentEvents.click({target:status});
  assert.equal(status.open,true);
+ documentEvents.click({target:new Element(),composedPath:()=>[status]});
+ assert.equal(status.open,true,'inside clicks retargeted by a shadow root stay inside');
  documentEvents.click({target:new Element()});
  assert.equal(status.open,false);
  await context.refresh();
@@ -114,6 +138,7 @@ install();
    assert.equal(region.children.length,0);
  }
  status.open=true;
+ assert.equal(historyCompletions,1,'same-route history dismisses panels and resolves exactly once');
  const actionNotice={id:'prior-action',kind:'error',text:'Prior action failed'};
  context.show(actionNotice);
  install();  // Same parent DOM, new Streamlit iframe.
