@@ -50,11 +50,12 @@ class VerifiedSiblingTests(unittest.TestCase):
                 ns['verify_original'].assert_not_called()
 
     def test_source_checksum_asset_and_geometry_failures_are_rejected(self):
-        for change in ('checksum','asset','geometry','source'):
+        for change in ('checksum','asset','geometry','source','unavailable'):
             with self.subTest(change=change):
                 ns,cur,value,order,sibling=self.fixture()
                 if change=='checksum':sibling['browser']['original_sha256']='other'
                 if change=='asset':ns['verify_original'].return_value=('other',True)
+                if change=='unavailable':ns['verify_original'].return_value=('asset',False)
                 if change=='geometry':ns['original_file'].side_effect=ValueError('Changed fit')
                 if change=='source':ns['snapshot'].side_effect=ValueError('Changed source')
                 with self.assertRaises(ValueError):ns['verified_sibling_baseline'](cur,value,order,'target',None,None)

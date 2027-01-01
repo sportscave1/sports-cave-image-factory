@@ -225,6 +225,57 @@ def test_empty_original_reconciles_first_and_only_once(setup,monkeypatch,read):
     assert current['status']=='Awaiting dashboard QA' and 'submission' not in current
 
 
+@pytest.mark.parametrize('change', ['verified', 'unverified', 'wrong_bytes', 'target_fit', 'shipping'])
+def test_empty_original_after_another_item_saved(setup, monkeypatch, change):
+    p = setup
+    peer = dict(deepcopy(p.provider.data['items'][0]), id='89', merchantReference='457',
+                sizing='fillPrintArea', assets=[dict(printArea='default', url='https://fixture/import')])
+    p.provider.data['items'].append(peer)
+    p.seed(repair.EMPTY)
+    p.dispatch()
+    peer.update(sizing='fitPrintArea', assets=[dict(printArea='default', url='https://example.blob.core.windows.net/saved')])
+    snap = deepcopy(p.v['snapshot'])
+    snap['identity']['line_id'] = '457'
+    snap['allocation_id'] = 2
+    snap['output']['sha256'] = 'a'*64
+    sibling = dict(allocation_id=2, order_id='99', item_id='89', snapshot=snap,
+                   api_artwork=dict(asset_id=ASSET), status='Awaiting dashboard QA')
+    api.finish(sibling, p.provider.data, peer, snap, lambda _: None)
+    if change == 'unverified':
+        sibling['browser']['verified'] = False
+    if change == 'target_fit':
+        p.provider.data['items'][0]['sizing'] = 'fitPrintArea'
+    if change == 'shipping':
+        p.provider.data['shippingMethod'] = 'Express'
+    with prep.connect() as conn, conn.cursor() as q:
+        prep.save(q, sibling)
+    monkeypatch.setattr(prep, 'resolve', lambda aid: snap if aid == 2 else p.v['snapshot'])
+    p.provider.original = dict(id=ASSET, status='ready', url=peer['assets'][0]['url'])
+    reads = []
+    def verify(url, output):
+        reads.append(output['sha256'])
+        if change == 'wrong_bytes':
+            raise browser.OriginalMismatch('changed', reason='different_bytes')
+        return True
+    monkeypatch.setattr(browser, 'verify_file', verify)
+    def empty(*args):
+        raise browser.OriginalMismatch('empty', **p.details)
+    monkeypatch.setattr(api, 'verify_asset', empty)
+    assert p.repair() == (change == 'verified')
+    assert not p.provider.writes and prep.read(2) == sibling
+    current = prep.read(1)
+    if change != 'verified':
+        assert current == p.v
+        return
+    assert reads == [snap['output']['sha256']]
+    assert current['api_artwork']['verified_siblings'] == ['89']
+    assert current['api_artwork']['phase'] == 'prepared'
+    api.guard(current, p.provider, prep.resolve)
+    peer['assets'][0]['url'] += '-changed'
+    with pytest.raises(ValueError, match='draft changed'):
+        api.guard(current, p.provider, prep.resolve)
+
+
 def test_pause_submission_and_concurrent_change_win(setup,monkeypatch):
     p=setup
     p.seed(repair.COLOUR)

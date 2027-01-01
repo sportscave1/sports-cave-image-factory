@@ -177,6 +177,23 @@ def candidates(q):
             yield v,row['result'],check['incident']
 
 
+def verified_placements(value, order, item, provider):
+    """Accept only independently saved sibling artwork on the same blank draft."""
+    before = value['api_artwork']['before']
+    if item.get('assets') != [] or not api.unchanged(before, order):
+        raise ValueError('Supplier draft or target changed.')
+    if api.placements(before) == api.placements(order):
+        return []
+    # Keep the target in this comparison, including its original sizing.
+    baseline = browser.business(before, '')
+    with prep.connect() as conn, conn.cursor() as q:
+        checked, siblings = browser.verified_sibling_baseline(
+            q, dict(value, browser=dict(before=baseline)), order, item['id'], provider, prep.resolve)
+    if not siblings or api.placements(checked) != api.placements(order):
+        raise ValueError('Supplier artwork changed outside verified sibling saves.')
+    return siblings
+
+
 def prepare(original, incident):
     from prodigi_initial_artwork import current_permission
     from prodigi_artwork import fetch
@@ -203,9 +220,7 @@ def prepare(original, incident):
             action = 'archived_original_requeued'
         else:
             receipt = value['api_artwork']
-            if (item.get('assets') != [] or not api.unchanged(receipt['before'],order)
-                    or api.placements(receipt['before']) != api.placements(order)):
-                raise ValueError('Supplier draft or target changed.')
+            siblings = verified_placements(value, order, item, provider)
             try:
                 api.verify_asset(provider,receipt['asset_id'],snap)
             except browser.OriginalMismatch as error:
@@ -223,6 +238,8 @@ def prepare(original, incident):
                 receipt['retry_at'] = prep.now()
                 action = 'original_now_readable'
             value['api_artwork']['empty_recovery_placements'] = api.placements(order)
+            if siblings:
+                value['api_artwork']['verified_siblings'] = siblings
     value.pop('last_failure')
     value.update(status='API artwork waiting', message='Archived artwork checked. Waiting for supplier verification and full QA.')
     value.setdefault('history',[]).append(dict(event=action,at=prep.now(),archive=record))

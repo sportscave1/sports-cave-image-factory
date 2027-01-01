@@ -274,9 +274,12 @@ def verified_sibling_baseline(cur,value,order,target,provider,resolver):
                 raise ValueError('Changed sibling API artwork differs from its verified source.')
             asset_id=receipt['original_asset_id']
         else:
-            asset_id,_=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
+            asset_id,bytes_verified=verify_original(provider,original_file(assets[0]['url'],snap['dimensions']),
                 receipt['filename'],snap['output'],snap['dimensions'],
                 **({'asset_id':receipt['retained_asset_id']} if receipt.get('retained_asset_id') else {}))
+            if bytes_verified is not True:
+                from prodigi_client import ReadUnavailable
+                raise ReadUnavailable('Changed sibling original is not yet downloadable.')
         if asset_id!=receipt.get('original_asset_id'):
             raise ValueError('Changed sibling artwork is a different supplier asset.')
         # Only the separately verified artwork/fit may advance. SKU, quantity,
