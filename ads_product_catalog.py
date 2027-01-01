@@ -16,7 +16,8 @@ def _cached_live_edition_product_rows():
 
     if not supabase_backend.is_configured():
         return []
-    with supabase_backend.connect() as conn:
+    from database_read_pool import display_connection
+    with display_connection(supabase_backend.connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """

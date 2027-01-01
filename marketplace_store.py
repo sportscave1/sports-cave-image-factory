@@ -55,7 +55,7 @@ class MarketplaceStore(Store):
         return self._media_storage
 
     def listing(self, listing_id, *, public=False):
-        with self.public_read_db() if public else self.db() as conn:
+        with self.public_read_db() if public else self.db(display=True) as conn:
             row = read(conn, 'listing:' + identifier(listing_id))
         if row is None or public and row.get('status') != 'published':
             return None
@@ -66,7 +66,7 @@ class MarketplaceStore(Store):
         if public:
             query += " AND value->>'status'='published'"
         query += ' ORDER BY updated_at DESC LIMIT 600'
-        with self.public_read_db() if public else self.db() as conn:
+        with self.public_read_db() if public else self.db(display=True) as conn:
             rows = [r['value'] for r in conn.execute(query, (PREFIX + 'listing:%',)).fetchall()]
         return [public_listing(row) for row in rows] if public else rows
 
@@ -166,7 +166,7 @@ class MarketplaceStore(Store):
         return enquiry_id
 
     def enquiries(self):
-        with self.db() as conn:
+        with self.db(display=True) as conn:
             return [r['value'] for r in conn.execute('''SELECT value FROM crm_runtime_state
                 WHERE key LIKE %s ORDER BY updated_at DESC LIMIT 300''', (PREFIX + 'enquiry:%',)).fetchall()]
 
@@ -179,7 +179,7 @@ class MarketplaceStore(Store):
                 put(conn, key, {**row, 'status': 'handled', 'handled_at': now()})
 
     def draft(self, deployed):
-        with self.db() as conn:
+        with self.db(display=True) as conn:
             return read(conn, 'site-draft', {'revision': 0, 'base': deployed, 'config': deployed})
 
     def save_draft(self, config, base, revision):

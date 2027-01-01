@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from threading import BoundedSemaphore
 from copy import deepcopy
+from database_read_pool import display_capable, display_connection
 from product_upload_live_refresh import queue_revision
 from product_upload_staff_mapping import SoldOutReview
 
@@ -95,6 +96,7 @@ def _cancel_checkpoint(token, key):
     return {'stop': {'id': str(key)}} if not row or row['stage'] == 7 or stopped else {}
 
 
+@display_capable
 def connect():
     from product_upload_api import connect as upload_connect
     return upload_connect()
@@ -193,21 +195,22 @@ def list_jobs(actor=None, *, display_only=False):
                     job['ad'] = ads[job['id']]
             # Upload order must not change while a completed upload's ad waits
             # for Meta. The independent Ads panel owns that unfinished work.
-        cur.execute('SELECT seen_at FROM product_upload_desktop WHERE singleton')
-        desktop = cur.fetchone()
-        cur.execute('SELECT updated_at FROM app_settings WHERE key=%s', (POLL_KEY,))
-        upload_poll = cur.fetchone()
-        enabled = _enabled(cur)
-    online = bool(desktop and desktop['seen_at'] and
-                  desktop['seen_at'] > datetime.now(timezone.utc) - timedelta(seconds=95))
-    polling = bool(upload_poll and upload_poll['updated_at'] > datetime.now(timezone.utc) - timedelta(seconds=95))
+        cur.execute('''SELECT
+            (SELECT seen_at FROM product_upload_desktop WHERE singleton) AS seen_at,
+            (SELECT updated_at FROM app_settings WHERE key=%s) AS polled_at,
+            (SELECT value FROM app_settings WHERE key=%s) AS enabled''', (POLL_KEY, CONTROL_KEY))
+        status = cur.fetchone()
+        enabled = status['enabled'] is not False
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=95)
+    online = bool(status['seen_at'] and status['seen_at'] > cutoff)
+    polling = bool(status['polled_at'] and status['polled_at'] > cutoff)
     for job in jobs:
         if job['stage'] == 0:
             job['label'] = ('Queue paused' if not enabled else
                             'Queued · waiting for upload slot' if polling else
                             'Upload connection retrying automatically' if online else LABELS[0])
     return dict(jobs=jobs, online=online, upload_polling=polling,
-                upload_report_at=upload_poll['updated_at'].timestamp() if upload_poll else None)
+                upload_report_at=status['polled_at'].timestamp() if status['polled_at'] else None)
 
 
 def public(row):
@@ -615,7 +618,7 @@ def _enabled(cur):
 
 def settings(enabled=None):
     """Persist new-upload starts; never interrupt an already claimed upload."""
-    with connect() as conn, conn.cursor() as cur:
+    with (connect() if enabled is not None else display_connection(connect)) as conn, conn.cursor() as cur:
         if enabled is not None:
             # Match desktop_tick without locking another queue's heartbeat.
             _lock_upload_queue(cur)
@@ -636,7 +639,7 @@ def desktop_online():
 
 def header_queue_status(*, include_ads=True, edition_context=None):
     from companion_header import enrich_queues
-    with connect() as conn, conn.cursor() as cur:
+    with display_connection(connect) as conn, conn.cursor() as cur:
         cur.execute('''SELECT
             (SELECT count(*) FROM morning_design_jobs WHERE stage=0) AS design_waiting,
             (SELECT enabled FROM morning_design_control WHERE singleton) AS design_enabled,
@@ -707,7 +710,7 @@ def desktop_tick(token, *, room_recovery=False):
 
 
 def worker_job(key, actor):
-    with connect() as conn, conn.cursor() as cur:
+    with display_connection(connect) as conn, conn.cursor() as cur:
         cur.execute('''SELECT j.* FROM product_upload_staff_jobs j
             JOIN product_upload_desktop d ON d.actor_id=j.worker_actor
             WHERE COALESCE(j.dispatch_id,j.id)=%s AND j.worker_actor=%s AND j.stage BETWEEN 1 AND 5

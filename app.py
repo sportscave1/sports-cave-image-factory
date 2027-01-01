@@ -3108,6 +3108,11 @@ def _finish_navigation_transition(route, *, status, error_type=""):
         if status == "ready":
             st.session_state[NAVIGATION_LAST_READY_STATE_KEY] = route
         return
+    # Widget reruns reuse the completed transition. Keep the original click
+    # latency even when a page stays open for hours.
+    if status == "ready" and transition.get("status") == "ready":
+        st.session_state[NAVIGATION_LAST_READY_STATE_KEY] = route
+        return
     started_at = float(transition.get("started_at") or time.monotonic())
     duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
     transition.update(
@@ -13995,6 +14000,7 @@ def main():
         log_startup_stage("LOCAL DB INIT DONE")
 
     log_startup_stage("PAGE RENDER START", current_page)
+    page_started_at = time.perf_counter()
     try:
         render_selected_page(current_page)
     except Exception as error:
@@ -14024,6 +14030,8 @@ def main():
             )
     if current_page != "Posting":
         render_posting_notification(compact=True)
+    logging.info("PERF page_render route=%s duration_ms=%.1f", current_page,
+                 (time.perf_counter() - page_started_at) * 1000)
     log_startup_stage("PAGE RENDER DONE", current_page)
     log_app_memory(f"Page load end: {current_page}")
     safe_startup_print(

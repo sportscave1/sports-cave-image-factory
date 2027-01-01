@@ -119,7 +119,8 @@ class Intakes:
                             (row['mode'], json.dumps(row['data']), row['id']))
 
     def read(self, key, actor):
-        with self.connect() as conn, conn.cursor() as cur:
+        from database_read_pool import display_connection
+        with display_connection(self.connect) as conn, conn.cursor() as cur:
             if key:
                 cur.execute('SELECT * FROM product_upload_intakes WHERE id=%s AND actor_id=%s', (str(uuid.UUID(key)), str(actor)))
             else:
@@ -128,7 +129,8 @@ class Intakes:
             return dict(row) if row else None
 
     def read_review(self, key, actor, source):
-        with self.connect() as conn, conn.cursor() as cur:
+        from database_read_pool import display_connection
+        with display_connection(self.connect) as conn, conn.cursor() as cur:
             cur.execute(
                 """SELECT * FROM product_upload_intakes WHERE actor_id=%s AND
                    (id=%s OR (data->>'smart_upload'='true' AND

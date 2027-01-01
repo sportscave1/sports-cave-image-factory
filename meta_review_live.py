@@ -114,10 +114,32 @@ class Reader:
         return retry.get(path, params, self.config, self.deadline)
 
     def pages(self, path, params):
+        # Narrow reports often span dozens of pages. Fetch more rows per
+        # request without raising the existing row, page or time ceilings.
+        size = 500 if params.get('breakdowns') else 250 if path.endswith('/campaigns') else 100
+        with meta.requests.Session() as session:
+            token = meta.REPORT_SESSION.set(session)
+            try:
+                return self._pages(path, params, size)
+            finally:
+                meta.REPORT_SESSION.reset(token)
+
+    def _pages(self, path, params, size):
+        original = params
         rows, seen = [], set()
-        params = {**params, 'limit': 100}
+        params = {**params, 'limit': min(size, self.max_pages * 100)}
         for _ in range(self.max_pages):
-            payload = self.get(path, params)
+            try:
+                payload = self.get(path, params)
+            except meta.MetaAdsApiError as exc:
+                # Some report combinations require small pages. Restart from
+                # the original cursor, never splice two different page sizes.
+                message = str(exc).lower()
+                if (params['limit'] <= 100 or meta.is_ads_rate_limit(exc)
+                        or not any(hint in message for hint in
+                                   ('reduce the amount', 'reduce the number', 'page size', 'invalid limit'))):
+                    raise
+                return self._pages(path, original, 100)
             if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
                 raise ValueError('Meta returned an invalid live reporting response.')
             if any(not isinstance(row, dict) for row in payload['data']):

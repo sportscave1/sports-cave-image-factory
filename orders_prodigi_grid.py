@@ -62,7 +62,7 @@ def action_state(saved, fulfilment=""):
     return dict(label='⚠ Review',tone='warning',action='review',url='',detail=saved.get('message','Review the saved QA checks.'))
 
 
-def batch_status(ids,*,summary=False,read_connection=None):
+def batch_status(ids,*,summary=False,read_connection=None,page_flags=None):
     import prodigi_preparation as queue
     keys=[queue.PREFIX+str(int(i)) for i in ids if str(i).isdigit()]
     if not keys:return {}
@@ -113,9 +113,29 @@ def batch_status(ids,*,summary=False,read_connection=None):
             from prodigi_dashboard_qa import CHECKS
             projection=projection.replace('__CHECK_KEYS__',','.join("'"+k+"'" for k in CHECKS))
         from orders_listing import manual_production_sql
-        q.execute('SELECT key,'+projection+' AS value,'+manual_production_sql('value')+
-                  ' AS manual_production FROM app_settings WHERE key=ANY(%s)',(keys,))
+        sql = ('SELECT key,'+projection+' AS value,'+manual_production_sql('value')+
+               ' AS manual_production FROM app_settings WHERE key=ANY(%s)')
+        args = (keys,)
+        if page_flags:
+            # Also cover orders without a preparation. Keep full flag values
+            # separate from the allowlisted production status projection.
+            sql += ' UNION ALL SELECT key,value,false FROM app_settings WHERE key=ANY(%s)'
+            args += (list(page_flags),)
+        from orders_artwork_repair import batch as artwork_status
+        artwork_rows = None
+        if summary and read_connection and callable(getattr(c, 'pipeline', None)):
+            # Send the two independent display queries together. Use two
+            # cursors on the same exclusive lease and the same read deadline.
+            from contextlib import nullcontext
+            with c.pipeline():
+                q.execute(sql, args)
+                artwork_rows = artwork_status(lambda: nullcontext(c), ids)
+        else:
+            q.execute(sql, args)
         rows=q.fetchall()
+        if page_flags:
+            page_flags.update({r['key']:r['value'] for r in rows if r['key'] in page_flags})
+            rows = [r for r in rows if r['key'] not in page_flags]
         for record in rows:
             if record.get('manual_production') is True:
                 record['value']['_manual_production']=True
@@ -127,11 +147,14 @@ def batch_status(ids,*,summary=False,read_connection=None):
         from inbox_companion import available,FLAG,order_identity
         identities={r['key'].split(':')[1]:order_identity(r['value'].get('snapshot',{}).get('identity',{}).get('order_id'))
                     for r in rows if r['key'].startswith(queue.PREFIX)}
-        flags={}
-        flag_keys=list({FLAG+identity for identity in identities.values() if identity}) if available() else []
+        flags = dict(page_flags or {})
+        # An allocation may reference a different original order. Always read
+        # missing flags, even if every order on the current page was covered.
+        flag_keys=list({FLAG+identity for identity in identities.values()
+                        if identity and FLAG+identity not in flags}) if available() else []
         if flag_keys:
             q.execute('SELECT key,value FROM app_settings WHERE key=ANY(%s)',(flag_keys,))
-            flags={r['key']:r['value'] for r in q.fetchall()}
+            flags.update({r['key']:r['value'] for r in q.fetchall()})
     states={r['key'].split(':')[1]:r['value'] for r in rows if r['key'].startswith(queue.PREFIX)}
     states.update({r['key'].split(':')[1]:r['value'] for r in rows if r['key'].startswith(queue.FAILURE_PREFIX) and r['value'].get('active')})
     automatic=next((r['value'].get('enabled') is True for r in rows if r['key']=='orders_submit_after_qa'),False)
@@ -149,8 +172,9 @@ def batch_status(ids,*,summary=False,read_connection=None):
         value['_execution']=next((result for kind in ('artwork','product','qa')
             if (result:=execution_public(value,executions.get('orders_execution:'+
                 str((value.get('dashboard_qa') or {}).get('execution_allocation_id',aid) if kind=='qa' else aid)+':'+kind,{})))),{})
-    from orders_artwork_repair import batch as artwork_status
-    for aid,artwork in artwork_status(connect,ids).items():
+    if artwork_rows is None:
+        artwork_rows = artwork_status(connect, ids)
+    for aid,artwork in artwork_rows.items():
         states.setdefault(aid,{})['_artwork']=artwork
     return states
 

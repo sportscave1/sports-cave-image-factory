@@ -13,6 +13,7 @@ DEFAULT_META_API_VERSION = "v26.0"
 META_BASE_URL = "https://graph.facebook.com"
 LOGGER = logging.getLogger(__name__)
 READ_TIMEOUT = ContextVar('meta_read_timeout', default=30)
+REPORT_SESSION = ContextVar('meta_report_session', default=None)
 
 META_AD_PREVIEW_FORMATS = (
     "MOBILE_FEED_STANDARD",
@@ -339,7 +340,12 @@ def _request(path, params=None, config=None, access_token=None):
         config.get("access_token") if access_token is None else str(access_token)
     )
     try:
-        response = requests.get(url, params=request_params, timeout=READ_TIMEOUT.get())
+        session = REPORT_SESSION.get()
+        if session is not None:
+            # Reuse the HTTPS connection only within one paginated GET.
+            # No cookies, authorisation or sessions shared between reports.
+            session.cookies.clear()
+        response = (session or requests).get(url, params=request_params, timeout=READ_TIMEOUT.get())
     except requests.RequestException as error:
         raise MetaAdsApiError(sanitize_meta_error("Meta is unavailable. Try again shortly.")) from error
     _raise_for_meta_error(

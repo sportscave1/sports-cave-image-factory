@@ -3,7 +3,7 @@ from copy import deepcopy
 from collections import OrderedDict
 import json
 import threading
-from crm_store import Store
+from crm_store import Store, display_query
 from crm_campaign_sections import section_defaults
 from crm_campaign_html import import_html
 from crm_campaign_footer import render_footer, has_unsubscribe_link
@@ -39,14 +39,14 @@ class BrandTemplates(Store):
     def email_defaults(self,cfg):
         # Read small revisions every time; cache HTML by revision, never by stale TTL.
         keys=list(DEFAULT_KEYS.values())
-        revisions=self.q('SELECT key,version FROM crm_workspace_settings WHERE key=ANY(%s) ORDER BY key',(keys,))
+        revisions=display_query(self, 'SELECT key,version FROM crm_workspace_settings WHERE key=ANY(%s) ORDER BY key',(keys,))
         if len(revisions)!=2:
             self._initialize_email_defaults(cfg)
-            revisions=self.q('SELECT key,version FROM crm_workspace_settings WHERE key=ANY(%s) ORDER BY key',(keys,))
+            revisions=display_query(self, 'SELECT key,version FROM crm_workspace_settings WHERE key=ANY(%s) ORDER BY key',(keys,))
         cache_key=(self.connect,tuple((r['key'],r['version']) for r in revisions))
         with _LOCK:
             if cache_key in _CACHE:return deepcopy(_CACHE[cache_key])
-        rows=self.q('SELECT * FROM crm_workspace_settings WHERE key=ANY(%s)',(keys,))
+        rows=display_query(self, 'SELECT * FROM crm_workspace_settings WHERE key=ANY(%s)',(keys,))
         result={kind:next(r for r in rows if r['key']==key) for kind,key in DEFAULT_KEYS.items()}
         # Key by the versions actually loaded, including a concurrent admin edit.
         cache_key=(self.connect,tuple(sorted((r['key'],r['version']) for r in rows)))

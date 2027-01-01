@@ -1,5 +1,6 @@
 from table_design import TABLE_ROW_HEIGHT
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -338,10 +339,10 @@ def _outcome_display(value):
     return ""
 
 
-def _render_twelve_week_progress(user):
+def _render_twelve_week_progress(user, pending=None):
     st.subheader("Twelve Week Progress")
     try:
-        progress = sports_cave_dashboard.load_twelve_week_progress(user)
+        progress = pending.result() if pending is not None else sports_cave_dashboard.load_twelve_week_progress(user)
     except sports_cave_dashboard.DashboardStorageError as error:
         st.info(str(error))
         return
@@ -666,9 +667,9 @@ def _render_operational_activity(user, start_date, end_date):
     controls[2].caption(f"Page {page} | Up to {ACTIVITY_PAGE_SIZE} records per page")
 
 
-def _render_reporting_tables(user, now_utc):
+def _render_reporting_tables(user, now_utc, progress=None):
     start_date, end_date, _label = _period_bounds(user)
-    _render_twelve_week_progress(user)
+    _render_twelve_week_progress(user, progress)
     _render_daily_execution_history(user, start_date, end_date)
     _render_staff_week_activity(user, end_date)
     _render_operational_activity(user, start_date, end_date)
@@ -760,7 +761,7 @@ def _render_sent_reports(user, storage_ready):
     )
     try:
         archive = reporting_store.get_archive(user, selected_id)
-        csv_download = reporting_store.archive_csv(user, selected_id)
+        csv_download = reporting_store.csv_from_archive(archive)
     except PermissionError:
         st.error("Reporting access is not approved.")
         return
@@ -901,7 +902,12 @@ def render_page(user):
         storage = {"configured": True, "ready": False, "reason": "unavailable"}
     storage_ready = bool(storage.get("ready"))
 
-    with reporting_store.page_read_schema(storage):
+    # Overlap this independent read with today's report. Only data crosses
+    # the thread boundary. All widgets and error handling stay in page order.
+    with reporting_store.page_read_schema(storage), ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="reporting"
+    ) as reader:
+        progress = reader.submit(sports_cave_dashboard.load_twelve_week_progress, user)
         st.title("Reporting")
         snapshot = _render_today(
             user,
@@ -911,7 +917,7 @@ def render_page(user):
             storage_ready,
         )
         _render_staff_summary(snapshot)
-        _render_reporting_tables(user, now_utc)
+        _render_reporting_tables(user, now_utc, progress)
         _render_sent_reports(user, storage_ready)
         _render_delivery_health(
             user,

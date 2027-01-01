@@ -175,9 +175,10 @@ def render_page(user):
         with st.expander('This browser · companion version'):
             from product_upload_gallery import render as render_browser_connection
             render_browser_connection(key='companion-browser-connection', mode='companion-health')
-        with st.expander('Inbox Companion'):
-            from inbox_companion_ui import controls as inbox_controls
-            inbox_controls(user)
+        with st.expander('Inbox Companion', key='companion-inbox-panel', on_change='rerun') as panel:
+            if panel.open:
+                from inbox_companion_ui import controls as inbox_controls
+                inbox_controls(user)
         designs, uploads, ads, orders, seo = st.tabs(['Design queue', 'Upload queue', 'Ads queue', 'Orders queue', 'SEO queue'],
                                         key='companion-queue-tabs', on_change='rerun')
         if designs.open:
@@ -265,7 +266,8 @@ def render_design_queue(user=None):
         def load():
             from morning_design_queue import connect
             from design_delivery_upload import _load, PREFIX
-            with connect() as conn, conn.cursor() as cur:
+            from database_read_pool import display_connection
+            with display_connection(connect) as conn, conn.cursor() as cur:
                 seen = _load(cur, PREFIX+'companion') or {}
             return dict(control=settings(), jobs=list_jobs(display_only=True), online=desktop_online(), seen=seen)
         value = read_display('Design queue', load)

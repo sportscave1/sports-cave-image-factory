@@ -44,6 +44,27 @@ def test_cleared_customer_flag_is_not_kept_as_an_active_hold():
     assert result['can_reset'] # Ordinary pre-submission workflow remains unchanged.
 
 
+def test_summary_batches_current_and_unallocated_flags_and_refreshes(store, monkeypatch):
+    value=held()
+    flag=value.pop('_inbox')
+    monkeypatch.setattr(inbox,'available',lambda:True)
+    monkeypatch.setattr('orders_artwork_repair.batch',lambda *_:{})
+    with store() as c, c.cursor() as q:
+        prep.save(q,value)
+        for number in ('123','456'):
+            q.execute('INSERT INTO app_settings(key,value) VALUES(%s,%s::jsonb)',
+                      (inbox.FLAG+number,json.dumps(flag)))
+    page={inbox.FLAG+n:None for n in ('123','456','789')}
+    result=grid.batch_status([1],summary=True,page_flags=page)
+    assert result['1']['_inbox']['blocking']
+    assert page[inbox.FLAG+'456']==flag and page[inbox.FLAG+'789'] is None
+    with store() as c,c.cursor() as q:
+        q.execute('DELETE FROM app_settings WHERE key=%s',(inbox.FLAG+'123',))
+    flags={inbox.FLAG+'123':None}
+    assert '_inbox' not in grid.batch_status([1],summary=True,page_flags=flags)['1']
+    assert flags[inbox.FLAG+'123'] is None
+
+
 def test_live_status_poll_keeps_current_hold_without_supplier_or_mailbox_reads(store,monkeypatch):
     value=held();flag=value.pop('_inbox')
     flag['updated_at']='2030-01-02T00:00:00+00:00'

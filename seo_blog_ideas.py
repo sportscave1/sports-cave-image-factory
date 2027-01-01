@@ -68,7 +68,8 @@ def _read(cur, *, lock=False):
 
 
 def current():
-    with connect() as conn, conn.cursor() as cur:
+    from database_read_pool import display_connection
+    with display_connection(connect) as conn, conn.cursor() as cur:
         return _read(cur).get("current")
 
 

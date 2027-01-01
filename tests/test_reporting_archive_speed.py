@@ -68,6 +68,16 @@ class ArchiveDownloadTests(unittest.TestCase):
             self.assertNotIn('SELECT *',sql)
         self.conn.commit.assert_not_called()
 
+    def test_download_reuses_only_the_authorized_selection(self):
+        self.cur.fetchone.return_value = dict(id='archive-id', csv_content='a,β', csv_filename='a.csv')
+        archive = store.get_archive(USER, 'archive-id')
+        actual = store.csv_from_archive(archive)
+        self.assertEqual(self.cur.execute.call_count, 1)
+        self.assertEqual(actual, store.archive_csv(USER, 'archive-id'))
+        self.assertEqual(actual['content'], 'a,β'.encode('utf-8-sig'))
+        with self.assertRaises(store.ReportingStoreError):
+            store.csv_from_archive({})
+
     def test_full_archive_remains_normalised_and_complete(self):
         row={'id':24,'delivery_id':25,'staff_summaries':'[{"id":"synthetic"}]',
              'report_summary':'{"total_actions":12}','html_snapshot':'<p>Whole report</p>',

@@ -5,6 +5,7 @@ from time import perf_counter
 from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, JSONResponse, Response
+from database_read_pool import display_capable
 from product_upload_intake import Intakes, public, TRANSPORT_CHUNK
 from product_upload_services import Dropbox, Handoff, enabled, reconcile
 
@@ -38,6 +39,7 @@ def measured_response(response, timings, started, operation):
     return response
 
 
+@display_capable
 def connect():
     import supabase_backend
     return supabase_backend.connect()

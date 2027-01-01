@@ -30,7 +30,8 @@ class ReportingPageContractTests(unittest.TestCase):
 
         self.assertIn("reporting_store.list_archives(", source)
         self.assertIn("reporting_store.get_archive(user, selected_id)", source)
-        self.assertIn("reporting_store.archive_csv(user, selected_id)", source)
+        self.assertIn("reporting_store.csv_from_archive(archive)", source)
+        self.assertNotIn("reporting_store.archive_csv(", source)
         self.assertIn("st.download_button(", source)
         self.assertIn("components.html(", source)
 

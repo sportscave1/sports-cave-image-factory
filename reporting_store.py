@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 import os_accounts
+from database_read_pool import display_connection
 
 
 REPORTING_MIGRATION = "20260728_daily_staff_reporting.sql"
@@ -63,7 +64,7 @@ def schema_status():
     if not backend.is_configured():
         return {"configured": False, "ready": False, "reason": "database_not_configured"}
     try:
-        with backend.connect() as conn:
+        with display_connection(backend.connect) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -460,7 +461,7 @@ def list_archives(
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.extend([safe_size, (safe_page - 1) * safe_size])
     backend = _backend()
-    with backend.connect() as conn:
+    with display_connection(backend.connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -486,7 +487,7 @@ def get_archive(user, archive_id, *, csv_only=False):
     # CSV downloads need neither rendered snapshots nor decoded staff histories.
     # Keep the same authorisation, schema check and fresh primary-key lookup.
     columns = "csv_filename, csv_content" if csv_only else "*"
-    with backend.connect() as conn:
+    with display_connection(backend.connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -502,6 +503,10 @@ def get_archive(user, archive_id, *, csv_only=False):
 
 def archive_csv(user, archive_id):
     archive = get_archive(user, archive_id, csv_only=True)
+    return csv_from_archive(archive)
+
+
+def csv_from_archive(archive):
     if not archive:
         raise ReportingStoreError("The archived report was not found.")
     return {
@@ -515,7 +520,7 @@ def list_delivery_history(user, *, limit=10):
     require_schema(read_only=True)
     safe_limit = _safe_limit(limit, default=10)
     backend = _backend()
-    with backend.connect() as conn:
+    with display_connection(backend.connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -539,7 +544,7 @@ def today_delivery_status(user, report_date):
     _require_reporting_access(user)
     require_schema(read_only=True)
     backend = _backend()
-    with backend.connect() as conn:
+    with display_connection(backend.connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """

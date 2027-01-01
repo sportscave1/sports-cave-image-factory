@@ -29,14 +29,28 @@ def frequency_reserved(conn,row,hashed):
 
 class StoreUnavailable(RuntimeError):pass
 
+
+def display_query(store, *args, **kwargs):
+    """Opt in individual SELECTs without bypassing custom stores or scopes."""
+    if (getattr(store.q, '__func__', None) is not Store.q
+            or type(store).db is not Store.db or store.connect is not None):
+        return store.q(*args, **kwargs)
+    return store.q(*args, display=True, **kwargs)
+
+
 class Store:
     def __init__(self, connect=None):self.connect=connect
     @contextmanager
-    def db(self):
+    def db(self, *, display=False):
         try:
             if self.connect:conn=self.connect()
             else:
                 from supabase_backend import connect
+                from database_read_pool import display_connection
+                if display:
+                    with display_connection(connect) as reader:
+                        yield reader
+                    return
                 conn=connect()
             with conn:
                 yield conn
@@ -52,8 +66,8 @@ class Store:
             else:
                 detail = 'The configured database could not complete this operation. Retry or ask an administrator to check connectivity and the CRM schema.'
             raise StoreUnavailable('CRM persistence is unavailable. ' + detail + ' No successful save is confirmed.') from None
-    def q(self,sql,args=(),one=False):
-        with self.db() as conn:
+    def q(self,sql,args=(),one=False, *, display=False):
+        with (self.db(display=True) if display else self.db()) as conn:
             cur=conn.execute(sql,args)
             if cur.description:
                 return cur.fetchone() if one else cur.fetchall()
@@ -107,7 +121,7 @@ class Store:
     def pause_campaign(self,object_id):self.q("UPDATE crm_campaigns SET resume_status=status,status='PAUSED',updated_at=now() WHERE id=%s AND status IN ('SCHEDULED','BUILDING','SENDING')",(object_id,))
     def resume_campaign(self,object_id):self.q("UPDATE crm_campaigns SET status=resume_status,resume_status=NULL,updated_at=now() WHERE id=%s AND status='PAUSED' AND resume_status IN ('SCHEDULED','BUILDING','SENDING')",(object_id,))
     def active_suppression_hashes(self):
-        rows=self.q('SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true LIMIT 100001')
+        rows=display_query(self, 'SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true LIMIT 100001')
         if len(rows)>100000:raise ValueError('Suppression set exceeds interactive limit; production worker review required.')
         return {r['recipient_hash'] for r in rows},{r['shopify_customer_id'] for r in rows if r['shopify_customer_id']}
 

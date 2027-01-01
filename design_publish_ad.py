@@ -129,7 +129,8 @@ def _enabled(cur):
 
 
 def settings(enabled=None):
-    with connect() as conn, conn.cursor() as cur:
+    from database_read_pool import display_connection
+    with (connect() if enabled is not None else display_connection(connect)) as conn, conn.cursor() as cur:
         if enabled is not None:
             cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
             cur.execute("""INSERT INTO app_settings(key,value,updated_at) VALUES (%s,%s::jsonb,now())
@@ -203,10 +204,12 @@ def _recovery_blocked(value):
 def dashboard(job_id=None, *, recovery_ids=None):
     from companion_read_connection import read_connection
     with read_connection(connect) as conn, conn.cursor() as cur:
-        enabled = _enabled(cur)
-        cur.execute("""SELECT updated_at > now()-interval '95 seconds' AS online
-                       FROM app_settings WHERE key=%s""", (HEARTBEAT_KEY,))
+        cur.execute("""SELECT
+            (SELECT value FROM app_settings WHERE key=%s) AS enabled,
+            (SELECT updated_at > now()-interval '95 seconds'
+             FROM app_settings WHERE key=%s) AS online""", (CONTROL_KEY, HEARTBEAT_KEY))
         status = cur.fetchone()
+        enabled = status['enabled'] is not False
         sql = """SELECT a.value - 'prompt' - 'result' AS value,
             a.value->'result'->'include_catalogue' AS include_catalogue, a.updated_at,
             (SELECT value->>'action' FROM app_settings WHERE key='ads_job_control:' || (a.value->>'upload')) AS control,

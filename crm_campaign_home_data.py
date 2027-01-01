@@ -1,6 +1,7 @@
 """Read-only home projections. Persisted analytics only; no campaign bodies or APIs."""
 from crm_campaign_analytics import rate
 from crm_campaign_delete import VISIBLE, ELIGIBLE
+from crm_store import display_query
 from datetime import datetime, timedelta, timezone
 
 TTL = 20
@@ -32,7 +33,7 @@ def invalidate_after_save(state,previous,updated):
 
 
 def counts(store):
-    return store.q("""SELECT count(*) AS all_count,
+    return display_query(store, """SELECT count(*) AS all_count,
       (SELECT value FROM crm_runtime_state WHERE key='campaign-dispatch-completed') AS dispatcher,
       count(*) FILTER(WHERE d.archived_at IS NULL AND c.status IS NULL AND p.campaign_id IS NULL) AS drafts,
       count(*) FILTER(WHERE d.archived_at IS NULL AND (c.status IS NOT NULL OR p.campaign_id IS NOT NULL) AND c.status IS DISTINCT FROM 'SENT') AS active,
@@ -47,7 +48,7 @@ def delivery_summary(store, window):
     # and verified bounce events in the same UTC [start,end) window. Repeated
     # webhooks count once; tests/failed attempts never enter the denominator.
     # Preserve the existing mean campaign click rate.
-    return store.q("""WITH recent AS (
+    return display_query(store, """WITH recent AS (
       SELECT id FROM crm_campaigns WHERE status='SENT' AND sent_at>=%s AND sent_at<%s
     ), recipients AS (
       SELECT s.campaign_id,s.id,bool_or(e.event_type='email.delivered') AND NOT bool_or(e.event_type IN
@@ -73,7 +74,7 @@ def delivery_summary(store, window):
 def attribution_summary(store, window):
     # Eligible Shopify-derived attribution is the canonical app record, not a
     # fresh Shopify order scan. Aggregate the bounded period once for both cards.
-    return store.q("""WITH amounts AS (
+    return display_query(store, """WITH amounts AS (
       SELECT a.currency,sum(a.amount) AS amount,count(*) AS orders FROM crm_order_attribution a
       JOIN crm_campaigns c ON c.id=a.campaign_id WHERE a.eligible
       AND a.order_created_at>=%s AND a.order_created_at<%s GROUP BY a.currency
@@ -82,7 +83,7 @@ def attribution_summary(store, window):
 
 
 def orders_summary(store, window):
-    return store.q("""SELECT count(*) AS orders FROM crm_order_attribution a
+    return display_query(store, """SELECT count(*) AS orders FROM crm_order_attribution a
       JOIN crm_campaigns c ON c.id=a.campaign_id WHERE a.eligible
       AND a.order_created_at>=%s AND a.order_created_at<%s""",window,one=True)
 
@@ -96,7 +97,7 @@ def summary(store):
 def top_identity(store):
     # Currency amounts cannot safely be compared across markets. Rank transparently
     # by the existing factual attributed-order count, never an invented score.
-    row = store.q("""SELECT c.id FROM crm_campaigns c JOIN crm_campaign_drafts d ON d.id=c.id
+    row = display_query(store, """SELECT c.id FROM crm_campaigns c JOIN crm_campaign_drafts d ON d.id=c.id
       JOIN crm_order_attribution a ON a.campaign_id=c.id AND a.eligible
       WHERE c.status='SENT' AND d.archived_at IS NULL AND """+VISIBLE+"""
       GROUP BY c.id,c.sent_at HAVING count(*)>0 ORDER BY count(*) DESC,c.sent_at DESC,c.id LIMIT 1""", one=True)
@@ -106,7 +107,7 @@ def top_identity(store):
 def rows(store, *, tab='All campaigns', search='', market='All', status='All', oldest=False, offset=0, top=None, detail=None):
     # The page and top-performer projections share one metrics statement. No N+1.
     order = 'ASC' if oldest else 'DESC'
-    result = store.q("""WITH base AS (
+    result = display_query(store, """WITH base AS (
       SELECT d.id,d.name,d.version,d.status AS draft_status,d.archived_at,d.last_tested_at,
         d.document->>'market' AS market,
         GREATEST(d.updated_at,c.updated_at,p.updated_at) AS updated_at,c.sent_at,COALESCE(c.status,p.status) AS delivery_status,

@@ -10,6 +10,7 @@ import json
 import os
 import re
 from copy import deepcopy
+from database_read_pool import display_capable
 
 from prodigi_client import Client, ProdigiError, identifier
 
@@ -43,6 +44,7 @@ def enabled():
     return os.getenv('SPORTS_CAVE_PRODIGI_PREPARE', '').lower() == 'true'
 
 
+@display_capable
 def connect():
     from product_upload_api import connect as database
     return database()

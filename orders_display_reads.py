@@ -32,10 +32,16 @@ def payload(rows,display_rows,*,permitted,summary):
         @contextmanager
         def lease():
             yield cur.connection
-        statuses=grid.batch_status([r.get('edition_order_id') for r in rows],
-            summary=summary,read_connection=lease)
+        ids = [r.get('edition_order_id') for r in rows]
+        flags = None
+        if summary and any(str(i).isdigit() for i in ids):
+            from inbox_companion import available, FLAG, order_identity
+            if available():
+                flags = {FLAG+identity: None for r in rows
+                         if (identity := order_identity(r.get('shopify_order_id')))}
+        statuses=grid.batch_status(ids, summary=summary, read_connection=lease, page_flags=flags)
         return grid.payload_rows(rows,display_rows,statuses,allowed=permitted,
-            summary=summary,read_connection=lease)
+            summary=summary,read_connection=lease,inbox_flags=flags)
     operation='orders.page.status_summary' if summary else 'orders.page.review'
     return db._run_read_operation(operation,read)[0]
 

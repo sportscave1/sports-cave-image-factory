@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from database_read_pool import display_capable, display_connection
 import traceback
 import uuid
 from contextlib import contextmanager, ExitStack
@@ -634,6 +635,7 @@ def _db_read_deadline_seconds(default=6.0):
         return default
 
 
+@display_capable
 def connect():
     try:
         import psycopg
@@ -2895,7 +2897,7 @@ def get_prompt_template(prompt_key):
     if not prompt_key:
         return None
     ensure_prompt_template_schema()
-    with connect() as conn:
+    with display_connection(connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -2922,7 +2924,7 @@ def get_prompt_templates(prompt_keys):
     if not prompt_keys:
         return []
     ensure_prompt_template_schema()
-    with connect() as conn:
+    with display_connection(connect) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -4409,7 +4411,7 @@ def _default_daily_top_tasks():
 
 def get_daily_execution_sheet(user_id, sheet_date):
     ensure_dashboard_schema()
-    with connect() as conn:
+    with display_connection(connect, transaction=True) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
             cur.execute(
@@ -6075,7 +6077,7 @@ def list_daily_execution_timers_for_sheets(user_id, sheet_ids):
     if clean_user_id:
         where += " AND user_id=%s"
         params.append(clean_user_id)
-    with connect() as conn:
+    with display_connection(connect, transaction=True) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
             cur.execute(
@@ -6102,7 +6104,7 @@ def list_daily_execution_sheets_for_reporting(
     if clean_user_id:
         where = f"user_id=%s AND {where}"
         params.insert(0, clean_user_id)
-    with connect() as conn:
+    with display_connection(connect, transaction=True) as conn:
         with conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
             cur.execute(
@@ -6541,7 +6543,7 @@ def list_daily_planner_cycle_archive(user_id, anchor_date=None):
     clean_user_id = str(user_id or "").strip()
     anchor = _weekly_plan_week_start(anchor_date or datetime.now(ZoneInfo("Australia/Sydney")).date())
     try:
-        with connect() as conn:
+        with display_connection(connect, transaction=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL statement_timeout = {_dashboard_query_timeout_ms()}")
                 cur.execute(
@@ -25750,7 +25752,7 @@ def list_marketing_factory_product_options(search="", limit=150):
         """
         params.extend([search_value, search_value])
     try:
-        with connect() as conn:
+        with display_connection(connect) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     f"""

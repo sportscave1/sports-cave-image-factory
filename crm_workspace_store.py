@@ -1,5 +1,6 @@
 """Persistent workspace records on existing server-only CRM database connection."""
 from copy import deepcopy
+from crm_store import display_query
 from datetime import timedelta
 import json
 import re
@@ -49,7 +50,7 @@ def validate_setting(key,value):
 class WorkspaceRecords(BrandTemplates):
     def setting(self,key):
         if key not in DEFAULTS:raise ValueError('Unknown setting.')
-        row=self.q('SELECT * FROM crm_workspace_settings WHERE key=%s',(key,),True)
+        row=display_query(self, 'SELECT * FROM crm_workspace_settings WHERE key=%s',(key,),True)
         if row:
             row['value']={**deepcopy(DEFAULTS[key]),**row['value']}
             if key=='sending':row['value'].pop('internal_recipients',None)
@@ -134,7 +135,7 @@ class WorkspaceRecords(BrandTemplates):
     def recent_marketing_hashes(self,hours=16):
         # OS-only marketing receipts, including future campaign/flow dispatches.
         # Admin tests have their own table and legacy test sends are explicitly excluded.
-        rows=self.q("SELECT DISTINCT recipient_hash FROM crm_marketing_sends WHERE test_send=false AND status='ACCEPTED' AND provider_email_id IS NOT NULL AND first_submitted_at>=%s",(now()-timedelta(hours=hours),))
+        rows=display_query(self, "SELECT DISTINCT recipient_hash FROM crm_marketing_sends WHERE test_send=false AND status='ACCEPTED' AND provider_email_id IS NOT NULL AND first_submitted_at>=%s",(now()-timedelta(hours=hours),))
         return {r['recipient_hash'] for r in rows}
 
     def frequency_blocked(self,hashed,hours=16,*,conn=None):
@@ -145,9 +146,9 @@ class WorkspaceRecords(BrandTemplates):
 
     def selected_suppression_state(self,identities,hashes,hours=16):
         """Same eligibility policy, restricted to this selected audience."""
-        rows=self.q('''SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true
+        rows=display_query(self, '''SELECT recipient_hash,shopify_customer_id FROM crm_suppressions WHERE active=true
           AND (recipient_hash=ANY(%s) OR shopify_customer_id=ANY(%s))''',(hashes,identities))
-        recent=self.q('''SELECT DISTINCT recipient_hash FROM crm_marketing_sends
+        recent=display_query(self, '''SELECT DISTINCT recipient_hash FROM crm_marketing_sends
           WHERE recipient_hash=ANY(%s) AND test_send=false AND status='ACCEPTED'
           AND provider_email_id IS NOT NULL AND first_submitted_at>=%s''',(hashes,now()-timedelta(hours=hours)))
         return ({r['recipient_hash'] for r in rows},{r['shopify_customer_id'] for r in rows if r['shopify_customer_id']},

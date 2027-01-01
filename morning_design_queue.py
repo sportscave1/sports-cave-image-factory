@@ -269,7 +269,8 @@ def insert_suggestion(cur, day, section, item, *, key=None):
 
 
 def settings(enabled=None):
-    with connect() as conn, conn.cursor() as cur:
+    from database_read_pool import display_connection
+    with (connect() if enabled is not None else display_connection(connect)) as conn, conn.cursor() as cur:
         if enabled is not None:
             cur.execute('SELECT actor_id FROM product_upload_desktop WHERE singleton FOR UPDATE')
             cur.execute('''UPDATE morning_design_control SET enabled=%s,

@@ -31,19 +31,26 @@ def controls(actor):
         st.info('Prepared locally. Inbox Companion is not enabled on this server.');return
     if not inbox.os.getenv('SPORTS_CAVE_INBOX_AUTH_SERVERS','').strip():
         st.info('Inbox Companion needs verified mailbox sender authentication before activation.');return
-    config=inbox.read(inbox.SETTING)
+    from database_read_pool import display_connection
+    with display_connection(inbox.prep.connect) as c, c.cursor() as q:
+        config=inbox.read(inbox.SETTING, q)
     enabled=st.toggle('Run Inbox Companion in the background',value=bool(config.get('enabled')),key='inbox-companion-enabled')
     if enabled!=bool(config.get('enabled')):
         inbox.configure(actor,enabled);st.rerun()
     st.caption('Uses the paired Edge Companion. Only new emails after activation are checked. Existing orders keep their current countdown after a confirmed address update.')
-    with inbox.prep.connect() as c,c.cursor() as q:
+    with display_connection(inbox.prep.connect) as c,c.cursor() as q:
         q.execute("SELECT value FROM app_settings WHERE key LIKE 'inbox_companion_request:%%' ORDER BY updated_at DESC LIMIT 25")
         jobs=[r['value'] for r in q.fetchall()]
+        keys = sorted({inbox.FLAG + job['shopify_order_id'] for job in jobs})
+        flags = {}
+        if keys:
+            q.execute('SELECT key,value FROM app_settings WHERE key=ANY(%s)', (keys,))
+            flags = {row['key']: row['value'] for row in q.fetchall()}
     if not jobs:st.caption('No customer order changes detected since activation.')
     for job in jobs:
         st.write(job['order_name']+' · '+job['state'])
         st.caption(job.get('message') or 'Checking customer request')
-        flag=inbox.read(inbox.FLAG+job['shopify_order_id'])
+        flag=flags.get(inbox.FLAG+job['shopify_order_id']) or {}
         if flag.get('blocking') and flag.get('request')==job['key']:
             st.caption('Review the customer email and supplier order before clearing this flag. Verified, unsubmitted drafts return to fresh QA before configured submission. Existing supplier pauses remain unchanged.')
             if st.button('Reviewed — clear order flag',key='inbox-review-'+job['key']):
@@ -74,7 +81,9 @@ def certificate_controls(actor):
     import inbox_certificate_replies as replies
     import inbox_companion as state
     with st.expander('Missing certificate replies', expanded=True):
-        config = state.read(replies.SETTING)
+        from database_read_pool import display_connection
+        with display_connection(state.prep.connect) as c, c.cursor() as q:
+            config = state.read(replies.SETTING, q)
         # Synchronise before instantiating the widget. Only actual user callbacks
         # change server settings; stale page state must never disable another action.
         st.session_state['certificate-replies-enabled'] = bool(config.get('enabled'))
@@ -99,7 +108,7 @@ def certificate_controls(actor):
                           on_click=_certificate_current, args=(actor, preview['header']))
             else:
                 st.info(preview['reason'])
-        with state.prep.connect() as c, c.cursor() as q:
+        with display_connection(state.prep.connect) as c, c.cursor() as q:
             q.execute("""SELECT value->>'sender_email' AS sender, value->>'reason' AS reason,
               COALESCE(o.status, a.value->>'status') AS status
               FROM app_settings a LEFT JOIN support_email_outbox o
