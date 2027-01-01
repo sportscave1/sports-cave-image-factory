@@ -145,6 +145,7 @@ class ServerWiringTests(unittest.TestCase):
             "auto_editions_runtime": SimpleNamespace(start_worker=action("editions")),
             "pinterest_queue": SimpleNamespace(start=action("pinterest")),
             "prodigi_status_sync": SimpleNamespace(start_worker=action("tracking")),
+            "product_upload_services": SimpleNamespace(warm_review_connection=action("review_connection")),
             "database_read_pool": SimpleNamespace(warm_application_reads=action("pool")),
         }
         import builtins
@@ -164,7 +165,7 @@ class ServerWiringTests(unittest.TestCase):
 
     def test_actual_entrypoint_keeps_startup_order_and_migration_failure_closed(self):
         self.assertEqual(self.execute_entrypoint(), ["migrations","seo","vault","quiz","crm",
-                         "thumbnail","editions","pinterest","tracking","pool","listen"])
+                         "thumbnail","editions","pinterest","tracking","pool","review_connection","listen"])
         self.assertEqual(self.execute_entrypoint(fail_migrations=True), ["migrations"])
 
 

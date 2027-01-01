@@ -11,6 +11,31 @@ def enabled():
     return os.getenv('PRODUCT_UPLOAD_AUTOMATIC_ENABLED', '').lower() in ('1', 'true')
 
 
+def warm_review_connection():
+    """Prime only the existing shared Dropbox context, once at web startup."""
+    if not enabled():
+        return
+    import logging
+    from threading import Thread
+    from time import perf_counter
+
+    def prepare():
+        started = perf_counter()
+        try:
+            # Files already serializes setup and validates the account and team
+            # root. Don't list folders, load user data or perform any repairs.
+            Dropbox()
+        except Exception as error:
+            logging.warning('Design Review connection warmup failed: %s', type(error).__name__)
+        else:
+            logging.info('PERF design_review connection_warm_ms=%.0f', (perf_counter()-started)*1000)
+
+    try:
+        Thread(target=prepare, daemon=True, name='review-connection').start()
+    except RuntimeError:
+        logging.warning('Design Review connection warmup deferred')
+
+
 class Dropbox:
     def __init__(self):
         import files_upload_api as files

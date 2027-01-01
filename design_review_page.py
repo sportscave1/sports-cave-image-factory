@@ -490,6 +490,7 @@ def _folder(actor_id):
     from product_upload_api import Dropbox
     started = perf_counter()
     provider = Dropbox()
+    connected = perf_counter()
     entries, working, backups, sidecars = {}, set(), set(), {}
     handoff_folder_found = False
     for entry in _folder_entries(provider, REVIEW):
@@ -526,7 +527,8 @@ def _folder(actor_id):
         stem = PurePosixPath(entry['name']).stem
         editing = (stem, entry['rev']) in working or (stem, entry['rev']) in backups
         designs.append((entry, _Files(candidates, editing or stem in active_stems), '', editing))
-    _LOG.info('PERF design_review listing_ms=%.0f designs=%d', (perf_counter()-started)*1000, len(designs))
+    _LOG.info('PERF design_review connection_ms=%.0f listing_ms=%.0f designs=%d',
+              (connected-started)*1000, (perf_counter()-connected)*1000, len(designs))
     return designs, datetime.now(timezone.utc)
 
 

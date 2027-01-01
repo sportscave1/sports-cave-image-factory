@@ -116,3 +116,41 @@ def test_prefetch_is_read_only_and_bounded(monkeypatch):
     submitted.assert_called_once()
     submitted.call_args.args[0]()
     assert [c.args[1]['id'] for c in details.call_args_list] == ['id:item1', 'id:item2']
+
+
+def test_warmup_is_optional_nonblocking_and_reuses_validated_context(monkeypatch):
+    from threading import Event
+    import files_upload_api as files
+    import product_upload_services as services
+    import dropbox_integration as dbx
+
+    started, release = Event(), Event()
+    def auth():
+        started.set()
+        assert release.wait(3)
+        return {'access_token': 'fixture'}
+    connect = Mock(side_effect=auth)
+    monkeypatch.setattr(files, '_DROPBOX_CONTEXT', {})
+    monkeypatch.setattr(dbx, 'resolve_server_auth', connect)
+    monkeypatch.setattr(dbx, 'find_team_folder', lambda _: '/fixture')
+    monkeypatch.setenv('PRODUCT_UPLOAD_AUTOMATIC_ENABLED', 'false')
+    services.warm_review_connection()
+    connect.assert_not_called()
+    monkeypatch.setenv('PRODUCT_UPLOAD_AUTOMATIC_ENABLED', 'true')
+    try:
+        services.warm_review_connection()
+        assert started.wait(1)
+        assert not files._DROPBOX_CONTEXT
+    finally:
+        release.set()
+    assert services.Dropbox().context['root_path'] == '/fixture'
+    connect.assert_called_once_with()
+
+
+def test_warmup_failure_is_nonfatal_and_redacted(monkeypatch, caplog):
+    import product_upload_services as services
+    monkeypatch.setenv('PRODUCT_UPLOAD_AUTOMATIC_ENABLED', 'true')
+    monkeypatch.setattr(services, 'Dropbox', Mock(side_effect=RuntimeError('sensitive-fixture')))
+    monkeypatch.setattr('threading.Thread', lambda **kw: SimpleNamespace(start=kw['target']))
+    services.warm_review_connection()
+    assert 'warmup failed: RuntimeError' in caplog.text and 'sensitive-fixture' not in caplog.text

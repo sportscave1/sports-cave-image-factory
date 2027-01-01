@@ -210,6 +210,9 @@ if __name__ == "__main__":
         with BOOT_TRACE.span("read_pool_warmup"):
             from database_read_pool import warm_application_reads
             warm_application_reads()
+        with BOOT_TRACE.span("review_connection_warmup"):
+            from product_upload_services import warm_review_connection
+            warm_review_connection()
     BOOT_TRACE.mark("listener_dispatch")
     uvicorn.run(
         app,
