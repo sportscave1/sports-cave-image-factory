@@ -182,6 +182,9 @@ def workflow():
         choices = next(v for v in app.selectbox if v.label=='Winner to use')
         assert len(choices.options) == 1001
         assert len(app.dataframe[1].value) == 1000
+        # Populated commercial evidence selects an automatic winner; its
+        # advanced metrics are the third table, in addition to summary/ads.
+        assert len(app.dataframe) == 3
         outputs[name] = [df.value.to_json(orient='split') for df in app.dataframe]
         choices.select_index(1000).run(timeout=60)
         assert not app.exception
@@ -222,7 +225,7 @@ def browser():
                 page.get_by_text('Loaded 1000 ads',exact=True).wait_for()
                 page.locator('[data-country-variant="'+name+'"]').wait_for(state='attached')
                 page.get_by_label('Winner to use',exact=True).wait_for()
-                assert page.locator('[data-testid="stDataFrame"]').count() == 2
+                assert page.locator('[data-testid="stDataFrame"]').count() == 3
                 assert page.locator('[data-testid="stException"]').count() == 0
             for mode,width,height in [('desktop',1440,1080),('mobile',390,844)]:
                 for name in ('baseline','candidate'):
