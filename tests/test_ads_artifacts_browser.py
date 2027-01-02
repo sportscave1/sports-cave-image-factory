@@ -5,6 +5,65 @@ import pytest
 playwright = pytest.importorskip('playwright.sync_api')
 
 
+def test_background_collector_reveals_virtualized_export_then_rechecks_identity():
+    job = '00000000-0000-0000-0000-000000000001'
+    url = 'https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/' + job
+    root = Path(__file__).resolve().parents[1] / 'windows-upload-companion'
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(channel='msedge', headless=True)
+        page = browser.new_page()
+        page.route('**/*', lambda route: route.fulfill(content_type='text/html', body='<body></body>'))
+        page.goto(url)
+        page.evaluate("""() => {
+            window.chrome={runtime:{id:'fixture',onMessage:{addListener:fn=>window.listener=fn}}};
+            window.clicks=[];
+            document.hasFocus=()=>true;
+            document.addEventListener('click',e=>clicks.push(e.target.id));
+            document.body.innerHTML='<h4 data-conversation-role="user">You said:</h4><div>'+
+                '<button aria-label="Pasted text(1)">Brief</button>SC_AD_STAGE: '+'a'.repeat(64)+'</div>'+
+                '<h4 data-conversation-role="assistant">ChatGPT said:</h4><div><button id="wrong">ad_copy.csv</button></div>'+
+                '<button id="jump" aria-label="Scroll to bottom">Bottom</button>';
+        }""")
+        for script in ('ad-downloads.js', 'ad-artifacts.js'):
+            page.add_script_tag(content=(root / script).read_text(encoding='utf8'))
+
+        def request(**extra):
+            return page.evaluate("m=>new Promise(resolve=>listener(m,{id:'fixture'},resolve))",
+                                 dict(type='project:ad-artifact', job=job, name='ad_copy.csv',
+                                      chat=url, **extra))
+
+        assert 'Scroll to the bottom' in request()['reason']
+        page.evaluate("""() => {
+            document.hasFocus=()=>false;
+            document.body.insertAdjacentHTML('beforeend','<button aria-label="Stop generating"></button>');
+        }""")
+        assert 'still generating' in request()['reason']
+        page.evaluate("document.querySelector('[aria-label=\"Stop generating\"]').remove()")
+        page.evaluate("""() => document.body.insertAdjacentHTML('afterbegin',
+            '<h4 data-conversation-role="user">You said:</h4><div>SC_AD_STAGE: '+'b'.repeat(64)+'</div>')""")
+        wrong = dict(type='project:ad-artifact', job=job, name='ad_copy.csv', chat=url[:-1]+'9')
+        assert not page.evaluate("m=>new Promise(resolve=>listener(m,{id:'fixture'},resolve))", wrong)['clicked']
+        assert not request(repair=job)['clicked']
+        page.evaluate("""j=>document.body.insertAdjacentHTML('afterbegin',
+            '<div id="foreign" data-message-author-role="user">Sports Cave automatic ad job '+j+'</div>')""",
+                      job[:-1]+'9')
+        assert 'different queued job' in request()['reason']
+        page.evaluate("document.getElementById('foreign').remove()")
+        assert page.evaluate('clicks') == []
+        page.evaluate("""j=>document.querySelector('#jump').onclick=()=>{
+            document.body.innerHTML='<h4 data-conversation-role="user">You said:</h4>'+
+                '<div>Sports Cave automatic ad job '+j+'</div>'+
+                '<h4 data-conversation-role="assistant">ChatGPT said:</h4>'+
+                '<div><button id="right">ad_copy.csv</button></div>';
+        }""", job)
+        assert not request(recover=True)['clicked']
+        assert page.evaluate('clicks') == ['jump']
+        assert not request(response='wrong')['clicked']
+        assert request()['clicked']
+        assert page.evaluate('clicks') == ['jump', 'right']
+        browser.close()
+
+
 def test_edge_attachment_matching_waits_and_isolates_the_original_turn():
     job='00000000-0000-0000-0000-000000000001'
     url='https://chatgpt.com/g/g-p-6a6bd98cd6f081918788b544dcdecfc2/c/'+job

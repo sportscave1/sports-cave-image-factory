@@ -50,6 +50,15 @@
     }
     return libraries;
   }
+  // Work unmounts turn 4 when a large generated cover is in view. Reveal
+  // the latest turn only in an idle background chat. The next poll must
+  // still find the export marker and verify the original response.
+  function revealExport() {
+    const jump=document.querySelector('button[aria-label="Scroll to bottom"]');
+    if(document.hasFocus() || !jump?.getClientRects().length || jump.disabled ||
+       jump.closest('form') || document.querySelector('[aria-modal="true"]:not([data-state="closed"])'))return;
+    jump.click();
+  }
   async function locate(job,name,response,recover=false,boundChat='',repair='',strict=false) {
     if(strict && location.href!==boundChat)throw Error('Wrong original ad conversation');
     if(!chat.test(location.href)||!names.includes(name)||!/^[a-f0-9-]{36}$/.test(job))throw Error('Invalid ad artifact request');
@@ -71,13 +80,17 @@
     // The server records this exact chat only after the send journal confirms
     // submission. Long briefs appear as Pasted text, hiding their job marker.
     const users=messages.filter(turn=>turn.role==='user');
-    if(start<0 && boundChat===location.href && users.length===1 &&
-      users[0].body?.querySelector('button[aria-label^="Pasted text("]'))start=messages.indexOf(users[0]);
-    if(start<0 && (strict || !recover))throw Error('Original queued prompt is not loaded. Press Play to resume this saved chat.');
-    if(messages.some(turn=>turn.role==='user' &&
-      /Sports Cave automatic ad job [a-f0-9-]{36}/.test(turn.body?.textContent||'') && !turn.body.textContent.includes('Sports Cave automatic ad job '+job)))throw Error('This chat contains a different queued job; review its attachments.');
+    if(users.some(turn=>[...(turn.body?.textContent||'').matchAll(/Sports Cave automatic ad job ([a-f0-9-]{36})/g)]
+      .some(match=>match[1]!==job)))throw Error('This chat contains a different queued job; review its attachments.');
     if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop response"],button[aria-label="Stop"]'))
       throw Error('ChatGPT is still generating; waiting for finished attachments');
+    const staged=users.some(turn=>/SC_AD_STAGE: [a-f0-9]{64}/.test(turn.body?.textContent||''));
+    if(start<0 && boundChat===location.href && !staged && users.length===1 &&
+      users[0].body?.querySelector('button[aria-label^="Pasted text("]'))start=messages.indexOf(users[0]);
+    if(start<0 && (staged || strict || !recover)) {
+      if(boundChat===location.href && staged)revealExport();
+      throw Error('Waiting for the export message to load. Scroll to the bottom of the saved chat if it is open.');
+    }
     const matches=[],originals=[],seen=new Set();
     for(const message of messages.slice(start+1)) {
       if(message.role==='user'){if(recover && !repair && !strict)continue;break;}

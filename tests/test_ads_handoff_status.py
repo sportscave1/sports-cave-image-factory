@@ -28,8 +28,10 @@ def test_handoff_timeout_cannot_be_extended_by_polling(checkpoint):
     step(checkpoint, {'state': 'uncertain'}, age=3500)
     assert checkpoint['handoff_started_at'] == 6500
     checkpoint['handoff_started_at'] = 6000
-    with pytest.raises(ValueError, match='do not resend'):
+    with pytest.raises(ads.RetryAd, match='without resending') as retry:
         step(checkpoint, {'state': 'uncertain'}, age=1)
+    assert retry.value.code == 'handoff'
+    assert checkpoint['handoff_started_at'] == 6000
 
 def test_active_generation_survives_old_checkpoint_but_idle_does_not(checkpoint):
     checkpoint.update(stage='generating', chat_url=CHAT)
